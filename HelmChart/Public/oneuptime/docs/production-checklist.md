@@ -295,8 +295,8 @@ individually. The databases stay single pods under every profile until
 - [ ] **Run PostgreSQL and ClickHouse with replicas and automatic failover**,
   under the operators the chart bundles, instead of the single built-in
   databases. On a new install, one setting does it: a primary and two
-  standbys on CloudNativePG, two ClickHouse replicas with a three-node Keeper
-  on the Altinity operator, and the queue Valkey
+  standbys on CloudNativePG, and two ClickHouse replicas with a three-node
+  Keeper on the Altinity operator
   ([High availability](databases.md#high-availability)):
 
   ```yaml
@@ -333,19 +333,6 @@ individually. The databases stay single pods under every profile until
   `petabyte`), since a shard's data does not move later. The first install of
   CloudNativePG on a cluster takes
   [one pass](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-one-pass).
-
-- [ ] **Give the queues a Valkey of their own, on a volume**, so restarting
-  the cache Valkey never drops queued jobs or telemetry already acknowledged
-  to its sender:
-
-  ```yaml
-  valkey:
-    queue:
-      enabled: true
-  ```
-
-  Safe to turn on for a running install: the workers move what is waiting
-  over. See [A separate queue Valkey](databases.md#a-separate-queue-valkey).
 
 - [ ] **For a cache that fails over, use a replicated Valkey of your own.**
   The chart runs the cache Valkey as one pod with every setting,

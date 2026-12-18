@@ -90,7 +90,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 ## Valkey：缓存、队列与会话
 
-缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。`scale` 配置档为 `medium` 或更大时，新安装还会运行第二个只用于队列的 Valkey（`valkey.queue`），它保存在卷上，因此重启后队列中的工作仍在。除非您为它单独设置资源，它使用与缓存相同的资源；是否运行由 `valkey.queue.enabled` 决定。
+缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。
 
 ## 应用的计算资源
 
@@ -164,18 +164,16 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 最多 7 GB | 15 天 | `small` | 50Gi，配置档自带 | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
 | 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 10.4 个 CPU，21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 10.4 个 CPU，21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 10.4 个 CPU，21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 45.5 个 CPU，148.0 GiB | 不适用 |
-| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 45.5 个 CPU，148.0 GiB | 不适用 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 121.4 个 CPU，381.0 GiB | 不适用 |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 10.2 个 CPU，20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 44.5 个 CPU，132.0 GiB | 不适用 |
+| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 44.5 个 CPU，132.0 GiB | 不适用 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 119.4 个 CPU，349.0 GiB | 不适用 |
 
 ClickHouse 的卷来自[存储公式](#存储公式)，而不是实际测量的安装：请观察您自己的磁盘并调整，如[先测量再决定](#先测量再决定)所述。`large` 和 `petabyte` 这两行在新安装上需要 `highAvailability: true`：它会在 Altinity operator 上运行 ClickHouse，使用配置档的分片，每个分片两个副本。它们的卷是每个副本的卷，通过 `clickhouseOperator.altinity.persistence.size` 设置，PostgreSQL 的卷则通过 `postgresOperator.cnpg.persistence.size` 设置。
 
 这些请求是 OneUptime 的 Pod 和内置数据库在 Pod 数量最少时（自动伸缩增加任何 Pod 之前）的请求量。使用 `highAvailability` 时，operator 会在更多 Pod 中运行数据库，每个 Pod 各自有请求：三个 PostgreSQL 实例、每个 ClickHouse 分片的两个副本，以及三个 ClickHouse Keeper 节点。Docker Compose 在一台服务器上运行所有内容，因此最多到 `medium`，使用该行列出的文件（参见 [Docker Compose](/docs/installation/docker-compose)）。
-
-这些是新安装的请求量，从 `medium` 起包括队列专用的 Valkey（`valkey.queue`）。对于没有它也在运行的安装，`helm upgrade` 到某个配置档不会添加它，除非 `valkey.queue.enabled` 这样设置；这样的安装在 `medium` 上请求 10.2 个 CPU，20.3 GiB，在 `large` 上请求 44.5 个 CPU，132.0 GiB，在 `petabyte` 上请求 119.4 个 CPU，349.0 GiB。
 
 配置档只决定新卷的大小。对于已有卷的安装，请设置更大的大小并运行 `helm upgrade`：在存储类允许的情况下，chart 会原地扩大每个卷。
 
@@ -189,7 +187,7 @@ Chart 内置的数据存储默认以 **单实例** 运行，每个 `scale` 配�
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` 会在内置的 [CloudNativePG](https://cloudnative-pg.io) operator（`postgresOperator.cnpg.enabled`）上运行它，使用 **3 个实例**（`postgresOperator.cnpg.instances`）：一个主实例和两个热备实例，并自动故障转移。 |
 | **ClickHouse** | `highAvailability: true` 会在内置的 [Altinity](https://github.com/Altinity/clickhouse-operator) operator（`clickhouseOperator.altinity.enabled`）上运行它，使用 **每个分片 2 个或更多副本**（`clickhouseOperator.altinity.cluster.replicasCount`）。它内置的 ClickHouse Keeper 运行 **3 个节点** 以形成仲裁。当单个节点的磁盘或内存成为瓶颈时，再添加分片（`shardsCount`）。 |
-| **Valkey** | `highAvailability: true` 会为队列提供一个单独的、带卷的 Valkey，但 chart 不复制 Valkey：缓存仍是 **单个 Pod**。如需可故障转移的缓存，请让 OneUptime 指向您自己带 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向托管服务的主端点（`externalValkey`），而不是集群模式的端点。 |
+| **Valkey** | Chart 不会复制 Valkey：缓存仍是**单个 Pod**。如需可故障转移的缓存，请让 OneUptime 指向您自己带 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向托管服务的主端点（`externalValkey`），而不是集群模式的端点。 |
 
 > [!WARNING]
 > `highAvailability: true` 不会移动任何数据。在现有安装上，单实例数据库会保持原位，安装说明会打印把每个数据库迁移到其 operator 上的升级命令，如 Chart 指南所述：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。自行开启任一 operator 都会启动一个新的空数据库，因此在数据迁移之前，chart 会拒绝这样做。

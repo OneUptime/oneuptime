@@ -13,9 +13,11 @@
 //! code out of the prompt: a task of more turns than are read is read from its first turn and
 //! its newest, and the brief says how many were left out between them.
 //!
+//! An exception's frames are told as the source maps uploaded for its release name them
+//! ([`crate::stack_frame_enricher`]).
+//!
 //! Not told yet, as Node tells it: what OneUptime remembers of the repository (`memoryBrief`,
-//! which the Runner leaves out when it is missing), and an exception's frames resolved through
-//! its source maps (the stack is given as it was reported).
+//! which the Runner leaves out when it is missing).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -23,6 +25,7 @@ use std::sync::LazyLock;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_telemetry::exception::normalize_exception_text;
+use ou_telemetry::source_maps::max_bytes_per_resolve;
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -36,6 +39,9 @@ use super::present::{
 use super::reads::{Runs, Turn};
 use crate::prompt_text;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::stack_frame_enricher::{
+    enrich, format_source_snippets, EnrichInput, EnrichedStackTrace,
+};
 
 /// `MAX_CONVERSATION_LENGTH`: the most characters the earlier turns are told in.
 pub const MAX_CONVERSATION_LENGTH: usize = 40_000;
@@ -524,11 +530,13 @@ async fn describe_origin_text(pool: &PgPool, turn: &Turn, subjects: &Subjects) -
 }
 
 /// The exception a fix is about, as the AI is told it: its type and message, and the top of
-/// its stack. Nothing when it is gone, or cannot be read.
+/// its stack - a minified one as the source maps uploaded for its release name its lines, with
+/// the source around them. Nothing when it is gone, or cannot be read.
 async fn describe_exception(pool: &PgPool, exception_id: Uuid) -> Vec<String> {
     let row = sqlx::query(
-        "SELECT \"message\", \"exceptionType\", \"stackTrace\" FROM \"TelemetryException\" \
-         WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL LIMIT 1",
+        "SELECT \"message\", \"exceptionType\", \"stackTrace\", \"projectId\", \
+         \"primaryEntityId\", \"firstSeenInRelease\", \"lastSeenInRelease\" \
+         FROM \"TelemetryException\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL LIMIT 1",
     )
     .bind(exception_id)
     .fetch_optional(pool)
@@ -561,13 +569,51 @@ async fn describe_exception(pool: &PgPool, exception_id: Uuid) -> Vec<String> {
         },
         sanitize_exception_message(&text("message"))
     )];
-    let stack_trace = sanitize_stack_trace(&text("stackTrace"))
+    let raw_stack_trace = text("stackTrace");
+    let uuid = |key: &str| row.try_get::<Option<Uuid>, _>(key).ok().flatten();
+    let service_id = uuid("primaryEntityId").map(|id| id.to_string());
+    let (last_release, first_release) = (text("lastSeenInRelease"), text("firstSeenInRelease"));
+    let enriched = match uuid("projectId") {
+        Some(project_id)
+            if service_id.is_some()
+                && !raw_stack_trace.is_empty()
+                && (!last_release.is_empty() || !first_release.is_empty()) =>
+        {
+            Some(
+                enrich(
+                    Some(pool),
+                    EnrichInput {
+                        project_id,
+                        service_id: service_id.as_deref(),
+                        service_version: Some(&last_release),
+                        fallback_service_version: Some(&first_release),
+                        stack_trace: &raw_stack_trace,
+                        include_snippets: true,
+                    },
+                    max_bytes_per_resolve(),
+                )
+                .await,
+            )
+        }
+        _ => None,
+    }
+    .filter(EnrichedStackTrace::is_resolved);
+    let stack_trace =
+        sanitize_stack_trace(enriched.as_ref().map_or(raw_stack_trace.as_str(), |told| {
+            told.enriched_stack_trace.as_str()
+        }))
         .split('\n')
         .take(STACK_TRACE_LINES)
         .collect::<Vec<_>>()
         .join("\n");
     if !stack_trace.trim().is_empty() {
         lines.push(format!("Stack trace:\n{stack_trace}"));
+    }
+    if let Some(told) = &enriched {
+        let source = format_source_snippets(&told.frames, 3);
+        if !source.is_empty() {
+            lines.push(format!("Source code context (from source maps):\n{source}"));
+        }
     }
     lines
 }

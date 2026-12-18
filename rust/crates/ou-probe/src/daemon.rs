@@ -19,6 +19,7 @@ use crate::batcher::{BatcherConfig, ProbeResponseBatcher};
 use crate::check_slots::{Reservation, SyntheticLane, SyntheticPlace, SyntheticRejection};
 use crate::client::{MonitorsDueHint, ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
+use crate::cron_runs;
 use crate::ingress::{
     build_incoming_request_ingress_router, build_probe_control_router, IngressState,
     NetworkDevicePollTracker, ProbeControlState,
@@ -1223,17 +1224,64 @@ impl ProbeDaemon {
 
     async fn run_fast_auxiliary_tick(&self, wakeups: &DaemonWakeups) {
         let now_ms = now_epoch_ms();
-        if let Ok(woken) = self.refresh_pending_work_flags_once().await {
+        let refreshed = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::PENDING_WORK_REFRESH,
+            self.refresh_pending_work_flags_once(),
+        )
+        .await;
+        if let Ok(woken) = refreshed {
             wakeups.notify_features(&woken);
         }
-        let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
-        let _ = self.agentless.poll_packet_captures_once(now_ms).await;
-        let _ = self.agentless.poll_host_work_once(now_ms).await;
-        let _ = self.agentless.poll_vmware_work_once(now_ms).await;
-        let _ = self.agentless.poll_xcp_ng_work_once(now_ms).await;
-        let _ = self.agentless.poll_storage_array_work_once(now_ms).await;
-        let _ = self.agentless.poll_openstack_work_once(now_ms).await;
-        let _ = self.agentless.poll_openstack_checks_once(now_ms).await;
+        let _ = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::NETWORK_DEVICE_DIAGNOSTICS,
+            Box::pin(self.poll_and_execute_network_device_diagnostics_once()),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            self.config.packet_capture_enabled,
+            cron_runs::PACKET_CAPTURES,
+            self.agentless.poll_packet_captures_once(now_ms),
+        )
+        .await;
+        let collects = self.agentless.is_agentless_allowed();
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::HOST_WORK,
+            self.agentless.poll_host_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::VMWARE_WORK,
+            self.agentless.poll_vmware_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::XCP_NG_WORK,
+            self.agentless.poll_xcp_ng_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::STORAGE_ARRAY_WORK,
+            self.agentless.poll_storage_array_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::OPENSTACK_WORK,
+            self.agentless.poll_openstack_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::OPENSTACK_CHECKS,
+            self.agentless.poll_openstack_checks_once(now_ms),
+        )
+        .await;
     }
 
     /// Fetches `/probe/pending-work` and returns newly active features without executing them
@@ -1278,8 +1326,18 @@ impl ProbeDaemon {
             }
         }
         let now_ms = now_epoch_ms();
-        let _ = Box::pin(self.poll_and_execute_network_devices_once()).await;
-        let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
+        let _ = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::NETWORK_DEVICE_FETCH_LIST,
+            Box::pin(self.poll_and_execute_network_devices_once()),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::DISCOVERY_SCAN_FETCH,
+            self.agentless.poll_discovery_scans_once(now_ms),
+        )
+        .await;
     }
 
     /// Syncs `/probe/snmp-trap/receiver` once and loads the returned SNMPv3 users into the
@@ -1304,20 +1362,32 @@ impl ProbeDaemon {
     async fn run_slow_auxiliary_tick(&self) {
         let now_ms = now_epoch_ms();
         let _ = self.executor.sync_browser_runner_concurrency().await;
-        if let Err(err) = self.agentless.report_packet_capture_capability_once().await {
+        if let Err(err) = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::REPORT_PACKET_CAPTURE_CAPABILITY,
+            self.agentless.report_packet_capture_capability_once(),
+        )
+        .await
+        {
             tracing::debug!(error = %err, "packet capture capability report failed");
         }
-        if let Err(err) = self
-            .agentless
-            .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
-            .await
+        let collects = self.agentless.is_agentless_allowed();
+        let env = |k: &str| std::env::var(k).ok();
+        if let Err(err) = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::DATA_SECURITY_SCAN_DATABASES,
+            self.agentless.poll_data_security_once(now_ms, &env),
+        )
+        .await
         {
             tracing::debug!(error = %err, "data security work poll failed");
         }
-        if let Err(err) = self
-            .agentless
-            .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
-            .await
+        if let Err(err) = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::DATA_OBSERVABILITY_COLLECT_TABLE_HEALTH,
+            self.agentless.poll_data_observability_once(now_ms, &env),
+        )
+        .await
         {
             tracing::debug!(error = %err, "data observability work poll failed");
         }
@@ -1529,7 +1599,13 @@ impl ProbeDaemon {
                             () = &mut stop => break,
                             _ = tick.tick() => {}
                         }
-                        if let Err(err) = daemon.sync_snmp_trap_receiver_users_once().await {
+                        if let Err(err) = cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::SYNC_SNMP_TRAP_RECEIVER,
+                            daemon.sync_snmp_trap_receiver_users_once(),
+                        )
+                        .await
+                        {
                             tracing::debug!(
                                 error = %err,
                                 "SNMP trap receiver sync failed; keeping existing SNMPv3 users"
@@ -1595,7 +1671,12 @@ impl ProbeDaemon {
                             _ = alive_tick.tick() => {
                                 let now = Utc::now();
                                 let check_in = daemon.build_alive_check_in(now);
-                                match daemon.client.send_alive(check_in).await {
+                                match cron_runs::counted(
+                                    cron_runs::ALIVE,
+                                    daemon.client.send_alive(check_in),
+                                )
+                                .await
+                                {
                                     Ok(resp) => {
                                         readiness.mark_alive_success();
                                         daemon.recent_problems.mark_check_in_answered();
@@ -1652,10 +1733,14 @@ impl ProbeDaemon {
                             () = slot_freed.notified(), if may_have_more => {}
                         }
                         while in_flight.try_join_next().is_some() {}
-                        match Box::pin(daemon.claim_and_dispatch_monitors_once(
-                            &mut in_flight,
-                            Some(Arc::clone(&slot_freed)),
-                        ))
+                        match cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::MONITOR_FETCH_LIST,
+                            Box::pin(daemon.claim_and_dispatch_monitors_once(
+                                &mut in_flight,
+                                Some(Arc::clone(&slot_freed)),
+                            )),
+                        )
                         .await
                         {
                             Ok((count, hint)) => {
@@ -1698,8 +1783,12 @@ impl ProbeDaemon {
                             _ = test_tick.tick() => {}
                             () = wake.notified() => {}
                         }
-                        if let Err(err) =
-                            Box::pin(daemon.poll_and_execute_monitor_tests_once()).await
+                        if let Err(err) = cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::MONITOR_TEST,
+                            Box::pin(daemon.poll_and_execute_monitor_tests_once()),
+                        )
+                        .await
                         {
                             tracing::debug!(error = %err, "monitor test poll failed");
                         }
@@ -2105,6 +2194,7 @@ mod tests {
     };
     use ou_config::EnvSource;
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+    use ou_runtime::app_metrics::cron;
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2632,6 +2722,16 @@ mod tests {
                 && said.ends_with(" consecutive alive heartbeats (HTTP 500)."),
             "{said}"
         );
+        // Each failed heartbeat is a failed run of `Basic:Alive`, as the page's
+        // OneUptimeCronFailing alert reads it.
+        let runs = |job: &str, outcome: &str| {
+            cron::RUN_COUNT.sum_of(&[
+                ("cron.job", job),
+                ("cron.runner", "node_cron"),
+                ("outcome", outcome),
+            ])
+        };
+        assert!(runs("Basic:Alive", "error") >= 3.0);
 
         // A heartbeat answered makes it ready again.
         cp.failing.store(false, Ordering::SeqCst);
@@ -2639,6 +2739,11 @@ mod tests {
         wait_until(&|| cp.check_ins.load(Ordering::SeqCst) >= answered).await?;
         let ready = http.get(format!("{control}/status/ready")).send().await?;
         assert_eq!(ready.status(), StatusCode::OK);
+        assert!(runs("Basic:Alive", "success") >= 1.0);
+        // This OneUptime hands out no monitors: the fetch logs its failure and carries on, a
+        // success, as Node counted it.
+        assert!(runs("Probe:MonitorFetchList", "success") >= 1.0);
+        assert_eq!(runs("Probe:MonitorFetchList", "error"), 0.0);
         shutdown.trigger(&gate);
         joined(run).await??;
         Ok(())

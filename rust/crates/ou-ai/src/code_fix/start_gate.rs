@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::code_task::access::{connection_summaries, Access, ConnectionState, Repository};
 use crate::code_task::gate::{Blocker, Gate};
-use crate::code_task::readiness::{CodeFixReadiness, ResolvableRepository};
+use crate::code_task::readiness::{CodeFixReadiness, ExceptionTrace, ResolvableRepository};
 
 /// The most repositories one suggestion lists (`MAX_CODE_FIX_REPOSITORY_CHOICES`).
 pub const MAX_CODE_FIX_REPOSITORY_CHOICES: usize = 200;
@@ -127,7 +127,7 @@ impl StartGate<'_> {
             .readiness
             .resolve_for_run(
                 project_id,
-                facts.stack_trace.as_deref(),
+                ExceptionTrace::reported(facts.stack_trace.as_deref()),
                 facts.service_name.as_deref(),
                 allowance,
             )

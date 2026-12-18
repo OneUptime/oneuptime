@@ -17,7 +17,7 @@ use crate::host_collector;
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json, OverBudget,
+    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
 };
 use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
@@ -55,7 +55,8 @@ use ou_db_ch::change_events::{
 };
 use ou_db_ch::IngestBuffer;
 use ou_monitor::probe_flow_syslog::{
-    syslog_message_to_log_item_v3_row, DEFAULT_SYSLOG_RETENTION_DAYS,
+    map_syslog_severity, syslog_facility_label, syslog_message_to_log_item_v3_row,
+    syslog_severity_label, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
 use ou_monitor::syslog_device_matcher::{find_syslog_device_in_project, SyslogDeviceAttribution};
 use ou_network_events::syslog::normalizer::{
@@ -539,6 +540,10 @@ pub struct ParsedSyslogMessage {
     pub msg_id: Option<String>,
     /// Parsed RFC 5424 structured data (`sd_id -> { param -> value }`).
     pub structured_data: HashMap<String, HashMap<String, String>>,
+    /// The RFC 5424 structured data as the line wrote it, from its first `[` to the `]` that
+    /// closes its last element (Node's `structuredDataRaw`). `None` without any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_data_raw: Option<String>,
 }
 
 /// Parses an RFC 5424, RFC 3164, or fallback raw syslog message.
@@ -572,6 +577,7 @@ pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
         proc_id: None,
         msg_id: None,
         structured_data: HashMap::new(),
+        structured_data_raw: None,
     })
 }
 
@@ -650,6 +656,15 @@ fn parse_rfc5424(
     };
 
     let (structured_data, msg) = parse_rfc5424_sd_and_msg(parts[6]);
+    // The structured data as written: what the message leaves of it, but the space between.
+    let written = parts[6].trim_start();
+    let structured_data_raw = written
+        .starts_with('[')
+        .then(|| written.get(..written.len().saturating_sub(msg.len())))
+        .flatten()
+        .map(str::trim_end)
+        .filter(|raw| !raw.is_empty())
+        .map(str::to_string);
     Some(ParsedSyslogMessage {
         raw: raw.to_string(),
         message: strip_bom(msg).to_string(),
@@ -664,6 +679,7 @@ fn parse_rfc5424(
         proc_id: opt_nil(parts[4]),
         msg_id: opt_nil(parts[5]),
         structured_data,
+        structured_data_raw,
     })
 }
 
@@ -822,6 +838,7 @@ fn parse_rfc3164(
             proc_id: None,
             msg_id: None,
             structured_data: HashMap::new(),
+            structured_data_raw: None,
         });
     }
 
@@ -843,6 +860,7 @@ fn parse_rfc3164(
             proc_id,
             msg_id: None,
             structured_data: HashMap::new(),
+            structured_data_raw: None,
         });
     }
 
@@ -862,6 +880,7 @@ fn parse_rfc3164(
             proc_id: None,
             msg_id: None,
             structured_data: HashMap::new(),
+            structured_data_raw: None,
         });
     }
 
@@ -905,6 +924,7 @@ fn parse_rfc3164(
         proc_id,
         msg_id: None,
         structured_data: HashMap::new(),
+        structured_data_raw: None,
     })
 }
 
@@ -1055,9 +1075,107 @@ fn syslog_event_device(normalized: &NormalizedSyslogMessage) -> Option<String> {
         .or_else(|| normalized.header_hostname.clone())
 }
 
+/// What a syslog message is stored with under Node's keys (`SyslogAttribute`), whichever way
+/// it arrived: the line as received, what its header says, its priority, its severity and
+/// facility by code and by name, and its structured data, as written and parameter by
+/// parameter. `severity` is the severity the log says it has.
+pub fn syslog_message_attributes(
+    msg: &ParsedSyslogMessage,
+    severity: Option<u16>,
+) -> Map<String, Value> {
+    let mut attributes = Map::new();
+    let mut put = |key: String, value: String| {
+        attributes.insert(key, Value::String(value));
+    };
+    if !msg.raw.is_empty() {
+        put("syslog.raw".to_string(), msg.raw.clone());
+    }
+    for (key, value) in [
+        ("syslog.hostname", &msg.hostname),
+        ("syslog.appName", &msg.app_name),
+        ("syslog.processId", &msg.proc_id),
+        ("syslog.messageId", &msg.msg_id),
+    ] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            put(key.to_string(), value.to_string());
+        }
+    }
+    if let Some(version) = msg.version {
+        put("syslog.version".to_string(), version.to_string());
+    }
+    if let Some(priority) = msg.priority {
+        put("syslog.priority".to_string(), priority.to_string());
+    }
+    if let Some(severity) = severity {
+        put("syslog.severity.code".to_string(), severity.to_string());
+        put(
+            "syslog.severity.name".to_string(),
+            syslog_severity_label(severity).to_string(),
+        );
+    }
+    if let Some(facility) = msg.facility {
+        put("syslog.facility.code".to_string(), facility.to_string());
+        put(
+            "syslog.facility.name".to_string(),
+            syslog_facility_label(facility).to_string(),
+        );
+    }
+    if let Some(raw) = msg
+        .structured_data_raw
+        .as_deref()
+        .filter(|raw| !raw.is_empty())
+    {
+        put("syslog.structured.raw".to_string(), raw.to_string());
+    }
+    for (sd_id, params) in &msg.structured_data {
+        for (name, value) in params {
+            put(
+                syslog_structured_data_attribute_key(sd_id, name),
+                value.clone(),
+            );
+        }
+    }
+    attributes
+}
+
+/// The attribute a structured-data parameter is kept as (`syslogStructuredDataAttributeKey`):
+/// `syslog.structured.<SD-ID>.<name>`, with each character of either but letters, digits,
+/// `_`, `.` and `-` made `_` (one for each UTF-16 unit, as JavaScript's replace counts them).
+pub fn syslog_structured_data_attribute_key(sd_id: &str, name: &str) -> String {
+    let safe = |text: &str| {
+        text.chars()
+            .flat_map(|c| {
+                let kept = c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+                let times = if kept { 1 } else { c.len_utf16() };
+                std::iter::repeat_n(if kept { c } else { '_' }, times)
+            })
+            .collect::<String>()
+    };
+    format!("syslog.structured.{}.{}", safe(sd_id), safe(name))
+}
+
+/// The service a syslog line posted to `/syslog/v1/logs` is stored under, as Node's
+/// `resolveServiceName` named it: the `x-oneuptime-service-name` header, else the program that
+/// wrote it, else its host, else `Syslog`.
+fn syslog_service_name(service_header: Option<&str>, msg: &ParsedSyslogMessage) -> String {
+    let trimmed = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    service_header
+        .map(str::to_string)
+        .or_else(|| trimmed(&msg.app_name))
+        .or_else(|| trimmed(&msg.hostname))
+        .unwrap_or_else(|| "Syslog".to_string())
+}
+
 fn syslog_to_otlp_record(
     msg: &ParsedSyslogMessage,
     reading: &SyslogReading,
+    service_header: Option<&str>,
     now_ns: u64,
 ) -> (String, String, OtlpLogRecord) {
     let time_ns = msg.timestamp.map(datetime_to_unix_nano).unwrap_or(now_ns);
@@ -1085,31 +1203,10 @@ fn syslog_to_otlp_record(
             );
         }
     }
-    let mut own = |key: String, value: String| {
-        attributes.insert(key, Value::String(value));
-    };
-    if let Some(f) = msg.facility {
-        own("syslog.facility".to_string(), f.to_string());
-    }
-    if let Some(s) = severity {
-        own("syslog.severity".to_string(), s.to_string());
-    }
+    // Node's keys, with the severity the line's priority gives, as its `buildAttributes` did.
+    attributes.extend(syslog_message_attributes(msg, msg.severity));
     if let Some(ref h) = msg.hostname {
-        own("host.name".to_string(), h.clone());
-    }
-    if let Some(ref a) = msg.app_name {
-        own("syslog.app_name".to_string(), a.clone());
-    }
-    if let Some(ref p) = msg.proc_id {
-        own("syslog.proc_id".to_string(), p.clone());
-    }
-    if let Some(ref m) = msg.msg_id {
-        own("syslog.msg_id".to_string(), m.clone());
-    }
-    for (sd_id, params) in &msg.structured_data {
-        for (k, v) in params {
-            own(format!("syslog.sd.{sd_id}.{k}"), v.clone());
-        }
+        attributes.insert("host.name".to_string(), Value::String(h.clone()));
     }
     // Which device an event is about, in words: its name here, else the name it gives itself.
     // Only on what already is a network event: a server's sshd line carries an event's name
@@ -1131,7 +1228,7 @@ fn syslog_to_otlp_record(
         })
         .collect();
 
-    let svc = msg.app_name.clone().unwrap_or_default();
+    let svc = syslog_service_name(service_header, msg);
     let host = msg.hostname.clone().unwrap_or_default();
     (
         svc,
@@ -1160,43 +1257,19 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
     let severity =
         u8::try_from(effective_syslog_severity(msg, &normalized).unwrap_or(6)).unwrap_or(6);
-    // What the message says goes in first, and what ingest read of the header over it.
+    // What the message says goes in first, and what ingest read of the header over it, under
+    // Node's keys, with the severity the log is stored with.
     let mut attrs = normalized.attributes.clone();
-    if let Some(p) = msg.priority {
-        attrs.insert("syslog.priority".to_string(), Value::String(p.to_string()));
-    }
-    if let Some(v) = msg.version {
-        attrs.insert("syslog.version".to_string(), Value::String(v.to_string()));
-    }
+    attrs.extend(syslog_message_attributes(msg, Some(u16::from(severity))));
     if let Some(ref h) = msg.hostname {
         if !h.is_empty() {
-            attrs.insert("syslog.hostname".to_string(), Value::String(h.clone()));
             attrs.insert("host.name".to_string(), Value::String(h.clone()));
         }
     }
     if let Some(ref app) = msg.app_name {
         if !app.is_empty() {
-            attrs.insert("syslog.app_name".to_string(), Value::String(app.clone()));
             attrs.insert("service.name".to_string(), Value::String(app.clone()));
         }
-    }
-    if let Some(ref proc_id) = msg.proc_id {
-        if !proc_id.is_empty() {
-            attrs.insert("syslog.proc_id".to_string(), Value::String(proc_id.clone()));
-        }
-    }
-    if let Some(ref msg_id) = msg.msg_id {
-        if !msg_id.is_empty() {
-            attrs.insert("syslog.msg_id".to_string(), Value::String(msg_id.clone()));
-        }
-    }
-    for (sd_id, params) in &msg.structured_data {
-        for (k, v) in params {
-            attrs.insert(format!("syslog.sd.{sd_id}.{k}"), Value::String(v.clone()));
-        }
-    }
-    if !msg.raw.is_empty() {
-        attrs.insert("syslog.raw".to_string(), Value::String(msg.raw.clone()));
     }
     mark_network_event(&mut attrs, syslog_event_device(&normalized).as_deref());
 
@@ -1224,14 +1297,19 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     row
 }
 
+/// The log severity a syslog severity is stored as (`mapSeverity`): Node's
+/// `SYSLOG_TO_OTEL_SEVERITY` for 0 to 7 ([`map_syslog_severity`]), and Unspecified (0) for a
+/// line that says none.
 fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
-    match sev {
-        Some(0 | 1) => ("Fatal", 21),
-        Some(2 | 3) => ("Error", 17),
-        Some(4) => ("Warning", 13),
-        Some(5 | 6) => ("Information", 9),
-        Some(7) => ("Debug", 5),
-        _ => ("Information", 9),
+    match sev
+        .and_then(|code| u8::try_from(code).ok())
+        .filter(|code| *code <= 7)
+    {
+        Some(code) => {
+            let (_, text, number) = map_syslog_severity(code);
+            (text, u8::try_from(number).unwrap_or(0))
+        }
+        None => ("Unspecified", 0),
     }
 }
 
@@ -1285,7 +1363,8 @@ async fn syslog_http_ingest(
     let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
     for parsed in &parsed_lines {
         let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
-        let (svc, host, rec) = syslog_to_otlp_record(parsed, &reading, now_ns);
+        let (svc, host, rec) =
+            syslog_to_otlp_record(parsed, &reading, service_name_header(&headers), now_ns);
         grouped.entry((svc, host)).or_default().push(rec);
         total += 1;
     }
@@ -5551,6 +5630,171 @@ mod tests {
             .map(str::to_string)
     }
 
+    /// The keys Node's `SyslogAttribute` names, and those this server wrote in their place.
+    const NODE_SYSLOG_KEYS: [&str; 13] = [
+        "syslog.raw",
+        "syslog.hostname",
+        "syslog.appName",
+        "syslog.processId",
+        "syslog.messageId",
+        "syslog.version",
+        "syslog.priority",
+        "syslog.severity.code",
+        "syslog.severity.name",
+        "syslog.facility.code",
+        "syslog.facility.name",
+        "syslog.structured.raw",
+        "syslog.structured.exampleSDID_32473.iut",
+    ];
+    const KEYS_NODE_NEVER_WROTE: [&str; 7] = [
+        "syslog.app_name",
+        "syslog.proc_id",
+        "syslog.msg_id",
+        "syslog.facility",
+        "syslog.severity",
+        "syslog.sd.exampleSDID@32473.iut",
+        "syslog.sd.exampleSDID_32473.iut",
+    ];
+    const RFC5424_LINE: &str = r#"<165>1 2026-12-11T22:14:15.003Z mymachine.example.com evntslog 1234 ID47 [exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"] An application event"#;
+
+    #[test]
+    fn a_syslog_line_is_stored_under_node_keys_on_both_syslog_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message(RFC5424_LINE).ok_or("the line is read")?;
+        assert_eq!(
+            msg.structured_data_raw.as_deref(),
+            Some(
+                r#"[exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"]"#
+            )
+        );
+        let row = syslog_to_log_row("project-1", &msg);
+        let (service, _, record) =
+            syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, 1);
+        let expected = [
+            ("syslog.raw", RFC5424_LINE),
+            ("syslog.hostname", "mymachine.example.com"),
+            ("syslog.appName", "evntslog"),
+            ("syslog.processId", "1234"),
+            ("syslog.messageId", "ID47"),
+            ("syslog.version", "1"),
+            ("syslog.priority", "165"),
+            ("syslog.severity.code", "5"),
+            ("syslog.severity.name", "notice"),
+            ("syslog.facility.code", "20"),
+            ("syslog.facility.name", "local4"),
+            (
+                "syslog.structured.raw",
+                r#"[exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"]"#,
+            ),
+            ("syslog.structured.exampleSDID_32473.iut", "3"),
+            (
+                "syslog.structured.exampleSDID_32473.eventSource",
+                "Application",
+            ),
+            ("syslog.structured.examplePriority_32473.class", "high"),
+        ];
+        for (key, value) in expected {
+            assert_eq!(
+                row_attribute(&row, key).as_deref(),
+                Some(value),
+                "row {key}"
+            );
+            assert_eq!(
+                otlp_attribute(&record, key).as_deref(),
+                Some(value),
+                "OTLP {key}"
+            );
+        }
+        for key in NODE_SYSLOG_KEYS {
+            assert!(row_attribute(&row, key).is_some(), "row {key}");
+        }
+        for key in KEYS_NODE_NEVER_WROTE {
+            assert_eq!(row_attribute(&row, key), None, "row {key}");
+            assert_eq!(otlp_attribute(&record, key), None, "OTLP {key}");
+        }
+        // Notice is stored as Node stores it: Information, 10.
+        assert_eq!(record.severity_number, 10);
+        assert_eq!(record.severity_text, "Information");
+        assert_eq!(row["severityNumber"], 10);
+        assert_eq!(row["severityText"], "Information");
+        // With no service header, the program names the service.
+        assert_eq!(service, "evntslog");
+        Ok(())
+    }
+
+    #[test]
+    fn a_posted_syslog_line_takes_its_service_as_node_named_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let named = parse_syslog_message(RFC5424_LINE).ok_or("the line is read")?;
+        let reading = SyslogReading::without_device(&named);
+        let (service, _, _) = syslog_to_otlp_record(&named, &reading, Some("billing"), 1);
+        assert_eq!(service, "billing");
+        let host_only =
+            parse_syslog_message("<13>1 2026-12-11T22:14:15Z edge-router - - - link up")
+                .ok_or("the line is read")?;
+        let reading = SyslogReading::without_device(&host_only);
+        assert_eq!(
+            syslog_to_otlp_record(&host_only, &reading, None, 1).0,
+            "edge-router"
+        );
+        let bare = parse_syslog_message("just words").ok_or("the line is read")?;
+        let reading = SyslogReading::without_device(&bare);
+        let (service, _, record) = syslog_to_otlp_record(&bare, &reading, None, 1);
+        assert_eq!(service, "Syslog");
+        // A line with no priority says no severity: Unspecified, as Node stored it.
+        assert_eq!(
+            (record.severity_number, record.severity_text.as_str()),
+            (0, "Unspecified")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn each_syslog_severity_and_facility_has_node_name_and_log_severity() {
+        let stored: Vec<(&str, &str, i32)> = (0..=7).map(map_syslog_severity).collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("emergency", "Fatal", 21),
+                ("alert", "Error", 19),
+                ("critical", "Error", 18),
+                ("error", "Error", 17),
+                ("warning", "Warning", 13),
+                ("notice", "Information", 10),
+                ("informational", "Information", 9),
+                ("debug", "Debug", 5),
+            ]
+        );
+        // Each is the level word its keyword is (`SYSLOG_TO_OTEL_SEVERITY`).
+        for (code, keyword) in [
+            "EMERG", "ALERT", "CRIT", "ERR", "WARNING", "NOTICE", "INFO", "DEBUG",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (_, text, number) = map_syslog_severity(u8::try_from(code).unwrap_or(7));
+            assert_eq!(log_severity_number_from_text(keyword), number, "{keyword}");
+            assert_eq!(
+                canonical_severity_text_for_number(number),
+                text,
+                "{keyword}"
+            );
+        }
+        assert_eq!(syslog_facility_label(4), "security");
+        assert_eq!(syslog_facility_label(13), "log_audit");
+        assert_eq!(syslog_facility_label(23), "local7");
+        assert_eq!(syslog_facility_label(24), "unknown");
+        assert_eq!(syslog_severity_label(8), "unknown");
+        assert_eq!(
+            syslog_structured_data_attribute_key("origin@32473", "software version"),
+            "syslog.structured.origin_32473.software_version"
+        );
+        assert_eq!(
+            syslog_structured_data_attribute_key("x", "\u{1F600}"),
+            "syslog.structured.x.__"
+        );
+    }
+
     #[test]
     fn a_cisco_line_is_the_interface_down_it_says_on_both_syslog_paths(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -5558,7 +5802,8 @@ mod tests {
             "<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
         ).ok_or("the line is read")?;
         let row = syslog_to_log_row("project-1", &msg);
-        let (_, _, record) = syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), 1);
+        let (_, _, record) =
+            syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, 1);
         for (key, value) in [
             ("event.domain", "network"),
             ("event.name", "interface.down"),
@@ -5619,7 +5864,8 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let bare = parse_syslog_message("CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4")
             .ok_or("the line is read")?;
-        let (_, _, record) = syslog_to_otlp_record(&bare, &SyslogReading::without_device(&bare), 1);
+        let (_, _, record) =
+            syslog_to_otlp_record(&bare, &SyslogReading::without_device(&bare), None, 1);
         // CEF 8 is an error (syslog 3).
         assert_eq!(record.severity_number, 17);
         assert_eq!(
@@ -5646,6 +5892,7 @@ mod tests {
         let (_, _, record) = syslog_to_otlp_record(
             &with_priority,
             &SyslogReading::without_device(&with_priority),
+            None,
             1,
         );
         assert_eq!(record.severity_number, 9);

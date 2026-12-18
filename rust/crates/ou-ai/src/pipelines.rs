@@ -41,17 +41,18 @@ use crate::code_fix::runner_token::{
 };
 use crate::code_fix::subject_task_details;
 use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_task::readiness::ExceptionTrace;
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::external_mcp::toolkit::ExternalMcpAccess;
 use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use crate::governance::{
-    frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
-    AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
-    LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
-    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE,
-    AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    get_daily_usage_lanes, untrusted_line, AIBillingService, AIRunPrivacyFilter,
+    AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger, LlmLogEntry, LlmLogStatus,
+    LlmLogStore, ProjectBillingState, ReadAudience, AI_BALANCE_INSUFFICIENT_MESSAGE,
+    AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE,
+    AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::insight_triage::insight_triage_try_again;
@@ -82,6 +83,7 @@ use crate::remediation::{
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
+use crate::stack_frame_enricher;
 use crate::store::{
     is_unowned_global_provider, provider_for_metered_agent_path, AiAgentRecord, AiInsightAction,
     AiLogStore, AiPipelineStore, AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate,
@@ -127,8 +129,7 @@ use url::Url;
 use uuid::Uuid;
 
 // ============================================================================
-// 1. Domain Services: Confidence, TL;DR, Grader, CAS Handoff, Subject Lock,
-//    Postmortem Memory Extractor, GitOps/Command Policy, Code-Fix Gates
+// 1. Domain Services: Confidence, TL;DR, CAS Handoff, Subject Lock, Code-Fix Gates
 // ============================================================================
 
 /// Confidence classification tier assigned to an SRE investigation.
@@ -206,53 +207,6 @@ impl InvestigationTldr {
             next_step: "Verify root cause evidence and apply the suggested mitigation.".to_string(),
         })
     }
-}
-
-/// Post-resolution quality grade computed by `InvestigationGrader`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InvestigationGrade {
-    /// Score from `0` to `100`.
-    pub score: u8,
-    /// True if the investigation identified the actual root cause.
-    pub matched_root_cause: bool,
-    /// Brief grading notes.
-    pub notes: String,
-}
-
-/// Grades a completed investigation against the confirmed resolution/postmortem root cause.
-#[derive(Debug, Default)]
-pub struct InvestigationGrader;
-
-impl InvestigationGrader {
-    /// Computes an objective overlap score between predicted and actual root cause statements.
-    pub fn grade(predicted_rca: &str, actual_resolution: &str) -> InvestigationGrade {
-        let pred_words: HashSet<String> = tokenize_keywords(predicted_rca);
-        let actual_words: HashSet<String> = tokenize_keywords(actual_resolution);
-        if pred_words.is_empty() || actual_words.is_empty() {
-            return InvestigationGrade {
-                score: 0,
-                matched_root_cause: false,
-                notes: "Insufficient text to grade investigation accuracy.".to_string(),
-            };
-        }
-        let overlap = pred_words.intersection(&actual_words).count();
-        let denom = actual_words.len().max(1);
-        let pct = ((overlap * 100) / denom).min(100) as u8;
-        let matched = pct >= 40;
-        InvestigationGrade {
-            score: pct,
-            matched_root_cause: matched,
-            notes: format!("Keyword overlap {overlap}/{denom} ({pct}%)."),
-        }
-    }
-}
-
-fn tokenize_keywords(text: &str) -> HashSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .map(str::to_ascii_lowercase)
-        .filter(|w| w.len() >= 4)
-        .collect()
 }
 
 /// Lifecycle state of an RCA-first `RemediationHandoff`.
@@ -335,27 +289,6 @@ impl InvestigationSubjectLock {
         self.held
             .write()
             .remove(&format!("{subject_kind}:{subject_id}"))
-    }
-}
-
-/// Extracts redacted episodic memories from resolved postmortems framed inside `<memory-reference>`.
-#[derive(Debug, Default)]
-pub struct PostmortemMemoryExtractor;
-
-impl PostmortemMemoryExtractor {
-    /// Extracts up to `max_items` fenced `<memory-reference>` lessons from a postmortem body.
-    pub fn extract(incident_id: &str, postmortem_markdown: &str, max_items: usize) -> Vec<String> {
-        postmortem_markdown
-            .lines()
-            .map(str::trim)
-            .filter(|l| l.starts_with("- ") || l.starts_with("* "))
-            .take(max_items)
-            .enumerate()
-            .map(|(idx, line)| {
-                let lesson = line.trim_start_matches(['-', '*', ' ']);
-                frame_memory_reference(&format!("pm-{incident_id}-{idx}"), lesson)
-            })
-            .collect()
     }
 }
 
@@ -690,6 +623,9 @@ pub struct AiState {
     /// behind a Runner is reached with, for `POST /external-mcp-server/test`; without them no
     /// server is found.
     external_mcp_store: Option<Arc<dyn ExternalMcpServerStore>>,
+    /// What an AI provider account's API is asked through (`DataSourceHttpFetch`): the guarded
+    /// transport on a server, a fake provider in tests. Without it no connection is tested.
+    llm_connector_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
     /// What a connection to a project's MCP server is made with; host names are looked up
     /// with [`AiState::with_dns_lookup`]'s resolver.
     external_mcp_settings: ExternalMcpSettings,
@@ -831,6 +767,7 @@ impl AiState {
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
             external_mcp_store: None,
+            llm_connector_transport: None,
             external_mcp_settings: ExternalMcpSettings::default(),
             suggested_fixes: None,
             trial_gate: Arc::new(NothingHeldBack),
@@ -842,6 +779,23 @@ impl AiState {
     pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
         self.trial_gate = gate;
         self
+    }
+
+    /// Asks AI provider accounts' APIs through `transport` (the guarded one on a server).
+    #[must_use]
+    pub fn with_llm_connector_transport(
+        mut self,
+        transport: Arc<dyn ou_security_connectors::ConnectorTransport>,
+    ) -> Self {
+        self.llm_connector_transport = Some(transport);
+        self
+    }
+
+    /// What AI provider accounts' APIs are asked through, when the server set it.
+    pub(crate) fn llm_connector_transport(
+        &self,
+    ) -> Option<Arc<dyn ou_security_connectors::ConnectorTransport>> {
+        self.llm_connector_transport.clone()
     }
 
     /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
@@ -2012,11 +1966,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/profile-fix-suggestion",
-            post(suggested_fix_offer),
+            post(investigation_fix::investigation_profile_fix_suggestion),
         )
         .route(
             "/ai-investigation/create-profile-fix-task",
-            post(suggested_fix_create),
+            post(investigation_fix::investigation_create_profile_fix_task),
         )
         .route(
             "/ai-investigation/telemetry-improvement-suggestion",
@@ -2310,11 +2264,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/profile-fix-suggestion",
-            post(suggested_fix_offer),
+            post(investigation_fix::investigation_profile_fix_suggestion),
         )
         .route(
             "/ai-investigation/create-profile-fix-task",
-            post(suggested_fix_create),
+            post(investigation_fix::investigation_create_profile_fix_task),
         )
         .route(
             "/ai-investigation/telemetry-improvement-suggestion",
@@ -2495,49 +2449,10 @@ async fn chat_providers(
 
 // --- Fixes OneUptime AI offers from an investigation, a trace, a profile or a service ---
 
-/// Why the fix OneUptime AI offers beside a profile's slow function neither shows nor starts:
-/// Node's `ProfileFixTaskTrigger`, what it would fix, in which repository, and whether one is on
-/// its way, is not ported to this server (#14464). The page that asks offers nothing when it is
-/// refused. The fix pull request of an investigation, a trace's performance fix and a service's
-/// logging or tracing are served ([`investigation_fix`]).
-pub const SUGGESTED_FIXES_NOT_SERVED_MESSAGE: &str =
-    "OneUptime AI's fixes from a profile are not served by this OneUptime server yet.";
-
-/// What the card's fix pull request routes answer on a server whose AI store is not on
-/// PostgreSQL, where Code's repositories and runs are not read.
-pub const INVESTIGATION_FIXES_NOT_WIRED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace or a service are read from PostgreSQL, which this server's AI store is not on.";
-
-/// What the page asking whether to offer one of those fixes is told (Node's
-/// `code-fix-suggestion`, `performance-fix-suggestion`, `profile-fix-suggestion` and
-/// `telemetry-improvement-suggestion`), once the person may read the project. No model is
-/// asked: the page asks each time it shows a trace, a profile's function or a service.
-async fn suggested_fix_offer(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
-    Err(AiError::BadData(
-        SUGGESTED_FIXES_NOT_SERVED_MESSAGE.to_string(),
-    ))
-}
-
-/// What asking for one of those fixes is told (Node's `create-fix-task`,
-/// `create-performance-fix-task`, `create-profile-fix-task` and
-/// `create-telemetry-improvement-task`), once the person may write in the project: no task is
-/// created, so none waits for a Runner with no repository and no context.
-async fn suggested_fix_create(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    Err(AiError::BadData(format!(
-        "{SUGGESTED_FIXES_NOT_SERVED_MESSAGE} No task was created."
-    )))
-}
+/// What the fix routes - of an investigation, a trace, a service and a profile's function -
+/// answer on a server whose AI store is not on PostgreSQL, where Code's repositories and runs
+/// are not read.
+pub const INVESTIGATION_FIXES_NOT_WIRED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace, a service or a profile are read from PostgreSQL, which this server's AI store is not on.";
 
 async fn first_responder_page_now(
     State(state): State<Arc<AiState>>,
@@ -2649,11 +2564,9 @@ async fn generate_incident_postmortem(
             None,
         )
         .await?;
-    let memories = PostmortemMemoryExtractor::extract(&incident_id, &pm, 5);
     Ok(Json(json!({
         "incidentId": incident_id,
-        "postmortem": pm,
-        "extractedMemories": memories
+        "postmortem": pm
     })))
 }
 
@@ -4459,17 +4372,49 @@ async fn code_fix_get_exception_details(
             "repositoryUrl": exc.service_repository_url,
         })
     });
-    Ok(Json(json!({
-        "exception": {
-            "id": exc.id,
-            "message": sanitize_untrusted_code_fix_text(&exc.message),
-            "stackTrace": sanitize_untrusted_code_fix_text(&exc.stack_trace),
-            "exceptionType": exc.exception_type,
-            "fingerprint": exc.fingerprint,
-            "aiClassification": exc.ai_classification,
-            "service": service,
+    // A minified trace, as the source maps uploaded for its release name its lines.
+    let enriched = match (Uuid::parse_str(&exc.project_id), exc.stack_trace.is_empty()) {
+        (Ok(project_id), false) => Some(
+            stack_frame_enricher::enrich(
+                state.pipeline_store.pg_pool(),
+                stack_frame_enricher::EnrichInput {
+                    project_id,
+                    service_id: exc.primary_entity_id.as_deref(),
+                    service_version: exc.last_seen_in_release.as_deref(),
+                    fallback_service_version: exc.first_seen_in_release.as_deref(),
+                    stack_trace: &exc.stack_trace,
+                    include_snippets: true,
+                },
+                ou_telemetry::source_maps::max_bytes_per_resolve(),
+            )
+            .await,
+        ),
+        _ => None,
+    }
+    .filter(stack_frame_enricher::EnrichedStackTrace::is_resolved);
+    let stack_trace = enriched.as_ref().map_or(exc.stack_trace.as_str(), |told| {
+        told.enriched_stack_trace.as_str()
+    });
+    let mut exception = json!({
+        "id": exc.id,
+        "message": sanitize_untrusted_code_fix_text(&exc.message),
+        "stackTrace": sanitize_untrusted_code_fix_text(stack_trace),
+        "exceptionType": exc.exception_type,
+        "fingerprint": exc.fingerprint,
+        "aiClassification": exc.ai_classification,
+        "service": service,
+    });
+    if let (Some(told), Some(fields)) = (&enriched, exception.as_object_mut()) {
+        fields.insert(
+            "resolvedFrames".to_string(),
+            json!(stack_frame_enricher::resolved_frames_json(&told.frames, 30)),
+        );
+        let source = stack_frame_enricher::format_source_snippets(&told.frames, 3);
+        if !source.is_empty() {
+            fields.insert("sourceCodeContext".to_string(), json!(source));
         }
-    })))
+    }
+    Ok(Json(json!({ "exception": exception })))
 }
 
 async fn code_fix_get_code_repositories(
@@ -4677,7 +4622,7 @@ async fn trace_task_details(
             .readiness()
             .resolve_for_run_with_evidence(
                 project_id,
-                brief.stack_trace.as_deref(),
+                ExceptionTrace::reported(brief.stack_trace.as_deref()),
                 brief.service_name.as_deref(),
                 &allowance,
             )
@@ -4724,7 +4669,12 @@ async fn service_task_details(
     let resolution = match state.suggested_fixes() {
         Some(fixes) => fixes
             .readiness()
-            .resolve_for_run_with_evidence(project_id, None, service_name, &allowance)
+            .resolve_for_run_with_evidence(
+                project_id,
+                ExceptionTrace::default(),
+                service_name,
+                &allowance,
+            )
             .await?
             .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
         None => None,

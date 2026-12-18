@@ -198,7 +198,7 @@ fn telemetry_wal_dir(env: &EnvSource) -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"))
 }
 
-fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
+pub(crate) fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
     let mut warnings = Vec::new();
     let disabled = env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut warnings);
     for warning in &warnings {
