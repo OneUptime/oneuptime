@@ -163,9 +163,7 @@ impl VercelMarketplaceApi {
             "/v9/projects/{}/domains?production=true&verified=true&redirects=false&order=ASC&limit=100",
             encode_uri_component(vercel_project_id)
         );
-        let answer = self
-            .send(installation, Method::GET, &path, None)
-            .await?;
+        let answer = self.send(installation, Method::GET, &path, None).await?;
         Ok(production_domain_of(&answer))
     }
 
@@ -255,7 +253,14 @@ mod tests {
 
     #[test]
     fn a_projects_production_domain_is_its_own_verified_one_before_vercels() {
-        let of = |domains: Value| production_domain_of(&json!({ "domains": domains }).as_object().cloned().unwrap_or_default());
+        let of = |domains: Value| {
+            production_domain_of(
+                &json!({ "domains": domains })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
         assert_eq!(
             of(json!([
                 { "name": "web.vercel.app", "verified": true },

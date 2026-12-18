@@ -43,7 +43,6 @@ const MAX_DISPLAY_NAME_LENGTH: usize = 100;
 /// (`getMonitorDefaults`).
 const NO_MONITOR_DEFAULTS: &str = "The project needs an operational and an offline monitor status, an incident severity and an alert severity before monitors can be made.";
 
-
 /// A Vercel project connected or disconnected (`VercelProjectConnectionEvent`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectConnectionEvent {
@@ -147,7 +146,12 @@ pub fn deployment_event(kind: &str, payload: &Value) -> Option<ProductionDeploym
         resource_ids.extend(resources.filter_map(|resource| text(&resource["externalResourceId"])));
     }
     let listed = payload["installationIds"].as_array().into_iter().flatten();
-    installation_ids.extend(listed.filter_map(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string));
+    installation_ids.extend(
+        listed
+            .filter_map(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
+    );
     Some(ProductionDeploymentEvent {
         vercel_project_id,
         installation_ids,
@@ -461,7 +465,10 @@ impl VercelMonitors<'_> {
             resource.insert(shown.to_string(), json!(true));
         }
         // The page was deleted in OneUptime, or the plan allows no more resources on it.
-        if let Err(err) = self.create(project_id, "StatusPageResource", resource).await {
+        if let Err(err) = self
+            .create(project_id, "StatusPageResource", resource)
+            .await
+        {
             tracing::error!("{not_added}: {err}");
         }
     }
@@ -565,14 +572,18 @@ fn is_deployed_for(purchase: &MarketplacePurchase, event: &ProductionDeploymentE
     purchase.status != Some(PurchaseStatus::Cancelled)
         && (event.installation_ids.is_empty() || event.installation_ids.contains(&installation))
         && (event.resource_ids.is_empty()
-            || event.resource_ids.contains(&purchase.external_subscription_id))
+            || event
+                .resource_ids
+                .contains(&purchase.external_subscription_id))
 }
 
 /// Says that a disconnected project's monitor could not be deleted: deleted in OneUptime
 /// already, most likely.
 fn report_kept(monitor: Uuid, err: Option<DbError>) {
     if let Some(err) = err {
-        tracing::debug!("The monitor {monitor} of a disconnected Vercel project was not deleted: {err}");
+        tracing::debug!(
+            "The monitor {monitor} of a disconnected Vercel project was not deleted: {err}"
+        );
     }
 }
 
@@ -608,8 +619,14 @@ async fn monitor_defaults(pool: &PgPool, project_id: Uuid) -> Result<MonitorDefa
     .fetch_all(pool)
     .await
     .map_err(said)?;
-    let online = statuses.iter().find(|status| status.1).map(|status| &status.0);
-    let offline = statuses.iter().find(|status| status.2).map(|status| &status.0);
+    let online = statuses
+        .iter()
+        .find(|status| status.1)
+        .map(|status| &status.0);
+    let offline = statuses
+        .iter()
+        .find(|status| status.2)
+        .map(|status| &status.0);
     let (Some(online), Some(offline), Some(incident), Some(alert)) = (
         online,
         offline,
@@ -637,7 +654,10 @@ mod tests {
             ("web.acme.test", Some("web.acme.test")),
             ("  HTTPS://Web.Acme.Test/path/to?q ", Some("web.acme.test")),
             ("http://acme.test.", Some("acme.test")),
-            ("my-app-git-main.vercel.app", Some("my-app-git-main.vercel.app")),
+            (
+                "my-app-git-main.vercel.app",
+                Some("my-app-git-main.vercel.app"),
+            ),
             ("localhost", None),
             ("acme.t", None),
             ("-acme.test", None),
@@ -648,7 +668,11 @@ mod tests {
             ("ftp://acme.test", None),
             ("", None),
         ] {
-            assert_eq!(normalize_domain(Some(given)).as_deref(), domain, "{given:?}");
+            assert_eq!(
+                normalize_domain(Some(given)).as_deref(),
+                domain,
+                "{given:?}"
+            );
         }
         assert_eq!(normalize_domain(None), None);
         let long_label = format!("{}.test", "a".repeat(64));
@@ -675,13 +699,17 @@ mod tests {
                 production_domain: Some("web.acme.test".to_string()),
             })
         );
-        let flat = json!({ "installationId": "icfg_1", "resourceId": "res_1", "projectId": "prj_2" });
+        let flat =
+            json!({ "installationId": "icfg_1", "resourceId": "res_1", "projectId": "prj_2" });
         assert_eq!(
             connection_event(&flat).map(|event| event.vercel_project_id),
             Some("prj_2".to_string())
         );
         assert_eq!(connection_event(&json!({ "resourceId": "res_1" })), None);
-        assert_eq!(connection_event(&json!({ "installationId": "icfg_1" })), None);
+        assert_eq!(
+            connection_event(&json!({ "installationId": "icfg_1" })),
+            None
+        );
 
         let deployed = json!({
             "target": "production",

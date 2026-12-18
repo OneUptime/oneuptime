@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::uri::PathAndQuery;
-use axum::http::Uri;
-use axum::response::Response;
+use axum::http::{HeaderMap, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
 use ou_admin::admin_configuration::AdminConfigSnapshot;
@@ -640,6 +640,7 @@ pub struct Routes {
     otlp_service: watch::Sender<Option<Arc<OtlpIngestService>>>,
     mqtt_broker: watch::Sender<Option<Arc<ingest::MqttBroker>>>,
     background: Arc<Mutex<BackgroundHandles>>,
+    master_admins: watch::Sender<Option<MasterAdmins>>,
 }
 
 impl Default for Routes {
@@ -649,7 +650,29 @@ impl Default for Routes {
             otlp_service: watch::Sender::new(None),
             mqtt_broker: watch::Sender::new(None),
             background: Arc::new(Mutex::new(BackgroundHandles::default())),
+            master_admins: watch::Sender::new(None),
         }
+    }
+}
+
+/// Who may read `/api/runtime-info`: the master admins the resolver signs in, whether one still
+/// is read again on `pool`, as the Admin Dashboard's health API asks.
+#[derive(Clone)]
+pub struct MasterAdmins {
+    resolver: Arc<dyn AuthResolver>,
+    pool: sqlx::PgPool,
+}
+
+impl std::fmt::Debug for MasterAdmins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MasterAdmins").finish_non_exhaustive()
+    }
+}
+
+impl MasterAdmins {
+    /// Master admins as `resolver` signs them in, read again on `pool`.
+    pub fn new(resolver: Arc<dyn AuthResolver>, pool: sqlx::PgPool) -> Self {
+        Self { resolver, pool }
     }
 }
 
@@ -663,7 +686,18 @@ impl Routes {
             let routes = routes.clone();
             let composition = Arc::clone(&composition);
             async move {
-                let (router, mounts) = composition.mount().await?;
+                let mounted = composition.mount().await;
+                // Who may read the runtime info, as soon as the boot made the resolver that
+                // signs them in: a boot that fails after it still tells a master admin what it
+                // mounted.
+                if let Some(resolver) = composition.started.auth.get() {
+                    let resolver: Arc<dyn AuthResolver> = resolver.clone();
+                    routes.answer_master_admins(MasterAdmins::new(
+                        resolver,
+                        composition.datastores.postgres.clone(),
+                    ));
+                }
+                let (router, mounts) = mounted?;
                 mounts.log();
                 let report = format!(
                     "{} routers mounted, {} not yet",
@@ -722,6 +756,12 @@ impl Routes {
     /// Subscribes to the shared production [`ingest::MqttBroker`] as it mounts (`#14435`).
     pub fn subscribe_mqtt_broker(&self) -> watch::Receiver<Option<Arc<ingest::MqttBroker>>> {
         self.mqtt_broker.subscribe()
+    }
+
+    /// Lets `master_admins` read `/api/runtime-info`, which answers nobody until then (the boot
+    /// does it once it made the resolver that signs them in).
+    pub fn answer_master_admins(&self, master_admins: MasterAdmins) {
+        self.master_admins.send_replace(Some(master_admins));
     }
 
     /// What was mounted, and what was not, once the boot has mounted them.
@@ -1287,19 +1327,41 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
 /// (empty lists, and `mounted: false`, until the boot has mounted them),
 /// and what this server does less of than Node did (`notPorted`, with the
 /// issue that tracks each gap).
+///
+/// Answered to master admins only, with the check the Admin Dashboard's health
+/// API makes (a master admin's session or the Master API key), as Node told
+/// this only in that answer; until the boot made the resolver that signs them
+/// in, it answers that the app is starting.
 pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
     let role = config.role.as_str();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
     Router::new().route(
         "/api/runtime-info",
-        get(move || {
+        get(move |headers: HeaderMap| {
+            let master_admins = routes.master_admins.borrow().clone();
             let mounts = routes.mounts();
-            let mut body = mounts.as_deref().cloned().unwrap_or_default().to_json();
-            body["routesMounted"] = json!(mounts.is_some());
-            body["role"] = json!(role);
-            body["features"] = json!(features);
-            body["notPorted"] = crate::not_ported::to_json();
-            async move { Json(body) }
+            let features = features.clone();
+            async move {
+                let Some(master_admins) = master_admins else {
+                    return http::not_ready();
+                };
+                if let Err(refusal) = ou_admin::master_admin_auth::master_admin_of(
+                    master_admins.resolver.as_ref(),
+                    Some(&master_admins.pool),
+                    &headers,
+                    true,
+                )
+                .await
+                {
+                    return refusal;
+                }
+                let mut body = mounts.as_deref().cloned().unwrap_or_default().to_json();
+                body["routesMounted"] = json!(mounts.is_some());
+                body["role"] = json!(role);
+                body["features"] = json!(features);
+                body["notPorted"] = crate::not_ported::to_json();
+                Json(body).into_response()
+            }
         }),
     )
 }
@@ -1398,6 +1460,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     )
     .with_auth_resolver(context.auth.clone())
     .with_app_version(app_version(env))
+    .with_read_replica(context.datastores.read_replica.clone())
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
@@ -1781,9 +1844,11 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let prefix = "/api";
     let crud = BaseApiConfig {
+        // The API's counts, and the pages and records of the tables that only grow, from the
+        // read replica where they may be (#14692).
         executor: Arc::new(SqlxPgExecutor::new(
             context.datastores.postgres.clone(),
-            None,
+            context.datastores.read_replica.clone(),
         )),
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),
@@ -3408,6 +3473,12 @@ pub(crate) fn build_ai_service_for_composition(
     )
 }
 
+/// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
+/// last pass over an AI job's stored output and error message.
+fn redact_ai_job_text_for_models(text: &str) -> String {
+    ou_ai::ToolResultSerializer::redact(text).text
+}
+
 fn runbook(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Runbook);
     let limits: Arc<dyn RateLimitStore> =
@@ -3443,6 +3514,11 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             limits,
             context.signing_key.active_key(),
         )));
+    // An AI job's stored text also goes through the redaction a model is shown text with, as
+    // Node's RunnerJobService stored it (`ou_runbook::ai_output`).
+    pg_runbook
+        .server_state()
+        .set_ai_job_text_redactor(redact_ai_job_text_for_models);
     // A Database Agent's databases, handed out and their collections recorded (#11148).
     pg_runbook.server_state().set_data_observability(Arc::new(
         crate::data_observability_desk::DataObservabilityDesk::new(
@@ -3460,6 +3536,10 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         (
             "serves_data_observability",
             pg_runbook.server_state().serves_data_observability(),
+        ),
+        (
+            "redacts_ai_job_text_for_models",
+            pg_runbook.server_state().redacts_ai_job_text_for_models(),
         ),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());

@@ -2455,7 +2455,14 @@ async fn a_connected_projects_production_domain_is_watched_on_the_status_page() 
     let page = purchase["details"]["statusPageId"].clone();
     assert!(page.is_string(), "{purchase}");
 
-    let status = connect(&cloud, &shop, "prj_web", "web", Some(" HTTPS://Web.Acme.Test/ ")).await?;
+    let status = connect(
+        &cloud,
+        &shop,
+        "prj_web",
+        "web",
+        Some(" HTTPS://Web.Acme.Test/ "),
+    )
+    .await?;
     assert_eq!(status, StatusCode::OK);
     let connection = connection_of(&cloud, "prj_web").await?;
     assert_eq!(
@@ -2465,18 +2472,29 @@ async fn a_connected_projects_production_domain_is_watched_on_the_status_page() 
             &connection["projectId"],
             &connection["marketplaceSubscriptionId"],
         ),
-        (&json!("web.acme.test"), &json!("web"), &project, &purchase["_id"])
+        (
+            &json!("web.acme.test"),
+            &json!("web"),
+            &project,
+            &purchase["_id"]
+        )
     );
     let monitors = monitors_in(&cloud, &project).await?;
     assert_eq!(monitors.len(), 1, "{monitors:?}");
     let monitor = &monitors[0];
     assert_eq!(monitor["_id"], connection["monitorId"]);
     assert_eq!(
-        (&monitor["name"], &monitor["monitorType"], &monitor["description"]),
+        (
+            &monitor["name"],
+            &monitor["monitorType"],
+            &monitor["description"]
+        ),
         (
             &json!("web"),
             &json!("Website"),
-            &json!("The production domain of the Vercel project web, watched from Vercel Marketplace.")
+            &json!(
+                "The production domain of the Vercel project web, watched from Vercel Marketplace."
+            )
         )
     );
     let steps = monitor["monitorSteps"].to_string();
@@ -2485,7 +2503,10 @@ async fn a_connected_projects_production_domain_is_watched_on_the_status_page() 
     let shown = cloud
         .row(
             "StatusPageResource",
-            &format!(r#""monitorId" = '{}'"#, monitor["_id"].as_str().unwrap_or_default()),
+            &format!(
+                r#""monitorId" = '{}'"#,
+                monitor["_id"].as_str().unwrap_or_default()
+            ),
         )
         .await?;
     assert_eq!(
@@ -2496,15 +2517,31 @@ async fn a_connected_projects_production_domain_is_watched_on_the_status_page() 
             &shown["showUptimePercent"],
             &shown["showStatusHistoryChart"],
         ),
-        (&page, &json!("web"), &json!(true), &json!(true), &json!(true))
+        (
+            &page,
+            &json!("web"),
+            &json!(true),
+            &json!(true),
+            &json!(true)
+        )
     );
 
     // Sent again, with the name Vercel gives now: the same connection, the same monitor.
     connect(&cloud, &shop, "prj_web", "web-app", None).await?;
     let again = connection_of(&cloud, "prj_web").await?;
     assert_eq!(
-        (&again["_id"], &again["monitorId"], &again["vercelProjectName"], &again["productionDomain"]),
-        (&connection["_id"], &connection["monitorId"], &json!("web-app"), &json!("web.acme.test"))
+        (
+            &again["_id"],
+            &again["monitorId"],
+            &again["vercelProjectName"],
+            &again["productionDomain"]
+        ),
+        (
+            &connection["_id"],
+            &connection["monitorId"],
+            &json!("web-app"),
+            &json!("web.acme.test")
+        )
     );
     assert_eq!(monitors_in(&cloud, &project).await?.len(), 1);
     assert!(cloud.asked().is_empty(), "nothing is asked of Vercel");
@@ -2537,8 +2574,8 @@ async fn a_connected_projects_production_domain_is_watched_on_the_status_page() 
 /// installation's project, and Vercel not answering make none; one made already is not made
 /// again.
 #[tokio::test]
-async fn a_project_without_a_domain_is_watched_from_its_first_production_deployment(
-) -> TestResult {
+async fn a_project_without_a_domain_is_watched_from_its_first_production_deployment() -> TestResult
+{
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -2646,7 +2683,9 @@ async fn turning_monitor_production_domains_on_watches_the_projects_connected_me
     );
     let on = json!({ "metadata": { "monitorProductionDomains": true } });
     for _ in 0..2 {
-        let (status, answer) = cloud.call(&adas(), Method::PATCH, &path, on.clone()).await?;
+        let (status, answer) = cloud
+            .call(&adas(), Method::PATCH, &path, on.clone())
+            .await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
     let monitors = monitors_in(&cloud, &project).await?;
@@ -2678,7 +2717,14 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
     let without_monitors = Cloud::with_records(&pool, &monitors_off).await?;
     let first = with_page("key-1").await?;
     let project = cloud.purchase(&first).await?["projectId"].clone();
-    connect(&without_monitors, &first, "prj_1", "one", Some("one.acme.test")).await?;
+    connect(
+        &without_monitors,
+        &first,
+        "prj_1",
+        "one",
+        Some("one.acme.test"),
+    )
+    .await?;
     assert!(connection_of(&cloud, "prj_1").await?.is_object());
     assert!(monitors_in(&cloud, &project).await?.is_empty());
 
@@ -2688,13 +2734,23 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
     let without_pages = Cloud::with_records(&pool, &pages_off).await?;
     let second = with_page("key-2").await?;
     let project = cloud.purchase(&second).await?["projectId"].clone();
-    connect(&without_pages, &second, "prj_2", "two", Some("two.acme.test")).await?;
+    connect(
+        &without_pages,
+        &second,
+        "prj_2",
+        "two",
+        Some("two.acme.test"),
+    )
+    .await?;
     let monitors = monitors_in(&cloud, &project).await?;
     assert_eq!(monitors.len(), 1);
     let on_pages = cloud
         .row(
             "StatusPageResource",
-            &format!(r#""projectId" = '{}'"#, project.as_str().unwrap_or_default()),
+            &format!(
+                r#""projectId" = '{}'"#,
+                project.as_str().unwrap_or_default()
+            ),
         )
         .await?;
     assert_eq!(on_pages, Value::Null);

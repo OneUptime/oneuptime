@@ -461,6 +461,7 @@ mod tests {
             head_ref_name: head.to_string(),
             base_ref_name: "main".to_string(),
             is_from_fork,
+            ..CodeHostPullRequestDetails::default()
         }
     }
 

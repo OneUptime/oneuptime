@@ -15,12 +15,11 @@
 //!   `direct_url`, `provider_auth`, credentials) and Fernet tokens are masked to
 //!   `[redacted]` before output leaves the agent.
 
-use crate::redact::redact_command_output;
 use crate::resource_ai::{
-    cap_output_bytes, glob_matches_target, is_protected_target, merge_targets, refusal_prefix,
-    render_resource_display_command, tokenize_resource_command, AiResourceType, GuardedCommand,
-    PrepareGuard, ResourceAiConfig, ResourceCommandExecutionResult, ResourceCommandPolicyResult,
-    ResourceCommandTier, MAX_RESOURCE_OUTPUT_BYTES,
+    cap_output_bytes, merge_targets, refusal_prefix, render_resource_display_command,
+    tokenize_resource_command, AiResourceType, GuardedCommand, PrepareGuard, ResourceAiConfig,
+    ResourceCommandExecutionResult, ResourceCommandPolicyResult, ResourceCommandTier,
+    MAX_RESOURCE_OUTPUT_BYTES,
 };
 use ou_config::EnvSource;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -2015,7 +2014,8 @@ pub fn evaluate_openstack_argv(argv: &[String]) -> ResourceCommandPolicyResult {
             args: argv.get(1..).unwrap_or(&[]).to_vec(),
             verb: req.route,
             display_command: display,
-            targets: req.targets,
+            // What a change names, as Node's policy names it for the write scope.
+            targets: req.change.as_ref().map_or(req.targets, change_targets),
             requires_human: req.requires_human,
         },
         OpenStackParseOutcome::Denied(reason) => ResourceCommandPolicyResult {
@@ -2567,51 +2567,376 @@ pub fn describe_openstack_change_reach_counts(reach: &OpenStackChangeReach) -> S
 
 /// Live target descriptors checked against `ONEUPTIME_AI_PROTECTED_TARGETS` and
 /// `ONEUPTIME_AI_WRITE_TARGETS` before a write is sent.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the agent read of one thing a change touches, just before it changes it (Node's
+/// `OpenStackLiveTarget`).
 pub struct OpenStackLiveTarget {
-    pub instance_id: Option<String>,
+    /// As the policy names it: `instance:<id>`, `host:<name>` or `agent:<id>`.
+    pub target: String,
+    /// `None` when what it read did not say (or it is not an instance).
     pub project_id: Option<String>,
-    pub host: Option<String>,
+    /// What its host goes by; empty when what it read did not say.
+    pub hosts: Vec<String>,
 }
 
-/// Checks live-resolved targets against `protected_targets` and `write_targets`.
+const INSTANCE_TARGET_PREFIX: &str = "instance:";
+const HOST_TARGET_PREFIX: &str = "host:";
+const PROJECT_TARGET_PREFIX: &str = "project:";
+const AGENT_TARGET_PREFIX: &str = "agent:";
+const DESTINATION_TARGET_PREFIX: &str = "destination:";
+
+/// A move that names no destination: the scheduler picks the host, so it cannot be shown to stay
+/// off a protected one or inside the write targets.
+const SCHEDULER_CHOOSES_DESTINATION: &str = "destination:the-scheduler-chooses";
+
+/// What a refusal for a protected target adds.
+pub const PROTECTED_WINS_NOTE: &str = "ONEUPTIME_AI_PROTECTED_TARGETS wins over every other setting: nothing OneUptime AI does touches what is on it, whoever approves it.";
+
+/// The changes that move instances, whose destination is a target too (`takesDestination`).
+const MOVES: [&str; 3] = ["server migrate", "server migrate live", "server evacuate"];
+
+/// What a change names, as the targets the agent's write scope is compared with (Node's
+/// `getChangeTargets`).
+pub fn change_targets(change: &OpenStackChange) -> Vec<String> {
+    let mut targets: Vec<String> = change
+        .servers
+        .iter()
+        .map(|id| format!("{INSTANCE_TARGET_PREFIX}{id}"))
+        .collect();
+    if let Some(host) = &change.host {
+        targets.push(format!("{HOST_TARGET_PREFIX}{host}"));
+    }
+    if let Some(agent) = &change.agent {
+        targets.push(format!("{AGENT_TARGET_PREFIX}{agent}"));
+    }
+    if MOVES.contains(&change.route.as_str()) {
+        targets.push(match &change.destination {
+            Some(destination) => format!("{DESTINATION_TARGET_PREFIX}{destination}"),
+            None => SCHEDULER_CHOOSES_DESTINATION.to_string(),
+        });
+    }
+    targets
+}
+
+/// What an entry names after `prefix` (any case), or `None` when it is not of that kind.
+fn read_entry<'a>(entry: &'a str, prefix: &str) -> Option<&'a str> {
+    let text = js_trim(entry);
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))?;
+    text.get(prefix.len()..)
+}
+
+fn id_entry_names(pattern: &str, id: &str) -> bool {
+    glob_matches(&pattern.to_lowercase(), &js_trim(id).to_lowercase())
+}
+
+/// A host's name without its domain, the way Nova's services write it.
+fn short_host_name(name: &str) -> &str {
+    let is_ipv4_words = !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '.');
+    match name.find('.') {
+        Some(dot) if dot > 0 && !is_ipv4_words && !name.contains(':') => {
+            name.get(..dot).unwrap_or(name)
+        }
+        _ => name,
+    }
+}
+
+/// Whether a host entry names this host: `compute-01` and `compute-01.example.internal` are one
+/// machine (Nova's services say one and its hypervisors the other). A pattern with a `*` is read
+/// as written, because the part after its dot may be what it is about.
+fn host_entry_names(entry: &str, host: &str) -> bool {
+    let pattern = js_trim(entry).to_lowercase();
+    let name = js_trim(host).to_lowercase();
+    if pattern.is_empty() || name.is_empty() {
+        return false;
+    }
+    if pattern.contains('*') {
+        return glob_matches(&pattern, &name) || glob_matches(&pattern, short_host_name(&name));
+    }
+    short_host_name(&pattern) == short_host_name(&name)
+}
+
+/// Node's `isProtectedOpenStackTarget`: does this protected entry name this target, beyond the
+/// dispatcher's own comparison? A host entry protects the host and a move to it, and any move the
+/// scheduler places.
+pub fn is_protected_openstack_target(target: &str, protected_target: &str) -> bool {
+    let Some(host_entry) = read_entry(protected_target, HOST_TARGET_PREFIX) else {
+        return false;
+    };
+    if target == SCHEDULER_CHOOSES_DESTINATION {
+        return true;
+    }
+    [HOST_TARGET_PREFIX, DESTINATION_TARGET_PREFIX]
+        .into_iter()
+        .find_map(|prefix| target.strip_prefix(prefix))
+        .is_some_and(|host| host_entry_names(host_entry, host))
+}
+
+/// Node's `isOpenStackTargetInWriteScope`: may this target still be inside these write targets?
+/// It answers on what the words say: an instance held to a project or a host entry, and an agent
+/// held to a host entry, pass here, and the agent decides them on what it reads.
+pub fn is_openstack_target_in_write_scope(target: &str, write_targets: &[String]) -> bool {
+    let host_entries: Vec<&str> = write_targets
+        .iter()
+        .filter_map(|entry| read_entry(entry, HOST_TARGET_PREFIX))
+        .collect();
+    let has_project_entry = write_targets
+        .iter()
+        .any(|entry| read_entry(entry, PROJECT_TARGET_PREFIX).is_some());
+    if let Some(id) = target.strip_prefix(INSTANCE_TARGET_PREFIX) {
+        return !host_entries.is_empty()
+            || has_project_entry
+            || write_targets.iter().any(|entry| {
+                read_entry(entry, INSTANCE_TARGET_PREFIX)
+                    .is_some_and(|pattern| id_entry_names(pattern, id))
+            });
+    }
+    if target.starts_with(AGENT_TARGET_PREFIX) {
+        return !host_entries.is_empty();
+    }
+    if let Some(host) = target.strip_prefix(HOST_TARGET_PREFIX) {
+        return host_entries
+            .iter()
+            .any(|entry| host_entry_names(entry, host));
+    }
+    if let Some(host) = target.strip_prefix(DESTINATION_TARGET_PREFIX) {
+        if host_entries.is_empty() {
+            return true;
+        }
+        if target == SCHEDULER_CHOOSES_DESTINATION {
+            return false;
+        }
+        return host_entries
+            .iter()
+            .any(|entry| host_entry_names(entry, host));
+    }
+    false
+}
+
+fn glob_matches(pattern: &str, target: &str) -> bool {
+    ou_resource_policy::core::glob_matches_target(pattern, target)
+}
+
+fn js_trim(text: &str) -> &str {
+    ou_resource_policy::core::js_trim(text)
+}
+
+/// Node's `describeOpenStackTargetEntryProblem`: why an entry of ONEUPTIME_AI_PROTECTED_TARGETS
+/// or ONEUPTIME_AI_WRITE_TARGETS means nothing to the OpenStack AI agent, or `None`. An entry must
+/// say what it is - a project or an instance by its ID, a host by its name - since a bare word
+/// would be compared with nothing.
+pub fn describe_openstack_target_entry_problem(entry: &str) -> Option<String> {
+    let text = js_trim(entry);
+    let (kind, value) = match text.find(':') {
+        Some(colon) if colon > 0 => (
+            text.get(..=colon).unwrap_or_default(),
+            text.get(colon + 1..).unwrap_or_default(),
+        ),
+        _ => ("", ""),
+    };
+    let shown = crate::resource_ai::shorten(text);
+    if kind != PROJECT_TARGET_PREFIX && kind != HOST_TARGET_PREFIX && kind != INSTANCE_TARGET_PREFIX
+    {
+        return Some(format!(
+            "\"{shown}\" does not say what it is: write project:ID, host:NAME or instance:ID."
+        ));
+    }
+    let mut chars = value.chars();
+    if kind == HOST_TARGET_PREFIX {
+        // `^[A-Za-z0-9*][A-Za-z0-9._*-]{0,254}$`
+        let reads = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '*')
+            && value.len() <= 255
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '*' | '-'));
+        return (!reads).then(|| {
+            format!("\"{shown}\" is not a host's name: letters, digits, dots, dashes and underscores, with * for any run of them.")
+        });
+    }
+    // `^[0-9a-fA-F*][0-9a-fA-F*-]{0,63}$`
+    let reads = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_hexdigit() || c == '*')
+        && value.len() <= 64
+        && chars.all(|c| c.is_ascii_hexdigit() || matches!(c, '*' | '-'));
+    (!reads).then(|| {
+        format!("\"{shown}\" is not an ID: write the ID a list prints (with * for any run of it), because a name can be reused. openstack project show NAME -f value -c id prints a project's.")
+    })
+}
+
+/// Node's dispatcher (`ResourceCommandPolicy.getWriteScopeRefusal`) for an OpenStack change: the
+/// write switch, then every target held to the protected entries (the dispatcher's comparison or
+/// OpenStack's own), then to the write targets.
+pub fn get_openstack_write_scope_refusal(
+    result: &ResourceCommandPolicyResult,
+    allow_writes: bool,
+    write_targets: &[String],
+    protected_targets: &[String],
+) -> Option<String> {
+    if result.tier == ResourceCommandTier::Read {
+        return None;
+    }
+    let agent_name = AiResourceType::OpenStackCloud.info().agent_display_name;
+    let sentence_name = AiResourceType::OpenStackCloud.info().sentence_name;
+    let shown = if result.display_command.is_empty() {
+        "this command"
+    } else {
+        result.display_command.as_str()
+    };
+    if !result.tier.is_write() {
+        return Some(format!(
+            "\"{shown}\" is denied by the command policy ({}), so it never runs.",
+            result.reason
+        ));
+    }
+    if !allow_writes {
+        return Some(format!(
+            "The {agent_name} for this {sentence_name} is read-only, so it refuses every change, including \"{shown}\". To let OneUptime AI change it, set ONEUPTIME_AI_ALLOW_WRITES=true on the agent and restart it."
+        ));
+    }
+    let targets: Vec<&String> = result
+        .targets
+        .iter()
+        .filter(|target| !js_trim(target).is_empty())
+        .collect();
+    for target in &targets {
+        let hit = protected_targets
+            .iter()
+            .filter(|entry| !js_trim(entry).is_empty())
+            .find(|entry| {
+                ou_resource_policy::is_protected_target(target, entry)
+                    || is_protected_openstack_target(target, entry)
+            });
+        if let Some(entry) = hit {
+            return Some(format!(
+                "\"{shown}\" would change {target}, which the {agent_name} protects ({entry}). {PROTECTED_WINS_NOTE}"
+            ));
+        }
+    }
+    let scope: Vec<String> = write_targets
+        .iter()
+        .map(|entry| js_trim(entry).to_string())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if scope.is_empty() {
+        return None;
+    }
+    let allowed = format!("ONEUPTIME_AI_WRITE_TARGETS={}", scope.join(","));
+    if targets.is_empty() {
+        return Some(format!(
+            "\"{shown}\" does not name the objects it changes, and the {agent_name} only changes the targets its {allowed} allows. Leave this change to a human, or clear ONEUPTIME_AI_WRITE_TARGETS on the agent."
+        ));
+    }
+    for target in targets {
+        let in_scope = scope.iter().any(|glob| glob_matches(glob, target))
+            || is_openstack_target_in_write_scope(target, &scope);
+        if !in_scope {
+            return Some(format!(
+                "\"{shown}\" would change {target}, which is outside the targets the {agent_name} may change ({allowed}). Add it to ONEUPTIME_AI_WRITE_TARGETS on the agent and restart it, or leave this change to a human."
+            ));
+        }
+    }
+    None
+}
+
+/// Node's `getOpenStackLiveScopeRefusal`: the agent's last word on where a change lands, on what
+/// it just read. Protected entries first, because they win over every other setting, including a
+/// write target naming the same thing. What it could not read is never in scope: an instance
+/// whose project or host it could not read is refused the moment a list could have named them.
 pub fn get_openstack_live_scope_refusal(
     display_command: &str,
     targets: &[OpenStackLiveTarget],
     protected_targets: &[String],
     write_targets: &[String],
 ) -> Option<String> {
-    for target in targets {
-        let candidates: Vec<&str> = [
-            target.instance_id.as_deref(),
-            target.project_id.as_deref(),
-            target.host.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-
-        for candidate in &candidates {
-            if protected_targets
-                .iter()
-                .any(|p| is_protected_target(candidate, p))
-            {
-                return Some(format!(
-                    "\"{display_command}\" touches protected target \"{candidate}\", so it will not run."
-                ));
+    let shown = display_command;
+    for live in targets {
+        let id = live
+            .target
+            .strip_prefix(INSTANCE_TARGET_PREFIX)
+            .unwrap_or_default();
+        for entry in protected_targets {
+            let project = read_entry(entry, PROJECT_TARGET_PREFIX);
+            let host = read_entry(entry, HOST_TARGET_PREFIX);
+            let instance = read_entry(entry, INSTANCE_TARGET_PREFIX);
+            if let (Some(project), false) = (project, id.is_empty()) {
+                let Some(project_id) = &live.project_id else {
+                    return Some(format!(
+                        "\"{shown}\" would change {}, and the agent could not read which project it is in, so it cannot show that it stays off {entry}. It did not run.",
+                        live.target
+                    ));
+                };
+                if id_entry_names(project, project_id) {
+                    return Some(format!(
+                        "\"{shown}\" would change {}, in project {project_id}, which the OpenStack AI agent protects ({entry}). {PROTECTED_WINS_NOTE}",
+                        live.target
+                    ));
+                }
+            }
+            if let Some(host) = host {
+                if live.hosts.is_empty() {
+                    return Some(format!(
+                        "\"{shown}\" would change {}, and the agent could not read which host it is on, so it cannot show that it stays off {entry}. It did not run.",
+                        live.target
+                    ));
+                }
+                if let Some(named) = live
+                    .hosts
+                    .iter()
+                    .find(|candidate| host_entry_names(host, candidate))
+                {
+                    return Some(format!(
+                        "\"{shown}\" would change {}, on host {named}, which the OpenStack AI agent protects ({entry}). {PROTECTED_WINS_NOTE}",
+                        live.target
+                    ));
+                }
+            }
+            if let Some(instance) = instance {
+                if !id.is_empty() && id_entry_names(instance, id) {
+                    return Some(format!(
+                        "\"{shown}\" would change {}, which the OpenStack AI agent protects ({entry}). {PROTECTED_WINS_NOTE}",
+                        live.target
+                    ));
+                }
             }
         }
-        if !write_targets.is_empty() && !candidates.is_empty() {
-            let allowed = candidates.iter().any(|candidate| {
-                write_targets
+    }
+    if write_targets.is_empty() {
+        return None;
+    }
+    for live in targets {
+        let id = live
+            .target
+            .strip_prefix(INSTANCE_TARGET_PREFIX)
+            .unwrap_or_default();
+        let in_scope = write_targets.iter().any(|entry| {
+            let project = read_entry(entry, PROJECT_TARGET_PREFIX);
+            let host = read_entry(entry, HOST_TARGET_PREFIX);
+            let instance = read_entry(entry, INSTANCE_TARGET_PREFIX);
+            project.is_some_and(|project| {
+                live.project_id
+                    .as_deref()
+                    .is_some_and(|project_id| id_entry_names(project, project_id))
+            }) || host.is_some_and(|host| {
+                live.hosts
                     .iter()
-                    .any(|pattern| glob_matches_target(pattern, candidate))
-            });
-            if !allowed {
-                return Some(format!(
-                    "\"{display_command}\" touches targets outside ONEUPTIME_AI_WRITE_TARGETS."
-                ));
-            }
+                    .any(|candidate| host_entry_names(host, candidate))
+            }) || instance.is_some_and(|instance| !id.is_empty() && id_entry_names(instance, id))
+        });
+        if !in_scope {
+            return Some(format!(
+                "\"{shown}\" would change {}{}{}, which is outside the targets the OpenStack AI agent may change (ONEUPTIME_AI_WRITE_TARGETS={}). Add it there and restart the agent, or leave this change to a person.",
+                live.target,
+                live.project_id
+                    .as_deref()
+                    .map(|project| format!(", in project {project}"))
+                    .unwrap_or_default(),
+                live.hosts
+                    .first()
+                    .map(|host| format!(", on host {host}"))
+                    .unwrap_or_default(),
+                write_targets.join(",")
+            ));
         }
     }
     None
@@ -3052,32 +3377,11 @@ pub fn mask_secret_fields(value: &Value, depth: usize) -> Value {
     }
 }
 
-/// Masks Keystone Fernet tokens (`gAAAA...` >= 60 chars) in rendered text.
+/// What the OpenStack AI agent sends of a text (Node's `OpenStackExecutor.redactText`): the
+/// openstack program's own rules (user data, admin passwords, backend URLs, Keystone Fernet
+/// tokens), then the generic ones.
 pub fn redact_openstack_text(text: &str) -> String {
-    let base = redact_command_output(text, Some(OPENSTACK_PROGRAM)).text;
-    let mut out = String::with_capacity(base.len());
-    let bytes = base.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if base[i..].starts_with("gAAAA") {
-            let mut j = i;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_alphanumeric()
-                    || matches!(bytes[j], b'-' | b'_' | b'=' | b'+' | b'/'))
-            {
-                j += 1;
-            }
-            if j - i >= 60 {
-                out.push_str(OPENSTACK_REDACTED_MARKER);
-                i = j;
-                continue;
-            }
-        }
-        let ch = base[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
+    crate::resource_ai::redact_output(AiResourceType::OpenStackCloud, OPENSTACK_PROGRAM, text)
 }
 
 fn pick_fields(row: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
@@ -3894,9 +4198,9 @@ async fn read_change_facts(
                             seen_hosts.insert(h.clone());
                         }
                         facts.live_targets.push(OpenStackLiveTarget {
-                            instance_id: Some(inst.id.clone()),
+                            target: format!("{INSTANCE_TARGET_PREFIX}{}", inst.id),
                             project_id: inst.project_id.clone(),
-                            host: inst.host.clone(),
+                            hosts: inst.host.iter().cloned().collect(),
                         });
                         facts.instances.push(inst);
                     } else {
@@ -3942,9 +4246,9 @@ async fn read_change_facts(
         let host_fact = read_host_fact(client, session, host, &mut facts.problems).await;
         facts.hosts.push(host_fact);
         facts.live_targets.push(OpenStackLiveTarget {
-            instance_id: None,
+            target: format!("{HOST_TARGET_PREFIX}{host}"),
             project_id: None,
-            host: Some(host.clone()),
+            hosts: vec![host.clone()],
         });
         if for_dry_run {
             let (host_instances, complete) =
@@ -3984,9 +4288,9 @@ async fn read_change_facts(
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 facts.live_targets.push(OpenStackLiveTarget {
-                    instance_id: None,
+                    target: format!("{AGENT_TARGET_PREFIX}{agent_id}"),
                     project_id: None,
-                    host: host.clone(),
+                    hosts: host.iter().cloned().collect(),
                 });
                 facts.agent = Some(OpenStackReachAgent {
                     id: agent_id.clone(),
@@ -4536,6 +4840,285 @@ mod tests {
                 "expected {denied_cmd} to be denied"
             );
         }
+    }
+
+    fn policy_of(command: &str) -> ResourceCommandPolicyResult {
+        evaluate_openstack_argv(&tokenize_resource_command(command).unwrap_or_default())
+    }
+
+    fn entries(list: &[&str]) -> Vec<String> {
+        list.iter().map(|entry| (*entry).to_string()).collect()
+    }
+
+    const INSTANCE: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER_INSTANCE: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[test]
+    fn a_change_names_its_targets_as_node_names_them() {
+        let cases: [(String, Vec<String>); 6] = [
+            (
+                format!("openstack server start {INSTANCE}"),
+                vec![format!("instance:{INSTANCE}")],
+            ),
+            (
+                format!("openstack server migrate {INSTANCE}"),
+                vec![
+                    format!("instance:{INSTANCE}"),
+                    "destination:the-scheduler-chooses".to_string(),
+                ],
+            ),
+            (
+                format!("openstack server migrate live {INSTANCE} --host compute-02"),
+                vec![
+                    format!("instance:{INSTANCE}"),
+                    "destination:compute-02".to_string(),
+                ],
+            ),
+            (
+                format!("openstack server evacuate {INSTANCE}"),
+                vec![
+                    format!("instance:{INSTANCE}"),
+                    "destination:the-scheduler-chooses".to_string(),
+                ],
+            ),
+            (
+                "openstack compute service set --enable compute-01 nova-compute".to_string(),
+                vec!["host:compute-01".to_string()],
+            ),
+            (
+                format!("openstack network agent set --disable {INSTANCE}"),
+                vec![format!("agent:{INSTANCE}")],
+            ),
+        ];
+        for (command, targets) in cases {
+            let policy = policy_of(&command);
+            assert!(policy.tier.is_write(), "{command}: {policy:?}");
+            assert_eq!(policy.targets, targets, "{command}");
+        }
+        // A read names nothing it changes.
+        assert!(policy_of("openstack server list").targets.is_empty());
+    }
+
+    #[test]
+    fn protected_and_write_entries_hold_a_change_as_node_held_it() {
+        let refusal = |command: &str, write: &[&str], protected: &[&str]| {
+            get_openstack_write_scope_refusal(
+                &policy_of(command),
+                true,
+                &entries(write),
+                &entries(protected),
+            )
+        };
+        let disable = "openstack compute service set --disable --disable-reason \"patching\" compute-01 nova-compute";
+        // A protected host: its own service, a move the scheduler places, and a move to it by
+        // its full name.
+        for command in [
+            disable.to_string(),
+            format!("openstack server migrate {INSTANCE}"),
+            format!("openstack server migrate {INSTANCE} --host compute-01.example.internal"),
+        ] {
+            let refused = refusal(&command, &[], &["host:compute-01"]);
+            assert!(
+                refused
+                    .as_deref()
+                    .is_some_and(|r| r.contains("protects (host:compute-01)")
+                        && r.ends_with(PROTECTED_WINS_NOTE)),
+                "{command}: {refused:?}"
+            );
+        }
+        // A move named to another host stays off it.
+        assert_eq!(
+            refusal(
+                &format!("openstack server migrate {INSTANCE} --host compute-02"),
+                &[],
+                &["host:compute-01"]
+            ),
+            None
+        );
+        // A protected instance, compared as the dispatcher compares (any case, a glob).
+        assert!(refusal(
+            &format!("openstack server start {INSTANCE}"),
+            &[],
+            &["INSTANCE:11111111-*"]
+        )
+        .is_some());
+        assert_eq!(
+            refusal(
+                &format!("openstack server start {OTHER_INSTANCE}"),
+                &[],
+                &["instance:11111111-*"]
+            ),
+            None
+        );
+
+        // Write targets: an instance held to a project is decided on what the agent reads.
+        assert_eq!(
+            refusal(
+                &format!("openstack server start {INSTANCE}"),
+                &["project:abc123"],
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            refusal(
+                &format!("openstack server start {INSTANCE}"),
+                &[&format!("instance:{INSTANCE}")],
+                &[]
+            ),
+            None
+        );
+        let outside = refusal(
+            &format!("openstack server start {OTHER_INSTANCE}"),
+            &[&format!("instance:{INSTANCE}")],
+            &[],
+        );
+        assert!(
+            outside
+                .as_deref()
+                .is_some_and(|r| r.contains("which is outside the targets")),
+            "{outside:?}"
+        );
+        // A host list holds a host's service and every move's destination.
+        assert!(refusal(disable, &["host:compute-0*"], &[]).is_none());
+        assert!(refusal(
+            "openstack compute service set --enable compute-11 nova-compute",
+            &["host:compute-0*"],
+            &[]
+        )
+        .is_some());
+        assert!(refusal(
+            &format!("openstack server migrate {INSTANCE}"),
+            &["host:compute-0*"],
+            &[]
+        )
+        .is_some());
+        // Reads are never held to either list.
+        assert_eq!(
+            refusal("openstack server list", &["host:x"], &["host:y"]),
+            None
+        );
+    }
+
+    #[test]
+    fn what_the_agent_read_holds_a_change_to_protected_projects_and_hosts() {
+        let instance = |project: Option<&str>, hosts: &[&str]| OpenStackLiveTarget {
+            target: format!("instance:{INSTANCE}"),
+            project_id: project.map(str::to_string),
+            hosts: hosts.iter().map(|host| (*host).to_string()).collect(),
+        };
+        let shown = "openstack server start";
+        let refusal = |live: OpenStackLiveTarget, protected: &[&str], write: &[&str]| {
+            get_openstack_live_scope_refusal(shown, &[live], &entries(protected), &entries(write))
+        };
+        assert_eq!(
+            refusal(instance(Some("ab12"), &["compute-01"]), &["project:AB12"], &[]),
+            Some(format!("\"{shown}\" would change instance:{INSTANCE}, in project ab12, which the OpenStack AI agent protects (project:AB12). {PROTECTED_WINS_NOTE}"))
+        );
+        assert_eq!(
+            refusal(instance(None, &["compute-01"]), &["project:ab12"], &[]),
+            Some(format!("\"{shown}\" would change instance:{INSTANCE}, and the agent could not read which project it is in, so it cannot show that it stays off project:ab12. It did not run."))
+        );
+        assert!(
+            refusal(
+                instance(Some("ab12"), &["compute-01.example.internal"]),
+                &["host:compute-01"],
+                &[]
+            )
+            .is_some_and(|r| r.contains(
+                "on host compute-01.example.internal, which the OpenStack AI agent protects"
+            ))
+        );
+        assert!(
+            refusal(instance(Some("ab12"), &[]), &["host:compute-01"], &[])
+                .is_some_and(|r| r.contains("could not read which host it is on"))
+        );
+        assert!(refusal(
+            instance(Some("ab12"), &["compute-01"]),
+            &[&format!("instance:{INSTANCE}")],
+            &[]
+        )
+        .is_some());
+        // A host that is not protected, in a project that is not: nothing to refuse.
+        assert_eq!(
+            refusal(
+                instance(Some("ab12"), &["compute-02"]),
+                &["host:compute-01", "project:cd34"],
+                &[]
+            ),
+            None
+        );
+
+        // Write targets, on what it read.
+        assert_eq!(
+            refusal(
+                instance(Some("ab12"), &["compute-01"]),
+                &[],
+                &["project:ab*"]
+            ),
+            None
+        );
+        assert_eq!(
+            refusal(
+                instance(Some("ab12"), &["compute-01"]),
+                &[],
+                &["host:compute-01"]
+            ),
+            None
+        );
+        let outside = refusal(
+            instance(Some("ab12"), &["compute-01"]),
+            &[],
+            &["project:cd34"],
+        );
+        assert_eq!(
+            outside,
+            Some(format!("\"{shown}\" would change instance:{INSTANCE}, in project ab12, on host compute-01, which is outside the targets the OpenStack AI agent may change (ONEUPTIME_AI_WRITE_TARGETS=project:cd34). Add it there and restart the agent, or leave this change to a person."))
+        );
+        // What it could not read is never in scope.
+        assert!(refusal(instance(None, &[]), &[], &["project:ab12"]).is_some());
+    }
+
+    #[test]
+    fn an_entry_that_does_not_say_what_it_is_keeps_the_agent_read_only() {
+        for (entry, problem) in [
+            ("web-1", Some("\"web-1\" does not say what it is: write project:ID, host:NAME or instance:ID.")),
+            ("Instance:ab12", Some("\"Instance:ab12\" does not say what it is: write project:ID, host:NAME or instance:ID.")),
+            (":ab12", Some("\":ab12\" does not say what it is: write project:ID, host:NAME or instance:ID.")),
+            ("host:bad name", Some("\"host:bad name\" is not a host's name: letters, digits, dots, dashes and underscores, with * for any run of them.")),
+            ("instance:my-vm", Some("\"instance:my-vm\" is not an ID: write the ID a list prints (with * for any run of it), because a name can be reused. openstack project show NAME -f value -c id prints a project's.")),
+            ("host:compute_01.example", None),
+            ("host:*", None),
+            ("instance:11111111-*", None),
+            ("project:AB12cd", None),
+        ] {
+            assert_eq!(
+                describe_openstack_target_entry_problem(entry).as_deref(),
+                problem,
+                "{entry}"
+            );
+        }
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+            (
+                "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID",
+                "id",
+            ),
+            (
+                "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET",
+                "secret",
+            ),
+            ("ONEUPTIME_AI_PROTECTED_TARGETS", "web-1,host:compute-01"),
+        ]);
+        let config = crate::resource_ai::ResourceAiConfig::from_env(
+            &env,
+            Some(AiResourceType::OpenStackCloud),
+        );
+        assert!(!config.allow_writes);
+        assert_eq!(
+            config.writes_off_reason.as_deref(),
+            Some("ONEUPTIME_AI_PROTECTED_TARGETS: \"web-1\" does not say what it is: write project:ID, host:NAME or instance:ID.")
+        );
     }
 
     #[test]

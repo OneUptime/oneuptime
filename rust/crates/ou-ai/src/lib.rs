@@ -99,6 +99,7 @@ pub mod provider_exchanges;
 pub mod provider_test;
 pub mod recent_changes;
 pub mod redaction;
+pub(crate) mod redaction_readings;
 pub mod rejected_parameter;
 pub mod remediation;
 pub mod run_attempts;
