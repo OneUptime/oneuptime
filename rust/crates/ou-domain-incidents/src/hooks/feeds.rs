@@ -16,6 +16,7 @@
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
 use super::records::add_owners;
+use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, find_rows, id_of, is_set, lifecycle, moved_together, object, project_of, refuse,
     IncidentsHookDeps,
@@ -1311,6 +1312,11 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the event: held to its timeline's rule before
+        // anything is written.
+        SCHEDULED_MAINTENANCE_STATE
+            .check_move(ctx, &mut update_by)
+            .await?;
         lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
 
         let watches = update_by.data.contains_key("title")
@@ -1343,6 +1349,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         if updated_ids.is_empty() {
             return Ok(());
         }
+        // A state the update wrote is a change of the event's state, recorded on its timeline.
+        SCHEDULED_MAINTENANCE_STATE
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
         let Some(snapshot) = on_update.carry_forward.take::<UpdatedMaintenanceSnapshot>() else {
             return Ok(());
         };

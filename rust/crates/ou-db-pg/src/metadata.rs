@@ -2205,11 +2205,10 @@ mod tests {
             .ok_or("missing currentIncidentStateId")?;
         assert!(is_count_by_group_column(state_col));
         assert!(!is_server_owned_on_create(state_col));
-        // Kept from updates until the incident's update hooks move it as Node's did (#14949).
-        assert!(is_server_owned_on_update(incident, state_col));
-
-        // A monitor's status an update writes is a status event, so its update permissions say
-        // who may write it.
+        // An incident's state an update writes is held to its timeline's rule and recorded on
+        // it, and a monitor's status is a status event, so their update permissions say who may
+        // write them.
+        assert!(!is_server_owned_on_update(incident, state_col));
         let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
         let status_col = monitor
             .find_column("currentMonitorStatusId")
@@ -2217,6 +2216,13 @@ mod tests {
         assert!(!is_server_owned_on_create(status_col));
         assert!(!is_server_owned_on_update(monitor, status_col));
         assert!(!status_col.update_permissions().is_empty());
+        // Kept from updates until its record's update hooks do what Node's did (#14949).
+        let domain = find_pg_table("Domain").ok_or("missing Domain")?;
+        let verified_col = domain
+            .find_column("isVerified")
+            .ok_or("missing isVerified")?;
+        assert!(!is_server_owned_on_create(verified_col));
+        assert!(is_server_owned_on_update(domain, verified_col));
 
         let created_at = incident
             .find_column("createdAt")

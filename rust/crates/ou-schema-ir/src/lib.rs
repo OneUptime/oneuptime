@@ -707,14 +707,23 @@ pub fn permission_display_title(permission: &str) -> &str {
 /// through the API may set all the same, by table and column. Node's API took every one of them
 /// from whoever its permissions let update it ("an update through the API changes it by hand",
 /// `ServerOwned.ts`), and the record's service then moved the record: a monitor's status an
-/// update writes is a status event (`MonitorService.onUpdateSuccess`).
+/// update writes is a status event (`MonitorService.onUpdateSuccess`); an incident's, an
+/// alert's, an episode's or a maintenance event's state is held to its state timeline's rule
+/// and then recorded on it (`StateMoveCheck.assertUpdateMovesAllowed`, `changeIncidentState`
+/// and its kin).
 ///
 /// A column is listed once its record's update hooks do what Node's service did with it. Until
 /// then an update that names it is refused (`ou-db-pg`'s `is_server_owned_on_update`), and the
 /// API's update schemas, the MCP server's update tools and the CLI's update flags leave it out:
 /// written alone, it would move the record past everything that follows a move (#14949).
-pub const AFTER_CREATE_COLUMNS_AN_UPDATE_SETS: &[(&str, &str)] =
-    &[("Monitor", "currentMonitorStatusId")];
+pub const AFTER_CREATE_COLUMNS_AN_UPDATE_SETS: &[(&str, &str)] = &[
+    ("Alert", "currentAlertStateId"),
+    ("AlertEpisode", "currentAlertStateId"),
+    ("Incident", "currentIncidentStateId"),
+    ("IncidentEpisode", "currentIncidentStateId"),
+    ("Monitor", "currentMonitorStatusId"),
+    ("ScheduledMaintenance", "currentScheduledMaintenanceStateId"),
+];
 
 /// Whether an update through the API may not set `column` of `table_name`: a column OneUptime
 /// keeps once the record exists (`ServerOwned.AfterCreate`) whose record's update hooks do not
@@ -859,9 +868,9 @@ mod tests {
         Ok(())
     }
 
-    /// A monitor's status is an after-create column an update may set: its update hooks make a
-    /// status event of it. An incident's state is kept from updates until its update hooks move
-    /// the incident as Node's did, and a column OneUptime does not keep is never kept from them.
+    /// A monitor's status and an incident's state are after-create columns an update may set:
+    /// their update hooks move the record as Node's did. One whose record's hooks do not yet is
+    /// kept from updates, and a column OneUptime does not keep is never kept from them.
     #[test]
     fn only_listed_after_create_columns_may_be_set_by_an_update(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -873,12 +882,14 @@ mod tests {
         let status = column("Monitor", "currentMonitorStatusId")?;
         assert_eq!(status.server_owned, Some("after-create"));
         assert!(!is_after_create_column_kept_from_updates("Monitor", status));
-
         let state = column("Incident", "currentIncidentStateId")?;
-        assert_eq!(state.server_owned, Some("after-create"));
-        assert!(is_after_create_column_kept_from_updates("Incident", state));
+        assert!(!is_after_create_column_kept_from_updates("Incident", state));
+
+        let verified = column("Domain", "isVerified")?;
+        assert_eq!(verified.server_owned, Some("after-create"));
+        assert!(is_after_create_column_kept_from_updates("Domain", verified));
         // Listed for its table only.
-        assert!(is_after_create_column_kept_from_updates("Incident", status));
+        assert!(is_after_create_column_kept_from_updates("Domain", status));
 
         let name = column("Monitor", "name")?;
         assert!(!is_after_create_column_kept_from_updates("Monitor", name));
