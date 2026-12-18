@@ -3537,7 +3537,7 @@ async fn a_rule_that_posts_security_data_is_set_up_only_by_a_security_role() -> 
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| "no _id".to_string())
     };
-    let (incidents_id, cases_id) = (id_of(&incidents)?, id_of(&cases)?);
+    let (incidents_id, cases_id) = (id_of(&incidents.record)?, id_of(&cases.record)?);
 
     // The member may neither turn their own rule into one that posts security cases, nor change
     // or delete the Security Admin's; nothing of either changes.

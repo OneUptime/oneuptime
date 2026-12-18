@@ -908,25 +908,27 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Verify a Project Runner DOES receive repository setup/build/test commands!
+    // Verify a Project Runner DOES receive repository setup/build/test commands - of the run it
+    // claimed.
     let task2_id = Uuid::new_v4().to_string();
     store
         .create_code_fix_task(CodeFixTaskRecord {
             id: task2_id.clone(),
             project_id: project_id.clone(),
-            task_type: "CodeRequest".to_string(),
+            task_type: "FixException".to_string(),
             status: "Queued".to_string(),
-            source_id: None,
+            source_id: Some(exc_id.clone()),
             pull_request_url: None,
         })
         .await?;
-    let (st, _) = post_json(
+    let (st, body) = post_json(
         &app,
         "/api/ai-agent-task/get-pending-task",
         json!({ "aiAgentId": project_runner_id, "aiAgentKey": project_runner_key }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["task"]["id"], json!(task2_id), "{body}");
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-code-repositories",
