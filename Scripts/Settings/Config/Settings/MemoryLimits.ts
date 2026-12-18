@@ -174,9 +174,10 @@ const MemoryLimitsSettings: SettingGroupDefinition = {
         value: "no",
         comment: [
           "yes keeps what Valkey holds across a restart of it, a reboot or an update:",
-          "the jobs waiting to run and the telemetry already accepted, which are lost",
-          "otherwise. Valkey then writes an append-only file in the valkey volume (at",
-          "most a second of writes lost), which takes disk space up to about",
+          "caches, and short-lived counters and locks, which OneUptime makes again",
+          "otherwise. Its queued jobs are in PostgreSQL, so none is lost either way.",
+          "Valkey then writes an append-only file in the valkey volume (at most a",
+          "second of writes lost), which takes disk space up to about",
           "VALKEY_MAX_MEMORY, and memory for the copy it makes when it rewrites that",
           "file. no (the default) keeps everything in memory only.",
         ],

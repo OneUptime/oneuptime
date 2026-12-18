@@ -155,10 +155,15 @@ where
     let enterprise_ctx = EnterpriseContext::of(context);
     let session_lengths = enterprise::session_lengths(context.edition.module(), &enterprise_ctx);
     let licensing = enterprise::licensing(context.edition.module(), &enterprise_ctx);
-    let store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
+    let mut store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
         .with_access_changes(resolver.clone());
+    if let Some(recorder) =
+        enterprise::audit_log_recorder(context.edition.module(), context.datastores)
+    {
+        store = store.with_audit_log(recorder);
+    }
     let attempt_limits = AttemptLimits::new(
         Arc::new(IdentityRateLimit::new(
             Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),

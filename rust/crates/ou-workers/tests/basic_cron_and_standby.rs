@@ -3,6 +3,7 @@
 //! wait and jitter elapses exactly; every log line is on.
 
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use ou_runtime::app_metrics::cron;
 use ou_workers::cron::{
     run_server_alerts_standby, BasicCronOptions, BasicCronRegistry, BasicCronTask, FnBasicCronTask,
     InMemoryServerAlertsCheckStore, ServerAlertsCheckStore,
@@ -98,6 +99,49 @@ async fn scheduled_ticks_without_jitter_come_each_time() -> TestResult {
     assert!(ticks.load(Ordering::SeqCst) >= 2);
     registry.shutdown_all();
     tokio::time::sleep(Duration::from_secs(1)).await;
+    Ok(())
+}
+
+/// Each tick is counted in the scheduled-job metrics of the Monitor OneUptime page, as
+/// `runInstrumentedCronTick` counted it (`cron.runner` `node_cron`): by how it ended, with
+/// how long it took.
+#[tokio::test(start_paused = true)]
+async fn each_tick_is_counted_in_the_cron_metrics() -> TestResult {
+    let registry = BasicCronRegistry::new();
+    let ticks = Arc::new(AtomicU32::new(0));
+    let fails_first = {
+        let ticks = Arc::clone(&ticks);
+        FnBasicCronTask::new("fails-first", move || {
+            let ticks = Arc::clone(&ticks);
+            async move {
+                if ticks.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err("the first tick broke".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+        })
+    };
+    let mut options = BasicCronOptions::new(NEVER);
+    options.run_on_startup = true;
+    registry.schedule("Job:CountedTicks", options, fails_first)?;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert!(registry.run_now("Job:CountedTicks").await);
+    assert_eq!(ticks.load(Ordering::SeqCst), 2);
+
+    let of = |outcome: &'static str| {
+        [
+            ("cron.job", "Job:CountedTicks"),
+            ("cron.runner", "node_cron"),
+            ("outcome", outcome),
+        ]
+    };
+    assert_eq!(cron::RUN_COUNT.sum_of(&of("error")), 1.0);
+    assert_eq!(cron::RUN_COUNT.sum_of(&of("success")), 1.0);
+    assert_eq!(cron::RUN_DURATION.count_of(&of("error")), 1);
+    assert_eq!(cron::RUN_DURATION.count_of(&of("success")), 1);
+    assert_eq!(cron::RUN_COUNT.sum_of(&of("skipped")), 0.0);
+    registry.shutdown_all();
     Ok(())
 }
 

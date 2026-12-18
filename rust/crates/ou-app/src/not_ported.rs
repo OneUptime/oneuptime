@@ -448,13 +448,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Testing AI connections is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/llm-observability-connection/test",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
@@ -558,13 +551,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
-        table: "KubernetesAiAgent",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
-    },
-    NotPortedHook {
         table: "Monitor",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -600,32 +586,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
-        table: "ResourceAiAgent",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
-    },
-    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
-    },
-    NotPortedHook {
-        table: "StatusPagePrivateUserSession",
-        when: &[When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "UserSession",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
         table: "VMwareVCenter",

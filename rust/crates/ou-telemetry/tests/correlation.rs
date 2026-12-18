@@ -230,7 +230,7 @@ fn database_call_entity_keys_spans_and_metrics() -> TestResult {
             ("db.system", "redis"),
             ("net.peer.name", "redis.cache.svc.cluster.local"),
             ("server.port", "6380"),
-            ("k8s.cluster.name", "prod-k8s"),
+            ("resource.k8s.cluster.name", "prod-k8s"),
         ]),
     );
     assert!(db.append_to_metric(&mut metric));
@@ -273,6 +273,106 @@ fn database_call_entity_keys_spans_and_metrics() -> TestResult {
     }
 
     Ok(())
+}
+
+/// What Node's resolver (`resolveDatabaseCallTarget`) made of each call, with the resource
+/// that sent it: the key is that of the database's one endpoint, however its callers write
+/// its address.
+#[test]
+fn a_call_is_keyed_by_the_database_node_s_resolver_finds() {
+    let mut db = DatabaseCallEntityKeys::new("proj-1");
+    let in_the_shop_namespace = [
+        ("resource.k8s.namespace.name", "Shop"),
+        ("resource.k8s.cluster.name", " Prod-EU "),
+        ("resource.k8s.pod.name", "web-0"),
+    ];
+
+    // A Kubernetes service's short name is its full name in the caller's namespace and
+    // cluster.
+    let mut short = in_the_shop_namespace.to_vec();
+    short.extend([
+        ("db.system", "postgresql"),
+        ("net.peer.name", "pg"),
+        ("net.peer.port", "5432"),
+    ]);
+    let full_name = key_for_database_endpoint(
+        "proj-1",
+        "pg.shop.svc.cluster.local",
+        Some(5432),
+        Some("prod-eu"),
+    );
+    assert_eq!(db.resolve_key(&attrs(&short)), Some(full_name.clone()));
+    let mut written_out = in_the_shop_namespace.to_vec();
+    written_out.extend([
+        ("db.system.name", "postgresql"),
+        ("server.address", "pg.shop.svc.cluster.local"),
+    ]);
+    assert_eq!(db.resolve_key(&attrs(&written_out)), Some(full_name));
+
+    // The same short name from another namespace is another database.
+    let mut elsewhere = short.clone();
+    elsewhere[0] = ("resource.k8s.namespace.name", "billing");
+    assert_eq!(
+        db.resolve_key(&attrs(&elsewhere)),
+        Some(key_for_database_endpoint(
+            "proj-1",
+            "pg.billing.svc.cluster.local",
+            Some(5432),
+            Some("prod-eu")
+        ))
+    );
+
+    // A SQL Server named instance is its own server, with no port.
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("db.system", "mssql"),
+            ("server.address", "sql.example.com"),
+            ("db.mssql.instance_name", "INST"),
+        ])),
+        Some(key_for_database_endpoint(
+            "proj-1",
+            "sql.example.com\\inst",
+            None,
+            None
+        ))
+    );
+
+    // An empty server.address gives way to the peer's address; a private address is the
+    // caller's cluster's.
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("resource.k8s.cluster.name", "prod-eu"),
+            ("db.system", "postgresql"),
+            ("server.address", ""),
+            ("network.peer.address", "10.0.0.5"),
+            ("network.peer.port", "40123"),
+        ])),
+        Some(key_for_database_endpoint(
+            "proj-1",
+            "10.0.0.5",
+            Some(40123),
+            Some("prod-eu")
+        ))
+    );
+
+    // A client's localhost is its own machine, which says no database, whoever calls.
+    for caller in [
+        vec![],
+        vec![
+            ("resource.os.type", "linux"),
+            ("resource.host.name", "web-1"),
+        ],
+    ] {
+        let mut local = caller.clone();
+        local.extend([("db.system", "redis"), ("server.address", "localhost")]);
+        assert_eq!(db.resolve_key(&attrs(&local)), None);
+    }
+
+    // A row that names no engine is not read further.
+    assert_eq!(
+        db.resolve_key(&attrs(&[("server.address", "db.example.com")])),
+        None
+    );
 }
 
 #[test]
@@ -423,12 +523,20 @@ fn correlation_edge_cases_memo_cache_and_brokers() -> TestResult {
     assert_eq!(keys.len(), 1);
     assert!(!sc.service_entity_key.is_empty());
 
-    // 2. DatabaseCallEntityKeys: memcached default port, db.server.address fallback,
-    //    memo cache hit, metric dedup, non-resolvable span/metric
+    // 2. DatabaseCallEntityKeys: memcached default port, memo cache hit, metric dedup,
+    //    non-resolvable span/metric. `db.server.address` is none of the addresses Node's
+    //    resolver reads (`DATABASE_ADDRESS_ATTRIBUTES`), so it alone names no database.
     let mut db = DatabaseCallEntityKeys::new("proj-1");
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("db.system", "memcached"),
+            ("db.server.address", "mc-01.internal"),
+        ])),
+        None
+    );
     let mc_attrs = attrs(&[
         ("db.system", "memcached"),
-        ("db.server.address", "mc-01.internal"),
+        ("server.address", "mc-01.internal"),
     ]);
     let k1 = db.resolve_key(&mc_attrs).ok_or("expected memcached key")?;
     let k2 = db.resolve_key(&mc_attrs).ok_or("expected memo hit")?;

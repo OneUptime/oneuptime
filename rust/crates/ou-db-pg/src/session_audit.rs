@@ -1,0 +1,200 @@
+//! What the audit log is told of people's sessions (Node's `Types/AuditLog/AuditLogSessionEvent`
+//! and `AuditLogStatusPageSession`): who signed in, how and from where, and how each session
+//! ended. Core hands the events to the audit log recorder
+//! ([`AuditEmitter::record_session_events`](crate::AuditEmitter::record_session_events)), which
+//! only the Enterprise Edition has.
+//!
+//! An event says whose session it is, never anything secret: the device is in words OneUptime
+//! spells out, and no token is ever in one.
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+/// What happened to a session (`SessionEventAuditLogAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionAuditAction {
+    /// A session started, by any way into OneUptime.
+    SignIn,
+    /// Its person signed out.
+    SignOut,
+    /// OneUptime ended it on time: an idle timeout, a session length, or 30 days without use.
+    SessionTimeout,
+    /// OneUptime ended it because something changed: the password, a blocked account, two-factor
+    /// authentication required or reset.
+    SessionRevoked,
+}
+
+impl SessionAuditAction {
+    /// The action as an entry stores it (`AuditLogAction`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SignIn => "SignIn",
+            Self::SignOut => "SignOut",
+            Self::SessionTimeout => "SessionTimeout",
+            Self::SessionRevoked => "SessionRevoked",
+        }
+    }
+}
+
+/// Whose session an event is about, which says where it is recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionOwner {
+    /// A person's (`UserSession`): in every project they are a member of that records audit logs.
+    User {
+        /// Their account.
+        user_id: Uuid,
+    },
+    /// A private status page's reader's (`StatusPagePrivateUserSession`): in the status page's
+    /// project alone. A reader has no OneUptime account.
+    StatusPageReader {
+        /// The status page's project.
+        project_id: Uuid,
+        /// The status page.
+        status_page_id: Uuid,
+        /// The address they sign in with.
+        email: Option<String>,
+    },
+}
+
+/// One event of a session (`SessionAuditEvent`, `StatusPageSessionAuditEvent`): what is not
+/// known is left out of its entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAuditEvent {
+    /// What happened.
+    pub action: SessionAuditAction,
+    /// The session: its sign-in and its end share it.
+    pub session_id: Uuid,
+    /// Whose it is.
+    pub owner: SessionOwner,
+    /// Why it ended, in OneUptime's words. Not on a sign-in.
+    pub reason: Option<String>,
+    /// How they signed in.
+    pub sign_in_method: Option<String>,
+    /// The single sign-on provider's name.
+    pub sso_provider: Option<String>,
+    /// The project whose own provider it is, for one of a project's: it is named in that
+    /// project's audit log alone.
+    pub sso_project_id: Option<Uuid>,
+    /// The second factor they signed in with.
+    pub second_factor: Option<String>,
+    /// The device they signed in from: "Chrome 130 on macOS".
+    pub device: Option<String>,
+    /// The address of the request the event is about, or the last one the session was used from.
+    pub ip_address: Option<String>,
+    /// Where they signed in from, when the operator names the headers that say it.
+    pub location: Option<String>,
+    /// When they signed in. Not on a sign-in: the entry's own time says it.
+    pub signed_in_at: Option<DateTime<Utc>>,
+    /// When they last used it, as OneUptime knew.
+    pub last_active_at: Option<DateTime<Utc>>,
+    /// When it ran out, for a timeout.
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+impl SessionAuditEvent {
+    /// The event without what may not be known of it.
+    pub fn new(action: SessionAuditAction, session_id: Uuid, owner: SessionOwner) -> Self {
+        Self {
+            action,
+            session_id,
+            owner,
+            reason: None,
+            sign_in_method: None,
+            sso_provider: None,
+            sso_project_id: None,
+            second_factor: None,
+            device: None,
+            ip_address: None,
+            location: None,
+            signed_in_at: None,
+            last_active_at: None,
+            ended_at: None,
+        }
+    }
+}
+
+/// Why a person's session ended, read from the words it was revoked with
+/// (`UserSession.revokedReason`): the action and the reason its entry says
+/// (`SESSION_END_CAUSE_REVOKED_REASONS`, `SESSION_END_CAUSE_DESCRIPTIONS`,
+/// `getSessionEndAuditLogAction`).
+pub fn user_session_end(revoked_reason: Option<&str>) -> (SessionAuditAction, &'static str) {
+    use SessionAuditAction::{SessionRevoked, SessionTimeout, SignOut};
+    match revoked_reason.unwrap_or_default() {
+        "User logout" => (SignOut, "Signed out"),
+        "Idle timeout reached" => (SessionTimeout, "Idle timeout reached"),
+        "Session length reached" => (SessionTimeout, "Session length reached"),
+        "Refresh token expired" => (SessionTimeout, "Not used for 30 days"),
+        "Password changed" => (SessionRevoked, "Password changed"),
+        "Password reset" => (SessionRevoked, "Password reset"),
+        "User blocked" => (SessionRevoked, "Account blocked by a server admin"),
+        "Two factor auth required by admin" => (
+            SessionRevoked,
+            "Two-factor authentication required by a server admin",
+        ),
+        "Two factor auth reset by admin" => (
+            SessionRevoked,
+            "Two-factor authentication reset by a server admin",
+        ),
+        "Signed in without SSO" => (
+            SessionRevoked,
+            "Signed out by a server admin because single sign-on is required",
+        ),
+        "Sign-in settings cleared by admin" => (
+            SessionRevoked,
+            "Signed out by a server admin who cleared their sign-in settings",
+        ),
+        "Too many failed re-authentications" => (
+            SessionRevoked,
+            "Signed out after too many wrong attempts to confirm it was them",
+        ),
+        _ => (SessionRevoked, "Session ended"),
+    }
+}
+
+/// Why a status page reader's session ended (`readStatusPageSessionEnd`).
+pub fn status_page_session_end(revoked_reason: Option<&str>) -> (SessionAuditAction, &'static str) {
+    use SessionAuditAction::{SessionRevoked, SessionTimeout, SignOut};
+    match revoked_reason.unwrap_or_default() {
+        "User logged out" => (SignOut, "Signed out"),
+        "Refresh token expired" => (SessionTimeout, "Not used for 30 days"),
+        "Password changed" => (SessionRevoked, "Password changed"),
+        "Its sign-in is no longer accepted by the status page" => (
+            SessionRevoked,
+            "Sign-in no longer accepted by the status page",
+        ),
+        _ => (SessionRevoked, "Session ended"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_end_is_read_from_the_words_a_session_is_revoked_with() {
+        use SessionAuditAction::{SessionRevoked, SessionTimeout, SignOut};
+        for (reason, action, said) in [
+            (Some("User logout"), SignOut, "Signed out"),
+            (
+                Some("Refresh token expired"),
+                SessionTimeout,
+                "Not used for 30 days",
+            ),
+            (Some("Password changed"), SessionRevoked, "Password changed"),
+            (Some("Anything else"), SessionRevoked, "Session ended"),
+            (None, SessionRevoked, "Session ended"),
+        ] {
+            assert_eq!(user_session_end(reason), (action, said), "{reason:?}");
+        }
+        assert_eq!(
+            status_page_session_end(Some("User logged out")),
+            (SignOut, "Signed out")
+        );
+        // A person's words are not a reader's.
+        assert_eq!(
+            status_page_session_end(Some("User logout")),
+            (SessionRevoked, "Session ended")
+        );
+        assert_eq!(SignOut.as_str(), "SignOut");
+    }
+}

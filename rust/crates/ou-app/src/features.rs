@@ -1168,7 +1168,9 @@ impl Builder {
         });
     }
 
-    /// The routers, the frontends behind them and the 404 behind those.
+    /// The routers, the frontends behind them and the 404 behind those. The server hands
+    /// each request on to them unrouted ([`Routes::router`]), so the route each matched is
+    /// noted here for the HTTP metrics (`http.route`), as Express's `req.route` named it.
     fn finish(self) -> (Router, FeatureMounts) {
         let frontend = self.frontend;
         let fallback = move |request: Request| {
@@ -1178,7 +1180,10 @@ impl Builder {
         let router = self
             .routes
             .fallback(fallback.clone())
-            .method_not_allowed_fallback(fallback);
+            .method_not_allowed_fallback(fallback)
+            .layer(axum::middleware::from_fn(
+                ou_runtime::http_metrics_middleware,
+            ));
         (router, self.report)
     }
 }
@@ -2101,6 +2106,12 @@ fn ai(
     // Test connection and Ask AI reach the projects' own MCP servers, directly or through
     // their Runners (#14466).
     .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
+    // Test connection of an AI provider account asks its admin API through the egress guard
+    // (#14466).
+    .with_llm_connector_transport(ou_ai::llm_connections::guarded_transport(
+        block_private,
+        &context.env.app_version(),
+    ))
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
