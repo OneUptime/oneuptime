@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use futures::stream::{self, StreamExt};
-use ou_cache::CacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use parking_lot::Mutex;
@@ -181,6 +181,8 @@ pub struct InsightScanner {
     project_llm: Option<Arc<dyn ProjectLlm>>,
     /// The Profiler's reads: with them, the Profiles lane finds slow code.
     telemetry: Option<Arc<dyn TelemetryReads>>,
+    /// Where a lane's look is claimed for a project's period; without it the clock decides.
+    look_claims: Option<Arc<dyn AtomicCacheBackend>>,
 }
 
 impl std::fmt::Debug for InsightScanner {
@@ -212,7 +214,16 @@ impl InsightScanner {
             cache,
             project_llm: None,
             telemetry: None,
+            look_claims: None,
         }
+    }
+
+    /// Claims the lanes' looks in `claims` (Node's `InsightScanSchedule.claimLook`), so an
+    /// hourly look runs on a project's first scan of the hour, wherever it sits in the list.
+    #[must_use]
+    pub fn with_look_claims(mut self, claims: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.look_claims = Some(claims);
+        self
     }
 
     /// Reads profiles with the Profiler's own reads, as OneUptime.
@@ -433,7 +444,15 @@ impl InsightScanner {
         // period (`claimDueLooks`).
         let mut due: Vec<LookSchedule> = Vec::new();
         for look in project.looks() {
-            if claim_look(self.cache.as_deref(), project.id, look, now, run_started_at).await {
+            if claim_look(
+                self.look_claims.as_deref(),
+                project.id,
+                look,
+                now,
+                run_started_at,
+            )
+            .await
+            {
                 due.push(look);
             }
         }

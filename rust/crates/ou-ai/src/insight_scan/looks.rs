@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::AtomicCacheBackend;
 use uuid::Uuid;
 
 /// How often the scan runs, in minutes (`INSIGHT_SCAN_EVERY_MINUTES`).
@@ -72,7 +72,7 @@ impl LookSchedule {
 /// the project in the period, false for every later one. Without a cache - or one that cannot
 /// answer - the clock decides at `fallback_at`, the start of the scan's run.
 pub async fn claim_look(
-    cache: Option<&dyn CacheBackend>,
+    cache: Option<&dyn AtomicCacheBackend>,
     project_id: Uuid,
     look: LookSchedule,
     at: DateTime<Utc>,

@@ -128,7 +128,7 @@ pub struct DetectorContext<'a> {
     pub now: DateTime<Utc>,
     /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
     /// without them.
-    pub telemetry: Option<&'a dyn crate::code_task::telemetry::TelemetryReads>,
+    pub telemetry: Option<&'a (dyn crate::code_task::telemetry::TelemetryReads + 'static)>,
 }
 
 /// A deterministic sensor over one project's telemetry (Node's `InsightDetector`).

@@ -443,11 +443,13 @@ pub async fn start_with_auth(
                 Some(Arc::clone(&cache)),
             )
             .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
-            // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime.
+            // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
+            // once an hour for each project, claimed in the cache.
             .with_telemetry_reads(insight_scan_telemetry(
                 composition,
                 Arc::clone(&auth_resolver),
-            )),
+            ))
+            .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
     executors.register_job(
