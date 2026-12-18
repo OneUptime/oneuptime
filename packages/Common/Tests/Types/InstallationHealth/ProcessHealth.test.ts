@@ -1366,7 +1366,9 @@ describe("what each process says of its settings", () => {
       views: [
         view({
           ...APP,
-          config: configOf({ invalidEnvVars: ["DATABASE_STATEMENT_TIMEOUT_MS"] }),
+          config: configOf({
+            invalidEnvVars: ["DATABASE_STATEMENT_TIMEOUT_MS"],
+          }),
         }),
         view({
           ...WORKER,

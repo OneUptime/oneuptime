@@ -273,7 +273,6 @@ describe("the server's processes on the standalone quickstart (#13059)", () => {
         ].sort(),
       );
     }
-
   });
 
   test("every setting a quickstart fix names is one compose.quickstart.yml reads from its .env", () => {
