@@ -336,6 +336,8 @@ Jedes Attribut enthält einen von wenigen Werten, etwa den Namen einer Warteschl
 
 Eine Metrik erscheint, sobald OneUptime sie zum ersten Mal aufzeichnet: die einer Sonde nur in den Sonden und die eines Jobs, sobald ein Job läuft.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-Anfragen
 
 Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an einen anderen Server stellt. `http.route` ist das Muster der Route, etwa `/api/monitor/:id`, oder `unmatched` für eine Anfrage, die keine Route angenommen hat: nie die Adresse selbst. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.

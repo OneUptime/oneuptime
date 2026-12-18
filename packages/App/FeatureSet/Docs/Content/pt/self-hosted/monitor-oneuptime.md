@@ -336,6 +336,8 @@ Cada atributo guarda um de poucos valores, como o nome de uma fila ou o padrão 
 
 Uma métrica aparece quando o OneUptime a registra pela primeira vez: a de uma sonda só nas sondas, e a de uma tarefa quando uma tarefa roda.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### Requisições HTTP
 
 Cada requisição que um servidor do OneUptime responde, e cada requisição que ele faz a outro servidor. `http.route` é o padrão da rota, como `/api/monitor/:id`, ou `unmatched` para uma requisição que nenhuma rota atendeu: nunca o próprio endereço. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.

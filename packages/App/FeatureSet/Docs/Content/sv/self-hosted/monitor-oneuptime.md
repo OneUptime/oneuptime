@@ -336,6 +336,8 @@ Varje attribut har ett av ett fåtal värden, till exempel en kös namn eller en
 
 Ett mätvärde dyker upp när OneUptime registrerar det första gången: en sonds bara i sonderna, och ett jobbs när ett jobb körs.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-begäranden
 
 Varje begäran som en OneUptime-server besvarar, och varje begäran den gör till en annan server. `http.route` är routens mönster, till exempel `/api/monitor/:id`, eller `unmatched` för en begäran som ingen route tog: aldrig själva adressen. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.

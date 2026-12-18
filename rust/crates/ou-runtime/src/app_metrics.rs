@@ -1763,6 +1763,61 @@ mod tests {
     }
 
     #[test]
+    fn the_monitor_oneuptime_page_says_which_of_its_tables_this_release_records() {
+        let text = page_text("en");
+        let defined: BTreeSet<&str> = http::ALL
+            .iter()
+            .chain(worker::ALL.iter())
+            .chain(cron::ALL.iter())
+            .chain(health::ALL.iter())
+            .chain(probe::ALL.iter())
+            .map(|metric| metric.name)
+            .collect();
+        let note = text
+            .lines()
+            .find(|line| line.starts_with("This release records the tables of"))
+            .unwrap_or_default()
+            .to_lowercase();
+        let (recorded, not_recorded) = note
+            .split_once("it does not record the other tables yet")
+            .unwrap_or_default();
+        let metrics = text
+            .split("\n## The metrics\n")
+            .nth(1)
+            .and_then(|after| after.split("\n## ").next())
+            .unwrap_or_default();
+        let headings: Vec<&str> = metrics
+            .lines()
+            .filter(|line| line.starts_with("### "))
+            .collect();
+        assert!(headings.len() >= 12, "{headings:?}");
+        for heading in headings {
+            let table = heading.trim_start_matches("### ").to_lowercase();
+            let records_some = rows_under(heading)
+                .iter()
+                .any(|(name, ..)| defined.contains(name.as_str()));
+            let (says_so, other) = if records_some {
+                (recorded, not_recorded)
+            } else {
+                (not_recorded, recorded)
+            };
+            assert!(says_so.contains(&table), "{table}: {note}");
+            assert!(!other.contains(&table), "{table}: {note}");
+        }
+        // And in every language, word for word until it is translated.
+        for (language, _) in notes_before_each_table("| `http.server.request.count`") {
+            assert!(
+                page_text(&language).contains(
+                    text.lines()
+                        .find(|line| line.starts_with("This release records the tables of"))
+                        .unwrap_or("absent")
+                ),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
     fn each_health_metric_is_the_one_the_monitor_oneuptime_page_lists() {
         assert_eq!(
             rows_under("### Health checks, logs and faults"),

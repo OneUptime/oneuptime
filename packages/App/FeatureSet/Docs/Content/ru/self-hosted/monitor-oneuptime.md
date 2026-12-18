@@ -336,6 +336,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Метрика появляется, когда OneUptime записывает её впервые: метрики зонда — только в зондах, а метрики задания — после того, как задание выполнится.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-запросы
 
 Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
