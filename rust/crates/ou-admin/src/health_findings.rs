@@ -2719,7 +2719,7 @@ impl MigrateJob {
 }
 
 /// A Kubernetes object name, or nothing (`readKubernetesName`).
-fn kubernetes_name(value: Option<&str>) -> Option<String> {
+pub(crate) fn kubernetes_name(value: Option<&str>) -> Option<String> {
     let name = value.unwrap_or_default().trim();
     let bytes = name.as_bytes();
     let is_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();

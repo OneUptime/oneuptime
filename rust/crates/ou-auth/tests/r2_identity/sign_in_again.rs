@@ -140,6 +140,7 @@ async fn an_oidc_provider_is_asked_to_sign_the_person_in_afresh() -> TestResult 
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],
+        sign_out_of_identity_provider: false,
     });
     let start = format!("/api/identity/oidc/{PROJECT}/{OIDC_PROVIDER}");
 

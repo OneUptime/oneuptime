@@ -35,6 +35,8 @@ pub const OWNER_NOTICE_WAIT: Duration = Duration::from_secs(60);
 pub const OWNER_NOTICE_MAX_WAIT: Duration = Duration::from_secs(10 * 60);
 /// Groups a project's issues by what made them.
 pub const GROUP_ISSUES_JOB: &str = "DataSecurity:GroupIssues";
+/// Samples one store's content.
+pub const SCAN_STORE_JOB: &str = "DataSecurity:ScanStore";
 
 /// How long the grouping waits after an evaluation (`GROUP_ISSUES_DELAY_IN_MS`): a connection's
 /// read evaluates the project, then its scans do again, and one look after them groups what all
@@ -71,6 +73,22 @@ pub async fn queue_discovery(pool: &PgPool, project_id: Uuid) -> bool {
         json!({ "projectId": project_id.to_string() }),
         Duration::ZERO,
         &format!("the discovery of project {project_id}"),
+    )
+    .await
+}
+
+/// `queueDataStoreScan`: samples one store's content, now rather than at its next scheduled scan.
+pub async fn queue_store_scan(pool: &PgPool, project_id: Uuid, data_store_id: Uuid) -> bool {
+    queue(
+        pool,
+        SCAN_STORE_JOB,
+        format!("data-security-scan-{data_store_id}"),
+        json!({
+            "projectId": project_id.to_string(),
+            "dataStoreId": data_store_id.to_string(),
+        }),
+        Duration::ZERO,
+        &format!("the scan of store {data_store_id}"),
     )
     .await
 }

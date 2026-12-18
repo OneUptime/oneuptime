@@ -36,7 +36,7 @@ use ou_db_pg::{
     InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_security_connectors::testing::{answer, path_of, query_of, FakeApi};
+use ou_security_connectors::testing::{answer, field_of, path_of, query_of, FakeApi};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -163,6 +163,678 @@ async fn an_anthropic_admin_key_with_no_usage_is_a_warning() -> Result<(), Strin
         query_of(&requests[0], "starting_at").as_deref(),
         Some("2026-12-12T00:00:00.000Z")
     );
+    Ok(())
+}
+
+const AZURE_TENANT: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+const AZURE_CLIENT: &str = "11111111-2222-3333-4444-555555555555";
+const AZURE_SUBSCRIPTION: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const AZURE_SECRET: &str = "azure-client-secret~0123456789";
+const AZURE_TOKEN: &str = "azure-access-token-0123456789";
+const AZURE_OPENAI: &str = "/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/eastus-ai";
+const AZURE_LEGACY: &str = "/subscriptions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/legacy";
+
+fn azure_config() -> Value {
+    json!({
+        "tenantId": AZURE_TENANT,
+        "clientId": AZURE_CLIENT,
+        "subscriptionId": AZURE_SUBSCRIPTION,
+        "cloud": "public"
+    })
+}
+
+fn metric(name: &str, dimensions: Value, day: &str, total: f64) -> Value {
+    json!({
+        "name": { "value": name },
+        "timeseries": [{ "metadatavalues": dimensions, "data": [{ "timeStamp": day, "total": total }] }]
+    })
+}
+
+/// A subscription with an Azure OpenAI resource on the per-model metrics, an older one on the
+/// per-deployment metrics, and a resource that serves no model. `accounts` says which
+/// resources the app registration sees; a secret other than [`AZURE_SECRET`] is refused.
+fn azure_subscription(day: String, accounts: bool) -> Arc<FakeApi> {
+    FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        if path == format!("/{AZURE_TENANT}/oauth2/v2.0/token") {
+            if field_of(request, "client_secret").as_deref() != Some(AZURE_SECRET) {
+                return Ok(answer(
+                    401,
+                    &json!({ "error": "invalid_client", "error_description": format!("AADSTS7000215: Invalid client secret provided: {}", field_of(request, "client_secret").unwrap_or_default()) }),
+                ));
+            }
+            return Ok(answer(
+                200,
+                &json!({ "token_type": "Bearer", "expires_in": 3599, "access_token": AZURE_TOKEN }),
+            ));
+        }
+        if request.header_value("Authorization") != Some(format!("Bearer {AZURE_TOKEN}").as_str()) {
+            return Ok(answer(
+                401,
+                &json!({ "error": { "code": "InvalidAuthenticationToken" } }),
+            ));
+        }
+        let metrics = query_of(request, "metricnames").unwrap_or_default();
+        let model = json!([
+            { "name": { "value": "ModelDeploymentName" }, "value": "chat-prod" },
+            { "name": { "value": "ModelName" }, "value": "gpt-4o" }
+        ]);
+        let deployment = json!([{ "name": { "value": "ModelDeploymentName" }, "value": "chat" }]);
+        Ok(match path.as_str() {
+            p if p == format!("/subscriptions/{AZURE_SUBSCRIPTION}/providers/Microsoft.CognitiveServices/accounts") => answer(
+                200,
+                &if accounts {
+                    json!({
+                        "value": [
+                            { "id": AZURE_OPENAI, "name": "eastus-ai", "kind": "OpenAI", "location": "eastus" },
+                            { "id": AZURE_LEGACY, "name": "legacy", "kind": "AIServices", "location": "westus" },
+                            { "id": "/subscriptions/x/speech", "name": "speech", "kind": "SpeechServices" }
+                        ],
+                        "nextLink": "https://elsewhere.example/next"
+                    })
+                } else {
+                    json!({ "value": [] })
+                },
+            ),
+            p if p == format!("{AZURE_OPENAI}/providers/Microsoft.Insights/metrics") => answer(
+                200,
+                &json!({ "value": [
+                    metric("InputTokens", model.clone(), &day, 1_000_000.0),
+                    metric("OutputTokens", model.clone(), &day, 100_000.0),
+                    metric("ModelRequests", model, &day, 40.0)
+                ]}),
+            ),
+            p if p == format!("{AZURE_LEGACY}/providers/Microsoft.Insights/metrics") => {
+                if metrics.starts_with("InputTokens") {
+                    answer(200, &json!({ "value": [] }))
+                } else {
+                    answer(
+                        200,
+                        &json!({ "value": [
+                            metric("ProcessedPromptTokens", deployment.clone(), &day, 2_000.0),
+                            metric("GeneratedTokens", deployment.clone(), &day, 500.0),
+                            metric("AzureOpenAIRequests", deployment, &day, 4.0)
+                        ]}),
+                    )
+                }
+            }
+            p if p == format!("{AZURE_LEGACY}/deployments") => answer(
+                200,
+                &json!({ "value": [{ "name": "chat", "properties": { "model": { "name": "gpt-4o-mini" } } }] }),
+            ),
+            other => answer(404, &json!({ "error": format!("no {other}") })),
+        })
+    })
+}
+
+#[tokio::test]
+async fn an_azure_subscription_is_tested_as_its_app_registration() -> Result<(), String> {
+    let api = azure_subscription("2026-12-17T00:00:00Z".to_string(), true);
+    let settings = validate_settings(
+        TestedProvider::AzureOpenAi,
+        object(azure_config()),
+        object(json!({ "clientSecret": AZURE_SECRET })),
+        true,
+    )?;
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    let counts = result.counts.clone().unwrap_or_default();
+    // Both resources that serve models, the older one's deployment named by its model.
+    assert_eq!(counts.resources, Some(2));
+    assert_eq!(
+        (
+            counts.models,
+            counts.projects,
+            counts.people,
+            counts.api_keys
+        ),
+        (2, 2, 0, 0)
+    );
+    assert_eq!(counts.input_tokens, 1_002_000.0);
+    assert_eq!(counts.output_tokens, 100_500.0);
+    assert_eq!(counts.requests, 44.0);
+    // Azure Monitor names no cost: a test says none.
+    assert_eq!(counts.cost_usd, 0.0);
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(answered["counts"]["resources"], json!(2));
+
+    let requests = api.requests();
+    let paths: Vec<String> = requests.iter().map(path_of).collect();
+    // One sign-in for every read; the link to another host is not followed.
+    assert_eq!(
+        paths,
+        vec![
+            format!("/{AZURE_TENANT}/oauth2/v2.0/token"),
+            format!("/subscriptions/{AZURE_SUBSCRIPTION}/providers/Microsoft.CognitiveServices/accounts"),
+            format!("{AZURE_OPENAI}/providers/Microsoft.Insights/metrics"),
+            format!("{AZURE_LEGACY}/providers/Microsoft.Insights/metrics"),
+            format!("{AZURE_LEGACY}/providers/Microsoft.Insights/metrics"),
+            format!("{AZURE_LEGACY}/deployments"),
+        ]
+    );
+    let sign_in = &requests[0];
+    assert!(
+        sign_in
+            .url
+            .starts_with("https://login.microsoftonline.com/"),
+        "{}",
+        sign_in.url
+    );
+    assert_eq!(
+        field_of(sign_in, "grant_type").as_deref(),
+        Some("client_credentials")
+    );
+    assert_eq!(
+        field_of(sign_in, "client_id").as_deref(),
+        Some(AZURE_CLIENT)
+    );
+    assert_eq!(
+        field_of(sign_in, "scope").as_deref(),
+        Some("https://management.azure.com/.default")
+    );
+    let metrics = &requests[2];
+    assert!(
+        metrics
+            .url
+            .starts_with("https://management.azure.com/subscriptions/"),
+        "{}",
+        metrics.url
+    );
+    assert_eq!(
+        query_of(metrics, "api-version").as_deref(),
+        Some("2023-10-01")
+    );
+    assert_eq!(query_of(metrics, "interval").as_deref(), Some("P1D"));
+    assert_eq!(query_of(metrics, "aggregation").as_deref(), Some("Total"));
+    assert_eq!(
+        query_of(metrics, "$filter").as_deref(),
+        Some("ModelDeploymentName eq '*' and ModelName eq '*'")
+    );
+    // The last 7 UTC days, today included.
+    assert_eq!(
+        query_of(metrics, "timespan").as_deref(),
+        Some("2026-12-12T00:00:00.000Z/2026-12-19T00:00:00.000Z")
+    );
+    assert_eq!(
+        query_of(&requests[4], "metricnames").as_deref(),
+        Some("ProcessedPromptTokens,GeneratedTokens,AzureOpenAIRequests")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_azure_test_says_which_credential_or_role_is_missing() -> Result<(), String> {
+    let refused = validate_settings(
+        TestedProvider::AzureOpenAi,
+        object(azure_config()),
+        object(json!({ "clientSecret": "not-the-secret-0123456789" })),
+        true,
+    )?;
+    let api = azure_subscription("2026-12-17T00:00:00Z".to_string(), true);
+    let result = test_connection(&refused, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail, "{result:?}");
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(
+        answered["failureKind"],
+        json!("authentication"),
+        "{answered}"
+    );
+    assert!(
+        result.message.starts_with("Azure sign-in"),
+        "{}",
+        result.message
+    );
+    assert!(
+        !result.message.contains("not-the-secret"),
+        "{}",
+        result.message
+    );
+
+    // Nothing to read is no quiet account: the role to give.
+    let settings = validate_settings(
+        TestedProvider::AzureOpenAi,
+        object(azure_config()),
+        object(json!({ "clientSecret": AZURE_SECRET })),
+        true,
+    )?;
+    let empty = azure_subscription("2026-12-17T00:00:00Z".to_string(), false);
+    let result = test_connection(&settings, empty.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail, "{result:?}");
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(answered["failureKind"], json!("permission"), "{answered}");
+    assert!(
+        result
+            .message
+            .contains("Give the app registration the Monitoring Reader role"),
+        "{}",
+        result.message
+    );
+
+    // Settings Azure would refuse are refused before anyone is asked.
+    let bad = validate_settings(
+        TestedProvider::AzureOpenAi,
+        object(
+            json!({ "tenantId": "contoso", "clientId": AZURE_CLIENT, "subscriptionId": AZURE_SUBSCRIPTION, "cloud": "public" }),
+        ),
+        object(json!({ "clientSecret": AZURE_SECRET })),
+        true,
+    );
+    assert_eq!(
+        bad.err().as_deref(),
+        Some("Directory (tenant) ID must be the tenant GUID or a verified domain such as contoso.onmicrosoft.com.")
+    );
+    let missing = validate_settings(
+        TestedProvider::AzureOpenAi,
+        object(azure_config()),
+        Map::new(),
+        true,
+    );
+    assert!(missing.is_err(), "{missing:?}");
+    Ok(())
+}
+
+const VERTEX_ACCOUNT: &str = "reader@my-project-123456.iam.gserviceaccount.com";
+
+/// A service account key of the test's own, made when it runs: no key is committed.
+fn vertex_key() -> Result<String, String> {
+    use aws_lc_rs::encoding::AsDer as _;
+    use base64::Engine as _;
+    let pair = aws_lc_rs::signature::RsaKeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        .map_err(|error| error.to_string())?;
+    let der: aws_lc_rs::encoding::Pkcs8V1Der<'_> =
+        pair.as_der().map_err(|error| error.to_string())?;
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    Ok(json!({
+        "type": "service_account",
+        "client_email": VERTEX_ACCOUNT,
+        "private_key": format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"),
+        "token_uri": "https://oauth2.googleapis.com/token"
+    })
+    .to_string())
+}
+
+/// Cloud Monitoring with a day of Gemini in us-central1, or a sign-in Google refuses.
+fn vertex_project(refuse: bool) -> Arc<FakeApi> {
+    FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        if path == "/token" {
+            if refuse {
+                return Ok(answer(
+                    400,
+                    &json!({ "error": "invalid_grant", "error_description": "Invalid JWT Signature." }),
+                ));
+            }
+            return Ok(answer(
+                200,
+                &json!({ "access_token": "vertex-token-0123456789", "expires_in": 3599, "token_type": "Bearer" }),
+            ));
+        }
+        if request.header_value("Authorization") != Some("Bearer vertex-token-0123456789") {
+            return Ok(answer(
+                401,
+                &json!({ "error": { "status": "UNAUTHENTICATED" } }),
+            ));
+        }
+        let filter = query_of(request, "filter").unwrap_or_default();
+        let resource =
+            json!({ "labels": { "model_user_id": "gemini-2.5-flash", "location": "us-central1" } });
+        let hour = |end: &str, value: &str| json!({ "interval": { "startTime": "", "endTime": end }, "value": { "int64Value": value } });
+        Ok(match path.as_str() {
+            "/v3/projects/my-project-123456/timeSeries" if filter.contains("token_count") => {
+                answer(
+                    200,
+                    &json!({ "timeSeries": [
+                        { "metric": { "labels": { "type": "input" } }, "resource": resource,
+                          "points": [hour("2026-12-17T10:00:00Z", "4000"), hour("2026-12-17T11:00:00Z", "1000")] },
+                        { "metric": { "labels": { "type": "output" } }, "resource": resource,
+                          "points": [hour("2026-12-17T10:00:00Z", "800")] }
+                    ]}),
+                )
+            }
+            "/v3/projects/my-project-123456/timeSeries" => answer(
+                200,
+                &json!({ "timeSeries": [
+                    { "metric": { "labels": {} }, "resource": resource,
+                      "points": [hour("2026-12-17T10:00:00Z", "9")] }
+                ]}),
+            ),
+            other => answer(404, &json!({ "error": format!("no {other}") })),
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_vertex_ai_project_is_tested_as_its_service_account() -> Result<(), String> {
+    let key = vertex_key()?;
+    let settings = validate_settings(
+        TestedProvider::GoogleVertexAi,
+        object(json!({ "projectId": "my-project-123456" })),
+        object(json!({ "serviceAccountJson": key })),
+        true,
+    )?;
+    let api = vertex_project(false);
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    let counts = result.counts.clone().unwrap_or_default();
+    assert_eq!(
+        (
+            counts.models,
+            counts.projects,
+            counts.people,
+            counts.api_keys
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(counts.input_tokens, 5000.0);
+    assert_eq!(counts.output_tokens, 800.0);
+    assert_eq!(counts.requests, 9.0);
+    assert_eq!(counts.resources, None);
+
+    let requests = api.requests();
+    assert_eq!(requests.len(), 3, "one sign-in for both reads");
+    let sign_in = &requests[0];
+    assert_eq!(sign_in.url, "https://oauth2.googleapis.com/token");
+    assert_eq!(
+        field_of(sign_in, "grant_type").as_deref(),
+        Some("urn:ietf:params:oauth:grant-type:jwt-bearer")
+    );
+    let tokens = &requests[1];
+    assert!(
+        tokens.url.starts_with(
+            "https://monitoring.googleapis.com/v3/projects/my-project-123456/timeSeries?"
+        ),
+        "{}",
+        tokens.url
+    );
+    assert_eq!(
+        query_of(tokens, "filter").as_deref(),
+        Some("metric.type=\"aiplatform.googleapis.com/publisher/online_serving/token_count\"")
+    );
+    // The last 7 UTC days, up to the last whole hour.
+    assert_eq!(
+        query_of(tokens, "interval.startTime").as_deref(),
+        Some("2026-12-12T00:00:00.000Z")
+    );
+    assert_eq!(
+        query_of(tokens, "interval.endTime").as_deref(),
+        Some("2026-12-18T05:00:00.000Z")
+    );
+    assert_eq!(
+        query_of(tokens, "aggregation.alignmentPeriod").as_deref(),
+        Some("3600s")
+    );
+    let grouped: Vec<String> = url::Url::parse(&tokens.url)
+        .map(|url| {
+            url.query_pairs()
+                .filter(|(name, _)| name == "aggregation.groupByFields")
+                .map(|(_, value)| value.into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        grouped,
+        [
+            "resource.label.model_user_id",
+            "resource.label.location",
+            "metric.label.type"
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_vertex_ai_key_google_refuses_says_what_to_do() -> Result<(), String> {
+    let key = vertex_key()?;
+    let settings = validate_settings(
+        TestedProvider::GoogleVertexAi,
+        object(json!({ "projectId": "my-project-123456" })),
+        object(json!({ "serviceAccountJson": key })),
+        true,
+    )?;
+    let result = test_connection(&settings, vertex_project(true).as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail, "{result:?}");
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(
+        answered["failureKind"],
+        json!("authentication"),
+        "{answered}"
+    );
+    assert_eq!(
+        result.message,
+        format!("Google Cloud Monitoring refused the service account {VERTEX_ACCOUNT} (400, invalid_grant) while signing in: Invalid JWT Signature. The key may have been deleted or disabled, or may have expired: create a new key and save it again.")
+    );
+    assert!(!result.message.contains("PRIVATE KEY"));
+
+    // Settings Google would refuse are refused before anyone is asked.
+    for (config, secrets, said) in [
+        (
+            json!({ "projectId": "My Project" }),
+            json!({ "serviceAccountJson": key }),
+            "Project ID must be a Google Cloud project id: 6-30 lowercase letters, digits and hyphens, such as my-project-123456.",
+        ),
+        (
+            json!({ "projectId": "my-project-123456" }),
+            json!({ "serviceAccountJson": "not json" }),
+            "Service account key (JSON) must be a JSON object.",
+        ),
+        (
+            json!({ "projectId": "my-project-123456" }),
+            json!({ "serviceAccountJson": "{}" }),
+            "Service account JSON must contain client_email and private_key as strings.",
+        ),
+    ] {
+        let refused = validate_settings(
+            TestedProvider::GoogleVertexAi,
+            object(config),
+            object(secrets),
+            true,
+        );
+        assert_eq!(refused.err().as_deref(), Some(said));
+    }
+    Ok(())
+}
+
+const BEDROCK_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
+const BEDROCK_SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+/// CloudWatch with Claude and Nova in us-east-1, none in us-west-2, and a key id it does not
+/// know.
+fn bedrock_account() -> Arc<FakeApi> {
+    FakeApi::new(|request, _| {
+        let authorization = request.header_value("Authorization").unwrap_or_default();
+        if !authorization.contains(&format!("Credential={BEDROCK_KEY_ID}/")) {
+            return Ok(answer(
+                400,
+                &json!({ "__type": "com.amazon.coral.service#UnrecognizedClientException", "message": "The security token included in the request is invalid." }),
+            ));
+        }
+        let target = request.header_value("X-Amz-Target").unwrap_or_default();
+        let is_east = request
+            .url
+            .starts_with("https://monitoring.us-east-1.amazonaws.com/");
+        let body = ou_security_connectors::testing::json_of(request);
+        Ok(match target {
+            "GraniteServiceVersion20100801.ListMetrics" if is_east => answer(
+                200,
+                &json!({ "Metrics": [
+                    { "Dimensions": [{ "Name": "ModelId", "Value": "anthropic.claude-sonnet-4" }] },
+                    { "Dimensions": [{ "Name": "ModelId", "Value": "amazon.nova-pro-v1:0" }] },
+                    { "Dimensions": [{ "Name": "ModelId", "Value": "anthropic.claude-sonnet-4" }, { "Name": "ContextWindow", "Value": "long" }] }
+                ]}),
+            ),
+            "GraniteServiceVersion20100801.ListMetrics" => answer(200, &json!({ "Metrics": [] })),
+            "GraniteServiceVersion20100801.GetMetricData" => {
+                // Models sorted: amazon.nova-pro-v1:0 is q0, Claude q1.
+                let day = 1_797_465_600;
+                let results: Vec<Value> = read_queries(&body)
+                    .into_iter()
+                    .map(|id| {
+                        let value = match id.as_str() {
+                            "q1_0" => 1000.0,
+                            "q1_1" => 200.0,
+                            "q1_2" => 300.0,
+                            "q1_4" => 7.0,
+                            "q0_0" => 50.0,
+                            "q0_4" => 2.0,
+                            _ => 0.0,
+                        };
+                        json!({ "Id": id, "Timestamps": [day], "Values": [value] })
+                    })
+                    .collect();
+                answer(200, &json!({ "MetricDataResults": results }))
+            }
+            other => answer(
+                400,
+                &json!({ "__type": format!("#UnknownOperation {other}") }),
+            ),
+        })
+    })
+}
+
+fn read_queries(body: &Value) -> Vec<String> {
+    body["MetricDataQueries"]
+        .as_array()
+        .map(|queries| {
+            queries
+                .iter()
+                .filter_map(|query| query["Id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_amazon_bedrock_account_is_tested_with_its_access_key() -> Result<(), String> {
+    let settings = validate_settings(
+        TestedProvider::AwsBedrock,
+        object(json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": "us-east-1, us-west-2" })),
+        object(json!({ "secretAccessKey": BEDROCK_SECRET })),
+        true,
+    )?;
+    let api = bedrock_account();
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    let counts = result.counts.clone().unwrap_or_default();
+    // The two models of us-east-1; the long-context series is not read twice.
+    assert_eq!((counts.models, counts.projects), (2, 1));
+    // Claude's 1,000 input tokens and the 300 read from the cache, and Nova's 50.
+    assert_eq!(counts.input_tokens, 1350.0);
+    assert_eq!(counts.output_tokens, 200.0);
+    assert_eq!(counts.requests, 9.0);
+
+    let requests = api.requests();
+    let targets: Vec<(String, String)> = requests
+        .iter()
+        .map(|request| {
+            (
+                request.url.clone(),
+                request
+                    .header_value("X-Amz-Target")
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            (
+                "https://monitoring.us-east-1.amazonaws.com/".to_string(),
+                "GraniteServiceVersion20100801.ListMetrics".to_string()
+            ),
+            (
+                "https://monitoring.us-east-1.amazonaws.com/".to_string(),
+                "GraniteServiceVersion20100801.GetMetricData".to_string()
+            ),
+            (
+                "https://monitoring.us-west-2.amazonaws.com/".to_string(),
+                "GraniteServiceVersion20100801.ListMetrics".to_string()
+            ),
+        ]
+    );
+    let data = &requests[1];
+    assert!(
+        data.header_value("Authorization").unwrap_or_default().starts_with(&format!(
+            "AWS4-HMAC-SHA256 Credential={BEDROCK_KEY_ID}/20261218/us-east-1/monitoring/aws4_request"
+        )),
+        "{:?}",
+        data.header_value("Authorization")
+    );
+    assert_eq!(
+        data.header_value("Content-Type"),
+        Some("application/x-amz-json-1.0")
+    );
+    let body = ou_security_connectors::testing::json_of(data);
+    assert_eq!(read_queries(&body).len(), 10);
+    // The last 7 UTC days, as epoch seconds, a day a sum.
+    assert_eq!(body["StartTime"], json!(1_797_033_600));
+    assert_eq!(body["EndTime"], json!(1_797_638_400));
+    assert_eq!(
+        body["MetricDataQueries"][0]["MetricStat"]["Period"],
+        json!(86400)
+    );
+    assert_eq!(
+        body["MetricDataQueries"][0]["MetricStat"]["Stat"],
+        json!("Sum")
+    );
+    assert_eq!(
+        body["MetricDataQueries"][0]["MetricStat"]["Metric"]["Dimensions"],
+        json!([{ "Name": "ModelId", "Value": "amazon.nova-pro-v1:0" }])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_amazon_bedrock_key_aws_refuses_is_an_authentication_failure() -> Result<(), String> {
+    let settings = validate_settings(
+        TestedProvider::AwsBedrock,
+        object(json!({ "accessKeyId": "AKIAUNKNOWNKEY000000", "regions": "us-east-1" })),
+        object(json!({ "secretAccessKey": BEDROCK_SECRET })),
+        true,
+    )?;
+    let result = test_connection(&settings, bedrock_account().as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail, "{result:?}");
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(
+        answered["failureKind"],
+        json!("authentication"),
+        "{answered}"
+    );
+    assert!(
+        result
+            .message
+            .starts_with("Amazon CloudWatch ListMetrics request failed with HTTP 400"),
+        "{}",
+        result.message
+    );
+    assert!(!result.message.contains(BEDROCK_SECRET));
+
+    for (config, said) in [
+        (
+            json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": " , " }),
+            "Name at least one AWS Region, such as us-east-1.".to_string(),
+        ),
+        (
+            json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": "us-east-1, mars-north-1x" }),
+            "Region must be an AWS Region code such as us-east-1, eu-central-1 or us-gov-west-1.".to_string(),
+        ),
+        (
+            json!({ "accessKeyId": "short", "regions": "us-east-1" }),
+            "Access key ID must be 16-128 letters or digits, such as the 20-character id that starts with AKIA (long-lived) or ASIA (temporary).".to_string(),
+        ),
+        (
+            json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": (1..=11).map(|n| format!("us-east-{n}")).collect::<Vec<_>>().join(",") }),
+            "Name at most 10 AWS Regions in one connection.".to_string(),
+        ),
+    ] {
+        let refused = validate_settings(
+            TestedProvider::AwsBedrock,
+            object(config),
+            object(json!({ "secretAccessKey": BEDROCK_SECRET })),
+            true,
+        );
+        assert_eq!(refused.err(), Some(said));
+    }
     Ok(())
 }
 
@@ -429,6 +1101,16 @@ async fn save_connection(
     provider: &str,
     secrets: Value,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
+    save_connection_with(route, provider, json!({}), secrets).await
+}
+
+/// The same, with its settings.
+async fn save_connection_with(
+    route: &Route,
+    provider: &str,
+    config: Value,
+    secrets: Value,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
     let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection")
         .ok_or("no LlmObservabilityConnection table")?;
     let created = route
@@ -439,7 +1121,7 @@ async fn save_connection(
                 "projectId": route.project_a.to_string(),
                 "name": format!("{provider} connection"),
                 "provider": provider,
-                "config": {},
+                "config": config,
                 "secrets": secrets.to_string(),
             })),
             &InteractionProps::root(),
@@ -877,6 +1559,97 @@ async fn an_openai_account_is_read_into_daily_metrics_and_read_again_exactly() -
     // Nothing changed: nothing is written.
     let outcome = read_connection(&stores, connection, Utc::now()).await;
     assert_eq!(outcome.result["pointsWritten"], json!(0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_azure_subscription_is_read_with_its_tokens_priced() -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, clickhouse)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3"]).await?
+    else {
+        return Ok(());
+    };
+    let today = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|at| at.and_utc())
+        .ok_or("no today")?;
+    let api = azure_subscription(
+        today.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        true,
+    );
+    // The project prices gpt-4o itself; gpt-4o-mini goes by the list price.
+    sqlx::query(
+        r#"INSERT INTO "LlmModelPrice" ("_id", "version", "projectId", "modelPrefix",
+               "inputPricePerMillionTokensInUSD", "outputPricePerMillionTokensInUSD", "isEnabled")
+           VALUES ($1, 1, $2, 'gpt-4o', 2, 10, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(route.project_a)
+    .execute(&route.pool)
+    .await?;
+    let connection = save_connection_with(
+        &route,
+        "azure-openai",
+        azure_config(),
+        json!({ "clientSecret": AZURE_SECRET }),
+    )
+    .await?;
+    let stores = ReadStores {
+        pool: &route.pool,
+        service: route.service.as_ref(),
+        clickhouse: Some(&clickhouse),
+        valkey: None,
+        transport: api.as_ref(),
+        telemetry_ingestion_disabled: false,
+    };
+    let outcome = read_connection(&stores, connection, Utc::now()).await;
+    assert_eq!(outcome.status, ReadStatus::Success, "{outcome:?}");
+    let row = connection_row(&route.pool, connection).await?;
+    let result = &row["lastPullResult"];
+    assert_eq!(result["resources"], json!(2), "{row}");
+    assert_eq!(result["inputTokens"], json!(1_002_000.0), "{row}");
+    assert_eq!(result["requests"], json!(44.0), "{row}");
+
+    let stored = stored_metrics(&clickhouse, connection).await?;
+    let cost: Vec<(String, f64)> = stored
+        .iter()
+        .filter(|(name, ..)| name == "oneuptime.llm.provider.cost")
+        .map(|(_, _, _, project, total)| (project.clone(), *total))
+        .collect();
+    // eastus-ai's gpt-4o at the project's price: 1M input at 2 and 100k output at 10 = 3.
+    // legacy's gpt-4o-mini at the list price.
+    let mini = ou_telemetry::pipelines::LlmModelPriceService::compute_cost_usd(
+        "gpt-4o-mini",
+        2_000,
+        500,
+        0,
+        0,
+        &[],
+    )
+    .ok_or("gpt-4o-mini has no list price")?;
+    assert_eq!(cost.len(), 2, "{stored:?}");
+    for (project, total) in &cost {
+        let expected = if project == "eastus-ai" { 3.0 } else { mini };
+        assert!(
+            (total - expected).abs() < 1e-9,
+            "{project}: {total} vs {expected}"
+        );
+    }
+    let mut estimated = ou_db_ch::Statement::new();
+    estimated.push_sql(
+        "SELECT DISTINCT attributes['oneuptime.llm.cost.estimated'] AS estimated, attributes['gen_ai.provider.name'] AS provider FROM MetricItemV3 WHERE name = 'oneuptime.llm.provider.cost' AND attributes['oneuptime.llm.connection.id'] = ",
+    );
+    estimated.push_param(ou_db_ch::ChParamType::String, connection.to_string());
+    let rows = clickhouse
+        .query_statement_json_values(&estimated, &ou_db_ch::QuerySettings::default())
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["estimated"], json!("true"));
+    assert_eq!(rows[0]["provider"], json!("azure.ai.openai"));
     Ok(())
 }
 

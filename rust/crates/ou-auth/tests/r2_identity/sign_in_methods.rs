@@ -58,6 +58,7 @@ fn oidc(n: u8, owner: Option<&str>, name: &str, description: &str) -> OidcProvid
         email_claim: "email".to_string(),
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
+        sign_out_of_identity_provider: false,
         global_attachments: vec![],
     }
 }
