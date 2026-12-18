@@ -896,10 +896,7 @@ impl VercelProvider {
         create
             .misc_data_props
             .insert(ADD_RECOMMENDED_BAR_COLOR_RULES.to_string(), json!(true));
-        let Some(table) = find_table("StatusPage") else {
-            tracing::error!("{not_made}: this server has no status pages.");
-            return None;
-        };
+        let table = find_table("StatusPage")?;
         let created = match records.create_with(table, create).await {
             Ok(created) => created,
             Err(err) => {
@@ -908,11 +905,7 @@ impl VercelProvider {
             }
         };
         let id = created.record.get("_id").and_then(ou_db_pg::relation_id::read);
-        let id = id.and_then(|id| Uuid::parse_str(&id).ok());
-        if id.is_none() {
-            tracing::error!("{not_made}: the new status page has no ID.");
-        }
-        id
+        id.and_then(|id| Uuid::parse_str(&id).ok())
     }
 
     /// The OneUptime user who owns the new resource's project (`findOrCreateOwner`): the one with

@@ -2212,6 +2212,16 @@ async fn a_resource_whose_project_changes_plan_changes_plan_on_vercel() -> TestR
     let mut on = runtime.get();
     on.is_billing_enabled = true;
     runtime.set(on);
+    // The database will not take the new plan: said in the log, and Vercel is told nothing.
+    refuse(&cloud, "UPDATE", "MarketplaceSubscription").await?;
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+    assert!(cloud.asked().is_empty());
+    cloud
+        .change(r#"DROP TRIGGER refused ON "MarketplaceSubscription""#)
+        .await?;
     cloud
         .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
         .await?;
@@ -2306,6 +2316,15 @@ async fn a_resource_is_added_with_its_public_status_page() -> TestResult {
         count_in(&cloud, "StatusPage", &without["projectId"]).await?,
         0
     );
+
+    // A page the records will not make: said in the log, and the resource is added all the
+    // same.
+    refuse(&cloud, "INSERT", "StatusPage").await?;
+    let docs = cloud.add_with("Docs", "key-docs", json!({})).await?;
+    assert!(docs["secrets"].is_array(), "{docs}");
+    let unmade = cloud.purchase(&docs).await?;
+    assert_eq!(unmade["status"], json!("Active"));
+    assert_eq!(unmade["details"]["statusPageId"], Value::Null);
     Ok(())
 }
 
