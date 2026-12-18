@@ -12,6 +12,7 @@
 //! evaluation log is written to ClickHouse `MonitorLogV4`
 //! ([`crate::monitor_log`]).
 
+use crate::check_secret_values::{hide_in_check, secret_values_to_hide, HiddenSecretValues};
 use crate::criteria::{
     check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
     MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
@@ -39,7 +40,7 @@ use crate::lock_renewal::{
     DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer,
     EVALUATION_LOCK_REFRESH_INTERVAL,
 };
-use crate::monitor_keys::{MonitorKeyColumn, PauseReason, PresentedKey};
+use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use crate::monitor_log::{
     persist_incoming_email_request, persist_probe_last_monitoring_log,
     persist_server_monitor_response_with_options, read_monitor_log_retention_days,
@@ -49,6 +50,10 @@ use crate::monitor_metrics::extract_monitor_metric_points;
 use crate::probe_agreement::{
     check_probe_agreement, read_assigned_probes, CacheProbeVerdictStore, InMemoryProbeVerdictStore,
     ProbeAgreementResult, ProbeVerdictStore, ValkeyProbeVerdictStore,
+};
+use crate::probe_secrets::{
+    load_project_all_monitor_secrets, load_secrets_for_monitors, steps_reference_secrets,
+    DecryptedMonitorSecret, MonitorSecretCache,
 };
 use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
@@ -74,6 +79,7 @@ use ou_domain_core::{CoreDomainState, DomainError};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -450,6 +456,27 @@ pub fn find_step_to_judge<'a>(
     reported.or(steps.first()).copied()
 }
 
+/// `check` with the values of `secrets` that `monitor_steps` name hidden, the destination it
+/// echoes its step's as configured (`MonitorCheckSecretValues.hide`); as it came when there is
+/// nothing to hide.
+fn hide_check_secret_values<'c>(
+    monitor_steps: &Value,
+    secrets: &[DecryptedMonitorSecret],
+    check: &'c Value,
+) -> Cow<'c, Value> {
+    let values = secret_values_to_hide(monitor_steps, secrets);
+    let hidden = HiddenSecretValues::compile(values.iter().map(String::as_str));
+    if hidden.is_empty() {
+        return Cow::Borrowed(check);
+    }
+    let step = find_step_to_judge(
+        monitor_steps,
+        stored_id(check.get("monitorStepId")).as_deref(),
+    );
+    let configured = step.and_then(|step| step.get("monitorDestination"));
+    Cow::Owned(hide_in_check(check, &hidden, configured))
+}
+
 /// Whether a criteria of the monitor groups its incidents by a value in the
 /// request (`IncomingRequestIncidentGrouping.isGroupingConfigured`).
 fn groups_incidents(steps: &Value) -> bool {
@@ -626,6 +653,16 @@ pub struct PgMonitorEvaluator {
     receiving_coverage: Option<ReceivingCoverage>,
     realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
     probe_result_order: ProbeResultOrderTracker,
+    /// What reads the monitors' secrets, to hide their values in the checks made with them.
+    secret_reader: Option<MonitorSecretReader>,
+}
+
+/// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
+/// with, and the short-lived copy Node's `MonitorSecretService` keeps of them.
+#[derive(Clone)]
+struct MonitorSecretReader {
+    key_secrets: KeySecrets,
+    cache: Arc<MonitorSecretCache>,
 }
 
 impl std::fmt::Debug for PgMonitorEvaluator {
@@ -638,6 +675,7 @@ impl std::fmt::Debug for PgMonitorEvaluator {
             .field("has_heartbeat_state", &self.heartbeat_state.is_some())
             .field("has_receiving_coverage", &self.receiving_coverage.is_some())
             .field("has_realtime_emitter", &self.realtime_emitter.is_some())
+            .field("reads_monitor_secrets", &self.secret_reader.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -674,7 +712,19 @@ impl PgMonitorEvaluator {
             receiving_coverage,
             realtime_emitter: None,
             probe_result_order: ProbeResultOrderTracker::new(),
+            secret_reader: None,
         }
+    }
+
+    /// Reads the monitors' secrets with `key_secrets`, so that the values of the Text secrets
+    /// a monitor's steps name are hidden in each check made with them before anything reads it
+    /// (`MonitorCheckSecretValues`, #10825). Without it, a check is read as it came.
+    pub fn with_secret_values_hidden(mut self, key_secrets: KeySecrets) -> Self {
+        self.secret_reader = Some(MonitorSecretReader {
+            key_secrets,
+            cache: Arc::new(MonitorSecretCache::new()),
+        });
+        self
     }
 
     /// Attaches a ClickHouse `MonitorLogV4` writer (or custom sink) that records
@@ -852,6 +902,72 @@ impl PgMonitorEvaluator {
                 "failed to write not-evaluated MonitorLogV4 row"
             );
         }
+    }
+
+    /// `check`, made for the monitor `monitor_id` with `monitor_steps`, with the values of the
+    /// Text secrets its steps name hidden (`MonitorCheckSecretValues.hideInMonitorCheck`): of the
+    /// secrets the monitor may use. As it came when its steps name none - which costs no query -
+    /// or when this evaluator reads no secrets.
+    async fn with_monitor_secret_values_hidden<'c>(
+        &self,
+        monitor_id: Uuid,
+        monitor_steps: &Value,
+        check: &'c Value,
+    ) -> Result<Cow<'c, Value>, EvaluationError> {
+        let Some(reader) = &self.secret_reader else {
+            return Ok(Cow::Borrowed(check));
+        };
+        if !steps_reference_secrets(monitor_steps) {
+            return Ok(Cow::Borrowed(check));
+        }
+        let secrets = load_secrets_for_monitors(
+            &self.pool,
+            &reader.key_secrets,
+            Some(&reader.cache),
+            &[monitor_id],
+            None,
+        )
+        .await?
+        .remove(&monitor_id)
+        .unwrap_or_default();
+        Ok(hide_check_secret_values(monitor_steps, &secrets, check))
+    }
+
+    /// A Test Monitor run's `check` with the values of the secrets it ran with hidden
+    /// (`MonitorCheckSecretValues.hideInMonitorTestCheck`), as its probe's fetch filled them in
+    /// (`loadSecretsForMonitorTest`): its monitor's while the monitor is in the test's project,
+    /// and for a monitor not saved yet those every monitor of the project may use. As it came
+    /// when its steps name none, or when this evaluator reads no secrets.
+    pub async fn hide_monitor_test_secret_values(
+        &self,
+        project_id: Uuid,
+        monitor_id: Option<Uuid>,
+        monitor_steps: &Value,
+        check: &Value,
+    ) -> Result<Value, EvaluationError> {
+        let Some(reader) = &self.secret_reader else {
+            return Ok(check.clone());
+        };
+        if !steps_reference_secrets(monitor_steps) {
+            return Ok(check.clone());
+        }
+        let secrets = match monitor_id {
+            Some(monitor_id) => load_secrets_for_monitors(
+                &self.pool,
+                &reader.key_secrets,
+                None,
+                &[monitor_id],
+                Some(project_id),
+            )
+            .await?
+            .remove(&monitor_id)
+            .unwrap_or_default(),
+            None => {
+                load_project_all_monitor_secrets(&self.pool, &reader.key_secrets, project_id)
+                    .await?
+            }
+        };
+        Ok(hide_check_secret_values(monitor_steps, &secrets, check).into_owned())
     }
 
     /// Applies one probe's check (Node's `ProbeMonitorResponse`, as the probe
@@ -1152,6 +1268,12 @@ impl PgMonitorEvaluator {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         }
         let monitor = monitor.unless_paused()?;
+        // What the check carries of the secrets the monitor's steps name is hidden before
+        // anything reads it (`MonitorCheckSecretValues.hideInMonitorCheck`, #10825).
+        let hidden = self
+            .with_monitor_secret_values_hidden(monitor_id, &monitor.steps, response)
+            .await?;
+        let response: &Value = &hidden;
         let evaluation = Evaluation {
             monitor_id: monitor_id.to_string(),
             project_id: monitor.project_id.to_string(),

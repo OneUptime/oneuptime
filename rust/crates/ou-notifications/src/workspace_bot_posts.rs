@@ -780,6 +780,14 @@ impl WorkspaceBotPosts {
         &self.teams
     }
 
+    /// Whether this server is configured with a Microsoft Teams app.
+    pub fn has_teams_app(&self) -> bool {
+        self.teams_app
+            .client_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+    }
+
     /// Whether a master admin blocked the project (`BlockedProjectNotifications.isBlocked`);
     /// not blocked when that cannot be told.
     pub async fn is_project_blocked(&self, project_id: Uuid) -> bool {
