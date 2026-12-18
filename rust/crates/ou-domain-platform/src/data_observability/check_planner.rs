@@ -10,10 +10,13 @@
 
 use crate::data_observability::asset_facts::data_table_key;
 use crate::data_observability::check_sql::{
-    build_data_check_statement, build_freshness_statement, DataCheckTarget,
+    build_data_check_sample_statement, build_data_check_statement, build_freshness_statement,
+    DataCheckTarget,
 };
+use crate::data_observability::failing_rows::MaskedColumns;
 use crate::data_observability::js::decimal_column_value;
 use crate::data_observability::table_health::DataCheckRunResult;
+use crate::data_observability::table_reads::table_sensitivity;
 use chrono::{DateTime, Timelike, Utc};
 use ou_database_agent::check_types::{is_query_check_type, DBT_TEST};
 use ou_database_agent::work::{DatabaseAgentCheck, DatabaseAgentFreshnessRead};
@@ -52,6 +55,41 @@ pub struct PlannedDataCheck {
     pub params: Vec<String>,
     /// The most bytes it may scan, where the warehouse bills by them.
     pub max_bytes_scanned: Option<u64>,
+    /// A few of the rows it finds failing, read after it, where the project keeps them.
+    pub sample: Option<PlannedSample>,
+}
+
+/// The statement that reads a few of the rows a check found failing, and the table's columns to
+/// mask in what it reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedSample {
+    /// Its statement.
+    pub sql: String,
+    /// Its parameters.
+    pub params: Vec<String>,
+    /// The columns known to hold sensitive data, and their types (`maskedColumns`).
+    pub masked_columns: MaskedColumns,
+}
+
+/// Which columns of a table to mask in a sample of its failing rows (`readMaskedColumns`): the
+/// ones the scans found, and those whose names say what they hold, each by its type.
+async fn masked_columns_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    data_asset_id: Uuid,
+) -> Result<MaskedColumns, sqlx::Error> {
+    Ok(table_sensitivity(pool, project_id, data_asset_id)
+        .await?
+        .iter()
+        .filter_map(|item| {
+            let column = item.get("column").and_then(Value::as_str)?;
+            let data_type = item
+                .get("dataTypeId")
+                .and_then(Value::as_str)
+                .filter(|data_type| !data_type.is_empty())?;
+            Some((column.to_lowercase(), data_type.to_string()))
+        })
+        .collect())
 }
 
 /// A table's freshness column, read at a collection; no statement this time says only that the
@@ -445,15 +483,41 @@ pub async fn plan_due_checks(
                 .push(DataCheckRunResult::failed(check_id, TABLE_GONE_REFUSAL));
             continue;
         };
-        match build_data_check_statement(engine, &target_of(check, asset)) {
-            Ok(statement) => plan.planned.push(PlannedDataCheck {
-                check_id,
-                check_type: check.check_type.clone(),
-                is_segmented: statement.is_segmented,
-                sql: statement.sql,
-                params: statement.params,
-                max_bytes_scanned: limits,
-            }),
+        let target = target_of(check, asset);
+        // A sample's statement the builder refuses refuses its check, as Node's did.
+        let built = build_data_check_statement(engine, &target).and_then(|statement| {
+            let sample = if settings.keep_failing_rows {
+                build_data_check_sample_statement(engine, &target)?
+            } else {
+                None
+            };
+            Ok((statement, sample))
+        });
+        match built {
+            Ok((statement, sample)) => {
+                let sample = match sample {
+                    Some((sql, params)) => Some(PlannedSample {
+                        sql,
+                        params,
+                        masked_columns: masked_columns_of(
+                            pool,
+                            check.project_id,
+                            check.data_asset_id,
+                        )
+                        .await?,
+                    }),
+                    None => None,
+                };
+                plan.planned.push(PlannedDataCheck {
+                    check_id,
+                    check_type: check.check_type.clone(),
+                    is_segmented: statement.is_segmented,
+                    sql: statement.sql,
+                    params: statement.params,
+                    max_bytes_scanned: limits,
+                    sample,
+                });
+            }
             Err(error) => plan
                 .refused
                 .push(DataCheckRunResult::failed(check_id, error)),

@@ -42,6 +42,9 @@ use crate::clickhouse_health::{
     clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
+use crate::clickhouse_schema::{
+    clickhouse_schema_finding, ClickhouseSchema, CLICKHOUSE_SCHEMA_DRIFT,
+};
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::custom_channels::{
     custom_channel_findings, read_custom_channels_that_are_on, CustomChannelFact,
@@ -49,6 +52,7 @@ use crate::custom_channels::{
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
+use crate::datastore_versions::{datastore_version_findings, read_clickhouse_version, versions_of};
 use crate::delivery_ledger::{
     facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
     NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING,
@@ -127,6 +131,7 @@ use crate::twilio_callbacks::{
     TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_REFUSED,
 };
 use crate::update_available::{update_available_finding, UpdateSource};
+use crate::upgrade_health::{upgrade_finding, Upgrade, UPGRADE_IN_PROGRESS, UPGRADE_STUCK};
 use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
@@ -152,6 +157,12 @@ const QUEUE_PRIORITY_ORDER: &[&str] = &[
     "RecordCreatedFollowUp",
     "MonitorIngest",
 ];
+
+/// The audit log's queue (`AUDIT_LOG_WRITE_QUEUE_NAME`): its failed jobs hold
+/// entries ClickHouse never stored, kept nowhere else.
+const AUDIT_LOG_WRITE_QUEUE: &str = "AuditLogWrite";
+/// Audit log entries ClickHouse did not store (`AuditLogEntriesNotStored`).
+pub const AUDIT_LOG_ENTRIES_NOT_STORED: &str = "audit-log-entries-not-stored";
 
 /// The longest reason of a failed job a finding quotes.
 const MAX_REASON_LENGTH: usize = 300;
@@ -222,7 +233,11 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("migration-failed", "migrations"),
     ("startup-migration-failed", "migrations"),
     ("database-newer-than-app", "migrations"),
+    (UPGRADE_IN_PROGRESS, "migrations"),
+    (UPGRADE_STUCK, "migrations"),
+    (CLICKHOUSE_SCHEMA_DRIFT, "migrations"),
     ("queue-backlog", "queues"),
+    (AUDIT_LOG_ENTRIES_NOT_STORED, "queues"),
     ("background-jobs-failing", "queue-job-failures"),
     ("no-queue-workers", "queue-workers"),
     ("scheduled-jobs-overdue", "queue-workers"),
@@ -695,6 +710,7 @@ pub struct PgInstallationHealthFindings {
     telemetry_refusals_keys: TelemetryRefusalsKeys,
     realtime_connections_keys: RealtimeConnectionsKeys,
     network_check: Option<NetworkCheckStore>,
+    datastore_versions_read_on: Option<chrono::NaiveDate>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -747,7 +763,15 @@ impl PgInstallationHealthFindings {
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
             realtime_connections_keys: RealtimeConnectionsKeys::default(),
             network_check: None,
+            datastore_versions_read_on: None,
         }
+    }
+
+    /// The day the datastores' versions are judged on, for their end of
+    /// life: today, unless a test says otherwise.
+    pub fn with_datastore_versions_read_on(mut self, day: chrono::NaiveDate) -> Self {
+        self.datastore_versions_read_on = Some(day);
+        self
     }
 
     /// Where the last Network check is kept: Valkey, and the process that
@@ -1077,6 +1101,7 @@ impl PgInstallationHealthFindings {
             telemetry_refusals,
             realtime_connections,
             network_check,
+            clickhouse_version,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1258,9 +1283,36 @@ impl PgInstallationHealthFindings {
                     .unwrap_or_else(|| NetworkCheckStore::new(self.cache.clone()));
                 within_deadline(store.read(Utc::now())).await.ok().flatten()
             }),
+            // What ClickHouse says it runs (#12893): a fact read beside the
+            // checks, within the deadline, and none when it does not say.
+            Box::pin(async {
+                let client = self
+                    .clickhouse
+                    .as_deref()
+                    .filter(|_| clickhouse.reachable)?;
+                within_deadline(read_clickhouse_version(client))
+                    .await
+                    .ok()
+                    .flatten()
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // The datastores' versions against those OneUptime runs on (#12893):
+        // Valkey's from the INFO its health was read from.
+        let valkey_version = match &valkey_health {
+            Some(Ok(Ok((info, _)))) => info.valkey_version.clone(),
+            _ => None,
+        };
+        let versions = versions_of(
+            postgres.server_version.as_deref(),
+            clickhouse_version.as_deref(),
+            valkey_version.as_deref(),
+            self.datastore_versions_read_on,
+        );
+        for found in datastore_version_findings(&versions, self.install_kind) {
+            checks.push(found);
+        }
         // Health's own reading of Valkey's memory, which the telemetry refusals read too.
         let own_valkey_memory = match &valkey_health {
             Some(Ok(Ok((info, _)))) => Some(TelemetryQueueValkeyMemory {
@@ -1338,12 +1390,12 @@ impl PgInstallationHealthFindings {
         }
 
         let (migrations, queues, workers, probes) = if postgres.reachable {
-            let migrations = self.check_migrations(&mut checks).await;
+            let (migrations, upgrade) = self.check_migrations(&mut checks).await;
             let queues = self.check_queues(&mut checks).await;
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
-            self.check_version(&mut checks).await;
+            self.check_version(&mut checks, upgrade.as_ref()).await;
             self.check_enterprise_license(&mut checks).await;
             (migrations, queues, workers, probes)
         } else {
@@ -1816,7 +1868,14 @@ impl PgInstallationHealthFindings {
     /// migrated it (`databaseAheadFindings`). Where this server applies the
     /// migrations as it starts, a pending or failed one offers to run them
     /// again (`InstallationHealthFindingActions`).
-    async fn check_migrations(&self, checks: &mut Checks) -> MigrationHealthStatus {
+    /// The migrations (`migrationFindings`, `upgradeFindings`,
+    /// `clickhouseSchemaFindings`, `startupMigrationFindings`,
+    /// `databaseAheadFindings`), and the upgrade to a newer release that has
+    /// not finished, which the version check reads too.
+    async fn check_migrations(
+        &self,
+        checks: &mut Checks,
+    ) -> (MigrationHealthStatus, Option<Upgrade>) {
         let last_migrated_version: Option<String> = sqlx::query_scalar(
             r#"
             SELECT "lastMigratedVersion"
@@ -1848,10 +1907,11 @@ impl PgInstallationHealthFindings {
             Ok(applied) => applied,
             Err(err) => {
                 checks.failed("migrations", err);
-                return MigrationHealthStatus {
+                let status = MigrationHealthStatus {
                     last_migrated_version,
                     ..MigrationHealthStatus::default()
                 };
+                return (status, None);
             }
         };
         let status = MigrationHealthStatus {
@@ -1868,7 +1928,7 @@ impl PgInstallationHealthFindings {
                 "migrations",
                 "this server was not told which migrations its release holds",
             );
-            return status;
+            return (status, None);
         };
         let records = crate::migration_status::MigrationRecords::read(&self.pool).await;
         let answer = crate::migration_status::migration_status(
@@ -1885,7 +1945,7 @@ impl PgInstallationHealthFindings {
         for finding in self.migration_findings(&facts) {
             checks.push(finding);
         }
-        status
+        (status, facts.upgrade)
     }
 
     /// The findings of the migrations `facts` (`migrationFindings`,
@@ -1930,6 +1990,23 @@ impl PgInstallationHealthFindings {
                 built = built.action(rerun);
             }
             findings.push(built.build());
+        }
+        // An upgrade to a newer release that has not finished (#12883).
+        if let Some(upgrade) = &facts.upgrade {
+            findings.push(upgrade_finding(
+                upgrade,
+                &self.app_version,
+                self.install_kind,
+                fix_on,
+            ));
+        }
+        // What the latest ClickHouse schema sync could not do (#12891).
+        if let Some(found) = facts
+            .clickhouse_schema
+            .as_ref()
+            .and_then(|schema| clickhouse_schema_finding(schema, self.install_kind))
+        {
+            findings.push(found);
         }
         if let Some(failure) = &facts.startup_failure {
             let built = finding(
@@ -2375,7 +2452,9 @@ impl PgInstallationHealthFindings {
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
     /// when it is newer than this server's (`versionFindings`): said by what
     /// lies in between, as the update check read it ([`UpdateSource`]).
-    async fn check_version(&self, checks: &mut Checks) {
+    /// A newer release (`versionFindings`): none while an upgrade to it, or
+    /// past it, has not finished - the upgrade's finding says what to do.
+    async fn check_version(&self, checks: &mut Checks, upgrade: Option<&Upgrade>) {
         let latest = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
                WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
@@ -2389,7 +2468,8 @@ impl PgInstallationHealthFindings {
                     .map(|latest| latest.trim().to_string())
                     .filter(|latest| {
                         crate::admin_health::is_update_available(&self.app_version, latest)
-                    });
+                    })
+                    .filter(|latest| !upgrade.is_some_and(|upgrade| upgrade.reaches(latest)));
                 if let Some(latest) = newer {
                     // What lies in between; a read that fails says so, and
                     // the finding says what is known without it, as Node's.
@@ -2502,8 +2582,39 @@ impl PgInstallationHealthFindings {
         if let Some(found) = failing {
             checks.push(found);
         }
+        if let Some(found) = self.audit_log_entries_finding().await {
+            checks.push(found);
+        }
 
         status
+    }
+
+    /// Audit log entries ClickHouse did not store (#12933,
+    /// `auditLogEntryFindings`): while the audit log's queue keeps failed
+    /// jobs, each holding one entry or more that is stored nowhere else.
+    /// Worth a look: OneUptime works, but the audit log misses them until a
+    /// master admin retries them. Nothing is said where the count was not
+    /// read.
+    async fn audit_log_entries_finding(&self) -> Option<HealthFinding> {
+        let kept: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
+                .bind(AUDIT_LOG_WRITE_QUEUE)
+                .fetch_one(&self.pool)
+                .await
+                .ok()?;
+        let kept = u64::try_from(kept).ok().filter(|kept| *kept > 0)?;
+        let catalogue = catalogue();
+        Some(
+            finding(
+                AUDIT_LOG_ENTRIES_NOT_STORED,
+                InstallationHealthLevel::Warn,
+                self.install_kind,
+            )
+            .plural("entries", catalogue.plural("auditLogEntries", kept))
+            .admin_path(self.queues_admin_path(catalogue.admin_path("overview")))
+            .guide_path(catalogue.guide("auditLogEntriesNotStored"))
+            .build(),
+        )
     }
 
     /// Background Queues, on the Enterprise Edition; the page of every
@@ -3129,6 +3240,11 @@ pub struct MigrationFacts {
     pub startup_failure: Option<PendingMigrationFailure>,
     /// Schema migrations a newer release applied, when there are some.
     pub ahead: Option<MigrationsAhead>,
+    /// An upgrade to a newer release that has not finished.
+    pub upgrade: Option<Upgrade>,
+    /// What the latest ClickHouse schema sync found, with the data
+    /// migrations left that may change it.
+    pub clickhouse_schema: Option<ClickhouseSchema>,
     /// The runners whose status could not be read, and why.
     pub unread: Vec<String>,
 }
@@ -3180,6 +3296,10 @@ impl MigrationFacts {
             failure: pending_failure_of(postgres).or_else(|| pending_failure_of(data)),
             startup_failure,
             ahead,
+            upgrade: answer.get("upgrade").and_then(Upgrade::read),
+            clickhouse_schema: answer
+                .get("clickhouseSchema")
+                .and_then(|sync| ClickhouseSchema::read(sync, pending_of(data))),
             unread,
         }
     }

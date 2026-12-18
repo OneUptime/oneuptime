@@ -17,6 +17,9 @@ use axum::response::IntoResponse;
 use axum::Json;
 use ou_cache::{CacheBackend, CacheError, DistributedLock};
 use ou_config::EnvSource;
+use ou_runtime::app_metrics::access::{
+    count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -821,6 +824,33 @@ pub struct FixedCounterSpec<S> {
     pub limit: u64,
 }
 
+/// The name a rate limit's scope is counted under (`rate_limit.scope`), as Node's limiters named
+/// it (their scope enums' values).
+pub trait RateLimitScopeName {
+    /// The scope's name.
+    fn scope_name(&self) -> &'static str;
+}
+
+impl RateLimitScopeName for &'static str {
+    fn scope_name(&self) -> &'static str {
+        self
+    }
+}
+
+/// Implements [`RateLimitScopeName`] for a scope enum, each variant with Node's name.
+#[macro_export]
+macro_rules! rate_limit_scope_names {
+    ($scope:ty { $($variant:ident => $name:literal),+ $(,)? }) => {
+        impl $crate::rate_limit::RateLimitScopeName for $scope {
+            fn scope_name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
 /// Refusal metadata returned when any counter crosses its limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CounterRefusal<S> {
@@ -897,13 +927,44 @@ pub fn sanitize_key_segment(value: &str, allow_at_sign: bool) -> String {
 ///    refuse **without** incrementing `/64` counters (so one noisy host never burns
 ///    the shared `/64` allowance).
 /// 3. Increment `/64` counters. If any exceeds its limit, refuse.
-pub async fn count_client_request<S: Copy>(
+///
+/// Each refusal is counted in `oneuptime.rate_limit.rejected.count` by its scope and the count
+/// that refused it, and a store that did not answer in `oneuptime.rate_limit.unavailable.count`
+/// (`ClientRateLimitCounter.recordRefusal` and `recordUnavailable`).
+pub async fn count_client_request<S: Copy + RateLimitScopeName>(
     store: &dyn RateLimitStore,
     client_ip: &str,
     ttl_seconds: u64,
     fixed_counters: &[FixedCounterSpec<S>],
     client_counters: &[ClientCounterSpec<S>],
 ) -> Result<Option<CounterRefusal<S>>, RateLimitStoreError> {
+    let counted = count_uncounted_client_request(
+        store,
+        client_ip,
+        ttl_seconds,
+        fixed_counters,
+        client_counters,
+    )
+    .await;
+    match &counted {
+        Ok(Some((refusal, granularity))) => {
+            count_rate_limit_refusal(refusal.scope.scope_name(), *granularity);
+        }
+        Ok(None) => {}
+        Err(_) => count_rate_limit_unavailable(),
+    }
+    counted.map(|refused| refused.map(|(refusal, _)| refusal))
+}
+
+/// [`count_client_request`], with the count that refused: the client's address, its IPv6 `/64`,
+/// or a fixed count.
+async fn count_uncounted_client_request<S: Copy>(
+    store: &dyn RateLimitStore,
+    client_ip: &str,
+    ttl_seconds: u64,
+    fixed_counters: &[FixedCounterSpec<S>],
+    client_counters: &[ClientCounterSpec<S>],
+) -> Result<Option<(CounterRefusal<S>, RateLimitGranularity)>, RateLimitStoreError> {
     let client = RateLimitClient::from_client_ip(client_ip);
     let network = client.ipv6_network_64.as_deref();
 
@@ -913,36 +974,45 @@ pub async fn count_client_request<S: Copy>(
             let net_key = spec.key_for(net);
             let current = store.get_count(&net_key).await?;
             if current > spec.effective_network_limit() {
-                return Ok(Some(CounterRefusal {
-                    scope: spec.scope,
-                    ipv6_network_64: Some(net.to_string()),
-                    is_first_refusal_in_window: false,
-                }));
+                return Ok(Some((
+                    CounterRefusal {
+                        scope: spec.scope,
+                        ipv6_network_64: Some(net.to_string()),
+                        is_first_refusal_in_window: false,
+                    },
+                    RateLimitGranularity::Ipv6Network,
+                )));
             }
         }
     }
 
     // Step 2: Increment fixed counters, then per-address counters.
-    let mut first_refusal: Option<CounterRefusal<S>> = None;
+    let mut first_refusal: Option<(CounterRefusal<S>, RateLimitGranularity)> = None;
     for spec in fixed_counters {
         let count = store.increment_by(&spec.key, 1, ttl_seconds).await?;
         if first_refusal.is_none() && count > spec.limit {
-            first_refusal = Some(CounterRefusal {
-                scope: spec.scope,
-                ipv6_network_64: None,
-                is_first_refusal_in_window: count == spec.limit + 1,
-            });
+            first_refusal = Some((
+                CounterRefusal {
+                    scope: spec.scope,
+                    ipv6_network_64: None,
+                    is_first_refusal_in_window: count == spec.limit + 1,
+                },
+                RateLimitGranularity::Fixed,
+            ));
         }
     }
     for spec in client_counters {
         let addr_key = spec.key_for(&client.address);
         let count = store.increment_by(&addr_key, 1, ttl_seconds).await?;
         if first_refusal.is_none() && count > spec.limit {
-            first_refusal = Some(CounterRefusal {
-                scope: spec.scope,
-                ipv6_network_64: None,
-                is_first_refusal_in_window: count == spec.limit + 1,
-            });
+            first_refusal = Some((
+                CounterRefusal {
+                    scope: spec.scope,
+                    ipv6_network_64: None,
+                    is_first_refusal_in_window: count == spec.limit + 1,
+                },
+                RateLimitGranularity::Address,
+            ));
         }
     }
 
@@ -953,17 +1023,20 @@ pub async fn count_client_request<S: Copy>(
 
     // Step 3: Increment IPv6 /64 counters.
     if let Some(net) = network {
-        let mut net_refusal: Option<CounterRefusal<S>> = None;
+        let mut net_refusal: Option<(CounterRefusal<S>, RateLimitGranularity)> = None;
         for spec in client_counters {
             let net_key = spec.key_for(net);
             let net_limit = spec.effective_network_limit();
             let count = store.increment_by(&net_key, 1, ttl_seconds).await?;
             if net_refusal.is_none() && count > net_limit {
-                net_refusal = Some(CounterRefusal {
-                    scope: spec.scope,
-                    ipv6_network_64: Some(net.to_string()),
-                    is_first_refusal_in_window: count == net_limit + 1,
-                });
+                net_refusal = Some((
+                    CounterRefusal {
+                        scope: spec.scope,
+                        ipv6_network_64: Some(net.to_string()),
+                        is_first_refusal_in_window: count == net_limit + 1,
+                    },
+                    RateLimitGranularity::Ipv6Network,
+                ));
             }
         }
         return Ok(net_refusal);
@@ -1105,6 +1178,8 @@ pub enum IdentityRateLimitScope {
     /// Per client IP across all accounts.
     Ip,
 }
+
+rate_limit_scope_names!(IdentityRateLimitScope { Account => "account", Ip => "ip" });
 
 /// Per-bucket window and threshold configuration for `IdentityRateLimit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1421,6 +1496,8 @@ pub enum FormRateLimitScope {
     /// Per form across all clients (post-validation submissions / hourly file allowance).
     Form,
 }
+
+rate_limit_scope_names!(FormRateLimitScope { FormAndIp => "form-and-ip", Ip => "ip", Form => "form" });
 
 /// Configuration for `FormRateLimit` (with `FORM_*` -> `INCIDENT_FORM_*` env fallback).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1739,6 +1816,12 @@ pub enum McpOAuthRateLimitBucket {
     McpRequest,
 }
 
+impl RateLimitScopeName for McpOAuthRateLimitBucket {
+    fn scope_name(&self) -> &'static str {
+        self.as_str()
+    }
+}
+
 impl McpOAuthRateLimitBucket {
     /// Exact wire/Redis bucket name.
     pub fn as_str(self) -> &'static str {
@@ -2021,6 +2104,8 @@ pub enum OnCallCalendarFeedRateLimitScope {
     Ip,
 }
 
+rate_limit_scope_names!(OnCallCalendarFeedRateLimitScope { Token => "token", Ip => "ip" });
+
 /// Configuration for `OnCallCalendarFeedRateLimit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OnCallCalendarFeedRateLimitConfig {
@@ -2171,6 +2256,8 @@ pub enum SecurityBlocklistFeedRateLimitScope {
     Ip,
 }
 
+rate_limit_scope_names!(SecurityBlocklistFeedRateLimitScope { Feed => "feed", Ip => "ip" });
+
 /// What a firewall that fetches a feed too often is told
 /// (`SecurityBlocklistFeedRateLimit.RATE_LIMITED_MESSAGE`).
 pub const SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE: &str = "This feed was fetched too often from your address. Fetch it at most once a minute; the firewall keeps the list it has until then.";
@@ -2316,6 +2403,8 @@ pub enum PublicDashboardRateLimitScope {
     /// Per client IP across all dashboards / status pages.
     Ip,
 }
+
+rate_limit_scope_names!(PublicDashboardRateLimitScope { Dashboard => "dashboard", Ip => "ip" });
 
 /// Configuration for all 4 `PublicDashboardRateLimit` buckets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2586,6 +2675,8 @@ pub enum SubscriberNotificationRateLimitScope {
     User,
 }
 
+rate_limit_scope_names!(SubscriberNotificationRateLimitScope { User => "user" });
+
 /// Resolves a user ID key identically for preview and test-send limiters, as
 /// `SubscriberNotificationTestSendRateLimit.resolveUserKey` does: `"anonymous"` with no
 /// user, and otherwise the id in lower case when that is a UUID, `"invalid"` when not. The
@@ -2795,6 +2886,8 @@ pub enum VerificationCodeRateLimitScope {
     /// Per client IP (and IPv6 `/64`).
     Ip,
 }
+
+rate_limit_scope_names!(VerificationCodeRateLimitScope { Item => "item", User => "user", Ip => "ip" });
 
 /// Thresholds for a single `VerificationCodeRateLimit` bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

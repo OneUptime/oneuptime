@@ -545,6 +545,18 @@ pub const FANIN_BATCH_ROWS_BUCKETS: &[f64] = &[
     1.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0, 100000.0,
 ];
 
+/// The bucket bounds OpenTelemetry's SDK gives a histogram that names none.
+pub const OTEL_DEFAULT_HISTOGRAM_BUCKETS: &[f64] = &[
+    0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 250.0, 500.0, 750.0, 1000.0, 2500.0, 5000.0, 7500.0,
+    10000.0,
+];
+
+/// Bucket bounds of a pass of the daily metered usage report, in s
+/// (`BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS`).
+pub const BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS: &[f64] = &[
+    600.0, 1800.0, 3600.0, 7200.0, 14400.0, 28800.0, 43200.0, 86400.0, 172800.0, 345600.0,
+];
+
 /// Bucket bounds of a call to an AI model, in ms (`GEN_AI_DURATION_BUCKETS_IN_MS`).
 pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
     50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0,
@@ -1832,6 +1844,198 @@ pub mod automation {
     }
 }
 
+/// Sign-ins, limits, billing and integrations, as AppMetrics.ts defines them: each sign-in
+/// attempt, each request a rate limit refused, and the billing, license, marketplace and
+/// connection reads' runs.
+pub mod access {
+    use super::{
+        counter, gauge, histogram, Metric, BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS,
+        OTEL_DEFAULT_HISTOGRAM_BUCKETS,
+    };
+
+    pub static AUTH_ATTEMPT_COUNT: Metric = counter(
+        "oneuptime.auth.attempt.count",
+        "1",
+        &["auth.method", "outcome"],
+        "Number of authentication attempts handled by Identity endpoints, partitioned by method and outcome.",
+    );
+    pub static RATE_LIMIT_REJECTED_COUNT: Metric = counter(
+        "oneuptime.rate_limit.rejected.count",
+        "1",
+        &["rate_limit.scope", "rate_limit.granularity"],
+        "Number of requests refused by Redis-backed rate limiters, partitioned by scope and granularity.",
+    );
+    pub static RATE_LIMIT_UNAVAILABLE_COUNT: Metric = counter(
+        "oneuptime.rate_limit.unavailable.count",
+        "1",
+        &[],
+        "Number of rate-limit evaluations that failed due to Redis unavailability or unexpected pipeline responses.",
+    );
+    pub static CONNECTION_READ_DUE_UNCLAIMED: Metric = histogram(
+        "oneuptime.connection_read.due_unclaimed",
+        "1",
+        &["connection.kind", "reason"],
+        OTEL_DEFAULT_HISTOGRAM_BUCKETS,
+        "Number of connections due for a scheduled read that a scheduler tick left for the next minute, partitioned by connection kind and the reason the tick stopped.",
+    );
+    pub static LICENSE_SYNC_COUNT: Metric = counter(
+        "oneuptime.license.sync.count",
+        "1",
+        &["outcome"],
+        "Number of enterprise license sync / user-count report runs, partitioned by outcome.",
+    );
+    pub static BILLING_WEBHOOK_COUNT: Metric = counter(
+        "oneuptime.billing.webhook.count",
+        "1",
+        &["billing.event.type", "outcome"],
+        "Number of billing provider webhook events processed, partitioned by event type and outcome.",
+    );
+    pub static BILLING_METERED_REPORT_COUNT: Metric = counter(
+        "oneuptime.billing.metered_report.count",
+        "1",
+        &["billing.product", "outcome"],
+        "Number of metered billing usage reports submitted per product, partitioned by product and outcome.",
+    );
+    pub static BILLING_METERED_REPORT_PASS_COUNT: Metric = counter(
+        "oneuptime.billing.metered_report.pass.count",
+        "1",
+        &["event"],
+        "Passes of the daily metered usage report over every project, partitioned by event (started, finished).",
+    );
+    pub static BILLING_METERED_REPORT_PASS_DURATION: Metric = histogram(
+        "oneuptime.billing.metered_report.pass.duration",
+        "s",
+        &[],
+        BILLING_METERED_REPORT_PASS_DURATION_BUCKETS_IN_SECONDS,
+        "How long a pass of the daily metered usage report took, from its start to its last project, over all of its runs.",
+    );
+    pub static BILLING_METERED_REPORT_PASS_PROJECTS_LEFT: Metric = gauge(
+        "oneuptime.billing.metered_report.pass.projects_left",
+        "1",
+        &[],
+        "Projects the daily metered usage report's pass under way has still to report, as its last run on this server left it.",
+    );
+    pub static MARKETPLACE_USAGE_REPORT_COUNT: Metric = counter(
+        "oneuptime.marketplace.usage_report.count",
+        "1",
+        &["marketplace.provider", "outcome"],
+        "Number of cloud marketplace usage reports dispatched, partitioned by marketplace provider and outcome.",
+    );
+
+    /// Every metric of the page's sign-ins, limits, billing and integrations table, in its order.
+    pub static ALL: [&Metric; 11] = [
+        &AUTH_ATTEMPT_COUNT,
+        &RATE_LIMIT_REJECTED_COUNT,
+        &RATE_LIMIT_UNAVAILABLE_COUNT,
+        &CONNECTION_READ_DUE_UNCLAIMED,
+        &LICENSE_SYNC_COUNT,
+        &BILLING_WEBHOOK_COUNT,
+        &BILLING_METERED_REPORT_COUNT,
+        &BILLING_METERED_REPORT_PASS_COUNT,
+        &BILLING_METERED_REPORT_PASS_DURATION,
+        &BILLING_METERED_REPORT_PASS_PROJECTS_LEFT,
+        &MARKETPLACE_USAGE_REPORT_COUNT,
+    ];
+
+    /// Those this release does not record yet: the connection reads', the license's, billing's
+    /// and the marketplaces'.
+    pub static NOT_RECORDED: [&Metric; 8] = [
+        &CONNECTION_READ_DUE_UNCLAIMED,
+        &LICENSE_SYNC_COUNT,
+        &BILLING_WEBHOOK_COUNT,
+        &BILLING_METERED_REPORT_COUNT,
+        &BILLING_METERED_REPORT_PASS_COUNT,
+        &BILLING_METERED_REPORT_PASS_DURATION,
+        &BILLING_METERED_REPORT_PASS_PROJECTS_LEFT,
+        &MARKETPLACE_USAGE_REPORT_COUNT,
+    ];
+
+    /// How a sign-in attempt was made (`auth.method`, Node's `AuthMetricMethod`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AuthMethod {
+        /// An email and its password.
+        Password,
+        /// A passkey.
+        Passkey,
+        /// A link sent by email.
+        MagicLink,
+        /// A new account.
+        SignUp,
+        /// A session's refresh token.
+        RefreshToken,
+    }
+
+    impl AuthMethod {
+        /// The method as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Password => "password",
+                Self::Passkey => "passkey",
+                Self::MagicLink => "magic_link",
+                Self::SignUp => "signup",
+                Self::RefreshToken => "refresh_token",
+            }
+        }
+    }
+
+    /// Counts one sign-in attempt answered with `status_code` (`trackAuthAttempt`): `success`
+    /// for 2xx and 3xx, `failure` for anything else.
+    pub fn count_auth_attempt(method: AuthMethod, status_code: u16) {
+        let outcome = if (200..400).contains(&status_code) {
+            "success"
+        } else {
+            "failure"
+        };
+        AUTH_ATTEMPT_COUNT.add(
+            1.0,
+            &[("auth.method", method.as_str()), ("outcome", outcome)],
+        );
+    }
+
+    /// Which count of a client refused it (`rate_limit.granularity`): its address, its IPv6
+    /// `/64`, or a fixed count of its own.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RateLimitGranularity {
+        /// The client's address.
+        Address,
+        /// The IPv6 `/64` it is in.
+        Ipv6Network,
+        /// A count that is not the client's address (an account, a key).
+        Fixed,
+    }
+
+    impl RateLimitGranularity {
+        /// The granularity as Node counts it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Address => "address",
+                Self::Ipv6Network => "ipv6_network",
+                Self::Fixed => "fixed",
+            }
+        }
+    }
+
+    /// Counts a request a rate limit refused (`ClientRateLimitCounter.recordRefusal`): by the
+    /// limit's scope, cut to 64 characters as Node cut it, and its granularity.
+    pub fn count_rate_limit_refusal(scope: &str, granularity: RateLimitGranularity) {
+        let scope = if scope.is_empty() { "unknown" } else { scope };
+        let scope: String = scope.chars().take(64).collect();
+        RATE_LIMIT_REJECTED_COUNT.add(
+            1.0,
+            &[
+                ("rate_limit.scope", scope.as_str()),
+                ("rate_limit.granularity", granularity.as_str()),
+            ],
+        );
+    }
+
+    /// Counts a rate limit that could not be counted, its store not answering
+    /// (`ClientRateLimitCounter.recordUnavailable`).
+    pub fn count_rate_limit_unavailable() {
+        RATE_LIMIT_UNAVAILABLE_COUNT.add(1.0, &[]);
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
@@ -2437,6 +2641,7 @@ mod tests {
             .chain(health::ALL.iter())
             .chain(telemetry_ingest::ALL.iter())
             .chain(automation::ALL.iter())
+            .chain(access::ALL.iter())
             .chain(probe::ALL.iter())
             .map(|metric| metric.name)
             .collect();
@@ -2578,6 +2783,72 @@ mod tests {
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
         }
+    }
+
+    #[test]
+    fn each_sign_in_limit_billing_and_integration_metric_is_the_one_the_monitor_oneuptime_page_lists(
+    ) {
+        assert_eq!(
+            rows_under("### Sign-ins, limits, billing and integrations"),
+            defined_rows(&access::ALL)
+        );
+        for metric in access::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_sign_ins_and_billing() {
+        for (language, note) in notes_before_each_table("| `oneuptime.auth.attempt.count`") {
+            for metric in access::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = access::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sign_in_and_a_rate_limits_refusal_are_counted_as_node_counted_them() {
+        access::count_auth_attempt(access::AuthMethod::Password, 200);
+        access::count_auth_attempt(access::AuthMethod::Password, 302);
+        access::count_auth_attempt(access::AuthMethod::Password, 401);
+        access::count_auth_attempt(access::AuthMethod::RefreshToken, 500);
+        let attempts = |method: &str, outcome: &str| {
+            access::AUTH_ATTEMPT_COUNT.sum_of(&[("auth.method", method), ("outcome", outcome)])
+        };
+        assert_eq!(attempts("password", "success"), 2.0);
+        assert_eq!(attempts("password", "failure"), 1.0);
+        assert_eq!(attempts("refresh_token", "failure"), 1.0);
+
+        access::count_rate_limit_refusal(
+            &"s".repeat(80),
+            access::RateLimitGranularity::Ipv6Network,
+        );
+        access::count_rate_limit_refusal("", access::RateLimitGranularity::Fixed);
+        access::count_rate_limit_unavailable();
+        assert_eq!(
+            access::RATE_LIMIT_REJECTED_COUNT.sum_of(&[
+                ("rate_limit.scope", "s".repeat(64).as_str()),
+                ("rate_limit.granularity", "ipv6_network"),
+            ]),
+            1.0
+        );
+        assert_eq!(
+            access::RATE_LIMIT_REJECTED_COUNT.sum_of(&[
+                ("rate_limit.scope", "unknown"),
+                ("rate_limit.granularity", "fixed"),
+            ]),
+            1.0
+        );
+        assert_eq!(access::RATE_LIMIT_UNAVAILABLE_COUNT.sum_of(&[]), 1.0);
     }
 
     #[test]

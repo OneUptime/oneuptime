@@ -12,7 +12,7 @@ use crate::cloud_costs::accounts::{
 };
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
-use crate::cloud_parity::normalize_cloud_provider;
+use crate::cloud_parity::{normalize_cloud_provider, read_cloud_added_metrics};
 use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
@@ -380,7 +380,8 @@ pub async fn read_single_cloud_connection(
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
-                  "secrets"::text AS "secretsText", "pullState", "lastPullResult"
+                  "secrets"::text AS "secretsText", "pullState", "lastPullResult",
+                  "addedMetrics"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -722,6 +723,15 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
+    // What people added to the reads, beyond the key metrics.
+    let added_metrics = read_cloud_added_metrics(
+        connection
+            .row
+            .try_get::<Option<Value>, _>("addedMetrics")
+            .ok()
+            .flatten()
+            .as_ref(),
+    );
     let provider = normalize_cloud_provider(connection.provider);
     let read = if provider == Some("gcp") {
         read_projects(GcpReadAsk {
@@ -749,6 +759,7 @@ async fn run_aws_read(
             connection_id: &connection_key,
             now,
             budget: &budget,
+            added_metrics: &added_metrics,
         })
         .await?
     } else {
