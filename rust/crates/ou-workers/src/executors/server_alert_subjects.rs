@@ -16,6 +16,10 @@
 //! The subjects told here, with Node's readers:
 //! - `email`, `sms`, `call`, `push`: where the server's own channels stand
 //!   (`ServerSendingStatus`, [`read_server_sending_states`]);
+//! - `whatsapp`, `telegram`: where the server's own WhatsApp and Telegram
+//!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
+//! - `customChannels`: a custom notification channel that is on stops
+//!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
 //! - `backgroundWork`: no server takes jobs from paging's, notifications' or
@@ -27,8 +31,7 @@
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: WhatsApp and Telegram, the custom notification channels,
-//! the Slack and Microsoft Teams apps, the global probes behind or stopped,
+//! kept as it was: the Slack and Microsoft Teams apps, the global probes behind or stopped,
 //! the global Runners, the App replicas refusing probe work, Valkey under
 //! pressure, ClickHouse's insert backpressure, and backups (see
 //! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
@@ -49,8 +52,10 @@ use crate::executors::finding_alerts::{
     ServerAlertSubject, SERVER_ALERT_SEE_WHY,
 };
 use crate::executors::server_sending_states::{
-    ServerChannelState, ServerSendingState, ServerSendingStates,
+    read_extended_channel_states, ServerChannelState, ServerExtendedChannel,
+    ServerExtendedChannelState, ServerSendingState, ServerSendingStates,
 };
+use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
 
 /// At most one message about a subject an hour (`SERVER_ALERT_MIN_INTERVAL_MS`).
 pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
@@ -60,11 +65,14 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 8] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 11] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
     ServerAlertSubject::Push,
+    ServerAlertSubject::WhatsApp,
+    ServerAlertSubject::Telegram,
+    ServerAlertSubject::CustomChannels,
     ServerAlertSubject::GlobalProbes,
     ServerAlertSubject::BackgroundWork,
     ServerAlertSubject::PostgresConnections,
@@ -267,6 +275,11 @@ pub struct SubjectSignals {
     pub postgres_connections: Option<PostgresConnectionsSignal>,
     /// ClickHouse's disk.
     pub clickhouse_disk: Option<ClickhouseDiskSignal>,
+    /// Where its WhatsApp and Telegram stand; none when they were not read.
+    pub extended_channels: Option<Vec<ServerExtendedChannelState>>,
+    /// The custom notification channels that are on; none when they were not
+    /// read (`ServerAlertCustomChannelsSignal`).
+    pub custom_channels: Option<Vec<CustomChannelFact>>,
 }
 
 impl SubjectSignals {
@@ -278,6 +291,8 @@ impl SubjectSignals {
             background_work: None,
             postgres_connections: None,
             clickhouse_disk: None,
+            extended_channels: None,
+            custom_channels: None,
         }
     }
 }
@@ -568,12 +583,28 @@ pub async fn read_subject_signals(
             None
         }
     };
+    let extended_channels = match read_extended_channel_states(pool).await {
+        Ok(channels) => Some(channels),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read where WhatsApp and Telegram stand; master admins are told nothing of them this time.");
+            None
+        }
+    };
+    let custom_channels = match read_custom_channels(pool).await {
+        Ok(channels) => Some(channels),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the custom channels; master admins are told nothing of them this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
         background_work: read_background_work(pool, now).await,
         postgres_connections: read_postgres_connections(pool).await,
         clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
+        extended_channels,
+        custom_channels,
     }
 }
 
@@ -592,17 +623,58 @@ fn is_channel_subject(subject: ServerAlertSubject) -> bool {
     )
 }
 
+/// Where a channel subject stands (`ServerChannelAlerts.getStatus`): the
+/// server's own email, SMS, calls and push, or its WhatsApp and Telegram as
+/// read from their own statuses; none when it was not read.
 fn channel_state(
     subject: ServerAlertSubject,
-    sending: &ServerSendingStates,
+    signals: &SubjectSignals,
 ) -> Option<&ServerChannelState> {
+    let extended = |channel: ServerExtendedChannel| {
+        signals
+            .extended_channels
+            .as_ref()?
+            .iter()
+            .find(|state| state.channel == channel)
+            .map(|state| &state.state)
+    };
+    let sending = &signals.sending;
     match subject {
         ServerAlertSubject::Email => Some(&sending.email),
         ServerAlertSubject::Sms => Some(&sending.sms),
         ServerAlertSubject::Call => Some(&sending.call),
         ServerAlertSubject::Push => Some(&sending.push),
+        ServerAlertSubject::WhatsApp => extended(ServerExtendedChannel::WhatsApp),
+        ServerAlertSubject::Telegram => extended(ServerExtendedChannel::Telegram),
         _ => None,
     }
+}
+
+/// The custom channels that are on and failing, those that page everyone
+/// first (`CustomChannelHealthUtil.getFailing`).
+fn failing_custom_channels(channels: &[CustomChannelFact]) -> Vec<&CustomChannelFact> {
+    channels
+        .iter()
+        .filter(|channel| channel.is_failing() && channel.pages_everyone)
+        .chain(
+            channels
+                .iter()
+                .filter(|channel| channel.is_failing() && !channel.pages_everyone),
+        )
+        .collect()
+}
+
+/// Failing while a custom channel that is on fails, working once none does
+/// and one has delivered, nothing to say otherwise
+/// (`CustomChannelAlerts.isFailing`).
+fn custom_channels_condition(channels: &[CustomChannelFact]) -> Option<ServerAlertCondition> {
+    if channels.iter().any(CustomChannelFact::is_failing) {
+        return Some(ServerAlertCondition::Failing);
+    }
+    channels
+        .iter()
+        .any(|channel| channel.last_delivered_at.is_some())
+        .then_some(ServerAlertCondition::Working)
 }
 
 fn condition_of(is_failing: bool) -> ServerAlertCondition {
@@ -624,11 +696,16 @@ pub fn condition(
         ServerAlertSubject::Email
         | ServerAlertSubject::Sms
         | ServerAlertSubject::Call
-        | ServerAlertSubject::Push => match channel_state(subject, &signals.sending)?.state {
+        | ServerAlertSubject::Push
+        | ServerAlertSubject::WhatsApp
+        | ServerAlertSubject::Telegram => match channel_state(subject, signals)?.state {
             ServerSendingState::Failing => Some(ServerAlertCondition::Failing),
             ServerSendingState::Working => Some(ServerAlertCondition::Working),
             _ => None,
         },
+        ServerAlertSubject::CustomChannels => {
+            custom_channels_condition(signals.custom_channels.as_deref()?)
+        }
         ServerAlertSubject::GlobalProbes => {
             let probes = signals.global_probes?;
             if probes.total <= 0 {
@@ -868,9 +945,22 @@ pub fn text(
 ) -> (String, String) {
     let is_failing = message.condition == ServerAlertCondition::Failing;
     let (title, body) = match message.subject {
-        ServerAlertSubject::Sms | ServerAlertSubject::Call | ServerAlertSubject::Push => {
-            channel_text(message.subject, is_failing, server, &signals.sending, now)
-        }
+        ServerAlertSubject::Sms
+        | ServerAlertSubject::Call
+        | ServerAlertSubject::Push
+        | ServerAlertSubject::WhatsApp
+        | ServerAlertSubject::Telegram => channel_text(
+            message.subject,
+            is_failing,
+            server,
+            channel_state(message.subject, signals),
+            now,
+        ),
+        ServerAlertSubject::CustomChannels => custom_channels_text(
+            is_failing,
+            server,
+            signals.custom_channels.as_deref().unwrap_or_default(),
+        ),
         ServerAlertSubject::BackgroundWork => {
             background_work_text(is_failing, server, signals.background_work.as_ref())
         }
@@ -921,12 +1011,13 @@ pub fn text(
     (format!("{still}: {title}"), format!("{still}: {body}"))
 }
 
-/// The server's own SMS, calls and push (`ServerChannelAlerts.getText`).
+/// The server's own SMS, calls, push, WhatsApp and Telegram
+/// (`ServerChannelAlerts.getText`), from where the channel stands (`status`).
 fn channel_text(
     subject: ServerAlertSubject,
     is_failing: bool,
     server: &str,
-    sending: &ServerSendingStates,
+    status: Option<&ServerChannelState>,
     now: DateTime<Utc>,
 ) -> (String, String) {
     let (name, is_plural, lost, settings) = match subject {
@@ -941,6 +1032,18 @@ fn channel_text(
             true,
             "on-call pages by phone call do not reach anyone",
             "Settings > Call and SMS",
+        ),
+        ServerAlertSubject::WhatsApp => (
+            "WhatsApp messages",
+            true,
+            "notifications by WhatsApp do not reach anyone",
+            "Settings > WhatsApp",
+        ),
+        ServerAlertSubject::Telegram => (
+            "Telegram messages",
+            true,
+            "notifications by Telegram do not reach anyone",
+            "Settings > Telegram",
         ),
         _ => (
             "Push notifications",
@@ -961,7 +1064,6 @@ fn channel_text(
             ),
         );
     }
-    let status = channel_state(subject, sending);
     let failing = match parse(status.and_then(|status| status.failing_since.as_deref())) {
         Some(since) => format!(
             "{} been failing for {}",
@@ -983,6 +1085,67 @@ fn channel_text(
         ),
     )
 }
+
+/// The custom channels (`CustomChannelAlerts.getText`): the failing ones by
+/// name and why in OneUptime's words ("HTTP 503"), the first two and how
+/// many more - never a URL, as the message also goes to a number and an
+/// address that are nobody's in particular.
+fn custom_channels_text(
+    is_failing: bool,
+    server: &str,
+    channels: &[CustomChannelFact],
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("Custom channels of {server} deliver pages again"),
+            format!("Custom channels of {server} deliver pages again: none is failing."),
+        );
+    }
+    let failing = failing_custom_channels(channels);
+    if failing.len() <= 1 {
+        let channel = failing.first();
+        let name = channel.map_or("A custom channel", |channel| channel.name.as_str());
+        let why = channel
+            .and_then(|channel| channel.reason.as_deref())
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default();
+        let reach = if channel.is_some_and(|channel| channel.pages_everyone) {
+            "It pages everyone, so on-call pages may not reach people."
+        } else {
+            "Pages through it do not arrive."
+        };
+        return (
+            format!("Custom channel {name} of {server} stopped delivering pages"),
+            format!("Custom channel {name} of {server} stopped delivering pages{why}. {reach} See it in the Admin Dashboard, under Settings > Custom Channels."),
+        );
+    }
+    let named: Vec<String> = failing
+        .iter()
+        .take(CUSTOM_CHANNELS_NAMED)
+        .map(|channel| match &channel.reason {
+            Some(reason) => format!("{} ({reason})", channel.name),
+            None => channel.name.clone(),
+        })
+        .collect();
+    let more = failing.len() - named.len();
+    let names = match named.split_last() {
+        Some((last, first)) if more == 0 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {more} more", named.join(", ")),
+    };
+    (
+        format!(
+            "{} custom channels of {server} stopped delivering pages",
+            failing.len()
+        ),
+        format!(
+            "{} custom channels of {server} stopped delivering pages: {names}. See them in the Admin Dashboard, under Settings > Custom Channels.",
+            failing.len()
+        ),
+    )
+}
+
+/// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
+const CUSTOM_CHANNELS_NAMED: usize = 2;
 
 /// Twilio's error code in a failure, with what it means
 /// (`ServerChannelAlerts.getTwilioCodeWords`): `Twilio error (\d{4,6})\b`,
@@ -1448,14 +1611,21 @@ mod tests {
             ..ServerSendingStates::default()
         };
         assert_eq!(
-            channel_text(ServerAlertSubject::Sms, true, "s", &sending, now),
+            channel_text(ServerAlertSubject::Sms, true, "s", Some(&sending.sms), now),
             (
                 "SMS from s stopped working".to_string(),
                 "SMS from s has been failing for 3 hours, so on-call pages by SMS do not reach anyone. Twilio error 30007: Twilio or the carrier filtered the SMS as spam. See why in the Admin Dashboard, under Settings > Call and SMS.".to_string()
             )
         );
         assert_eq!(
-            channel_text(ServerAlertSubject::Push, false, "s", &sending, now).0,
+            channel_text(
+                ServerAlertSubject::Push,
+                false,
+                "s",
+                Some(&sending.push),
+                now
+            )
+            .0,
             "Push notifications from s work again"
         );
         assert_eq!(
@@ -1469,6 +1639,153 @@ mod tests {
             Some("Twilio error 300071.")
         );
         Ok(())
+    }
+
+    fn custom_channel(name: &str, pages_everyone: bool, health: Value) -> CustomChannelFact {
+        ou_admin::custom_channels::fact_of(name, Some(name), pages_everyone, Some(&health))
+    }
+
+    #[test]
+    fn whatsapp_and_telegram_stand_where_their_own_statuses_say() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let settings = crate::executors::server_sending_states::ServerExtendedSettings {
+            whatsapp_access_token: Some("token".to_string()),
+            whatsapp_phone_number_id: Some("1234".to_string()),
+            telegram_bot_token: Some("bot".to_string()),
+        };
+        let failing = json!({"failingSince": "2026-12-16T10:00:00.000Z", "lastFailure": "Meta refused: (#131030) Recipient not allowed"});
+        let working = json!({"lastSucceededAt": "2026-12-16T11:00:00.000Z"});
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.extended_channels = Some(vec![
+            crate::executors::server_sending_states::extended_state_of(
+                ServerExtendedChannel::WhatsApp,
+                &settings,
+                Some(&failing),
+            ),
+            crate::executors::server_sending_states::extended_state_of(
+                ServerExtendedChannel::Telegram,
+                &settings,
+                Some(&working),
+            ),
+        ]);
+        assert_eq!(
+            condition(ServerAlertSubject::WhatsApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            condition(ServerAlertSubject::Telegram, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        // A failing WhatsApp says for how long, never what Meta said.
+        assert_eq!(
+            channel_text(
+                ServerAlertSubject::WhatsApp,
+                true,
+                "s",
+                channel_state(ServerAlertSubject::WhatsApp, &signals),
+                now
+            ),
+            (
+                "WhatsApp messages from s stopped working".to_string(),
+                "WhatsApp messages from s have been failing for 2 hours, so notifications by WhatsApp do not reach anyone. See why in the Admin Dashboard, under Settings > WhatsApp.".to_string()
+            )
+        );
+        assert_eq!(
+            channel_text(ServerAlertSubject::Telegram, false, "s", None, now),
+            (
+                "Telegram messages from s work again".to_string(),
+                "Telegram messages from s go out again.".to_string()
+            )
+        );
+        // Like SMS, a channel failing at the first look is only noted.
+        assert_eq!(
+            first_look(ServerAlertSubject::Telegram, ServerAlertCondition::Failing).told,
+            ServerAlertCondition::Failing
+        );
+        // Not read, or not set up: nothing to say.
+        let none = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::WhatsApp, &none), None);
+        let mut unset = SubjectSignals::of_sending(ServerSendingStates::default());
+        unset.extended_channels = Some(vec![
+            crate::executors::server_sending_states::extended_state_of(
+                ServerExtendedChannel::Telegram,
+                &crate::executors::server_sending_states::ServerExtendedSettings::default(),
+                Some(&failing),
+            ),
+        ]);
+        assert_eq!(condition(ServerAlertSubject::Telegram, &unset), None);
+        Ok(())
+    }
+
+    #[test]
+    fn custom_channels_are_told_by_name_and_why_never_their_url() {
+        let failing = |status: u64| json!({"failingSince": "2026-12-16T10:00:00.000Z", "failure": "http-status", "statusCode": status});
+        let delivered = json!({"lastSucceededAt": "2026-12-16T11:00:00.000Z"});
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // None on, or none that delivered or failed: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::CustomChannels, &signals),
+            None
+        );
+        signals.custom_channels = Some(vec![custom_channel("Pager", true, json!({}))]);
+        assert_eq!(
+            condition(ServerAlertSubject::CustomChannels, &signals),
+            None
+        );
+        signals.custom_channels = Some(vec![custom_channel("Pager", true, delivered.clone())]);
+        assert_eq!(
+            condition(ServerAlertSubject::CustomChannels, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        let one = vec![
+            custom_channel("Pager", false, delivered.clone()),
+            custom_channel("Company app", true, failing(503)),
+        ];
+        assert_eq!(
+            custom_channels_condition(&one),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            custom_channels_text(true, "s", &one),
+            (
+                "Custom channel Company app of s stopped delivering pages".to_string(),
+                "Custom channel Company app of s stopped delivering pages (HTTP 503). It pages everyone, so on-call pages may not reach people. See it in the Admin Dashboard, under Settings > Custom Channels.".to_string()
+            )
+        );
+        // Those that page everyone first, the first two named and the rest counted.
+        let three = vec![
+            custom_channel("Ops hook", false, failing(500)),
+            custom_channel("Company app", true, failing(503)),
+            custom_channel(
+                "Night bell",
+                false,
+                json!({"failingSince": "2026-12-16T10:00:00.000Z", "failure": "timeout"}),
+            ),
+        ];
+        assert_eq!(
+            custom_channels_text(true, "s", &three).1,
+            "3 custom channels of s stopped delivering pages: Company app (HTTP 503), Ops hook (HTTP 500) and 1 more. See them in the Admin Dashboard, under Settings > Custom Channels."
+        );
+        assert_eq!(
+            custom_channels_text(true, "s", &three[..2]).1,
+            "2 custom channels of s stopped delivering pages: Company app (HTTP 503) and Ops hook (HTTP 500). See them in the Admin Dashboard, under Settings > Custom Channels."
+        );
+        assert_eq!(
+            custom_channels_text(false, "s", &[]),
+            (
+                "Custom channels of s deliver pages again".to_string(),
+                "Custom channels of s deliver pages again: none is failing.".to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::CustomChannels,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
     }
 
     #[test]
