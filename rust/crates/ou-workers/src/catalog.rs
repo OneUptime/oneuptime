@@ -538,10 +538,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
 /// to, `ou_telemetry_jobs` meters telemetry usage and publishes it as metrics, erases the
-/// session recordings people ask to have erased and publishes the session replay budgets,
-/// and `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
-/// domain's executor here refuses them, and a registry without the domain crate's executors
-/// neither schedules nor takes them.
+/// session recordings people ask to have erased, publishes the session replay budgets and works
+/// out the values of the measurements projects define, and `ou_monitor` judges Probe Status
+/// monitors and keeps how far behind each probe is. The domain's executor here refuses them,
+/// and a registry without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AI:EvaluateAdaptiveAutonomy",
     "AIAgent:ReportGitHubRunOutcomes",
@@ -575,6 +575,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "Measurement:Backfill",
     "NetworkAlertPolicy:ReconcilePolicies",
     "NetworkControllerConnection:AddDevices",
     "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
