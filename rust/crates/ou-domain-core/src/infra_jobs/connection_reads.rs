@@ -16,6 +16,7 @@ use crate::cloud_parity::normalize_cloud_provider;
 use crate::cloud_reads::aws_read::{
     read_account, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
+use crate::cloud_reads::azure_read::{load_known, read_subscriptions, AzureReadAsk};
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -400,9 +401,10 @@ pub async fn read_single_cloud_connection(
     let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 10);
 
     // An AWS account's resources and metrics are read from CloudWatch, and handed to the
-    // metrics ingest, as Node's read did (#14927).
+    // metrics ingest, and an Azure connection's resources from Resource Manager, as Node's read
+    // did (#14927).
     if let Some(reading) = costs {
-        if let (Some("aws"), Ok(clouds), Some(importer)) = (
+        if let (Some("aws" | "azure"), Ok(clouds), Some(importer)) = (
             normalize_cloud_provider(&provider),
             &reading.clouds,
             reading.deps.telemetry_importer.as_ref(),
@@ -417,7 +419,8 @@ pub async fn read_single_cloud_connection(
                 interval_min,
                 encryption_secret,
             };
-            read_aws_connection(pool, reading, clouds, importer.as_ref(), connection, now).await?;
+            read_resources_connection(pool, reading, clouds, importer.as_ref(), connection, now)
+                .await?;
             return Ok(true);
         }
     }
@@ -709,16 +712,35 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    let read = read_account(AwsReadAsk {
-        clouds,
-        settings,
-        state: &state,
-        service_name: &service_name,
-        connection_id: &connection_key,
-        now,
-        budget: &budget,
-    })
-    .await?;
+    let read = if normalize_cloud_provider(connection.provider) == Some("azure") {
+        let known = load_known(pool, connection.project_id, connection.connection_id)
+            .await
+            .map_err(|error| {
+                store_failure("The connection's resources could not be read", error)
+            })?;
+        read_subscriptions(AzureReadAsk {
+            clouds,
+            settings,
+            state: &state,
+            known: &known,
+            service_name: &service_name,
+            connection_id: &connection_key,
+            now,
+            budget: &budget,
+        })
+        .await?
+    } else {
+        read_account(AwsReadAsk {
+            clouds,
+            settings,
+            state: &state,
+            service_name: &service_name,
+            connection_id: &connection_key,
+            now,
+            budget: &budget,
+        })
+        .await?
+    };
     // The resources first, so their metrics land on rows with the cloud's names.
     let synced = resource_sync::sync(
         pool,
@@ -740,11 +762,11 @@ async fn run_aws_read(
     Ok(AwsRead { read, synced })
 }
 
-/// Reads one AWS connection (Node's `CloudConnectionPullRunner.run`): the account's resources
-/// and key metrics from CloudWatch, kept and handed to the metrics ingest, then its costs,
-/// and records the outcome - when it read, what it found, the error, where it got to and when
-/// it reads next.
-async fn read_aws_connection(
+/// Reads one AWS or Azure connection (Node's `CloudConnectionPullRunner.run`): an AWS account's
+/// resources and key metrics from CloudWatch, kept and handed to the metrics ingest, or an
+/// Azure connection's resources from Resource Manager; then its costs; and records the outcome
+/// - when it read, what it found, the error, where it got to and when it reads next.
+async fn read_resources_connection(
     pool: &PgPool,
     reading: &CloudReading,
     clouds: &Clouds,
@@ -889,18 +911,19 @@ async fn keep_read_accounts(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let provider = normalize_cloud_provider(connection.provider).unwrap_or("aws");
     let finder = Finder {
         project_id: connection.project_id,
         connection_id: connection.connection_id,
         connection_name: &name,
-        provider: "aws",
+        provider,
         base_url: &reading.base_url,
     };
     let kept = keep_accounts(pool, &finder, &read.accounts, &BTreeMap::new(), now).await;
     if synced.new_resources == 0 && synced.archived_resources == 0 {
         return;
     }
-    let rows = match load_account_rows(pool, connection.project_id, "aws").await {
+    let rows = match load_account_rows(pool, connection.project_id, provider).await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::error!(
@@ -914,9 +937,14 @@ async fn keep_read_accounts(
         let Some(row) = rows.get(&account_id.to_lowercase()) else {
             continue;
         };
-        if let Err(error) =
-            refresh_account_summary(pool, connection.project_id, "aws", row.id, &row.account_id)
-                .await
+        if let Err(error) = refresh_account_summary(
+            pool,
+            connection.project_id,
+            provider,
+            row.id,
+            &row.account_id,
+        )
+        .await
         {
             tracing::error!(
                 "Cloud connection {}: account {account_id}'s resources could not be counted: {error}",

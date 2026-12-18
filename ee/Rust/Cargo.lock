@@ -2096,6 +2096,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-log-redaction",
@@ -2492,6 +2493,7 @@ dependencies = [
  "hex",
  "ou-config",
  "ou-http-kit",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -2535,6 +2537,17 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-delivery-ledger"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "fred",
+ "ou-cache",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2615,6 +2628,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
@@ -3168,6 +3182,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
@@ -3635,6 +3650,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-ical",

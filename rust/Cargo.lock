@@ -2175,6 +2175,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-log-redaction",
@@ -2219,6 +2220,7 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-kubectl-policy",
+ "ou-resource-policy",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -2689,6 +2691,7 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-http-kit",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -2735,6 +2738,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "ou-delivery-ledger"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "fred",
+ "ou-cache",
+ "ou-testkit",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -2822,6 +2838,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-domain-incidents",
  "ou-http-kit",
@@ -3438,6 +3455,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
@@ -3600,6 +3618,14 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "yrs",
+]
+
+[[package]]
+name = "ou-resource-policy"
+version = "18.8.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3956,6 +3982,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-ical",

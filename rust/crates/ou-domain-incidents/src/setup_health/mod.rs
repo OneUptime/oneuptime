@@ -6,11 +6,12 @@
 //! - `GET /setup-health/summary`: their counts.
 //! - `GET /setup-health/record?kind=&id=[&refresh=true]`: the open findings about a record.
 //!
-//! A project's findings are worked out from its records ([`facts`]) by Node's rules
-//! ([`model`]), kept a minute and shared by whoever asks meanwhile ([`service`]). The checks of
-//! whom a monitor's incidents and alerts page are not worked out here yet: an answer they would
-//! change is refused ([`NOT_SERVED_CHAINS`]) rather than given without them, which would say
-//! that nothing is wrong where something may be.
+//! A project's findings are worked out from its records ([`facts`]) and its monitors' chains
+//! ([`crate::who_is_told`]) by Node's rules ([`model`]), kept a minute and shared by whoever
+//! asks meanwhile ([`service`]). What an owner or label rule inherits from a host, a cluster or
+//! a service is not worked out here yet: in a project with such a rule, an answer the chains
+//! would change is refused ([`NOT_SERVED_INHERITED_RESOURCES`]) rather than given without it,
+//! which could say that nothing is wrong where something is.
 
 mod facts;
 pub mod model;
@@ -38,9 +39,10 @@ use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// What an answer is refused with while a monitor's incidents or alerts would page somebody:
-/// whom they page, and why it fails, is not worked out here yet.
-pub const NOT_SERVED_CHAINS: &str = "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
+/// What an answer the chains would change is refused with while an owner or label rule
+/// inherits from a resource other than the monitor: what it inherits is not worked out here
+/// yet.
+pub const NOT_SERVED_INHERITED_RESOURCES: &str = "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
 
 /// What Setup Health reads of the server it runs on, set when the server starts
 /// ([`SetupHealthHub::configure`]).

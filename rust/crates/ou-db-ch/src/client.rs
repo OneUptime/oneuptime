@@ -13,6 +13,7 @@ use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::{ConfigWarning, EnvSource};
+use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -1762,6 +1763,12 @@ impl ClickHouseClient {
         let resp = request.body(body).send().await?;
         let status = resp.status();
         if status.is_success() {
+            // What ClickHouse took, by table (Node's `telemetry.ingest.persisted.*`, counted
+            // for every insert of `AnalyticsDatabaseService`).
+            let collection = [("db.collection.name", collection_name(table))];
+            telemetry_ingest::PERSISTED_ROWS
+                .add(ndjson_row_count(ndjson_bytes) as f64, &collection);
+            telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
             Ok(())
         } else {
             let body = resp.text().await.unwrap_or_default();
@@ -1787,6 +1794,10 @@ impl ClickHouseClient {
                 if self.config.insert_settings.async_insert
                     && is_too_many_partitions_error(&err) =>
             {
+                telemetry_ingest::FANIN_TOO_MANY_PARTITIONS_ROWS.add(
+                    ndjson_row_count(chunk) as f64,
+                    &[("db.collection.name", collection_name(table))],
+                );
                 let mut sync_settings = self.config.insert_settings.synchronous();
                 sync_settings.max_partitions_per_insert_block = sync_settings
                     .max_partitions_per_insert_block
@@ -1957,7 +1968,10 @@ impl ClickHouseClient {
                             table: batch.table,
                             payload: batch.payload,
                         };
-                        match self.deliver_wal_record(wal, rec).await {
+                        let flushing = FlushedBatch::start(&rec);
+                        let delivered = self.deliver_wal_record(wal, rec).await;
+                        flushing.finish(&delivered);
+                        match delivered {
                             Ok(RecordDelivery::Flushed) => {
                                 flushed_recs = flushed_recs.saturating_add(source_records);
                                 inserts_done = inserts_done.saturating_add(1);
@@ -2092,6 +2106,57 @@ impl ClickHouseClient {
             applied.push(name.to_string());
         }
         Ok(applied)
+    }
+}
+
+/// The rows of a JSONEachRow body: its lines that hold anything.
+pub(crate) fn ndjson_row_count(ndjson: &[u8]) -> usize {
+    ndjson
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty())
+        .count()
+}
+
+/// A table as the metrics name it (`db.collection.name`): without its database.
+pub(crate) fn collection_name(table: &str) -> &str {
+    table.rsplit('.').next().unwrap_or(table)
+}
+
+/// One batch the write-ahead log hands on, to ClickHouse or to the telemetry writer, counted
+/// as Node's fan-in writer counted each flush (`dispatchInsert`): its rows and bytes, and by its
+/// outcome how many and how long. One that failed for a while is written again later: a retry.
+struct FlushedBatch {
+    table: String,
+    started: Instant,
+}
+
+impl FlushedBatch {
+    fn start(record: &WalRecord) -> Self {
+        let collection = [("db.collection.name", collection_name(&record.table))];
+        telemetry_ingest::FANIN_BATCH_ROWS
+            .record(ndjson_row_count(&record.payload) as f64, &collection);
+        if !record.payload.is_empty() {
+            telemetry_ingest::FANIN_BATCH_BYTES.record(record.payload.len() as f64, &collection);
+        }
+        Self {
+            table: record.table.clone(),
+            started: Instant::now(),
+        }
+    }
+
+    fn finish(self, delivered: &Result<RecordDelivery, (WalRecord, ClickHouseError)>) {
+        let collection = collection_name(&self.table);
+        let outcome = match delivered {
+            Ok(RecordDelivery::Flushed) => "success",
+            _ => "failure",
+        };
+        let attributes = [("db.collection.name", collection), ("outcome", outcome)];
+        telemetry_ingest::FANIN_FLUSH_COUNT.add(1.0, &attributes);
+        telemetry_ingest::FANIN_FLUSH_DURATION
+            .record(self.started.elapsed().as_secs_f64() * 1000.0, &attributes);
+        if delivered.is_err() {
+            telemetry_ingest::FANIN_RETRY_COUNT.add(1.0, &[("db.collection.name", collection)]);
+        }
     }
 }
 
