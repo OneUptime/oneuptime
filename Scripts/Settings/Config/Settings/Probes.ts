@@ -481,22 +481,6 @@ const ProbesSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
-      type: SettingType.String,
-      readBy: [SettingReader.Probe],
-      template: {
-        value: "",
-      },
-    },
-    {
-      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
-      type: SettingType.String,
-      readBy: [SettingReader.Probe],
-      template: {
-        value: "268435456",
-      },
-    },
-    {
       name: "GLOBAL_PROBE_2_SHM_SIZE",
       type: SettingType.String,
       readBy: [SettingReader.Compose],
@@ -679,16 +663,16 @@ const ProbesSettings: SettingGroupDefinition = {
     {
       name: "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
       type: SettingType.Integer,
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
+      description:
+        "How many Test Monitor runs a server hands to the probes at once, about a PostgreSQL connection each. Unset, 2, or 1 where DATABASE_MAX_OPEN_CONNECTIONS is less than 30.",
+      min: 1,
     },
     {
       name: "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
       type: SettingType.Integer,
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
+      description:
+        "How many of the probes' requests for monitors, for network devices and for their other work a server runs at once, of each kind, about a PostgreSQL connection each. Unset, a fifth of DATABASE_MAX_OPEN_CONNECTIONS.",
+      min: 1,
     },
   ] as Array<SettingDefinition>,
 };

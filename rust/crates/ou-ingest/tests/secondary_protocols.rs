@@ -6,16 +6,18 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_ingest::auth::{
-    CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims,
-    ProductAnalyticsAppPolicy, TelemetryKeyPolicy, TelemetryState,
+    CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims, TelemetryKeyPolicy,
+    TelemetryState,
 };
 use ou_ingest::secondary::{
-    self, parse_syslog_message, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener,
-    FIREHOSE_MAX_WIRE_BYTES, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
+    self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
+    FIREHOSE_TOO_LARGE_MESSAGE, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
     MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
-    PRODUCT_ANALYTICS_MAX_BATCH_BYTES, PUBSUB_MAX_WIRE_BYTES,
+    PUBSUB_MAX_WIRE_BYTES, PUBSUB_TOO_LARGE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE,
+    WRONG_STREAM_KEY_MESSAGE,
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
+use ou_network_events::syslog::message::parse_syslog_message;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
@@ -101,7 +103,9 @@ async fn fluent_and_syslog_http_udp_tcp_ingest() -> TestResult {
     assert_eq!(rfc5424.app_name.as_deref(), Some("myapp"));
     assert_eq!(rfc5424.proc_id.as_deref(), Some("1234"));
     assert_eq!(rfc5424.msg_id.as_deref(), Some("ID47"));
-    assert_eq!(rfc5424.message, "BOM message");
+    // The byte order mark goes, and the letters `BOM` the RFC writes in its place, as Node's
+    // stripBom took them.
+    assert_eq!(rfc5424.message, "message");
     assert_eq!(
         rfc5424
             .structured_data
@@ -840,26 +844,6 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     browser.allowed_origins = vec!["https://shop.example".to_string()];
     store.upsert_key(browser);
     store.set_cluster_key("cluster-secret-key-xyz");
-    state.analytics_apps.write().insert(
-        "shop-app".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-1".to_string(),
-            app_identifier: "shop-app".to_string(),
-            enabled: true,
-            require_consent: true,
-            allowed_origins: vec!["https://shop.example".to_string()],
-        },
-    );
-    state.analytics_apps.write().insert(
-        "off-app".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-1".to_string(),
-            app_identifier: "off-app".to_string(),
-            enabled: false,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-        },
-    );
 
     let app = secondary::router(state.clone());
 
@@ -972,8 +956,12 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             "principal": {"user": {"userid": "bob"}, "ip": ["198.51.100.7"]},
             "security_result": {"severity": "CRITICAL", "summary": "Suspicious UDM login"}
         },
-        {"scenario": "crowdsecurity/ssh-bf", "source": {"ip": "192.0.2.44"}, "decisions": [{"type": "ban"}]},
-        {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "message": "NeuVector CVE", "level": "Error", "client_ip": "192.0.2.88"},
+        {"scenario": "crowdsecurity/ssh-bf", "scenario_version": "0.1", "events_count": 6, "leakspeed": "10s", "capacity": 5,
+         "source": {"ip": "192.0.2.44", "scope": "Ip", "value": "192.0.2.44"},
+         "decisions": [{"type": "ban", "duration": "4h", "origin": "crowdsec", "scope": "Ip", "value": "192.0.2.44"}],
+         "start_at": "2026-11-28T10:00:00Z", "stop_at": "2026-11-28T10:00:02Z"},
+        {"cluster_name": "prod", "name": "Container.Suspicious.Process", "level": "Error", "reported_at": "2026-11-28T10:00:00Z",
+         "host_name": "worker-1", "workload_name": "web", "workload_domain": "shop", "proc_name": "nc", "message": "NeuVector CVE", "client_ip": "192.0.2.88"},
         {"title": "Generic finding", "severity": "Low", "user": "carol", "ip": "192.0.2.99"}
     ])
     .to_string();
@@ -1008,8 +996,27 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     assert_eq!(sec_rows[1]["principalUser"], "bob");
     assert_eq!(sec_rows[1]["principalIp"], "198.51.100.7");
     assert_eq!(sec_rows[2]["principalIp"], "192.0.2.44");
+    // Read as a CrowdSec connection reads it: its scenario as the Hub names it, its severity.
+    assert_eq!(sec_rows[2]["vendorName"], "CrowdSec");
+    assert_eq!(sec_rows[2]["ruleName"], "SSH Bruteforce");
+    assert_eq!(sec_rows[2]["severityName"], "Medium");
+    assert_eq!(
+        sec_rows[2]["message"],
+        "SSH Bruteforce from 192.0.2.44, banned for 4h"
+    );
+    assert_eq!(
+        sec_rows[2]["attributes"]["crowdsec.alert_type"],
+        "detection"
+    );
     assert_eq!(sec_rows[3]["message"], "NeuVector CVE");
     assert_eq!(sec_rows[3]["principalIp"], "192.0.2.88");
+    // Read as a NeuVector connection reads it: a runtime incident on its workload.
+    assert_eq!(sec_rows[3]["vendorName"], "NeuVector");
+    assert_eq!(sec_rows[3]["severityName"], "High");
+    assert_eq!(
+        sec_rows[3]["attributes"]["neuvector.workload.entity"],
+        "shop/web"
+    );
     assert_eq!(sec_rows[4]["message"], "Generic finding");
     assert_eq!(sec_rows[4]["principalUser"], "carol");
     assert_eq!(sec_rows[4]["principalIp"], "192.0.2.99");
@@ -1090,93 +1097,6 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         StatusCode::OK
     );
     assert_eq!(buffer.rows_for_table("KubernetesCostAllocationV1").len(), 1);
-
-    // 5. Product Analytics Events `/session-replay/v1/events`: 202 accepted, 202 dup, 204 stop, 409 consent, 422 origin
-    let pa_body = r#"{"batchId":"b-1","consentState":"Granted","events":[{"name":"page_view"}]}"#;
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://shop.example")
-                .body(Body::from(pa_body))?,
-        )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
-    // Duplicate batchId -> 202 without writing twice
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://shop.example")
-                .body(Body::from(pa_body))?,
-        )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
-    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
-
-    // Missing consent -> 409; Disabled app -> 204 stop; Disallowed origin -> 403
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://shop.example")
-                .body(Body::from(
-                    r#"{"batchId":"b-2","consentState":"Unknown","events":[]}"#
-                ))?,
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
-    );
-    let (st204, hdr204, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/events")
-            .header("x-oneuptime-token", "browser-secret")
-            .header("x-oneuptime-app-identifier", "off-app")
-            .header("origin", "https://shop.example")
-            .body(Body::from(r#"{"events":[]}"#))?,
-    )
-    .await?;
-    assert_eq!(st204, StatusCode::NO_CONTENT);
-    assert_eq!(
-        hdr204
-            .get("x-oneuptime-replay-reason")
-            .and_then(|v| v.to_str().ok()),
-        Some("disabled")
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://evil.example")
-                .body(Body::from(pa_body))?,
-        )
-        .await?
-        .0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
 
     // 6. Fivetran HMAC-SHA256 webhook (200 valid, 403 mismatch) & Airbyte webhook
     let ft_body = br#"{"event":"sync_end","status":"SUCCESSFUL"}"#;
@@ -1446,6 +1366,51 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         .0,
         StatusCode::OK
     );
+
+    // Only a table this server writes its rows to, named exactly: Node answers 503 for any other
+    // name, and nothing is written.
+    for table in [
+        "LogItemV3Local",
+        "LogItemV4",
+        "logitemv3",
+        "system.users",
+        "LogItemV3 (body) VALUES",
+        "LogItemV3 SELECT * FROM LogItemV3 --",
+    ] {
+        for (content_type, body) in [
+            (
+                "application/json",
+                json!({ "tableName": table, "rows": [{ "body": "from-writer" }] }).to_string(),
+            ),
+            (
+                "application/x-ndjson",
+                format!(
+                    "{}\n{{\"body\":\"ndjson-writer\"}}\n",
+                    json!({ "tableName": table })
+                ),
+            ),
+        ] {
+            let (st, _, b) = send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/telemetry-writer/insert")
+                    .header("clusterkey", "cluster-secret-key-xyz")
+                    .header("content-type", content_type)
+                    .body(Body::from(body))?,
+            )
+            .await?;
+            assert_eq!(
+                st,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{table} {content_type}"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&b)?["message"],
+                format!("Unknown analytics table: {table}. If this writer pod is mid-rolling-upgrade, retries will succeed once it runs the newer image.")
+            );
+        }
+    }
 
     // Saturated inflight gate -> 429 & shedCount increments
     state.shedding.set_writer_limits(0, 100);
@@ -2436,26 +2401,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     store.upsert_key(dis_k);
     store.upsert_key(TelemetryKeyPolicy::server("k-br-s", "proj-s", "br-spec"));
     store.set_cluster_key("cluster-spec-secret-999");
-    state.analytics_apps.write().insert(
-        "pa-gated".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-s".to_string(),
-            app_identifier: "pa-gated".to_string(),
-            enabled: true,
-            require_consent: true,
-            allowed_origins: vec!["https://ok.app".to_string()],
-        },
-    );
-    state.analytics_apps.write().insert(
-        "pa-off".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-s".to_string(),
-            app_identifier: "pa-off".to_string(),
-            enabled: false,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-        },
-    );
     let app = secondary::router(state.clone());
 
     // 1. Pyroscope edge cases: Bearer auth, Basic user-only, multipart (valid + missing file),
@@ -2782,152 +2727,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         StatusCode::BAD_REQUEST
     );
 
-    // 5. Product Analytics Events edge cases (>512KiB, missing app-id, bad recorder kind,
-    //    rn-view-tree invalid/valid mobile id, malformed/non-object JSON, disabled 204, origin 403, consent 409, duplicate 202)
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .body(Body::from(vec![
-                    b'x';
-                    PRODUCT_ANALYTICS_MAX_BATCH_BYTES + 1
-                ]))?,
-        )
-        .await?
-        .0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("x-oneuptime-replay-recorder-kind", "invalid")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
-                .header("x-oneuptime-mobile-app-identifier", "nodot")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    for body in ["{bad", "[]"] {
-        assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/session-replay/v1/events")
-                    .header("x-oneuptime-token", "br-spec")
-                    .header("x-oneuptime-app-identifier", "pa-gated")
-                    .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
-                    .header("x-oneuptime-mobile-app-identifier", "com.ok.app")
-                    .body(Body::from(body))?,
-            )
-            .await?
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-    }
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-off")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("origin", "https://evil.app")
-                .body(Body::from(r#"{"consentState":"Granted","events":[]}"#))?,
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("origin", "https://ok.app")
-                .body(Body::from(r#"{"consentState":"Unknown","events":[]}"#))?,
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
-    );
-    // Duplicate batchId -> 202 duplicate
-    for _ in 0..2 {
-        assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/session-replay/v1/events")
-                    .header("x-oneuptime-token", "br-spec")
-                    .header("x-oneuptime-app-identifier", "pa-gated")
-                    .header("origin", "https://ok.app")
-                    .body(Body::from(
-                        r#"{"batchId":"dup-1","consentState":"Granted","events":[{"name":"click"}]}"#,
-                    ))?,
-            )
-            .await?
-            .0,
-            StatusCode::ACCEPTED
-        );
-    }
-
     // 6. Fivetran refusal paths: non-UUID, unknown UUID, disabled key, missing sig
     for uri in [
         "/fivetran/v1/webhook/not-a-uuid",
@@ -3057,7 +2856,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         ("/openlineage/api/v1/lineage", StatusCode::OK),
         ("/dbt/v1/artifacts", StatusCode::OK),
         ("/kubernetes-cost/ingest", StatusCode::OK),
-        ("/session-replay/v1/events", StatusCode::OK),
         ("/fivetran/v1/webhook/any", StatusCode::OK),
         ("/airbyte/v1/webhook/any", StatusCode::OK),
         ("/dsyms/v1/upload", StatusCode::OK),
@@ -3515,45 +3313,6 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
         metrics_before + 1
     );
 
-    // Product analytics: an app with allowed origins takes a batch that
-    // names no origin, an app with none or with no policy takes any batch,
-    // and a batch with no batchId is not deduplicated.
-    state.analytics_apps.write().insert(
-        "pa-open".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-c".to_string(),
-            app_identifier: "pa-open".to_string(),
-            enabled: true,
-            require_consent: false,
-            allowed_origins: vec!["https://ok.app".to_string()],
-        },
-    );
-    state.analytics_apps.write().insert(
-        "pa-any".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-c".to_string(),
-            app_identifier: "pa-any".to_string(),
-            enabled: true,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-        },
-    );
-    for app_id in ["pa-open", "pa-open", "pa-any", "pa-unknown"] {
-        let (status, _, answer) = send(
-            &app,
-            post("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-c")
-                .header("x-oneuptime-app-identifier", app_id)
-                .body(Body::from(r#"{"events":[{"name":"click"}]}"#))?,
-        )
-        .await?;
-        assert_eq!(status, StatusCode::ACCEPTED, "{app_id}");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&answer)?,
-            json!({"reason": "accepted"})
-        );
-    }
-
     // Fivetran and Airbyte record a body that is not JSON as {}.
     let body = b"not json";
     let signature = hmac_sha256_hex(b"srv-c", body);
@@ -3765,3 +3524,339 @@ async fn security_events_ingest_normalizes_cef_and_leef_lines_with_retention() -
         .is_some_and(|d| !d.is_empty() && !d.starts_with("1970-01-01")));
     Ok(())
 }
+
+/// A device writes its lines in any language: each is logged as it was sent, and only a line that
+/// starts with an English month has the old format's date.
+#[tokio::test]
+async fn syslog_lines_in_any_language_are_logged() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "sec-key"));
+    let app = secondary::router(state);
+
+    let messages = [
+        "Привет, это тестовое сообщение",
+        "Καλημέρα κόσμε από το τείχος",
+        "مرحبا بالعالم من جدار الحماية",
+        "שלום עולם מחומת האש של הרשת",
+        "火墙拒绝了来自外部的连接请求",
+        "aé é é é é é é é é é é é",
+        "🔥🔥🔥🔥🔥🔥🔥",
+        "Окт 11 22:14:15 mymachine su: failed",
+    ];
+    let body: String = messages
+        .iter()
+        .map(|text| format!("<14>{text}\n"))
+        .collect();
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/syslog/v1/logs")
+            .header("x-oneuptime-token", "sec-key")
+            .body(Body::from(body))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let logged: Vec<String> = buffer
+        .rows_for_table("LogItemV3")
+        .iter()
+        .filter_map(|row| row["body"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(logged, messages);
+    Ok(())
+}
+
+/// A secondary route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`): with no key, a key nobody holds or a key switched off, the
+/// request is refused in the guard's words while its body - larger than any route takes - is
+/// still unread; with the project's key the route reads the body, and refuses it as too large.
+#[tokio::test]
+async fn a_secondary_route_reads_no_body_before_its_key_is_accepted() -> TestResult {
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-open", "proj-1", "open-key"));
+    let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
+    off.enabled = false;
+    store.upsert_key(off);
+    let app = secondary::router(state);
+    let oversized = Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
+    let header = |key: &str| ("x-oneuptime-token".to_string(), key.to_string());
+    let bearer = |key: &str| ("authorization".to_string(), format!("Bearer {key}"));
+    let routes: Vec<(String, Credential)> = vec![
+        ("/fluentd/v1/logs".into(), Box::new(move |key| header(key))),
+        (
+            "/telemetry/syslog/v1/logs".into(),
+            Box::new(move |key| header(key)),
+        ),
+        (
+            "/change-events/v1/ingest".into(),
+            Box::new(move |key| header(key)),
+        ),
+        ("/dbt/v1/artifacts".into(), Box::new(move |key| bearer(key))),
+        ("/opamp/v1".into(), Box::new(move |key| header(key))),
+        (
+            "/android-agent/v1/log-sessions".into(),
+            Box::new(move |key| header(key)),
+        ),
+    ];
+    for (path, credential) in &routes {
+        let cases: [(Option<&str>, StatusCode, &str); 4] = [
+            (None, StatusCode::UNAUTHORIZED, SECONDARY_MISSING),
+            (
+                Some("nobody-holds-this-key"),
+                StatusCode::UNAUTHORIZED,
+                SECONDARY_INVALID,
+            ),
+            (
+                Some("off-key"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                SECONDARY_DISABLED,
+            ),
+            (Some("open-key"), StatusCode::PAYLOAD_TOO_LARGE, ""),
+        ];
+        for (key, status, message) in cases {
+            let mut req = Request::builder().method(Method::POST).uri(path.as_str());
+            if let Some(key) = key {
+                let (name, value) = credential(key);
+                req = req.header(name, value);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(oversized.clone()))?)
+                .await?;
+            let got = resp.status();
+            let body = resp.into_body().collect().await?.to_bytes();
+            assert_eq!(
+                got,
+                status,
+                "{path} {key:?}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            if !message.is_empty() {
+                let answer: Value = serde_json::from_slice(&body)?;
+                assert_eq!(answer["message"], message, "{path} {key:?}");
+            }
+        }
+    }
+    // An Airbyte webhook's key is in its URL.
+    for (key, status) in [
+        ("nobody-holds-this-key", StatusCode::UNAUTHORIZED),
+        ("off-key", StatusCode::UNPROCESSABLE_ENTITY),
+        ("open-key", StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/airbyte/v1/webhook/{key}"))
+            .body(Body::from(oversized.clone()))?;
+        let got = app.clone().oneshot(req).await?.status();
+        assert_eq!(got, status, "airbyte {key}");
+    }
+    Ok(())
+}
+
+/// What `app` answers, over a real connection, a request whose body comes in chunks with no
+/// length - `sent` of it, and never the chunk that ends it: an answer that comes was given with
+/// the rest of the body unread. `None` when none came, the server still waiting for more of it.
+async fn answer_with_the_rest_unsent(
+    app: axum::Router,
+    head: &str,
+    sent: &[u8],
+) -> Result<Option<(u16, Value)>, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
+    let (mut reading, mut writing) = TcpStream::connect(address).await?.into_split();
+    let mut request = head.as_bytes().to_vec();
+    for chunk in sent.chunks(16 * 1024) {
+        request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        request.extend_from_slice(chunk);
+        request.extend_from_slice(b"\r\n");
+    }
+    // Written beside the read, and held open after: the body never ends.
+    let writer = tokio::spawn(async move {
+        let _ = writing.write_all(&request).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(writing);
+    });
+    let mut answer: Vec<u8> = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buffer = [0u8; 8192];
+        while complete_answer_length(&answer).is_none_or(|length| answer.len() < length) {
+            match reading.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => answer.extend_from_slice(&buffer[..read]),
+            }
+        }
+    })
+    .await;
+    writer.abort();
+    server.abort();
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let Some(status) = text
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+    else {
+        return Ok(None);
+    };
+    let body = text
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    Ok(Some((status, body)))
+}
+
+/// How long an answer is - its head and the body its Content-Length gives - once its head is in.
+fn complete_answer_length(answer: &[u8]) -> Option<usize> {
+    let head_end = answer.windows(4).position(|four| four == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&answer[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(head_end + length)
+}
+
+/// A request line and headers announcing a body sent in chunks, with `extra` headers.
+fn chunked_head(path: &str, extra: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: oneuptime.test\r\nTransfer-Encoding: chunked\r\n{extra}\r\n"
+    )
+}
+
+/// A cloud stream's sender is known before a byte of its body is read (Node's
+/// `readCloudStreamBody`): a Firehose delivery with a key of no connection, or a Pub/Sub push
+/// whose token holds none, is refused while its body has not even been sent; a known sender's
+/// body is read no further than a delivery may be - 4 MiB for Firehose, 1 MiB for Pub/Sub - and
+/// refused at the chunk that passes it, with the rest unsent.
+#[tokio::test]
+async fn a_cloud_streams_sender_is_known_before_its_body_is_read() -> TestResult {
+    let (state, store, _buffer, _, oidc) = TelemetryState::in_memory();
+    store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
+    store.upsert_cloud_stream(CloudStreamConnection::gcp(
+        "gcp-1",
+        "proj-1",
+        "gcp-aud-key",
+        "push@proj.iam.gserviceaccount.com",
+    ));
+    oidc.register_token(
+        "good-oidc-jwt",
+        OidcClaims {
+            audience: "gcp-aud-key".to_string(),
+            email: "push@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    let app = secondary::router(state);
+
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &chunked_head(
+            "/aws-firehose/v1/metrics",
+            "x-amz-firehose-access-key: no-connections-key\r\n",
+        ),
+        b"",
+    )
+    .await?
+    .ok_or("a delivery with a wrong key waited for its body")?;
+    assert_eq!(status, 401);
+    assert_eq!(answer["errorMessage"], WRONG_STREAM_KEY_MESSAGE);
+
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &chunked_head(
+            "/telemetry/aws-firehose/v1/logs",
+            "x-amz-firehose-access-key: fh-secret\r\n",
+        ),
+        &vec![b'x'; FIREHOSE_MAX_WIRE_BYTES + 16 * 1024],
+    )
+    .await?
+    .ok_or("a delivery past 4 MiB was read on")?;
+    assert_eq!(status, 413);
+    assert_eq!(answer["errorMessage"], FIREHOSE_TOO_LARGE_MESSAGE);
+
+    for authorization in ["", "Authorization: Bearer not-a-token-of-any-key\r\n"] {
+        let (status, answer) = answer_with_the_rest_unsent(
+            app.clone(),
+            &chunked_head("/gcp-pubsub/v1/logs", authorization),
+            b"",
+        )
+        .await?
+        .ok_or("a push with no key waited for its body")?;
+        assert_eq!(status, 401, "{authorization}");
+        assert_eq!(answer["error"], PUBSUB_WRONG_KEY_MESSAGE);
+    }
+
+    let (status, answer) = answer_with_the_rest_unsent(
+        app,
+        &chunked_head(
+            "/telemetry/gcp-pubsub/v1/logs",
+            "Authorization: Bearer good-oidc-jwt\r\n",
+        ),
+        &vec![b'x'; PUBSUB_MAX_WIRE_BYTES + 16 * 1024],
+    )
+    .await?
+    .ok_or("a push past 1 MiB was read on")?;
+    assert_eq!(status, 413);
+    assert_eq!(answer["error"], PUBSUB_TOO_LARGE_MESSAGE);
+    Ok(())
+}
+
+/// A Fivetran delivery's body is read only to check the signature over it, of a delivery whose
+/// URL names a key that is there and that carries a signature (`verifyFivetranDelivery`): one
+/// whose URL names no key, or that carries no signature, is refused with its body unsent; a
+/// delivery signed with the key is read and taken.
+#[tokio::test]
+async fn a_fivetran_delivery_is_read_only_once_its_key_and_signature_are_there() -> TestResult {
+    const KEY_ID: &str = "6f1d4f62-8d6a-4b8e-9d8e-2f0f3c1b5a7e";
+    let (state, store, _buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        KEY_ID,
+        "proj-1",
+        "fivetran-webhook-secret",
+    ));
+    let app = secondary::router(state);
+    let refusal = "This delivery is not signed with the ingestion key the URL names. Set the Fivetran webhook's secret to the ingestion key whose ID is in the URL.";
+
+    for (path, extra) in [
+        (
+            "/fivetran/v1/webhook/0b8f2a8e-5c4d-4f6e-8a1b-3c2d1e0f9a8b".to_string(),
+            "x-fivetran-signature-256: 00\r\n",
+        ),
+        (format!("/fivetran/v1/webhook/{KEY_ID}"), ""),
+    ] {
+        let (status, answer) =
+            answer_with_the_rest_unsent(app.clone(), &chunked_head(&path, extra), b"")
+                .await?
+                .ok_or("a delivery naming no key, or unsigned, waited for its body")?;
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(answer["message"], refusal);
+    }
+
+    let delivery = br#"{"event":"sync_end","data":{"status":"SUCCESSFUL"}}"#;
+    let signature = hmac_sha256_hex(b"fivetran-webhook-secret", delivery);
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/telemetry/fivetran/v1/webhook/{KEY_ID}"))
+            .header("x-fivetran-signature-256", signature)
+            .body(Body::from(delivery.to_vec()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(serde_json::from_slice::<Value>(&body)?["accepted"], 1);
+    Ok(())
+}
+
+const SECONDARY_MISSING: &str = ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE;
+const SECONDARY_INVALID: &str = ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE;
+const SECONDARY_DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
+
+/// How a route's client sends a key: the header it names and its value.
+type Credential = Box<dyn Fn(&str) -> (String, String)>;

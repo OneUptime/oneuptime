@@ -1,0 +1,551 @@
+//! What of OneUptime AI's runs, and of what they made, a reader may read - Node's
+//! `AIRunPrivacyFilter` and `AIRunOutputReadFilter` (#9155, #9165, #9186, #10456).
+//!
+//! AI runs mix two kinds of row. A chat is personal: only the person who asked reads it, not
+//! even Project Owners and Project Admins. A code fix is the project's. A run OneUptime starts by
+//! itself - an investigation, the runs that work out and apply a fix, a security case's - is read
+//! where its record is. Whatever its kind, a run about a private incident or alert - by the keys
+//! it names it by, a fix proposed for one, or the task it is a turn of - is read only by those
+//! who see that record, and one carrying a record that is gone only by those who see every
+//! private record. A Data Security fix task is read only by those who read Data Security issues.
+//!
+//! What a run made is read through it: a pull request OneUptime AI opened (`aiRunId`) only by
+//! those who may read the run, and a row carrying incidents or alerts in lists of its own (a pull
+//! request opened from a chat) only by those who see every record it carries.
+//!
+//! The conditions are written on the row aliased `alias`, as a lookup of each record a row names
+//! by its primary key, so a read never gathers every run or record the reader may read first.
+//! `PgService` holds the reads to them through the tables' hooks (`ScopePredicate::AiRun`), and
+//! the Code pages' own statements write them in (`ou-ai`).
+//!
+//! Data Security issues are read as Node reads them for a reader who may read every issue, or
+//! none: a reader whose Data Security permission is held to labels or to owned records reads no
+//! run about an issue, which keeps from them every run Node keeps from them (and a few it shows).
+
+use crate::props::{DbError, InteractionProps, PermissionScope};
+use crate::query::{ParamBinder, SqlParam};
+use crate::record_privacy::{
+    private_record_columns, should_bypass_record_privacy, PrivateRecordCondition,
+    PrivateRecordKind, RecordReach, ALERT, INCIDENT,
+};
+use uuid::Uuid;
+
+/// The kinds of run that are the project's (`PROJECT_WIDE_RUNS`).
+pub const PROJECT_WIDE_RUNS: [&str; 1] = ["CodeFix"];
+
+/// The kinds of run OneUptime starts by itself, which no person asked for
+/// (`RUNS_ONEUPTIME_STARTS`).
+pub const RUNS_ONEUPTIME_STARTS: [&str; 4] = [
+    "Investigation",
+    "RemediationPlan",
+    "RemediationExecution",
+    "SecurityCaseResponse",
+];
+
+/// The column a reply names the task it answers by (`AI_RUN_TASK_KEY`).
+const TASK_KEY: &str = "codeTaskId";
+
+/// What a carried id is read as, before it is compared with a record's (`CARRIED_ID_PATTERN`).
+const CARRIED_ID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+/// The records a run names in a column of its own (`AI_RUN_RECORD_KEYS`).
+const RECORD_KEYS: [(&str, PrivateRecordKind); 2] = [
+    ("triggeredByIncidentId", INCIDENT),
+    ("triggeredByAlertId", ALERT),
+];
+
+/// The parts of a record a run names (`AI_RUN_PART_KEYS`).
+const PART_KEYS: [(&str, &str); 1] = [(
+    "triggeredByAutoRemediationSuggestionId",
+    "AutoRemediationSuggestion",
+)];
+
+/// The records a row carries in lists of its own (`AI_RUN_CARRIED_KEYS`).
+pub const CARRIED_KEYS: [(&str, PrivateRecordKind); 2] =
+    [("carriedIncidentIds", INCIDENT), ("carriedAlertIds", ALERT)];
+
+/// The recipes that fix a Data Security issue (`DATA_SECURITY_FIX_TASK_TYPES`).
+const DATA_SECURITY_FIX_TASK_TYPES: [&str; 2] =
+    ["FixInfrastructureCode", "FixSensitiveDataInTelemetry"];
+
+/// Who reads Data Security issues (`DataSecurityIssue`'s read permissions).
+const DATA_SECURITY_ISSUE_READERS: [&str; 6] = [
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataSecurityIssue",
+];
+
+/// What the conditions read of who reads, taken from their props when the read is asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiRunReader {
+    /// The person who reads; `None` for one who is no person (an API key), who asked for no run.
+    pub user_id: Option<Uuid>,
+    /// Whether they read every run: OneUptime itself, or a server admin.
+    pub reads_every_run: bool,
+    /// Whether they see every private incident and alert of the project
+    /// (`shouldBypassRecordPrivacy`).
+    pub sees_every_private_record: bool,
+    /// Whether they read every Data Security issue of the project
+    /// (`getDataSecurityIssueReadScope` is `all`).
+    pub reads_every_data_security_issue: bool,
+}
+
+impl AiRunReader {
+    /// What the conditions read of `props`.
+    pub fn of(props: &InteractionProps) -> Self {
+        Self {
+            user_id: props
+                .user_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok()),
+            reads_every_run: props.is_root || props.is_master_admin,
+            sees_every_private_record: should_bypass_record_privacy(props),
+            reads_every_data_security_issue: reads_every_data_security_issue(props),
+        }
+    }
+}
+
+/// A rule on rows about OneUptime AI's runs (`ScopePredicate::AiRun`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiRunCondition {
+    /// The AI runs themselves the reader may read (`applyAIRunPrivacyFilter`): the project's code
+    /// fixes and their own runs, each about nothing they may not see.
+    Run(AiRunReader),
+    /// The rows whose `column` names no AI run, or one the reader may read (`applyToRunKey`).
+    NamesReadableRun {
+        /// The column naming the run.
+        column: String,
+        /// Who reads.
+        reader: AiRunReader,
+    },
+    /// The rows carrying no incident or alert the reader does not see (`applyToCarriedKeys`).
+    CarriesSeenRecords(AiRunReader),
+}
+
+impl AiRunCondition {
+    /// The condition on the row aliased `alias`.
+    pub fn compile(&self, alias: &str, binder: &mut ParamBinder) -> Result<String, DbError> {
+        let condition = match self {
+            Self::Run(reader) => readable_run_row_sql(alias, reader, binder)?,
+            Self::NamesReadableRun { column, reader } => {
+                let key = format!("{alias}.{}", crate::query::quote_ident(column)?);
+                readable_runs_sql(&key, reader, binder)?
+            }
+            Self::CarriesSeenRecords(reader) => carried_records_sql(alias, reader, binder)?,
+        };
+        Ok(condition.unwrap_or_else(|| "TRUE".to_string()))
+    }
+}
+
+/// What a read of the AI runs themselves is held to (`applyAIRunPrivacyFilter`): the runs the
+/// reader may read - the project's code fixes and their own - about nothing they do not see.
+/// `None` for one who reads every run.
+pub fn readable_run_row_sql(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    if reader.reads_every_run {
+        return Ok(None);
+    }
+    let project_wide = binder.push(SqlParam::TextArray(
+        PROJECT_WIDE_RUNS.iter().map(ToString::to_string).collect(),
+    ));
+    let mut read_by = vec![format!("{alias}.\"runType\" = ANY({project_wide}::text[])")];
+    if let Some(user) = reader.user_id {
+        let asker = binder.push(SqlParam::Uuid(user));
+        read_by.push(format!("{alias}.\"userId\" = {asker}"));
+    }
+    let mut conditions = vec![format!("({})", read_by.join(" OR "))];
+    conditions.extend(run_about_sql(alias, reader, binder)?);
+    Ok(Some(format!("({})", conditions.join(" AND "))))
+}
+
+/// `getRunAboutSql`: what the run aliased `alias` must meet for the reader to read it - about no
+/// private record they do not see and no Data Security issue they may not read. `None` when
+/// nothing keeps a run from them.
+pub fn run_about_sql(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    let mut conditions = own_conditions(alias, reader, binder)?;
+    if let Some(task) = task_condition(alias, reader, binder)? {
+        conditions.push(task);
+    }
+    Ok((!conditions.is_empty()).then(|| format!("({})", conditions.join(" AND "))))
+}
+
+/// `getReadableRunsSql`: what a row naming a run in `key` (its SQL) must meet for the reader to
+/// read it - it names none, or one they may read. `None` for one who reads every run.
+pub fn readable_runs_sql(
+    key: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    if reader.reads_every_run {
+        return Ok(None);
+    }
+    let run = binder.next_alias("airrun");
+    let project_wide = binder.push(SqlParam::TextArray(
+        PROJECT_WIDE_RUNS.iter().map(ToString::to_string).collect(),
+    ));
+    let started_by_oneuptime = binder.push(SqlParam::TextArray(
+        RUNS_ONEUPTIME_STARTS
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    ));
+    let mut read_by = vec![
+        format!("{run}.\"runType\" = ANY({project_wide}::text[])"),
+        format!(
+            "({run}.\"userId\" IS NULL AND {run}.\"runType\" = ANY({started_by_oneuptime}::text[]))"
+        ),
+    ];
+    if let Some(user) = reader.user_id {
+        let asker = binder.push(SqlParam::Uuid(user));
+        read_by.push(format!("{run}.\"userId\" = {asker}"));
+    }
+    let mut conditions = vec![format!("({})", read_by.join(" OR "))];
+    conditions.extend(own_conditions(&run, reader, binder)?);
+    if let Some(task) = task_condition(&run, reader, binder)? {
+        conditions.push(task);
+    }
+    Ok(Some(format!(
+        "({key} IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" {run} WHERE {run}.\"_id\" = {key} AND \
+         {}))",
+        conditions.join(" AND ")
+    )))
+}
+
+/// `getCarriedRecordsSql`: the records the row aliased `alias` carries are each one the reader
+/// may read. `None` for one who sees every private record.
+pub fn carried_records_sql(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    if reader.sees_every_private_record {
+        return Ok(None);
+    }
+    let mut conditions = Vec::new();
+    for (column, kind) in CARRIED_KEYS {
+        conditions.push(carried_condition(alias, column, kind, reader, binder)?);
+    }
+    Ok(Some(format!("({})", conditions.join(" AND "))))
+}
+
+/// The conditions on the columns of the run itself (`writeOwnConditions`).
+fn own_conditions(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    let mut conditions = Vec::new();
+    if !reader.sees_every_private_record {
+        for (column, kind) in RECORD_KEYS {
+            conditions.push(record_condition(alias, column, kind, reader, binder)?);
+        }
+        for (column, part_table) in PART_KEYS {
+            conditions.push(part_condition(alias, column, part_table, reader, binder)?);
+        }
+        for (column, kind) in CARRIED_KEYS {
+            conditions.push(carried_condition(alias, column, kind, reader, binder)?);
+        }
+    }
+    if !reader.reads_every_data_security_issue {
+        conditions.push(no_data_security_condition(alias, binder));
+    }
+    Ok(conditions)
+}
+
+/// A reply is read as the task it answers (`getTaskKeyCondition`).
+fn task_condition(
+    alias: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    let task = binder.next_alias("airtask");
+    let conditions = own_conditions(&task, reader, binder)?;
+    if conditions.is_empty() {
+        return Ok(None);
+    }
+    let column = format!("{alias}.\"{TASK_KEY}\"");
+    Ok(Some(format!(
+        "({column} IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" {task} WHERE {task}.\"_id\" = \
+         {column} AND {}))",
+        conditions.join(" AND ")
+    )))
+}
+
+/// A record the run names in `column` (`getRecordKeyCondition`): none, or one there is that the
+/// reader may read.
+fn record_condition(
+    alias: &str,
+    column: &str,
+    kind: PrivateRecordKind,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let named = format!("{alias}.\"{column}\"");
+    let record = binder.next_alias("airrec");
+    let readable = readable_named(kind, alias, column, reader, binder)?;
+    Ok(format!(
+        "({named} IS NULL OR (EXISTS (SELECT 1 FROM \"{}\" {record} WHERE {record}.\"_id\" = \
+         {named}) AND {readable}))",
+        kind.table
+    ))
+}
+
+/// A part of a record the run names in `column` (`getPartKeyCondition`): none, or one whose
+/// records the reader may each read.
+fn part_condition(
+    alias: &str,
+    column: &str,
+    part_table: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let named = format!("{alias}.\"{column}\"");
+    let part = binder.next_alias("airpart");
+    let mut seen = String::new();
+    for record_column in private_record_columns(part_table) {
+        let readable = readable_named(
+            record_column.kind,
+            &part,
+            record_column.column,
+            reader,
+            binder,
+        )?;
+        seen.push_str(&format!(" AND {readable}"));
+    }
+    Ok(format!(
+        "({named} IS NULL OR EXISTS (SELECT 1 FROM \"{part_table}\" {part} WHERE {part}.\"_id\" \
+         = {named}{seen}))"
+    ))
+}
+
+/// The records the row carries in the list `column` (`getCarriedKeyCondition`): every id in it
+/// is one of a record there is that the reader may read.
+fn carried_condition(
+    alias: &str,
+    column: &str,
+    kind: PrivateRecordKind,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let list = format!("{alias}.\"{column}\"");
+    let entry = binder.next_alias("airentry");
+    let ids = binder.next_alias("airids");
+    let record = binder.next_alias("aircarried");
+    let readable = readable_named(kind, &ids, "id", reader, binder)?;
+    let elements = format!(
+        "CASE WHEN jsonb_typeof({list}) = 'array' THEN {list} ELSE CAST('[]' AS jsonb) END"
+    );
+    let as_id = format!(
+        "CASE WHEN char_length({entry}.\"value\") = 36 AND {entry}.\"value\" ~* \
+         '{CARRIED_ID_PATTERN}' THEN CAST({entry}.\"value\" AS uuid) END"
+    );
+    Ok(format!(
+        "({list} IS NULL OR NOT EXISTS (SELECT 1 FROM (SELECT {as_id} AS \"id\" FROM \
+         jsonb_array_elements_text({elements}) AS {entry}(\"value\")) AS {ids} WHERE NOT \
+         ({ids}.\"id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"{}\" {record} WHERE \
+         {record}.\"_id\" = {ids}.\"id\") AND {readable})))",
+        kind.table
+    ))
+}
+
+/// `PrivateRecordReadFilter.getOptionalRecordReadRaw` on `column` of the row aliased `alias`: it
+/// names no record of `kind` that is private and unseen by the reader.
+fn readable_named(
+    kind: PrivateRecordKind,
+    alias: &str,
+    column: &str,
+    reader: &AiRunReader,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if reader.sees_every_private_record {
+        return Ok("TRUE".to_string());
+    }
+    PrivateRecordCondition::Readable {
+        kind,
+        reach: RecordReach::Names {
+            column: column.to_string(),
+        },
+        user_id: reader.user_id,
+    }
+    .compile(alias, binder)
+}
+
+/// Whether `props` reads every Data Security issue of the project
+/// (`getDataSecurityIssueReadScope` is `all`): OneUptime itself and a server admin, and a member
+/// holding a Data Security read permission on every issue - not held to labels or to the records
+/// they own.
+pub fn reads_every_data_security_issue(props: &InteractionProps) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let Some(tenant) = props
+        .tenant_id
+        .as_deref()
+        .filter(|_| !props.is_multi_tenant_request)
+    else {
+        return false;
+    };
+    let Some(access) = props.tenant_access(tenant) else {
+        return false;
+    };
+    let rows: Vec<_> = access
+        .permissions
+        .iter()
+        .filter(|row| DATA_SECURITY_ISSUE_READERS.contains(&row.permission.as_str()))
+        .collect();
+    let is_held = rows.iter().any(|row| row.is_allow_row());
+    let is_blocked = rows
+        .iter()
+        .any(|row| row.is_block_row() && !row.has_labels());
+    let is_narrowed = rows
+        .iter()
+        .any(|row| row.has_labels() || row.scope == Some(PermissionScope::Owned));
+    is_held && !is_blocked && !is_narrowed
+}
+
+/// What keeps every run about a Data Security issue from a reader who may not read every issue
+/// (`getDataSecurityKeyConditions`, scope `none`): the run names no issue, fixes none, and no
+/// issue names it as its fix.
+fn no_data_security_condition(alias: &str, binder: &mut ParamBinder) -> String {
+    let types = binder.push(SqlParam::TextArray(
+        DATA_SECURITY_FIX_TASK_TYPES
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    ));
+    let issue = binder.next_alias("airissue");
+    format!(
+        "({alias}.\"triggeredByDataSecurityIssueId\" IS NULL AND ({alias}.\"codeFixTaskType\" IS \
+         NULL OR {alias}.\"codeFixTaskType\" <> ALL({types}::text[])) AND NOT EXISTS (SELECT 1 \
+         FROM \"DataSecurityIssue\" {issue} WHERE {issue}.\"codeFixTaskId\" = {alias}.\"_id\" AND \
+         {issue}.\"deletedAt\" IS NULL))"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::props::{UserPermission, UserTenantAccessPermission};
+
+    const PROJECT: &str = "5b0b9b9e-3f1f-4a3d-9e0e-7f8b7a1c2d3e";
+    const USER: &str = "b9a0f0c4-8a39-4bd6-9d39-2d8f41a7f1a1";
+
+    fn member(permission: &str) -> InteractionProps {
+        let mut props = InteractionProps {
+            user_id: Some(USER.to_string()),
+            tenant_id: Some(PROJECT.to_string()),
+            ..InteractionProps::default()
+        };
+        props.user_tenant_access_permission.insert(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow(permission)],
+            },
+        );
+        props
+    }
+
+    #[test]
+    fn a_reader_is_read_off_their_props() -> Result<(), uuid::Error> {
+        let reader = AiRunReader::of(&member("ProjectMember"));
+        assert_eq!(
+            reader,
+            AiRunReader {
+                user_id: Some(Uuid::parse_str(USER)?),
+                reads_every_run: false,
+                sees_every_private_record: false,
+                reads_every_data_security_issue: false,
+            }
+        );
+        let admin = AiRunReader::of(&member("ProjectAdmin"));
+        assert!(!admin.reads_every_run);
+        assert!(admin.sees_every_private_record && admin.reads_every_data_security_issue);
+        let root = AiRunReader::of(&InteractionProps::root());
+        assert!(root.reads_every_run && root.sees_every_private_record);
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_row_is_read_as_a_code_fix_or_the_readers_own() -> Result<(), DbError> {
+        let mut binder = ParamBinder::new();
+        let sql = AiRunCondition::Run(AiRunReader::of(&member("ProjectMember")))
+            .compile("t0", &mut binder)?;
+        assert!(
+            sql.starts_with("((t0.\"runType\" = ANY($1::text[]) OR t0.\"userId\" = $2) AND ("),
+            "{sql}"
+        );
+        assert!(sql.contains("t0.\"codeTaskId\" IS NULL OR EXISTS"), "{sql}");
+        // A Project Admin sees every private record and Data Security issue, not others' chats.
+        let mut binder = ParamBinder::new();
+        let sql = AiRunCondition::Run(AiRunReader::of(&member("ProjectAdmin")))
+            .compile("t0", &mut binder)?;
+        assert_eq!(
+            sql,
+            "((t0.\"runType\" = ANY($1::text[]) OR t0.\"userId\" = $2))"
+        );
+        // OneUptime reads every run.
+        let mut binder = ParamBinder::new();
+        let root = AiRunReader::of(&InteractionProps::root());
+        assert_eq!(
+            AiRunCondition::Run(root.clone()).compile("t0", &mut binder)?,
+            "TRUE"
+        );
+        assert_eq!(
+            AiRunCondition::NamesReadableRun {
+                column: "aiRunId".to_string(),
+                reader: root.clone(),
+            }
+            .compile("t0", &mut binder)?,
+            "TRUE"
+        );
+        assert_eq!(
+            AiRunCondition::CarriesSeenRecords(root).compile("t0", &mut binder)?,
+            "TRUE"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_row_naming_a_run_is_read_through_it() -> Result<(), DbError> {
+        let mut binder = ParamBinder::new();
+        let sql = AiRunCondition::NamesReadableRun {
+            column: "aiRunId".to_string(),
+            reader: AiRunReader::of(&member("ProjectMember")),
+        }
+        .compile("t0", &mut binder)?;
+        assert!(
+            sql.starts_with(
+                "(t0.\"aiRunId\" IS NULL OR EXISTS (SELECT 1 FROM \"AIRun\" airrun1 WHERE airrun1.\"_id\" = t0.\"aiRunId\" AND "
+            ),
+            "{sql}"
+        );
+        assert!(AiRunCondition::NamesReadableRun {
+            column: "bad\"column".to_string(),
+            reader: AiRunReader::of(&member("ProjectMember")),
+        }
+        .compile("t0", &mut ParamBinder::new())
+        .is_err());
+        let carried = AiRunCondition::CarriesSeenRecords(AiRunReader::of(&member("ProjectMember")))
+            .compile("t0", &mut binder)?;
+        assert!(
+            carried.contains("t0.\"carriedIncidentIds\" IS NULL"),
+            "{carried}"
+        );
+        assert!(
+            carried.contains("t0.\"carriedAlertIds\" IS NULL"),
+            "{carried}"
+        );
+        Ok(())
+    }
+}

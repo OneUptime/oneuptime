@@ -8,22 +8,48 @@
 //! its hooks in its own module.
 
 mod calendar_feeds;
+mod episode_roles;
+mod escalation_rule_entries;
+mod external_calendars;
 mod feeds;
+mod incident_roles;
 mod incident_templates;
 mod incidents;
 mod lifecycle;
+mod monitor_holds;
+mod moved_together;
 mod oncall;
+mod paging;
 mod postmortem_hooks;
 mod public_notes;
 mod records;
+mod role_feed_text;
+mod roles;
 mod shift_reminder_logs;
 mod state_lists;
+mod state_on_update;
+pub(crate) mod user_overrides;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
-pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
+pub use episode_roles::{
+    ALREADY_HOLDS_EPISODE_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
+    EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE, EPISODE_ROLE_REQUIRED_MESSAGE,
+    MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+};
+pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
+pub(crate) use feeds::{
+    enqueue_episode_members_added_post, sync_episode_after_member_change, write_feed_entry,
+    FeedRecordKind,
+};
+pub use incident_roles::{
+    ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
+    MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
+    REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE, ROLE_HOLDER_REQUIRED_MESSAGE, ROLE_REQUIRED_MESSAGE,
+};
 pub use incident_templates::unreadable_status_pages_message;
-pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
+pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 pub use lifecycle::STATE_CHANGED_BY_EPISODE;
+pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
     LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
@@ -36,12 +62,29 @@ pub use public_notes::{
     ONE_NOTE_AT_A_TIME_MESSAGE, PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE,
     PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE,
 };
+pub(crate) use records::{follow_on_props, DECLARED_BY_ALERT_INCIDENT_RULE_KEY};
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
+pub use state_on_update::{
+    STATE_CHANGED_WITH_ALERT, STATE_CHANGED_WITH_EPISODE, STATE_CHANGED_WITH_INCIDENT,
+};
+pub use user_overrides::{
+    GLOBAL_USER_OVERRIDE_ADD_REFUSAL, GLOBAL_USER_OVERRIDE_DELETE_REFUSAL,
+    GLOBAL_USER_OVERRIDE_EDIT_REFUSAL, USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
+    USER_OVERRIDE_ENDED_REFUSAL, USER_OVERRIDE_END_IN_PAST_REFUSAL, USER_OVERRIDE_STARTED_REFUSAL,
+    USER_OVERRIDE_START_IN_PAST_REFUSAL, USER_OVERRIDE_TEAM_AWAY_REFUSAL,
+    USER_OVERRIDE_TEAM_COVER_REFUSAL, USER_OVERRIDE_TEAM_DELETE_REFUSAL,
+    USER_OVERRIDE_TEAM_EDIT_REFUSAL, USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL,
+    USER_OVERRIDE_TEAM_PERMISSION,
+};
 
+use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
+use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
-use ou_model_hooks::js;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::{js, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -74,10 +117,27 @@ pub struct IncidentsHookDeps {
     /// the "Created" notification a new one holds for its owners, let go once they are in.
     /// Without it, no incident or alert can be created.
     pub postgres: Option<PgPool>,
-    /// Installation encryption secret for private-title episode grouping HMAC keys.
+    /// Installation encryption secret for private-title episode grouping HMAC keys, and for
+    /// the workspace tokens an on-call run's live chat message is edited with.
     pub encryption_secret: String,
+    /// The secret it replaces during a rotation (`ENCRYPTION_SECRET_PREVIOUS`).
+    pub previous_encryption_secret: Option<String>,
+    /// Where the Dashboard is, for the links the on-call and role feed entries hold.
+    pub dashboard_url: DashboardUrl,
+    /// What tells a change of who is on call at once, once the server hands it over.
+    pub schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered, once the
+    /// server hands it over.
+    pub undelivered_levels: UndeliveredLevelsRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
+    /// What the hooks post in a record's channels, invite people to them and set their topic
+    /// through (Node's `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills
+    /// it with the workspace engine; until then it does nothing, and says so.
+    pub workspace_messaging: WorkspaceMessagingRelay,
+    /// The project's AI service, once the server hands it over. A new incident's or alert's
+    /// automatic investigation asks it whether today's AI budget still lets one be queued.
+    pub project_llm: ou_ai::ProjectLlmRelay,
 }
 
 impl fmt::Debug for IncidentsHookDeps {
@@ -100,8 +160,32 @@ impl IncidentsHookDeps {
             billing_enabled,
             postgres: None,
             encryption_secret: String::new(),
+            previous_encryption_secret: None,
+            dashboard_url: DashboardUrl::default(),
+            schedule_change_teller: ScheduleChangeTellerRelay::default(),
+            undelivered_levels: UndeliveredLevelsRelay::default(),
             postmortem_markdown_reader: None,
+            workspace_messaging: WorkspaceMessagingRelay::new(),
+            project_llm: ou_ai::ProjectLlmRelay::new(),
         }
+    }
+
+    /// What the hooks write records' feeds and tell their channels with.
+    fn feeds(&self) -> RecordFeeds {
+        RecordFeeds::new(
+            self.dashboard_url.clone(),
+            Arc::new(self.workspace_messaging.clone()),
+        )
+    }
+
+    /// These deps, posting, inviting and setting topics through `workspace_messaging`.
+    #[must_use]
+    pub fn with_workspace_messaging(
+        mut self,
+        workspace_messaging: WorkspaceMessagingRelay,
+    ) -> Self {
+        self.workspace_messaging = workspace_messaging;
+        self
     }
 
     /// These deps, with `pool` as the database the services' own statements run in: the
@@ -119,11 +203,48 @@ impl IncidentsHookDeps {
         self
     }
 
+    /// These deps, with `secret` the encryption secret the current one replaces.
+    #[must_use]
+    pub fn with_previous_encryption_secret(mut self, secret: Option<String>) -> Self {
+        self.previous_encryption_secret = secret;
+        self
+    }
+
+    /// These deps, with the Dashboard at `dashboard_url`.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// These deps, telling a change of who is on call through the teller `relay` holds.
+    #[must_use]
+    pub fn with_schedule_change_teller(mut self, relay: ScheduleChangeTellerRelay) -> Self {
+        self.schedule_change_teller = relay;
+        self
+    }
+
+    /// These deps, looking at the level of a page reported undelivered again through what
+    /// `relay` holds.
+    #[must_use]
+    pub fn with_undelivered_levels(mut self, relay: UndeliveredLevelsRelay) -> Self {
+        self.undelivered_levels = relay;
+        self
+    }
+
     /// These deps, with `reader` providing live collaborative postmortem Markdown for
     /// `IncidentPostmortemVersion` snapshots.
     #[must_use]
     pub fn with_postmortem_markdown_reader(mut self, reader: PostmortemMarkdownReader) -> Self {
         self.postmortem_markdown_reader = Some(reader);
+        self
+    }
+
+    /// These deps, asking the AI service `relay` holds before an automatic investigation is
+    /// queued.
+    #[must_use]
+    pub fn with_project_llm(mut self, relay: ou_ai::ProjectLlmRelay) -> Self {
+        self.project_llm = relay;
         self
     }
 }
@@ -134,16 +255,22 @@ pub fn register_model_hooks(
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
     incident_templates::register(registry)?;
-    incidents::register(registry, deps)?;
+    incidents::register(registry)?;
     oncall::register(registry, deps)?;
+    paging::register(registry, deps)?;
+    user_overrides::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
+    external_calendars::register(registry, deps)?;
     shift_reminder_logs::register(registry)?;
     state_lists::register(registry, deps.postgres.as_ref())?;
     feeds::register(registry, deps)?;
     lifecycle::register(registry, deps)?;
+    monitor_holds::register(registry, deps)?;
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
+    episode_roles::register(registry, &deps.workspace_messaging)?;
+    incident_roles::register(registry, deps)?;
     Ok(())
 }
 
@@ -250,6 +377,16 @@ async fn read(
     .await
 }
 
+/// Runs `work` in the background where a Tokio runtime runs the write, else before it answers.
+async fn in_the_background(work: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(work);
+        }
+        Err(_) => work.await,
+    }
+}
+
 /// Whether `user_id` is a member of the project `project_id` - one who accepted their
 /// invitation (`TeamMemberService.isUserMemberOfProject`).
 async fn is_project_member(
@@ -303,7 +440,7 @@ fn now_text() -> String {
 /// The moment `value` holds as Node's `OneUptimeDate.fromString` reads it: text, trimmed, with
 /// its offset or, without one, in UTC (the server's clock), or a `Date`/`DateTime` on the
 /// wire; `None` for anything else, as Node's invalid date.
-fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
+pub(crate) fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
     let text = match value {
         Value::String(text) => text.as_str(),
         Value::Object(wire)

@@ -12,9 +12,12 @@ use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::PgInstallationHealthFindings;
 use ou_admin::health_history::HealthCheck;
-use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
@@ -24,6 +27,8 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -65,6 +70,36 @@ impl InstallationHealthSource for PgInstallationHealthFindings {
     async fn evaluate(&self) -> HealthCheck {
         HealthCheck::of_report(&self.evaluate_detailed().await)
     }
+}
+
+/// Hands telemetry a job read itself to the project's ingest, as a collector would have sent
+/// it: a cloud connection's read of its cloud's metrics (Node's `CloudMetricsImporter`, which
+/// the App gave the read as `OtelMetricsIngestService`), and an Azure connection's streamed
+/// metrics and logs, read from its event hubs (Node's `AzureEventHubsIngestService`).
+#[async_trait]
+pub trait TelemetryImporter: Send + Sync + fmt::Debug {
+    /// Ingests one OTLP/JSON metrics export (`{"resourceMetrics": [...]}`) of `project_id`,
+    /// delivered by `source_id` (a cloud connection's id): the rows it stored.
+    async fn import_metrics(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<usize, String>;
+
+    /// Ingests one OTLP/JSON logs export (`{"resourceLogs": [...]}`) of `project_id`, delivered
+    /// by `source_id`: the rows it stored.
+    async fn import_logs(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<usize, String>;
+
+    /// Whether `project_id` may take telemetry now, as every ingest path admits it: a project a
+    /// master admin blocked may not, nor one pay-as-you-go billing refuses
+    /// (`ProjectService.isProjectBlocked`, `PayAsYouGoBillingService.requirePayAsYouGo`).
+    async fn admit(&self, project_id: Uuid) -> Result<bool, String>;
 }
 
 /// The stores and clients the real executors read and write through.
@@ -114,10 +149,33 @@ pub struct ExecutorDeps {
     /// the Admin Dashboard pages its plugins draw are opened from what master
     /// admins are told.
     pub is_enterprise_edition: bool,
+    /// Which Enterprise features work now (Node's `EnterpriseEdition.isFeatureActive`): what
+    /// asks before a page or a notification reaches a custom channel, and before OneUptime
+    /// Health or the Outage Notifications speak of one. None where none is set, as on the
+    /// Community Edition.
+    pub enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
     /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
     /// says so, where none is set.
     pub workspace_messaging: Arc<dyn WorkspaceMessaging>,
+    /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
+    /// tags) in step: the server's, which keeps what it reads between runs;
+    /// one made from these stores for each run where none is set.
+    pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
+    /// What posts messages as projects' bots, such as workspace summaries: the server's, which
+    /// keeps the tokens it reads between runs; one made from these stores for each run where
+    /// none is set.
+    pub workspace_bot_posts: Option<WorkspaceBotPosts>,
+    /// Where a job claims what only one server may do, once: the cache every server shares.
+    /// Where none is set, the process's own.
+    pub claims: Option<Arc<dyn AtomicCacheBackend>>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`): the
+    /// collections and scans that connect OneUptime's own workers to a project's stores.
+    /// Nothing where none is set, as on a self-hosted server.
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Where telemetry a job reads itself is ingested: the server's own metrics ingest, which
+    /// the server sets. None where it set none: such a job reads nothing it cannot hand on.
+    pub telemetry_importer: Option<Arc<dyn TelemetryImporter>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -135,9 +193,21 @@ impl fmt::Debug for ExecutorDeps {
             )
             .field("installation_health", &self.installation_health)
             .field("workspace_messaging", &self.workspace_messaging)
+            .field(
+                "has_workspace_user_groups",
+                &self.workspace_user_groups.is_some(),
+            )
+            .field(
+                "has_workspace_bot_posts",
+                &self.workspace_bot_posts.is_some(),
+            )
             .field("branding", &self.branding)
+            .field("trial_gate", &self.trial_gate)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
+            .field("enterprise_features", &self.enterprise_features)
+            .field("has_claims", &self.claims.is_some())
+            .field("telemetry_importer", &self.telemetry_importer)
             .finish_non_exhaustive()
     }
 }
@@ -161,8 +231,39 @@ impl ExecutorDeps {
             on_call_policy_starter: None,
             installation_health: None,
             is_enterprise_edition: false,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
+            workspace_user_groups: None,
+            workspace_bot_posts: None,
+            claims: None,
+            trial_gate: Arc::new(NothingHeldBack),
+            telemetry_importer: None,
         }
+    }
+
+    /// The same stores, handing telemetry the jobs read themselves to `importer`.
+    #[must_use]
+    pub fn with_telemetry_importer(mut self, importer: Arc<dyn TelemetryImporter>) -> Self {
+        self.telemetry_importer = Some(importer);
+        self
+    }
+
+    /// The same stores, holding a trial without a card back as `gate` says.
+    #[must_use]
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
+    }
+
+    /// A value a column keeps encrypted at rest, as its readers see it: read with the server's
+    /// `ENCRYPTION_SECRET`, or the previous one while it is rotated, or as it is where it was
+    /// stored before its column was kept encrypted. `None` when neither secret reads it.
+    pub fn read_stored_value(&self, stored: &str) -> Option<String> {
+        read_stored_value(
+            stored,
+            &self.env.encryption_secret_or_default(),
+            self.env.previous_encryption_secret().as_deref(),
+        )
     }
 
     /// The same stores, announcing cache generations through `pubsub`.
@@ -238,6 +339,13 @@ impl ExecutorDeps {
         self
     }
 
+    /// The same stores, asking `features` which Enterprise features work now.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
     /// The same stores, posting to workspace channels through `workspace_messaging`.
     #[must_use]
     pub fn with_workspace_messaging(
@@ -245,6 +353,31 @@ impl ExecutorDeps {
         workspace_messaging: Arc<dyn WorkspaceMessaging>,
     ) -> Self {
         self.workspace_messaging = workspace_messaging;
+        self
+    }
+
+    /// The same stores, keeping the on-call user groups in step through
+    /// `workspace_user_groups`.
+    #[must_use]
+    pub fn with_workspace_user_groups(
+        mut self,
+        workspace_user_groups: Arc<WorkspaceUserGroupSync>,
+    ) -> Self {
+        self.workspace_user_groups = Some(workspace_user_groups);
+        self
+    }
+
+    /// The same stores, posting messages as projects' bots through `workspace_bot_posts`.
+    #[must_use]
+    pub fn with_workspace_bot_posts(mut self, workspace_bot_posts: WorkspaceBotPosts) -> Self {
+        self.workspace_bot_posts = Some(workspace_bot_posts);
+        self
+    }
+
+    /// The same stores, claiming what only one server may do in `claims`.
+    #[must_use]
+    pub fn with_claims(mut self, claims: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.claims = Some(claims);
         self
     }
 

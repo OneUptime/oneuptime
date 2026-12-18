@@ -5,14 +5,17 @@
 use crate::channel_verification::{live_row, row, CODE, OTHER_ROW, ROW};
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_db_pg::enterprise_features::{COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE};
+use ou_db_pg::UserPermission;
 use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
 use ou_domain_core::{
-    ApiKeyRecord, CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
-    TestableChannelRecord, VerificationChannelKind,
+    ApiKeyRecord, CoreDomainConfig, CustomNotificationChannelRecord, EnterpriseFeatures,
+    PushDeviceRecord, TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const DEVICE: &str = "6d000000-0000-4000-8000-000000000001";
 const API_KEY: &str = "6d000000-0000-4000-8000-0000000000a1";
@@ -382,12 +385,28 @@ async fn an_update_without_an_address_changes_nothing() -> TestResult {
     Ok(())
 }
 
-/// The server's custom channels that are on, by name, for anybody signed
-/// in - by ID, name and whether they page everyone, nothing else (Node's
-/// `getChannelsThatAreOn`). A channel is the server's, not a project's.
-#[tokio::test]
-async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> TestResult {
-    let fx = Fixture::new()?;
+/// A server whose license covers custom channels.
+#[derive(Debug)]
+struct CustomChannelsActive;
+
+impl EnterpriseFeatures for CustomChannelsActive {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "custom-notification-channels"
+    }
+}
+
+/// An Enterprise server whose license leaves custom channels out.
+#[derive(Debug)]
+struct LicenseWithoutCustomChannels;
+
+impl EnterpriseFeatures for LicenseWithoutCustomChannels {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "help-and-support"
+    }
+}
+
+/// Puts the custom channels the picker tests read in `fx`'s store: two on, one off.
+fn insert_custom_channels(fx: &Fixture) {
     let custom = |id: &str, name: &str, enabled: bool| CustomNotificationChannelRecord {
         id: id.to_string(),
         name: name.to_string(),
@@ -410,6 +429,17 @@ async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> T
         "Bridge",
         true,
     ));
+}
+
+/// The server's custom channels that are on, by name, for anybody signed
+/// in - by ID, name and whether they page everyone, nothing else (Node's
+/// `getChannelsThatAreOn`). A channel is the server's, not a project's.
+#[tokio::test]
+async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> TestResult {
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.enterprise_features = Arc::new(CustomChannelsActive);
+    })?;
+    insert_custom_channels(&fx);
 
     for call in [
         fx.post("/api/custom-notification-channel/available")
@@ -443,9 +473,27 @@ async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> T
     Ok(())
 }
 
+/// None is offered while custom channels are not active - always on the Community Edition,
+/// and on an Enterprise server whose license leaves them out: nothing reaches one then.
+#[tokio::test]
+async fn no_custom_channel_is_offered_while_custom_channels_are_not_active() -> TestResult {
+    let fx = Fixture::new()?;
+    insert_custom_channels(&fx);
+    let reply = fx
+        .post("/api/custom-notification-channel/available")
+        .by_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "channels": [] }));
+    Ok(())
+}
+
 #[tokio::test]
 async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> TestResult {
-    let fx = Fixture::new()?;
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.enterprise_features = Arc::new(CustomChannelsActive);
+    })?;
     let uri = "/api/custom-notification-channel/test";
     fx.post(uri)
         .by_member()
@@ -500,35 +548,63 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
     Ok(())
 }
 
-/// A page sent on a custom channel links three actions, Node's
-/// `CustomChannelAction`: acknowledge, escalate and resolve. Anything else is
-/// refused, as Node refuses it.
+/// Trying a custom channel is an Enterprise feature too: without a license that includes custom
+/// channels, a person's test and the master admin's are refused with a 402 in the edition's own
+/// words - that it is an Enterprise Edition feature on the Community Edition, that it needs a
+/// license on an Enterprise server - once who is asking is settled (Node's
+/// `CustomChannelEdition.assertAvailable`).
 #[tokio::test]
-async fn a_page_action_from_a_custom_channel_is_one_of_three() -> TestResult {
-    let fx = Fixture::new()?;
-    let notification = "7a000000-0000-4000-8000-000000000001";
-    let route =
-        |action: &str| format!("/api/custom-notification-channel/page/{notification}/{action}");
-    for (action, applied) in [
-        ("acknowledge", "acknowledge"),
-        ("Escalate", "escalate"),
-        ("%20resolve%20", "resolve"),
+async fn testing_a_custom_channel_is_refused_in_the_editions_words_without_a_license() -> TestResult
+{
+    let person = "/api/custom-notification-channel/test";
+    let instance = "/api/custom-notification-channel/instance/test";
+    let community = Fixture::new()?;
+    let unlicensed = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.enterprise_features = Arc::new(LicenseWithoutCustomChannels);
+    })?;
+    for (fx, refusal) in [
+        (&community, COMMUNITY_EDITION_MESSAGE),
+        (&unlicensed, LICENSE_REQUIRED_MESSAGE),
     ] {
-        let reply = fx.post(&route(action)).send().await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "notificationId": notification, "action": applied, "applied": true })
-        );
+        fx.post(person)
+            .by_owner()
+            .json(json!({ "customNotificationChannelId": "c1", "projectId": PROJECT }))
+            .send()
+            .await?
+            .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
+        // Before the channel is even named.
+        fx.post(person)
+            .by_owner()
+            .json(json!({}))
+            .send()
+            .await?
+            .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
+        fx.post(instance)
+            .by_master()
+            .json(json!({ "customNotificationChannelId": "c2" }))
+            .send()
+            .await?
+            .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
+        // Who is asking is settled first.
+        fx.post(person)
+            .by_member()
+            .json(json!({ "channelId": "c1" }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Only Project Owners or Admins can test custom notification channels.",
+            );
+        fx.post(instance)
+            .by_owner()
+            .json(json!({ "channelId": "c2" }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unauthorized: Only master admins can perform this action.",
+            );
     }
-    fx.post(&route("seen")).send().await?.assert_error(
-        StatusCode::BAD_REQUEST,
-        "Unknown action: seen. Use acknowledge, escalate or resolve.",
-    );
-    fx.post("/api/custom-notification-channel/page/nope/acknowledge")
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid notificationId.");
     Ok(())
 }
 
@@ -628,6 +704,102 @@ async fn making_a_key_over_takes_permission_and_a_key_of_the_project() -> TestRe
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid API key ID.");
+    Ok(())
+}
+
+const PAYMENTS: &str = "6d000000-0000-4000-8000-0000000000c1";
+const SEARCH: &str = "6d000000-0000-4000-8000-0000000000c2";
+
+/// The refusal of a reset of the key `Deploys` to someone who could not give it `title`.
+fn take_refused(title: &str) -> String {
+    format!(
+        "You can't reset the API key \"Deploys\": it has {title}, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do, so ask someone who has all of its permissions, such as a Project Owner, to reset it."
+    )
+}
+
+/// Resetting a key answers its new value to whoever reset it, and with the value everything
+/// the key may do: it goes only to someone who could give the key each permission it allows,
+/// at its labels (Node's `ApiKeyResetHeldToItsPermissions`). Whoever may not keeps the key's
+/// old value working, and is told which permission they lack.
+#[tokio::test]
+async fn a_key_is_reset_only_by_someone_who_could_give_it_all_it_holds() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = a_key_of_the_project(&fx).await?;
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "ProjectOwner", &[]);
+    let reset = format!("/api/api-key/{API_KEY}/reset-key");
+
+    // A Project Admin may not reset the Project Owner key: it would hand them Project Owner.
+    fx.make_member_rows(vec![UserPermission::allow("ProjectAdmin")]);
+    fx.post(&reset).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &take_refused("Project Owner"),
+    );
+    // Nor Edit API Key alone.
+    fx.make_member_rows(vec![UserPermission::allow("EditProjectApiKey")]);
+    fx.post(&reset).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &take_refused("Project Owner"),
+    );
+    let unchanged = fx
+        .store
+        .get_api_key(API_KEY)
+        .await?
+        .ok_or("the key is gone")?;
+    assert_eq!(unchanged.key_hash, before.key_hash);
+
+    // A Project Owner resets any key, and gets its new value.
+    fx.post(&reset).by_owner().send().await?.assert_ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_is_reset_by_whoever_holds_each_of_its_permissions_at_its_labels() -> TestResult {
+    let fx = Fixture::new()?;
+    a_key_of_the_project(&fx).await?;
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "MonitorViewer", &[PAYMENTS]);
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "ReadProjectIncident", &[]);
+    let reset = format!("/api/api-key/{API_KEY}/reset-key");
+    let label_scoped = |permission: &str, labels: &[&str]| UserPermission {
+        scope: Some(ou_db_pg::PermissionScope::Labels),
+        ..UserPermission::allow(permission).with_labels(labels.iter().copied())
+    };
+
+    // Holding the monitors on another label only is holding less than the key.
+    fx.make_member_rows(vec![
+        UserPermission::allow("EditProjectApiKey"),
+        UserPermission::allow("ReadProjectIncident"),
+        label_scoped("MonitorViewer", &[SEARCH]),
+    ]);
+    fx.post(&reset).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &take_refused("Monitor Viewer"),
+    );
+    // Holding every permission the key allows, at its labels, resets it: its blocks ask
+    // nothing.
+    fx.make_member_rows(vec![
+        UserPermission::allow("EditProjectApiKey"),
+        UserPermission::allow("ReadProjectIncident"),
+        label_scoped("MonitorViewer", &[PAYMENTS, SEARCH]),
+    ]);
+    let reset_by_holder = fx.post(&reset).by_member().send().await?;
+    reset_by_holder.assert_ok();
+    assert!(reset_by_holder.json["apiKey"].as_str().is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_that_allows_nothing_is_reset_by_anyone_who_may_change_keys() -> TestResult {
+    let fx = Fixture::new()?;
+    a_key_of_the_project(&fx).await?;
+    fx.make_member_rows(vec![UserPermission::allow("EditProjectApiKey")]);
+    fx.post(&format!("/api/api-key/{API_KEY}/reset-key"))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
     Ok(())
 }
 

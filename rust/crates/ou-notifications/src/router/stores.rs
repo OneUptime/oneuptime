@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -18,6 +20,11 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
+use crate::notification_records::{
+    record_keypad_answer, record_provider_report, KeypadAnswer,
+    KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM, PROVIDER_REPORT_MOVES_ON_FROM,
+};
+use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -31,6 +38,7 @@ use crate::telegram_updates::{
     mint_unusable_verification_value, TelegramVerificationOutcome,
 };
 use crate::telephony_config::{load_server_telephony_config_via_service, ServerTelephonyConfig};
+use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
 use crate::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
@@ -47,6 +55,13 @@ pub struct ProjectCallSmsConfigRecord {
     pub twilio_call_voice: Option<String>,
     pub provider_config: Option<Value>,
     pub provider_secrets: Option<String>,
+}
+
+/// A project's call and SMS configuration being tested, with the numbers a test may go out from.
+#[derive(Debug, Clone)]
+pub struct TestedCallSmsConfig {
+    pub record: ProjectCallSmsConfigRecord,
+    pub numbers: TwilioNumbers,
 }
 
 /// Fields written to `SmsLog` when an SMS is sent through `/sms/send`.
@@ -223,12 +238,29 @@ pub struct GlobalTelegramConfig {
 }
 
 /// Saved `GlobalConfig` WhatsApp webhook/credentials read per-request.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct GlobalWhatsAppConfig {
     pub access_token: Option<String>,
     pub phone_number_id: Option<String>,
+    pub business_account_id: Option<String>,
     pub app_secret: Option<String>,
     pub webhook_verify_token: Option<String>,
+}
+
+/// Which settings are there, never what they hold.
+impl std::fmt::Debug for GlobalWhatsAppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlobalWhatsAppConfig")
+            .field("has_access_token", &self.access_token.is_some())
+            .field("phone_number_id", &self.phone_number_id)
+            .field("business_account_id", &self.business_account_id)
+            .field("has_app_secret", &self.app_secret.is_some())
+            .field(
+                "has_webhook_verify_token",
+                &self.webhook_verify_token.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Verified `UserTelegram` row claimed via `/start <code>`.
@@ -272,6 +304,31 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         project_id: &str,
     ) -> Result<Vec<String>, DbError>;
 
+    /// Refuses a caller whose project is not on the plan configurations of its own are sold on,
+    /// as adding one would (`BillingPermissions.checkFeatureIsOnPlan`).
+    async fn check_call_sms_config_plan(&self, _props: &InteractionProps) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// The configuration `config_id`, if `props` may read it in their project.
+    async fn call_sms_config_to_test(
+        &self,
+        _config_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<TestedCallSmsConfig>, DbError> {
+        Ok(None)
+    }
+
+    /// Whether a project has calls, or else SMS, turned on
+    /// (`Project Settings > Notifications > Notification Channels`).
+    async fn project_channel_is_on(
+        &self,
+        _project_id: &str,
+        _calls: bool,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError>;
 
     async fn find_sms_log_for_callback(
@@ -286,6 +343,23 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         status_message: Option<&str>,
         error_code: Option<&str>,
     ) -> Result<(), DbError>;
+
+    /// [`Self::update_sms_log_status`], only while the log still says `from`, in the same
+    /// statement: whether this write moved it. Of two callbacks for one SMS at once, one
+    /// writes and the other stops, so its final status is counted once.
+    async fn move_sms_log_status(
+        &self,
+        sms_log_id: &str,
+        from: Option<&str>,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let _ = from;
+        self.update_sms_log_status(sms_log_id, status, status_message, error_code)
+            .await
+            .map(|()| true)
+    }
 
     async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError>;
 
@@ -438,6 +512,16 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(GlobalWhatsAppConfig::default())
     }
 
+    /// Keeps the WhatsApp settings `changes` holds on `GlobalConfig`; the others stay as they are.
+    async fn save_global_whatsapp_config(
+        &self,
+        _changes: &GlobalWhatsAppConfig,
+    ) -> Result<(), DbError> {
+        Err(DbError::Database(
+            "There is no database to keep the WhatsApp settings in".to_owned(),
+        ))
+    }
+
     /// Loads `GlobalConfig` email event webhook secrets per request.
     async fn load_global_email_event_secrets(&self) -> Result<EmailEventSecrets, DbError> {
         Ok(EmailEventSecrets::default())
@@ -491,9 +575,12 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) directly to
-    /// `UserOnCallLogTimeline` / `UserOnCallLog` / `OnCallDutyPolicyExecutionLog`
-    /// (used by Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
+    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) as a key pressed on
+    /// Twilio's call is applied: by the incidents domain once the server has set it
+    /// ([`PgNotificationDataStore::with_keypad_answers`]); else to `UserOnCallLogTimeline`
+    /// through the records' service - so its hooks draw the run's chat message and the step's
+    /// channel list again - then to `UserOnCallLog` and `OnCallDutyPolicyExecutionLog` (used by
+    /// Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
     async fn apply_on_call_keypad_digit(
         &self,
         _timeline_id: &str,
@@ -560,6 +647,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 pub struct PgNotificationDataStore {
     pool: PgPool,
     service: Arc<PgService>,
+    keypad_answers: OnCallKeypadAnswersRelay,
 }
 
 impl fmt::Debug for PgNotificationDataStore {
@@ -572,7 +660,19 @@ impl fmt::Debug for PgNotificationDataStore {
 impl PgNotificationDataStore {
     /// Creates a new PostgreSQL store sharing `pool` and `service`.
     pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
-        Self { pool, service }
+        Self {
+            pool,
+            service,
+            keypad_answers: OnCallKeypadAnswersRelay::default(),
+        }
+    }
+
+    /// The same, answering a key pressed on another provider's call through `answers` once
+    /// the server fills it: as a key pressed on Twilio's call is answered.
+    #[must_use]
+    pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
+        self.keypad_answers = answers;
+        self
     }
 
     /// Underlying PostgreSQL pool.
@@ -584,6 +684,11 @@ impl PgNotificationDataStore {
     pub fn service(&self) -> &Arc<PgService> {
         &self.service
     }
+}
+
+/// The table of the projects' own call and SMS configurations is not in the schema.
+fn no_call_sms_config_table() -> DbError {
+    DbError::Database("ProjectCallSMSConfig table missing".to_owned())
 }
 
 fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
@@ -604,6 +709,28 @@ fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
     let text = js_text(val);
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// What a page's notification says once the recipient's mail server refused its email for good,
+/// as a carrier's report of an SMS is kept (`EmailEventRecorder.getPageBounceMessage`): On-Call
+/// Readiness reads the code back, so the answer alone is cut to fit the column.
+fn page_bounce_line(detail: Option<&str>, code: Option<&str>) -> String {
+    const MAX_LENGTH: usize = 500;
+    let mut line = "Delivery status: Bounced.".to_owned();
+    let code = code.map(str::trim).unwrap_or_default();
+    if !code.is_empty() && !code.contains(char::is_whitespace) {
+        line.push_str(&format!(" Provider error code: {code}."));
+    }
+    let words: Vec<&str> = detail.unwrap_or_default().split_whitespace().collect();
+    let answer = words.join(" ");
+    let answer = answer.trim_end_matches(['.', ' ']);
+    let around = " Provider error: .".len();
+    let room = MAX_LENGTH.saturating_sub(line.len() + around);
+    let answer = clip_text(answer, room);
+    if !answer.is_empty() {
+        line.push_str(&format!(" Provider error: {answer}."));
+    }
+    line
 }
 
 fn parse_uuid(raw: &str) -> Result<Uuid, DbError> {
@@ -691,6 +818,77 @@ impl NotificationDataStore for PgNotificationDataStore {
             }
         }
         Ok(tokens)
+    }
+
+    async fn check_call_sms_config_plan(&self, props: &InteractionProps) -> Result<(), DbError> {
+        let table = find_table("ProjectCallSMSConfig").ok_or_else(no_call_sms_config_table)?;
+        let create = DatabaseRequestType::Create;
+        let rbac = self.service.rbac();
+        rbac.check_billing_permissions(table, props, create, None)
+    }
+
+    async fn call_sms_config_to_test(
+        &self,
+        config_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<TestedCallSmsConfig>, DbError> {
+        let Ok(id) = parse_uuid(config_id) else {
+            return Ok(None);
+        };
+        let table = find_table("ProjectCallSMSConfig").ok_or_else(no_call_sms_config_table)?;
+        let mut select = Map::new();
+        select.insert("_id".to_owned(), Value::Bool(true));
+        let is_readable = self
+            .service
+            .find_one_by_id(table, id, Some(&select), props)
+            .await?
+            .is_some();
+        if !is_readable {
+            return Ok(None);
+        }
+        // Read as OneUptime only now, for the credentials the send needs.
+        let Some(record) = self.find_call_sms_config(config_id).await? else {
+            return Ok(None);
+        };
+        let select: Map<String, Value> = [
+            "usedFor",
+            "twilioPrimaryPhoneNumber",
+            "twilioSecondaryPhoneNumbers",
+            "twilioSmsPhoneNumbers",
+        ]
+        .into_iter()
+        .map(|column| (column.to_owned(), Value::Bool(true)))
+        .collect();
+        let root = InteractionProps::root();
+        let row = self
+            .service
+            .find_one_by_id(table, id, Some(&select), &root)
+            .await?
+            .unwrap_or_default();
+        let field = |column: &str| pg_string_field(&row, column);
+        let numbers = TwilioNumbers {
+            used_for: TwilioUse::read(field("usedFor").as_deref()),
+            primary: field("twilioPrimaryPhoneNumber"),
+            secondary: listed_numbers(field("twilioSecondaryPhoneNumbers").as_deref()),
+            sms: listed_numbers(field("twilioSmsPhoneNumbers").as_deref()),
+        };
+        Ok(Some(TestedCallSmsConfig { record, numbers }))
+    }
+
+    async fn project_channel_is_on(&self, project_id: &str, calls: bool) -> Result<bool, DbError> {
+        let Ok(id) = parse_uuid(project_id) else {
+            return Ok(false);
+        };
+        let is_on: Option<Option<bool>> = sqlx::query_scalar(
+            r#"SELECT CASE WHEN $2 THEN "enableCallNotifications" ELSE "enableSmsNotifications" END
+               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(calls)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(is_on.flatten().unwrap_or(false))
     }
 
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError> {
@@ -806,6 +1004,37 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    async fn move_sms_log_status(
+        &self,
+        sms_log_id: &str,
+        from: Option<&str>,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let uuid = parse_uuid(sms_log_id)?;
+        let moved = sqlx::query(
+            r#"
+            UPDATE "SmsLog"
+            SET "status" = $2,
+                "statusMessage" = COALESCE($3, "statusMessage"),
+                "errorCode" = COALESCE($4, "errorCode"),
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+              AND "status" IS NOT DISTINCT FROM $5
+            "#,
+        )
+        .bind(uuid)
+        .bind(status)
+        .bind(status_message)
+        .bind(error_code)
+        .bind(from)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(moved.rows_affected() == 1)
     }
 
     async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError> {
@@ -1491,6 +1720,8 @@ impl NotificationDataStore for PgNotificationDataStore {
             }
             query.insert("projectId".to_owned(), Value::String(pid.to_owned()));
         }
+        // Every project's config, as Node read them (`LIMIT_MAX`): a callback's secret may be the
+        // last project's.
         let found = self
             .service
             .find_by(
@@ -1499,7 +1730,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 None,
                 None,
                 0,
-                100,
+                ou_wire::LIMIT_MAX,
                 &InteractionProps::root(),
                 false,
             )
@@ -1738,9 +1969,45 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(GlobalWhatsAppConfig {
             access_token: pg_string_field(&row, "metaWhatsAppAccessToken"),
             phone_number_id: pg_string_field(&row, "metaWhatsAppPhoneNumberId"),
+            business_account_id: pg_string_field(&row, "metaWhatsAppBusinessAccountId"),
             app_secret: pg_string_field(&row, "metaWhatsAppAppSecret"),
             webhook_verify_token: pg_string_field(&row, "metaWhatsAppWebhookVerifyToken"),
         })
+    }
+
+    async fn save_global_whatsapp_config(
+        &self,
+        changes: &GlobalWhatsAppConfig,
+    ) -> Result<(), DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Err(DbError::Database("GlobalConfig table missing".to_owned()));
+        };
+        let data: PgRow = [
+            ("metaWhatsAppAccessToken", &changes.access_token),
+            ("metaWhatsAppPhoneNumberId", &changes.phone_number_id),
+            (
+                "metaWhatsAppBusinessAccountId",
+                &changes.business_account_id,
+            ),
+            ("metaWhatsAppAppSecret", &changes.app_secret),
+            (
+                "metaWhatsAppWebhookVerifyToken",
+                &changes.webhook_verify_token,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(column, value)| Some((column.to_owned(), Value::String(value.clone()?))))
+        .collect();
+        let mut query = Map::new();
+        query.insert("_id".to_owned(), Value::String(Uuid::nil().to_string()));
+        let written = self
+            .service
+            .update_by(table, UpdateBy::new(query, data, InteractionProps::root()))
+            .await?;
+        if written == 0 {
+            return Err(DbError::BadData("Global Config not found".to_owned()));
+        }
+        Ok(())
     }
 
     async fn load_global_email_event_secrets(&self) -> Result<EmailEventSecrets, DbError> {
@@ -1898,6 +2165,9 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
     }
 
+    /// Written as Node's `recordProviderReport` writes it, through the records' service, whose
+    /// hooks tell the record's feed of a page that could not be delivered or a call not
+    /// answered, the step's channel list and the run's chat message.
     async fn record_on_call_timeline_provider_report(
         &self,
         timeline_id: &str,
@@ -1907,25 +2177,14 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Ok(uuid) = parse_uuid(timeline_id) else {
             return Ok(false);
         };
-        let res = sqlx::query(
-            r#"
-            UPDATE "UserOnCallLogTimeline"
-            SET "status" = $2,
-                "statusMessage" = $3,
-                "updatedAt" = NOW()
-            WHERE "_id" = $1
-              AND "deletedAt" IS NULL
-              AND COALESCE("isAcknowledged", FALSE) = FALSE
-              AND COALESCE("status", '') IN ('Sending', 'Sent', 'Calling')
-            "#,
+        record_provider_report(
+            &self.service,
+            uuid,
+            status,
+            status_message,
+            &PROVIDER_REPORT_MOVES_ON_FROM,
         )
-        .bind(uuid)
-        .bind(status)
-        .bind(clip_text(status_message, 500))
-        .execute(&self.pool)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(res.rows_affected() > 0)
     }
 
     async fn is_on_call_timeline_acknowledged(&self, timeline_id: &str) -> Result<bool, DbError> {
@@ -1971,34 +2230,35 @@ impl NotificationDataStore for PgNotificationDataStore {
         let user_log_id: Option<Uuid> = row.get("userNotificationLogId");
         let exec_log_id: Option<Uuid> = row.get("onCallDutyPolicyExecutionLogId");
         let trimmed = digit.trim();
+        // The server's incidents domain answers it as a key pressed on Twilio's call: the
+        // notification, then the run and the record, credited to the person.
+        if let Some(answers) = self.keypad_answers.get() {
+            return match trimmed {
+                "1" => {
+                    answers
+                        .acknowledge(
+                            uuid,
+                            &KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM,
+                            "Acknowledged via phone keypad.",
+                        )
+                        .await
+                }
+                "2" | "3" => answers.pass_on(uuid).await,
+                _ => Ok(false),
+            };
+        }
         if trimmed == "1" {
-            let res = sqlx::query(
-                r#"
-                UPDATE "UserOnCallLogTimeline"
-                SET "status" = 'Acknowledged',
-                    "isAcknowledged" = TRUE,
-                    "acknowledgedAt" = COALESCE("acknowledgedAt", NOW()),
-                    "statusMessage" = 'Acknowledged via phone keypad.',
-                    "updatedAt" = NOW()
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("status", '') IN (
-                    'Sending',
-                    'Sent',
-                    'Error',
-                    'Not Answered',
-                    'Passed On',
-                    'Delivered',
-                    'Calling',
-                    'Scheduled'
-                  )
-                "#,
+            // Written through the records' service, so the run's chat message and the step's
+            // channel list are drawn again, as for a key pressed on Twilio's call.
+            let acknowledged = KeypadAnswer::Acknowledged { at: Utc::now() };
+            if !record_keypad_answer(
+                &self.service,
+                uuid,
+                acknowledged,
+                "Acknowledged via phone keypad.",
             )
-            .bind(uuid)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if res.rows_affected() == 0 {
+            .await?
+            {
                 return Ok(false);
             }
             if let Some(uid) = user_log_id {
@@ -2039,24 +2299,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         if trimmed == "2" || trimmed == "3" {
             let msg = "User passed the page on via phone keypad.";
-            let res = sqlx::query(
-                r#"
-                UPDATE "UserOnCallLogTimeline"
-                SET "status" = 'Passed On',
-                    "statusMessage" = $2,
-                    "updatedAt" = NOW()
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("isAcknowledged", FALSE) = FALSE
-                  AND COALESCE("status", '') <> 'Acknowledged'
-                "#,
-            )
-            .bind(uuid)
-            .bind(msg)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if res.rows_affected() == 0 {
+            if !record_keypad_answer(&self.service, uuid, KeypadAnswer::PassedOn, msg).await? {
                 return Ok(false);
             }
             if let Some(uid) = user_log_id {
@@ -2160,7 +2403,7 @@ impl NotificationDataStore for PgNotificationDataStore {
               AND "providerMessageId" = ANY($1)
               AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
               AND COALESCE("status", '') = ANY($5)
-            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId"
+            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId"
             "#,
         )
         .bind(&normalized_ids)
@@ -2174,13 +2417,25 @@ impl NotificationDataStore for PgNotificationDataStore {
 
         let count = updated_rows.len() as u64;
         for row in &updated_rows {
+            // How the mail service said it ended, for OneUptime Health > Delivery: counted as an
+            // email of the server's own settings, as only theirs keep the mail service's id,
+            // once, by the event that moved its log (`EmailEventRecorder.count`).
+            crate::delivery_reports::count_email_event(
+                kind == EmailDeliveryEventKind::Delivered,
+                kind == EmailDeliveryEventKind::Spam,
+                row.get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                    .is_some(),
+                row.get::<Option<Uuid>, _>("projectId")
+                    .map(|id| id.to_string()),
+                crate::delivery_reports::bounce_reason(code, detail),
+            );
             if kind == EmailDeliveryEventKind::Bounced {
                 if let Some(tid) = row.get::<Option<Uuid>, _>("userOnCallLogTimelineId") {
                     let _ = self
                         .record_on_call_timeline_provider_report(
                             &tid.to_string(),
                             "Error",
-                            &clipped_msg,
+                            &page_bounce_line(detail, code),
                         )
                         .await;
                 }

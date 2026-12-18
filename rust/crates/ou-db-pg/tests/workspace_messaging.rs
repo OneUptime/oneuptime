@@ -6,11 +6,12 @@
 
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, SloChanges, WorkspaceChannelNameSource,
-    WorkspaceChannelToSkip, WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason,
-    WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
-    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, SloChanges, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelToSkip, WorkspaceChannelsCreated,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention, WorkspaceMessage,
+    WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany, WorkspaceMessaging,
+    WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -126,8 +127,28 @@ impl WorkspaceMessaging for Recording {
         vec![posted]
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
-        self.ask(format!("together {}", messages.len()));
+    async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.ask(format!("post what waits for {}", record.id));
+        Ok(())
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
+        self.ask(format!("together {}", messages.messages.len()));
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.ask(format!("connected {project_id}"));
+        vec![WorkspaceType::Matrix]
+    }
+
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.ask(format!("account {user_id} {}", workspace_type.as_str()));
+        Some(WorkspaceAccount::default())
     }
 
     async fn invite_users(
@@ -196,6 +217,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
     // Before the app fills it, nothing is posted.
     assert!(!relay.is_filled());
     assert!(relay.post_message(&message).await.is_empty());
+    assert!(relay.connected_workspaces(PROJECT).await.is_empty());
 
     let engine = Arc::new(Recording::default());
     assert!(shared.fill(engine.clone()));
@@ -220,12 +242,28 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
         (posted[0].message_id.as_str(), posted[0].team_id.as_deref()),
         ("m-1", Some("team"))
     );
+    assert_eq!(relay.post_held_messages(&record).await, Ok(()));
     relay
-        .post_messages_together(&[WorkspaceMessageOfMany {
-            message: message.clone(),
-            say_together_as: "declared".to_string(),
-        }])
+        .post_messages_together(&WorkspaceMessagesOfMany {
+            messages: vec![WorkspaceMessageOfMany {
+                message: message.clone(),
+                say_together_as: "declared".to_string(),
+                heading: "{count} incidents declared:".to_string(),
+                line: "Incident 7".to_string(),
+            }],
+            ..WorkspaceMessagesOfMany::default()
+        })
         .await;
+    assert_eq!(
+        relay.connected_workspaces(PROJECT).await,
+        vec![WorkspaceType::Matrix]
+    );
+    assert_eq!(
+        relay
+            .account_in_workspace(PROJECT, "user-1", WorkspaceType::Slack)
+            .await,
+        Some(WorkspaceAccount::default())
+    );
     relay
         .invite_users(
             &record,
@@ -253,7 +291,10 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "now match incident-7",
             "not added incident-7 1",
             "post **Incident 7** was declared.",
+            "post what waits for incident-7",
             "together 1",
+            "connected 11111111-1111-4111-8111-111111111111",
+            "account user-1 Slack",
             "invite incident-7 [\"user-1\"] OnCall",
             "teams incident-7 [\"team-1\"]",
             "archive incident-7 Resolved.",
@@ -281,4 +322,42 @@ fn an_slo_record_carries_what_moved_for_it() {
         WorkspaceRecord::new(PROJECT, WorkspaceEventType::Monitor, "m").slo_changes,
         SloChanges::default()
     );
+}
+
+/// A message about many records counts them in its heading and names the first twenty, as
+/// Node's `getMarkdownOfMany` did: only the heading's first `{count}`, so a name that has the
+/// word in it is left as it is.
+#[test]
+fn a_message_of_many_names_twenty_and_counts_the_rest() {
+    let record = WorkspaceRecord::new(PROJECT, WorkspaceEventType::Monitor, "m");
+    let said: Vec<WorkspaceMessageOfMany> = (1..=23)
+        .map(|n| WorkspaceMessageOfMany {
+            message: WorkspaceMessage::new(record.clone(), format!("Monitor {n} alone")),
+            say_together_as: "offline".to_string(),
+            heading: "🔴 Changed the State of **{count} Monitors** to **{count}**:".to_string(),
+            line: format!("[Monitor {n}](https://ou.test/{n})"),
+        })
+        .collect();
+    let all: Vec<&WorkspaceMessageOfMany> = said.iter().collect();
+
+    let markdown = WorkspaceMessageOfMany::markdown_of(&all);
+    assert!(
+        markdown.starts_with(
+            "🔴 Changed the State of **23 Monitors** to **{count}**:\n- [Monitor 1](https://ou.test/1)\n"
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.ends_with("- [Monitor 20](https://ou.test/20)\n\n_And 3 more._"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("Monitor 21"), "{markdown}");
+
+    assert_eq!(
+        WorkspaceMessageOfMany::markdown_of(&all[..2]),
+        "🔴 Changed the State of **2 Monitors** to **{count}**:\n\
+         - [Monitor 1](https://ou.test/1)\n\
+         - [Monitor 2](https://ou.test/2)"
+    );
+    assert_eq!(WorkspaceMessageOfMany::markdown_of(&[]), "");
 }

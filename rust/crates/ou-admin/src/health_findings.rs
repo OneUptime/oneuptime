@@ -1,25 +1,34 @@
 //! OneUptime Health's checks, as this release makes them
-//! ([`PgInstallationHealthFindings`]): PostgreSQL, ClickHouse and its disks,
-//! Valkey, the migrations, the background queues and who works them, the
-//! jobs that keep failing, the global probes, the heartbeat to whoever
-//! watches this server from outside, this server's own settings and the TLS
-//! certificates of HOST (`tls_certificates`). Each finding has the id and the words
-//! of OneUptime Health's catalogue (`health_catalogue`), as the Admin
-//! Dashboard and `npm run doctor` read them (#14399); each check this
-//! release does not make is said as one that did not run, and why.
+//! ([`PgInstallationHealthFindings`]): that PostgreSQL, ClickHouse and Valkey
+//! answer, and how each fares (`postgres_health`, `clickhouse_health`,
+//! `valkey_health`); ClickHouse's disks; the migrations; the background
+//! queues and who works them, the scheduled jobs (`scheduled_jobs`) and the
+//! jobs that keep failing; OneUptime's own checks and the global Runners
+//! (`own_work`); the global probes; when OneUptime itself was not receiving
+//! (`receiving_history`); the clocks (`clock_skew`); the heartbeat to whoever
+//! watches this server from outside; this server's own settings and the TLS
+//! certificates of HOST (`tls_certificates`); the Slack and Microsoft Teams
+//! apps it runs with (`workspace_apps`). Each finding has the id and the
+//! words of OneUptime Health's catalogue (`health_catalogue`), as the Admin
+//! Dashboard and `npm run doctor` read them (#14399); each check this release
+//! does not make is said as one that did not run, and why. The checks that
+//! read more than a datastore's ping run at once, each within a deadline.
 //!
 //! It answers `GET /status/health` ([`InstallationHealthFindings`]) and
 //! `GET /api/admin/health`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheError};
 use ou_config::setup::{EncryptionSettings, InstallKind};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::ReplicaReads;
 use ou_jobs::{
     PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
 };
@@ -29,13 +38,69 @@ use sqlx::{PgPool, Row as _};
 use url::Url;
 use uuid::Uuid;
 
+use crate::clickhouse_health::{
+    clickhouse_health_findings, read_clickhouse_health, ClickhouseHealthSnapshot,
+    CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
+};
+use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
+use crate::custom_channels::{
+    custom_channel_findings, read_custom_channels_that_are_on, CustomChannelFact,
+    CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING,
+};
+use crate::datastore_failure::{Datastore, DatastoreFailure};
+use crate::datastore_ping::{ping, ping_postgres};
+use crate::delivery_ledger::{
+    facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
+    NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING,
+};
+use crate::enterprise_license::{
+    enterprise_license_findings, LicenseSource, ENTERPRISE_LICENSE_CHECK,
+    ENTERPRISE_LICENSE_FINDING,
+};
+use crate::extended_channels::{
+    extended_sending_channel_findings, ExtendedChannelFacts, ExtendedChannelSource,
+    EXTENDED_SENDING_CHANNELS_CHECK, EXTENDED_SENDING_CHANNEL_FAILING,
+};
+use crate::global_probes_disconnected::{is_left_behind, monitors_of_probes};
 use crate::health_catalogue::{
-    catalogue, finding, format_bytes, format_time, unchecked, HealthAction, HealthFinding,
-    HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+    catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
+    HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+};
+use crate::host_checks::{
+    host_check_findings, host_checks_facts, host_checks_lines, read_host_checks, HostChecksReport,
+    CLUSTER_CHECK, CLUSTER_CHECKS_OVERDUE, HOST_CHECK, HOST_CHECKS_CHECK, HOST_CHECKS_OVERDUE,
+};
+use crate::own_work::{
+    global_runner_findings, own_checks_finding, process_started_at, read_global_runners,
+    read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
+};
+use crate::postgres_health::{
+    postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
+    POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
+};
+use crate::probe_fleet::{
+    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
+};
+use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
+use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_WORK_REFUSED};
+use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
+use crate::process_registry::{read_fleet, ProcessRegistryKeys};
+use crate::read_replica::{read_replica_finding, POSTGRES_READ_REPLICA};
+use crate::receiving_history::{
+    read_receiving_history, receiving_findings, unchecked_receiving_finding, ReceivingHistory,
+    RECEIVING_CHECK, RECEIVING_FINDINGS,
 };
 use crate::runtime_config::{
     read_key_check, runtime_config_findings, RuntimeConfigContext, RuntimeConfigFacts,
     RuntimeConfigRead, RUNTIME_CONFIG_CHECK,
+};
+use crate::scheduled_jobs::{
+    scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
+    SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
+};
+use crate::shared_visitor_addresses::{
+    read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
+    SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK,
 };
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
@@ -45,6 +110,19 @@ use crate::tls_certificates::{
     check_served_certificate, read_primary_host_tls_certificate_issues,
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
     TLS_CERTIFICATES_CHECK,
+};
+use crate::twilio_callbacks::{
+    read_twilio_callbacks, twilio_callback_findings, TwilioCallbacks, TWILIO_CALLBACKS_CHECK,
+    TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_REFUSED,
+};
+use crate::update_available::{update_available_finding, UpdateSource};
+use crate::valkey_health::{
+    read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
+    DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
+};
+use crate::workspace_apps::{
+    workspace_app_findings, WorkspaceAppFailureFact, WorkspaceAppSource, WORKSPACE_APPS_CHECK,
+    WORKSPACE_APP_FAILING,
 };
 
 /// Alive window for global probes before considered disconnected (5 minutes).
@@ -73,18 +151,44 @@ pub const CHECKS_MADE: &[&str] = &[
     "postgres",
     "clickhouse",
     "valkey",
-    "queue-valkey",
+    VALKEY_HEALTH_CHECK,
+    POSTGRES_HEALTH_CHECK,
+    CLICKHOUSE_HEALTH_CHECK,
     "migrations",
     "clickhouse-disk",
     "queues",
     "queue-workers",
+    SCHEDULED_JOBS_CHECK,
     "queue-job-failures",
+    OWN_CHECKS_CHECK,
     "self-heartbeat",
+    RECEIVING_CHECK,
+    CLOCKS_CHECK,
     "global-probes",
+    GLOBAL_RUNNERS_CHECK,
+    PROCESSES_CHECK,
+    ENTERPRISE_LICENSE_CHECK,
+    NOTIFICATION_DELIVERY_CHECK,
+    PROBE_FLEET_CHECK,
+    SHARED_VISITOR_ADDRESSES_CHECK,
+    CUSTOM_CHANNELS_CHECK,
+    EXTENDED_SENDING_CHANNELS_CHECK,
+    TWILIO_CALLBACKS_CHECK,
+    HOST_CHECKS_CHECK,
+    WORKSPACE_APPS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
 ];
+
+/// How long the reads of one check may take, so the answer comes well within
+/// the ten seconds `npm run doctor` waits for it
+/// (`INSTALLATION_HEALTH_READ_DEADLINE_IN_MS`).
+const READ_DEADLINE: Duration = Duration::from_secs(6);
+
+/// Node's check of the Valkey its queues had of their own. They are in
+/// PostgreSQL now (#14694), so there is none to check, and none to say was not.
+const QUEUE_VALKEY_CHECK: &str = "queue-valkey";
 
 /// The queues whose workers OneUptime Health looks for: on-call paging, the
 /// notifications, and the rest of the background work (`MONITORED_QUEUES`).
@@ -97,6 +201,7 @@ pub const MONITORED_QUEUES: [&str; 3] = [PAGING_QUEUE, NOTIFICATIONS_QUEUE, "Wor
 /// `crate::health_history`).
 const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("postgres", "postgres"),
+    (POSTGRES_READ_REPLICA, "postgres"),
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
@@ -108,8 +213,28 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("background-jobs-failing", "queue-job-failures"),
     ("no-queue-workers", "queue-workers"),
     ("scheduled-jobs-overdue", "queue-workers"),
+    ("own-checks-not-running", OWN_CHECKS_CHECK),
+    ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
+    (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
+    (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
+    (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
+    (CUSTOM_CHANNEL_FAILING, CUSTOM_CHANNELS_CHECK),
+    (
+        EXTENDED_SENDING_CHANNEL_FAILING,
+        EXTENDED_SENDING_CHANNELS_CHECK,
+    ),
+    (TWILIO_CALLBACKS_REFUSED, TWILIO_CALLBACKS_CHECK),
+    (TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_CHECK),
+    (HOST_CHECK, HOST_CHECKS_CHECK),
+    (CLUSTER_CHECK, HOST_CHECKS_CHECK),
+    (HOST_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
+    (CLUSTER_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
+    (WORKSPACE_APP_FAILING, WORKSPACE_APPS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
+    ("clock-skew", CLOCKS_CHECK),
+    ("clock-skew-unchecked", CLOCKS_CHECK),
     ("global-probe-disconnected", "global-probes"),
+    (PROBE_WORK_REFUSED, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -133,6 +258,27 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
 /// The check of this release that finds a finding of `kind` (its
 /// `InstallationHealthFindingId`), or `None` when none does.
 pub fn check_of_finding(kind: &str) -> Option<&'static str> {
+    if POSTGRES_HEALTH_FINDINGS.contains(&kind) {
+        return Some(POSTGRES_HEALTH_CHECK);
+    }
+    if VALKEY_HEALTH_FINDINGS.contains(&kind) {
+        return Some(VALKEY_HEALTH_CHECK);
+    }
+    if CLICKHOUSE_HEALTH_FINDINGS.contains(&kind) {
+        return Some(CLICKHOUSE_HEALTH_CHECK);
+    }
+    if RECEIVING_FINDINGS.contains(&kind) {
+        return Some(RECEIVING_CHECK);
+    }
+    if PROCESS_FINDINGS.contains(&kind) {
+        return Some(PROCESSES_CHECK);
+    }
+    if SCHEDULED_JOBS_FINDINGS.contains(&kind) {
+        return Some(SCHEDULED_JOBS_CHECK);
+    }
+    if PROBE_FLEET_FINDINGS.contains(&kind) {
+        return Some(PROBE_FLEET_CHECK);
+    }
     CHECK_OF_FINDING
         .iter()
         .find(|(finding, _)| *finding == kind)
@@ -416,6 +562,10 @@ pub struct InstallationHealthReport {
     /// External self-heartbeat status, when `SELF_HEARTBEAT_URL` is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
+    /// The card's line of each report of the scheduled doctors OneUptime Health says
+    /// (`hostChecks`, `HostChecksUtil.getLines`), when it says any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_checks: Option<Value>,
 }
 
 impl InstallationHealthReport {
@@ -459,6 +609,29 @@ impl Checks {
             UncheckedReason::Failed(first_line(&error.to_string())),
         );
     }
+
+    /// A check this server has nothing to read for.
+    fn not_made(&mut self, check: &'static str, why: &str) {
+        self.not_run(check, UncheckedReason::NotMade(why.to_string()));
+    }
+
+    /// What `other` found, after what these found.
+    fn merge(&mut self, other: Self) {
+        self.findings.extend(other.findings);
+        for (check, reason) in other.not_run {
+            self.not_run(check, reason);
+        }
+    }
+}
+
+/// What reading Valkey's `INFO` gave: it, and what its counters grew by lately.
+type ValkeyRead = Result<(ValkeyInfo, Option<CounterWindow>), CacheError>;
+
+/// What `read` answers within [`READ_DEADLINE`], or that it did not.
+async fn within_deadline<T>(read: impl Future<Output = T>) -> Result<T, UncheckedReason> {
+    tokio::time::timeout(READ_DEADLINE, read)
+        .await
+        .map_err(|_| UncheckedReason::TimedOut(READ_DEADLINE.as_secs()))
 }
 
 /// The first line of what failed, as a check that did not run says it.
@@ -471,6 +644,7 @@ fn first_line(text: &str) -> String {
 #[derive(Clone)]
 pub struct PgInstallationHealthFindings {
     pool: PgPool,
+    read_replica: Option<ReplicaReads>,
     clickhouse: Option<Arc<ClickHouseClient>>,
     cache: Option<Arc<dyn CacheBackend>>,
     thresholds: HealthThresholds,
@@ -484,6 +658,21 @@ pub struct PgInstallationHealthFindings {
     is_enterprise_edition: Option<bool>,
     runtime_config: Option<(RuntimeConfigFacts, EncryptionSettings)>,
     tls_certificates: Option<TlsCertificateSettings>,
+    postgres_health: PostgresHealthSettings,
+    server_products: String,
+    watching_since: DateTime<Utc>,
+    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+    updates: Option<Arc<dyn UpdateSource>>,
+    process_registry_keys: ProcessRegistryKeys,
+    license: Option<Arc<dyn LicenseSource>>,
+    extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
+    workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
+    probe_scheduling_key: String,
+    delivery_ledger_prefix: String,
+    clickhouse_cluster: String,
+    telemetry_refused_from_percent: u64,
+    valkey_readings_key: String,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -504,6 +693,7 @@ impl PgInstallationHealthFindings {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            read_replica: None,
             clickhouse: None,
             cache: None,
             thresholds: HealthThresholds::default(),
@@ -517,7 +707,130 @@ impl PgInstallationHealthFindings {
             is_enterprise_edition: None,
             runtime_config: None,
             tls_certificates: None,
+            postgres_health: PostgresHealthSettings::default(),
+            server_products: String::new(),
+            watching_since: process_started_at(),
+            scheduled_jobs: None,
+            updates: None,
+            process_registry_keys: ProcessRegistryKeys::default(),
+            license: None,
+            extended_channels: None,
+            workspace_apps: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            probe_scheduling_key: PROBE_SCHEDULING_METRICS_KEY.to_string(),
+            delivery_ledger_prefix: String::new(),
+            clickhouse_cluster: "oneuptime".to_string(),
+            telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
+            valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
         }
+    }
+
+    /// `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: the share of Valkey's
+    /// memory from which this server refuses telemetry; 0 turns it off.
+    pub fn with_telemetry_refused_from(mut self, percent: u64) -> Self {
+        self.telemetry_refused_from_percent = percent;
+        self
+    }
+
+    /// Keeps the readings of Valkey's counters under `key`, for tests that
+    /// share a Valkey.
+    pub fn with_valkey_readings_key(mut self, key: &str) -> Self {
+        self.valkey_readings_key = key.to_string();
+        self
+    }
+
+    /// `CLICKHOUSE_CLUSTER_NAME`: ClickHouse's health is read on every
+    /// replica of it that answers.
+    pub fn with_clickhouse_cluster(mut self, cluster: &str) -> Self {
+        self.clickhouse_cluster = cluster.to_string();
+        self
+    }
+
+    /// Where the scheduled jobs and the records of their runs are read: the
+    /// worker of this process. Without one, the check of the scheduled jobs
+    /// is not made: this process does not run the background jobs' code.
+    pub fn with_scheduled_jobs(mut self, jobs: Option<Arc<dyn ScheduledJobsSource>>) -> Self {
+        self.scheduled_jobs = jobs;
+        self
+    }
+
+    /// The license the Enterprise module holds ([`crate::enterprise_license`]):
+    /// none on the Community Edition, which has no license to judge.
+    /// Where the server's WhatsApp and Telegram stand (`extended-sending-channels`).
+    pub fn with_extended_channel_source(
+        mut self,
+        channels: Option<Arc<dyn ExtendedChannelSource>>,
+    ) -> Self {
+        self.extended_channels = channels;
+        self
+    }
+
+    /// Where the App replicas write their probe scheduling views: the Node
+    /// release's hash, or a test's own.
+    pub fn with_probe_scheduling_key(mut self, key: &str) -> Self {
+        self.probe_scheduling_key = key.to_string();
+        self
+    }
+
+    /// Where the server's Slack and Microsoft Teams apps stand (`workspace-apps`).
+    pub fn with_workspace_app_source(mut self, apps: Option<Arc<dyn WorkspaceAppSource>>) -> Self {
+        self.workspace_apps = apps;
+        self
+    }
+
+    pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
+        self.license = license;
+        self
+    }
+
+    /// Which Enterprise features work now: the custom channels are read only while they are
+    /// active (`custom-channels`). Without it, none is, as on the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
+    /// Where the on-call pages are counted: under the Node release's keys,
+    /// or under keys that start with `prefix`, a test's own.
+    pub fn with_delivery_ledger_prefix(mut self, prefix: &str) -> Self {
+        self.delivery_ledger_prefix = prefix.to_string();
+        self
+    }
+
+    /// Where the server's processes keep their record: the Node release's
+    /// keys, or a test's own ([`crate::process_registry`]).
+    pub fn with_process_registry_keys(mut self, keys: ProcessRegistryKeys) -> Self {
+        self.process_registry_keys = keys;
+        self
+    }
+
+    /// What the update check stored, for what lies between this server's
+    /// release and a newer one ([`crate::update_available`]).
+    pub fn with_update_source(mut self, updates: Option<Arc<dyn UpdateSource>>) -> Self {
+        self.updates = updates;
+        self
+    }
+
+    /// `SERVER_PRODUCTS`: the products switched off until an admin saves their
+    /// own. No global Runner is looked at while those it works for are off.
+    pub fn with_server_products(mut self, starting_products: &str) -> Self {
+        self.server_products = starting_products.to_string();
+        self
+    }
+
+    /// Since when this server could tell that one of OneUptime's own checks
+    /// did not run: when this process started, unless a test says otherwise.
+    pub fn with_watching_since(mut self, since: DateTime<Utc>) -> Self {
+        self.watching_since = since;
+        self
+    }
+
+    /// The settings the PostgreSQL health check (`postgres-health`) reads: the
+    /// size of PostgreSQL's volume, where the install says it, and whether
+    /// OneUptime reaches PostgreSQL through PgBouncer.
+    pub fn with_postgres_health(mut self, settings: PostgresHealthSettings) -> Self {
+        self.postgres_health = settings;
+        self
     }
 
     /// What this process says of its own settings, and the keys it encrypts
@@ -538,6 +851,13 @@ impl PgInstallationHealthFindings {
     /// is not made.
     pub fn with_tls_certificates(mut self, settings: TlsCertificateSettings) -> Self {
         self.tls_certificates = Some(settings);
+        self
+    }
+
+    /// Attaches PostgreSQL's read replica (`DATABASE_READ_REPLICA_HOST`), when there is one:
+    /// the PostgreSQL check asks whether it answers, and says when it failed reads.
+    pub fn with_read_replica(mut self, replica: Option<ReplicaReads>) -> Self {
+        self.read_replica = replica;
         self
     }
 
@@ -623,14 +943,36 @@ impl PgInstallationHealthFindings {
     pub async fn evaluate_detailed(&self) -> InstallationHealthReport {
         let mut checks = Checks::default();
 
-        // PostgreSQL: every check but the other datastores' reads it.
+        // The datastores, each asked within its deadline and all at once, as
+        // Node's doctor pinged them: one that does not answer holds up none
+        // of the others. PostgreSQL: every check but the other datastores'
+        // reads it.
         let pg_start = Instant::now();
-        let pg_ping = sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(&self.pool)
-            .await;
-        let pg_latency_ms = u64::try_from(pg_start.elapsed().as_millis()).unwrap_or(0);
+        let mut clickhouse_checks = Checks::default();
+        let mut valkey_checks = Checks::default();
+        let ((pg_ping, pg_latency_ms), clickhouse, valkey, read_replica) = tokio::join!(
+            async {
+                let ping = ping_postgres(&self.pool).await;
+                (
+                    ping,
+                    u64::try_from(pg_start.elapsed().as_millis()).unwrap_or(0),
+                )
+            },
+            self.check_clickhouse(&mut clickhouse_checks),
+            self.check_valkey(&mut valkey_checks),
+            // PostgreSQL's read replica, when there is one (Node's `postgres-read-replica`).
+            async {
+                match &self.read_replica {
+                    Some(replica) => read_replica_finding(replica, self.install_kind).await,
+                    None => None,
+                }
+            },
+        );
+        if let Some(found) = read_replica {
+            checks.push(found);
+        }
         let postgres = match pg_ping {
-            Ok(_) => {
+            Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()",
                 )
@@ -650,11 +992,8 @@ impl PgInstallationHealthFindings {
                 }
             }
             Err(err) => {
-                checks.push(
-                    finding("postgres", InstallationHealthLevel::Fix, self.install_kind)
-                        .admin_path(catalogue().admin_path("postgres"))
-                        .build(),
-                );
+                let admin_path = catalogue().admin_path("postgres");
+                checks.push(err.finding(Datastore::Postgres, admin_path, self.install_kind));
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -665,19 +1004,247 @@ impl PgInstallationHealthFindings {
             }
         };
 
-        let clickhouse = self.check_clickhouse(&mut checks).await;
-        let valkey = self.check_valkey(&mut checks).await;
+        checks.merge(clickhouse_checks);
+        checks.merge(valkey_checks);
+
+        // Each within a deadline of its own, at once: none holds up the answer.
+        // Each on the heap: held in this one future, they made it too large for
+        // a thread's stack to build in a build without optimizations.
+        let (
+            valkey_health,
+            postgres_health,
+            clickhouse_health,
+            receiving,
+            own_checks,
+            runners,
+            scheduled_jobs,
+            clocks,
+            delivery,
+            probe_fleet,
+            shared_addresses,
+            custom_channels,
+            extended_channels,
+            workspace_apps,
+            twilio_callbacks,
+            host_checks,
+            processes,
+        ) = tokio::join!(
+            Box::pin(async {
+                let cache = self.cache.as_ref()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = read_valkey_health(cache.as_valkey()?, &self.valkey_readings_key);
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_postgres_health(&self.pool, &self.postgres_health)).await
+            }),
+            Box::pin(async {
+                let client = self.clickhouse.as_deref()?;
+                if !clickhouse.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("clickhouse")));
+                }
+                let cache = self.cache.as_deref().filter(|_| valkey.reachable);
+                let read = read_clickhouse_health(client, &self.clickhouse_cluster, cache);
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_receiving_history(&self.pool, 1)).await
+            }),
+            Box::pin(async {
+                let cache = self.cache.as_ref().filter(|_| valkey.reachable);
+                Some(within_deadline(read_own_check_runs(cache?)).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_global_runners(&self.pool, &self.server_products)).await
+            }),
+            Box::pin(async {
+                let source = self.scheduled_jobs.as_ref()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                Some(within_deadline(source.read(Utc::now())).await)
+            }),
+            Box::pin(read_clocks(
+                postgres.reachable.then_some(&self.pool),
+                self.clickhouse.as_deref().filter(|_| clickhouse.reachable),
+                self.cache.as_deref().filter(|_| valkey.reachable),
+            )),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let ledger = DeliveryLedger::new(Arc::new(backend.clone()))
+                    .with_prefix(&self.delivery_ledger_prefix);
+                let now = Utc::now();
+                let read = async {
+                    ledger
+                        .read_last_hour(now)
+                        .await
+                        .map(|minutes| delivery_facts(&minutes, now))
+                };
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = read_probe_fleet(&self.pool, backend, Utc::now());
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_shared_visitor_addresses(&self.pool, Utc::now())).await
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_custom_channels_that_are_on(
+                    &self.pool,
+                    self.enterprise_features.as_ref(),
+                ))
+                .await
+            }),
+            Box::pin(async {
+                let source = self.extended_channels.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.channels()).await)
+            }),
+            Box::pin(async {
+                let source = self.workspace_apps.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.failures()).await)
+            }),
+            Box::pin(async {
+                let cache = self.cache.as_deref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if cache.as_valkey().is_some() && !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                Some(within_deadline(read_twilio_callbacks(&self.pool, cache, Utc::now())).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_host_checks(&self.pool)).await
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let now = Utc::now();
+                // This process's own view, live, as the Node release's read took it.
+                let own = crate::process_registry::running().map(|registry| registry.own_view(now));
+                let read = read_fleet(
+                    backend,
+                    &self.process_registry_keys,
+                    own,
+                    now,
+                    crate::health_catalogue::install_kind_name(self.install_kind),
+                );
+                Some(within_deadline(read).await)
+            }),
+        );
+        self.judge_postgres_health(&mut checks, postgres_health);
+        self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        let unreachable: Vec<&str> = [
+            (clickhouse.reachable, "ClickHouse"),
+            (valkey.reachable, "Valkey"),
+        ]
+        .into_iter()
+        .filter_map(|(reachable, name)| (!reachable).then_some(name))
+        .collect();
+        // Runners are silent by the time OneUptime was receiving, where that is known.
+        let silent_before = match &receiving {
+            Ok(Ok(history)) => history.silent_before(RUNNER_ALIVE_WINDOW),
+            _ => Utc::now() - RUNNER_ALIVE_WINDOW,
+        };
+        let history = match &receiving {
+            Ok(Ok(history)) => Some(history),
+            _ => None,
+        };
+        self.judge_valkey_health(&mut checks, valkey_health, history);
+        self.judge_receiving(&mut checks, receiving, &unreachable);
+        match runners {
+            Ok(Ok(runners)) => {
+                for found in global_runner_findings(&runners, silent_before, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
+            Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
+        }
+        self.judge_processes(&mut checks, processes);
+        self.judge_delivery(&mut checks, delivery);
+        self.judge_probe_fleet(&mut checks, probe_fleet);
+        self.judge_shared_addresses(&mut checks, shared_addresses);
+        self.judge_custom_channels(&mut checks, custom_channels);
+        self.judge_extended_channels(&mut checks, extended_channels);
+        self.judge_workspace_apps(&mut checks, workspace_apps);
+        self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
+        let host_checks = self.judge_host_checks(&mut checks, host_checks);
+        match own_checks {
+            Some(Ok(Ok(runs))) => {
+                let late =
+                    own_checks_finding(&runs, self.watching_since, Utc::now(), self.install_kind);
+                if let Some(found) = late {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(OWN_CHECKS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(OWN_CHECKS_CHECK, reason),
+            None if self.cache.is_some() => {
+                checks.not_run(OWN_CHECKS_CHECK, UncheckedReason::DatastoreDown("valkey"));
+            }
+            None => checks.not_made(OWN_CHECKS_CHECK, "Valkey is not set up on this server"),
+        }
+        if postgres.reachable || clickhouse.reachable || valkey.reachable {
+            self.judge_clocks(&mut checks, &clocks);
+        } else {
+            checks.not_run(CLOCKS_CHECK, UncheckedReason::DatastoreDown("postgres"));
+        }
 
         let (migrations, queues, workers, probes) = if postgres.reachable {
             let migrations = self.check_migrations(&mut checks).await;
             let queues = self.check_queues(&mut checks).await;
+            self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &queues);
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
             self.check_version(&mut checks).await;
+            self.check_enterprise_license(&mut checks).await;
             (migrations, queues, workers, probes)
         } else {
+            // Which queues a server works is not known: every job that does not run is said.
+            self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &QueueHealthStatus::default());
             for check in [
                 "version",
+                ENTERPRISE_LICENSE_CHECK,
                 "migrations",
                 "queues",
                 "queue-workers",
@@ -700,17 +1267,28 @@ impl PgInstallationHealthFindings {
         self.check_runtime_config(&mut checks, postgres.reachable, probes.global_connected)
             .await;
 
-        let Checks { findings, not_run } = checks;
+        let Checks {
+            mut findings,
+            not_run,
+        } = checks;
+        findings.extend(
+            not_run
+                .iter()
+                .filter_map(|(check, reason)| unchecked_finding(check, reason)),
+        );
         let mut checked = Vec::new();
         let mut unchecked_checks = Vec::new();
         for entry in &catalogue().checks {
             let check = entry.check.as_str();
+            if check == QUEUE_VALKEY_CHECK {
+                continue;
+            }
             match not_run.get(check) {
                 Some(reason) => unchecked_checks.push(unchecked(check, reason)),
                 None if CHECKS_MADE.contains(&check) => checked.push(check.to_string()),
                 None => unchecked_checks.push(unchecked(
                     check,
-                    &UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+                    &UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string()),
                 )),
             }
         }
@@ -752,6 +1330,147 @@ impl PgInstallationHealthFindings {
             workers,
             probes,
             self_heartbeat,
+            host_checks,
+        }
+    }
+
+    /// What was read of Valkey's health. `receiving` tells a Valkey that
+    /// restarted from one that started with OneUptime.
+    fn judge_valkey_health(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<ValkeyRead, UncheckedReason>>,
+        receiving: Option<&ReceivingHistory>,
+    ) {
+        match read {
+            Some(Ok(Ok((info, window)))) => {
+                for found in valkey_health_findings(
+                    &info,
+                    window,
+                    self.telemetry_refused_from_percent,
+                    receiving,
+                    self.install_kind,
+                ) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(VALKEY_HEALTH_CHECK, err),
+            Some(Err(reason)) => checks.not_run(VALKEY_HEALTH_CHECK, reason),
+            None => checks.not_made(VALKEY_HEALTH_CHECK, "Valkey is not set up on this server"),
+        }
+    }
+
+    /// What was read of PostgreSQL's health, and what could not be.
+    fn judge_postgres_health(
+        &self,
+        checks: &mut Checks,
+        read: Result<PostgresHealthSnapshot, UncheckedReason>,
+    ) {
+        match read {
+            Ok(snapshot) => {
+                for found in
+                    postgres_health_findings(&snapshot, &self.postgres_health, self.install_kind)
+                {
+                    checks.push(found);
+                }
+                if !snapshot.unread.is_empty() {
+                    checks.failed(POSTGRES_HEALTH_CHECK, snapshot.unread.join("; "));
+                }
+            }
+            Err(reason) => checks.not_run(POSTGRES_HEALTH_CHECK, reason),
+        }
+    }
+
+    /// What was read of ClickHouse's health, and what could not be.
+    fn judge_clickhouse_health(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<ClickhouseHealthSnapshot, UncheckedReason>>,
+    ) {
+        match read {
+            Some(Ok(snapshot)) => {
+                for found in clickhouse_health_findings(&snapshot, self.install_kind) {
+                    checks.push(found);
+                }
+                if !snapshot.unread.is_empty() {
+                    checks.failed(CLICKHOUSE_HEALTH_CHECK, snapshot.unread.join("; "));
+                }
+            }
+            Some(Err(reason)) => checks.not_run(CLICKHOUSE_HEALTH_CHECK, reason),
+            None => checks.not_made(
+                CLICKHOUSE_HEALTH_CHECK,
+                "ClickHouse is not set up on this server",
+            ),
+        }
+    }
+
+    /// When OneUptime was not receiving in the last day, and the telemetry
+    /// it lost: a record that could not be read is a finding, as neither was
+    /// looked at.
+    fn judge_receiving(
+        &self,
+        checks: &mut Checks,
+        read: Result<Result<ReceivingHistory, sqlx::Error>, UncheckedReason>,
+        unreachable: &[&str],
+    ) {
+        match read {
+            Ok(Ok(history)) => {
+                for found in receiving_findings(&history, unreachable, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => {
+                tracing::error!(error = %err, "OneUptime Health could not read when OneUptime was not receiving.");
+                checks.push(unchecked_receiving_finding(self.install_kind));
+                checks.not_run(
+                    RECEIVING_CHECK,
+                    UncheckedReason::NotMade(first_line(&err.to_string())),
+                );
+            }
+            Err(reason) => checks.not_run(RECEIVING_CHECK, reason),
+        }
+    }
+
+    /// The scheduled jobs that do not run, keep failing or are skipped, but
+    /// those of a queue nothing works, whose own finding says so.
+    fn judge_scheduled_jobs(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<Result<ScheduledJobsRead, ScheduledJobsUnread>, UncheckedReason>>,
+        queues: &QueueHealthStatus,
+    ) {
+        match read {
+            Some(Ok(Ok(jobs))) => {
+                let stalled: Vec<String> = queues
+                    .by_queue
+                    .iter()
+                    .filter(|(_, queue)| {
+                        queue.workers == Some(0) || queue.overdue.is_some_and(|overdue| overdue > 0)
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for found in scheduled_job_findings(&jobs, &stalled, Utc::now(), self.install_kind)
+                {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(ScheduledJobsUnread::RecordsUnreadable(err)))) => {
+                checks.failed(SCHEDULED_JOBS_CHECK, err);
+            }
+            Some(Ok(Err(ScheduledJobsUnread::NoJobsHere))) | None => {
+                checks.not_made(
+                    SCHEDULED_JOBS_CHECK,
+                    "the server that checked does not run the background jobs",
+                );
+            }
+            Some(Err(reason)) => checks.not_run(SCHEDULED_JOBS_CHECK, reason),
+        }
+    }
+
+    /// The clocks that were read, beside this app's.
+    fn judge_clocks(&self, checks: &mut Checks, readings: &[ClockReading]) {
+        for found in clock_findings(readings, self.install_kind) {
+            checks.push(found);
         }
     }
 
@@ -810,7 +1529,7 @@ impl PgInstallationHealthFindings {
     async fn check_clickhouse(&self, checks: &mut Checks) -> ClickHouseHealthStatus {
         let Some(ref ch) = self.clickhouse else {
             for check in ["clickhouse", "clickhouse-disk"] {
-                checks.failed(check, "ClickHouse is not set up on this server");
+                checks.not_made(check, "ClickHouse is not set up on this server");
             }
             return ClickHouseHealthStatus {
                 configured: false,
@@ -822,8 +1541,9 @@ impl PgInstallationHealthFindings {
         };
 
         let start = Instant::now();
-        match ch.ping().await {
-            Ok(()) => {
+        // A query, as OneUptime's own are: `/ping` answers whatever the password.
+        match ping(ch.execute("SELECT 1"), DatastoreFailure::of_clickhouse).await {
+            Ok(_) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
                 let mut disks = Vec::new();
                 #[derive(Deserialize)]
@@ -884,15 +1604,8 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-                checks.push(
-                    finding(
-                        "clickhouse",
-                        InstallationHealthLevel::Fix,
-                        self.install_kind,
-                    )
-                    .admin_path(catalogue().admin_path("clickhouse"))
-                    .build(),
-                );
+                let admin_path = catalogue().admin_path("clickhouse");
+                checks.push(err.finding(Datastore::ClickHouse, admin_path, self.install_kind));
                 checks.not_run(
                     "clickhouse-disk",
                     UncheckedReason::DatastoreDown("clickhouse"),
@@ -952,7 +1665,7 @@ impl PgInstallationHealthFindings {
     /// Valkey, which live updates and the caches read.
     async fn check_valkey(&self, checks: &mut Checks) -> ValkeyHealthStatus {
         let Some(ref cache) = self.cache else {
-            checks.failed("valkey", "Valkey is not set up on this server");
+            checks.not_made("valkey", "Valkey is not set up on this server");
             return ValkeyHealthStatus {
                 configured: false,
                 reachable: false,
@@ -962,7 +1675,12 @@ impl PgInstallationHealthFindings {
         };
 
         let start = Instant::now();
-        match cache.get("ou-admin:health-ping").await {
+        match ping(
+            cache.get("ou-admin:health-ping"),
+            DatastoreFailure::of_valkey,
+        )
+        .await
+        {
             Ok(_) => ValkeyHealthStatus {
                 configured: true,
                 reachable: true,
@@ -970,11 +1688,8 @@ impl PgInstallationHealthFindings {
                 error: None,
             },
             Err(err) => {
-                checks.push(
-                    finding("valkey", InstallationHealthLevel::Fix, self.install_kind)
-                        .admin_path(catalogue().admin_path("redis"))
-                        .build(),
-                );
+                let admin_path = catalogue().admin_path("redis");
+                checks.push(err.finding(Datastore::Valkey, admin_path, self.install_kind));
                 ValkeyHealthStatus {
                     configured: true,
                     reachable: false,
@@ -1151,7 +1866,7 @@ impl PgInstallationHealthFindings {
         let Some(settings) = &self.tls_certificates else {
             checks.not_run(
                 TLS_CERTIFICATES_CHECK,
-                UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+                UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string()),
             );
             return;
         };
@@ -1198,7 +1913,7 @@ impl PgInstallationHealthFindings {
         let Some((facts, encryption)) = &self.runtime_config else {
             checks.not_run(
                 RUNTIME_CONFIG_CHECK,
-                UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+                UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string()),
             );
             return;
         };
@@ -1240,9 +1955,244 @@ impl PgInstallationHealthFindings {
             .is_some_and(|choices| choices["choices"]["probes"]["kind"] == "skipped")
     }
 
+    /// The on-call pages of the last hour (`notification-delivery`, the Node
+    /// release's `notificationDeliveryFindings`): as each process counted
+    /// them in Valkey. Not made where the server has no Valkey.
+    fn judge_delivery(
+        &self,
+        checks: &mut Checks,
+        delivery: Option<Result<Result<DeliveryFacts, String>, UncheckedReason>>,
+    ) {
+        match delivery {
+            Some(Ok(Ok(facts))) => {
+                for found in notification_delivery_findings(&facts, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(NOTIFICATION_DELIVERY_CHECK, err),
+            Some(Err(reason)) => checks.not_run(NOTIFICATION_DELIVERY_CHECK, reason),
+            None if self
+                .cache
+                .as_deref()
+                .and_then(|cache| cache.as_valkey())
+                .is_some() =>
+            {
+                checks.not_run(
+                    NOTIFICATION_DELIVERY_CHECK,
+                    UncheckedReason::DatastoreDown("valkey"),
+                );
+            }
+            None => checks.not_made(
+                NOTIFICATION_DELIVERY_CHECK,
+                "Valkey is not set up on this server",
+            ),
+        }
+    }
+
+    /// Twilio's callbacks (`twilio-callbacks`, the Node release's
+    /// `twilioCallbackFindings`): refused, or not arriving. Not made without
+    /// the cache the refusals are counted in.
+    fn judge_twilio_callbacks(
+        &self,
+        checks: &mut Checks,
+        callbacks: Option<Result<Result<TwilioCallbacks, String>, UncheckedReason>>,
+    ) {
+        match callbacks {
+            Some(Ok(Ok(callbacks))) => {
+                for found in twilio_callback_findings(&callbacks, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(TWILIO_CALLBACKS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(TWILIO_CALLBACKS_CHECK, reason),
+            None => checks.not_made(
+                TWILIO_CALLBACKS_CHECK,
+                "this process has no cache to read Twilio's callbacks from",
+            ),
+        }
+    }
+
+    /// What the scheduled doctors reported from the host and the cluster (`host-checks`, the
+    /// Node release's `hostCheckFindings`, #12820), and the card's lines of the reports it says.
+    fn judge_host_checks(
+        &self,
+        checks: &mut Checks,
+        reports: Result<Result<Vec<HostChecksReport>, String>, UncheckedReason>,
+    ) -> Option<Value> {
+        match reports {
+            Ok(Ok(reports)) => {
+                let facts = host_checks_facts(&reports, Utc::now());
+                for found in host_check_findings(&facts, self.install_kind) {
+                    checks.push(found);
+                }
+                (!facts.is_empty()).then(|| host_checks_lines(&facts))
+            }
+            Ok(Err(err)) => {
+                checks.failed(HOST_CHECKS_CHECK, err);
+                None
+            }
+            Err(reason) => {
+                checks.not_run(HOST_CHECKS_CHECK, reason);
+                None
+            }
+        }
+    }
+
+    /// The server's WhatsApp and Telegram (`extended-sending-channels`, the
+    /// Node release's `extendedSendingChannelFindings`). Not made without a
+    /// reader of where they stand.
+    fn judge_extended_channels(
+        &self,
+        checks: &mut Checks,
+        channels: Option<Result<Result<Vec<ExtendedChannelFacts>, String>, UncheckedReason>>,
+    ) {
+        match channels {
+            Some(Ok(Ok(channels))) => {
+                for found in extended_sending_channel_findings(&channels, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(EXTENDED_SENDING_CHANNELS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(EXTENDED_SENDING_CHANNELS_CHECK, reason),
+            None => checks.not_made(
+                EXTENDED_SENDING_CHANNELS_CHECK,
+                "this process reads no state of the server's WhatsApp and Telegram",
+            ),
+        }
+    }
+
+    /// The server's Slack and Microsoft Teams apps (`workspace-apps`, the Node
+    /// release's `workspaceAppFindings`): each problem of each that fails.
+    fn judge_workspace_apps(
+        &self,
+        checks: &mut Checks,
+        apps: Option<Result<Result<Vec<WorkspaceAppFailureFact>, String>, UncheckedReason>>,
+    ) {
+        match apps {
+            Some(Ok(Ok(failures))) => {
+                for found in workspace_app_findings(&failures, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(WORKSPACE_APPS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(WORKSPACE_APPS_CHECK, reason),
+            None => checks.not_made(
+                WORKSPACE_APPS_CHECK,
+                "this process reads no state of the server's Slack and Microsoft Teams apps",
+            ),
+        }
+    }
+
+    /// The custom notification channels that are on (`custom-channels`, the
+    /// Node release's `customChannelFindings`): each whose pages fail. None
+    /// while custom channels are not active: nothing is sent to them then.
+    fn judge_custom_channels(
+        &self,
+        checks: &mut Checks,
+        channels: Result<Result<Option<Vec<CustomChannelFact>>, String>, UncheckedReason>,
+    ) {
+        match channels {
+            Ok(Ok(channels)) => {
+                let channels = channels.unwrap_or_default();
+                for found in custom_channel_findings(&channels, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(CUSTOM_CHANNELS_CHECK, err),
+            Err(reason) => checks.not_run(CUSTOM_CHANNELS_CHECK, reason),
+        }
+    }
+
+    /// Where people sign in from (`shared-visitor-addresses`, the Node
+    /// release's `SharedVisitorAddresses`): a private address several of
+    /// them share.
+    fn judge_shared_addresses(
+        &self,
+        checks: &mut Checks,
+        shared: Result<Result<Vec<SharedVisitorAddress>, String>, UncheckedReason>,
+    ) {
+        match shared {
+            Ok(Ok(addresses)) => {
+                for found in shared_visitor_address_findings(&addresses, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(SHARED_VISITOR_ADDRESSES_CHECK, err),
+            Err(reason) => checks.not_run(SHARED_VISITOR_ADDRESSES_CHECK, reason),
+        }
+    }
+
+    /// The global probes' copies (`probe-fleet`, the Node release's
+    /// `probeFleetFindings`): what each reported in Valkey. Not made where
+    /// the server has no Valkey.
+    fn judge_probe_fleet(
+        &self,
+        checks: &mut Checks,
+        fleet: Option<Result<Result<Vec<FleetProbe>, String>, UncheckedReason>>,
+    ) {
+        match fleet {
+            Some(Ok(Ok(fleet))) => {
+                for found in probe_fleet_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROBE_FLEET_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROBE_FLEET_CHECK, reason),
+            None => checks.not_made(PROBE_FLEET_CHECK, "Valkey is not set up on this server"),
+        }
+    }
+
+    /// The server's processes (`processes`, the Node release's
+    /// `processFindings`): what each process wrote in Valkey, with this
+    /// one's own view taken live. Not made where the server has no Valkey,
+    /// which each process reports to.
+    fn judge_processes(
+        &self,
+        checks: &mut Checks,
+        processes: Option<Result<Result<ProcessFleet, String>, UncheckedReason>>,
+    ) {
+        match processes {
+            Some(Ok(Ok(fleet))) => {
+                for found in process_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROCESSES_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROCESSES_CHECK, reason),
+            None if self
+                .cache
+                .as_deref()
+                .and_then(|cache| cache.as_valkey())
+                .is_some() =>
+            {
+                checks.not_run(PROCESSES_CHECK, UncheckedReason::DatastoreDown("valkey"));
+            }
+            None => checks.not_made(PROCESSES_CHECK, "Valkey is not set up on this server"),
+        }
+    }
+
+    /// The Enterprise license (`enterprise-license`, the Node release's
+    /// `enterpriseLicenseFindings`), read within the deadline: nothing to
+    /// judge on the Community Edition or OneUptime Cloud.
+    async fn check_enterprise_license(&self, checks: &mut Checks) {
+        let Some(source) = &self.license else {
+            return;
+        };
+        match within_deadline(source.license()).await {
+            Ok(license) => {
+                for found in
+                    enterprise_license_findings(license.as_ref(), Utc::now(), self.install_kind)
+                {
+                    checks.push(found);
+                }
+            }
+            Err(reason) => checks.not_run(ENTERPRISE_LICENSE_CHECK, reason),
+        }
+    }
+
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
-    /// when it is newer than this server's (`updateFindings`, read without the
-    /// update's details: the catalogue's words, worth a look).
+    /// when it is newer than this server's (`versionFindings`): said by what
+    /// lies in between, as the update check read it ([`UpdateSource`]).
     async fn check_version(&self, checks: &mut Checks) {
         let latest = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
@@ -1259,16 +2209,29 @@ impl PgInstallationHealthFindings {
                         crate::admin_health::is_update_available(&self.app_version, latest)
                     });
                 if let Some(latest) = newer {
-                    checks.push(
-                        finding(
-                            "update-available",
-                            InstallationHealthLevel::Warn,
-                            self.install_kind,
-                        )
-                        .value("current", self.app_version.clone())
-                        .value("latest", latest)
-                        .build(),
-                    );
+                    // What lies in between; a read that fails says so, and
+                    // the finding says what is known without it, as Node's.
+                    let update = match &self.updates {
+                        None => None,
+                        Some(updates) => match within_deadline(updates.update()).await {
+                            Ok(Ok(update)) => update,
+                            Ok(Err(err)) => {
+                                checks.failed("version", err);
+                                None
+                            }
+                            Err(reason) => {
+                                checks.not_run("version", reason);
+                                None
+                            }
+                        },
+                    };
+                    checks.push(update_available_finding(
+                        &self.app_version,
+                        &latest,
+                        update.as_ref(),
+                        self.install_kind,
+                        Utc::now(),
+                    ));
                 }
             }
             Err(err) => checks.failed("version", err),
@@ -1591,6 +2554,21 @@ impl PgInstallationHealthFindings {
     /// its monitors (`globalProbeDisconnectedFindings`). While none reports,
     /// the server setup checklist says so, as it always did.
     async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
+        // The App replicas that still answer most probe requests for work
+        // busy, from the views they write to Valkey (`probeWorkFindings`).
+        // Views that cannot be read say nothing, as in Node.
+        if let Some(cache) = self.cache.as_deref() {
+            let read = tokio::time::timeout(
+                READ_DEADLINE,
+                read_work_refusals(cache, &self.probe_scheduling_key, Utc::now()),
+            )
+            .await
+            .ok()
+            .flatten();
+            for found in probe_work_findings(read.as_ref(), self.install_kind) {
+                checks.push(found);
+            }
+        }
         let cutoff = Utc::now() - ChronoDuration::seconds(GLOBAL_PROBE_ALIVE_WINDOW_SECS);
         let rows = match sqlx::query(
             r#"
@@ -1643,23 +2621,21 @@ impl PgInstallationHealthFindings {
             return fleet;
         }
 
-        let counts = match self.monitors_of_stopped_probes(&stopped).await {
+        let ids: Vec<Uuid> = stopped.iter().map(|(id, _, _)| *id).collect();
+        let counts = match monitors_of_probes(&self.pool, &ids).await {
             Ok(counts) => counts,
             Err(err) => {
                 checks.failed("global-probes", err);
                 return fleet;
             }
         };
-        let left_behind_after = ChronoDuration::milliseconds(
-            i64::try_from(catalogue().limits.global_probe_left_behind_after_ms).unwrap_or(i64::MAX),
-        );
         let now = Utc::now();
         stopped.sort_by_key(|(_, _, at)| *at);
         let catalogue = catalogue();
         for (id, name, last_alive) in stopped {
             let (monitors, unchecked_count) = counts.get(&id).copied().unwrap_or((0, 0));
             let unchecked_count = unchecked_count.min(monitors);
-            if monitors == 0 && now - last_alive > left_behind_after {
+            if is_left_behind(monitors, last_alive, now) {
                 continue;
             }
             let fewer = monitors.saturating_sub(unchecked_count);
@@ -1709,73 +2685,6 @@ impl PgInstallationHealthFindings {
         }
 
         fleet
-    }
-
-    /// How many monitors each stopped global probe checks, and how many of
-    /// them no other connected probe checks (`GLOBAL_PROBES_DISCONNECTED_STATEMENT`).
-    async fn monitors_of_stopped_probes(
-        &self,
-        stopped: &[(Uuid, String, DateTime<Utc>)],
-    ) -> Result<BTreeMap<Uuid, (u64, u64)>, sqlx::Error> {
-        let ids: Vec<Uuid> = stopped.iter().map(|(id, _, _)| *id).collect();
-        let statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let rows = sqlx::query(
-            r#"
-            SELECT
-              "monitorsOfProbe"."probeId" AS "probeId",
-              COUNT(*)::int8 AS "monitors",
-              COUNT(*) FILTER (WHERE "monitorsOfProbe"."isUnchecked")::int8 AS "unchecked"
-            FROM (
-              SELECT DISTINCT
-                mp."probeId",
-                mp."monitorId",
-                NOT EXISTS (
-                  SELECT 1
-                  FROM "MonitorProbe" other_row
-                  INNER JOIN "Probe" other_probe
-                    ON other_probe."_id" = other_row."probeId"
-                  WHERE other_row."monitorId" = mp."monitorId"
-                    AND other_row."probeId" <> mp."probeId"
-                    AND other_row."isEnabled" = true
-                    AND other_row."deletedAt" IS NULL
-                    AND other_probe."deletedAt" IS NULL
-                    AND other_probe."connectionStatus" = 'connected'
-                ) AS "isUnchecked"
-              FROM "MonitorProbe" mp
-              INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
-              INNER JOIN "Project" p ON mp."projectId" = p."_id"
-              WHERE mp."probeId" = ANY($1::uuid[])
-                AND mp."isEnabled" = true
-                AND mp."deletedAt" IS NULL
-                AND m."isArchived" = false
-                AND m."disableActiveMonitoring" = false
-                AND m."disableActiveMonitoringBecauseOfManualIncident" = false
-                AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
-                AND m."deletedAt" IS NULL
-                AND p."deletedAt" IS NULL
-                AND p."isBlocked" = false
-                AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
-                AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))
-            ) AS "monitorsOfProbe"
-            GROUP BY "monitorsOfProbe"."probeId"
-            "#,
-        )
-        .bind(&ids)
-        .bind(&statuses)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut counts = BTreeMap::new();
-        for row in rows {
-            let id: Uuid = row.try_get("probeId")?;
-            let monitors = u64::try_from(row.try_get::<i64, _>("monitors")?.max(0)).unwrap_or(0);
-            let unchecked_count =
-                u64::try_from(row.try_get::<i64, _>("unchecked")?.max(0)).unwrap_or(0);
-            counts.insert(id, (monitors, unchecked_count));
-        }
-        Ok(counts)
     }
 }
 
@@ -1921,7 +2830,7 @@ impl MigrateJob {
 }
 
 /// A Kubernetes object name, or nothing (`readKubernetesName`).
-fn kubernetes_name(value: Option<&str>) -> Option<String> {
+pub(crate) fn kubernetes_name(value: Option<&str>) -> Option<String> {
     let name = value.unwrap_or_default().trim();
     let bytes = name.as_bytes();
     let is_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
@@ -2147,10 +3056,6 @@ fn failure_of(row: &serde_json::Value, name: &str) -> PendingMigrationFailure {
     }
 }
 
-/// The subscription statuses a project's monitors are checked in
-/// (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`).
-const ACTIVE_SUBSCRIPTION_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
-
 #[async_trait]
 impl InstallationHealthFindings for PgInstallationHealthFindings {
     async fn findings(&self) -> Result<Vec<InstallationHealthFinding>, String> {
@@ -2250,19 +3155,34 @@ mod tests {
     #[test]
     fn each_kind_this_release_finds_is_found_by_a_check_it_makes() {
         let catalogue = catalogue();
-        for (kind, check) in CHECK_OF_FINDING {
+        let of_check = |kinds: &'static [&'static str], check: &'static str| {
+            kinds.iter().map(move |kind| (*kind, check))
+        };
+        let kinds = CHECK_OF_FINDING
+            .iter()
+            .copied()
+            .chain(of_check(&VALKEY_HEALTH_FINDINGS, VALKEY_HEALTH_CHECK))
+            .chain(of_check(&POSTGRES_HEALTH_FINDINGS, POSTGRES_HEALTH_CHECK))
+            .chain(of_check(
+                &CLICKHOUSE_HEALTH_FINDINGS,
+                CLICKHOUSE_HEALTH_CHECK,
+            ))
+            .chain(of_check(&RECEIVING_FINDINGS, RECEIVING_CHECK))
+            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK))
+            .chain(of_check(&PROBE_FLEET_FINDINGS, PROBE_FLEET_CHECK));
+        for (kind, check) in kinds {
             assert!(
-                catalogue.findings.contains_key(*kind),
+                catalogue.findings.contains_key(kind),
                 "{kind} is a finding of OneUptime Health"
             );
             assert!(
-                CHECKS_MADE.contains(check),
+                CHECKS_MADE.contains(&check),
                 "{check} is made by this release"
             );
-            assert_eq!(check_of_finding(kind), Some(*check));
+            assert_eq!(check_of_finding(kind), Some(check));
         }
         // What Node's checks alone found is found by none of this release's.
-        assert_eq!(check_of_finding("postgres-wraparound"), None);
+        assert_eq!(check_of_finding("retention-not-applied"), None);
         assert_eq!(check_of_finding("update-available"), Some("version"));
     }
 

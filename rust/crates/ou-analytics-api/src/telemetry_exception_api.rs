@@ -20,9 +20,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_ai::telemetry_ai::{bounded_text, similar_message_text, MAX_SIMILAR_TYPE_LENGTH};
 use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, QuerySettings,
     Statement,
+};
+use ou_telemetry::exception_merge::{
+    merge_exceptions, record_exception_activity, ExceptionMergeError, ExceptionTakeIn,
+    LockedExceptionRow, MergeActor, LOCKED_ROW_SELECT,
 };
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
@@ -48,6 +53,9 @@ const MIN_EXCEPTION_TREND_BUCKET_SECONDS: i64 = 60;
 const MAX_MERGED_FINGERPRINTS_PER_EXCEPTION: i64 = 100;
 /// Maximum similar exceptions returned.
 const MAX_SIMILAR_EXCEPTIONS: usize = 5;
+/// An exception the caller may not read, or that is not there, asked for what is like it
+/// (`SimilarExceptionsReader`).
+pub const SIMILAR_EXCEPTION_NOT_FOUND_MESSAGE: &str = "Exception not found";
 
 /// Builds the router for the 7 non-colliding `TelemetryExceptionAPI` routes mounted
 /// directly inside [`crate::analytics_router`].
@@ -90,7 +98,7 @@ pub fn build_telemetry_exception_dashboard_summary_router(state: Arc<AnalyticsAp
         .layer(axum::middleware::from_fn(attach_request_id))
 }
 
-fn require_pg_pool(state: &AnalyticsApiState) -> Result<&PgPool, AnalyticsApiError> {
+pub(crate) fn require_pg_pool(state: &AnalyticsApiState) -> Result<&PgPool, AnalyticsApiError> {
     state.pg_pool().ok_or_else(|| {
         AnalyticsApiError::Internal(
             "PostgreSQL pool is required for TelemetryException routes".to_string(),
@@ -175,11 +183,11 @@ fn parse_iso_datetime_field(
         .map_err(|_| AnalyticsApiError::BadData(format!("{field} must be a valid ISO timestamp")))
 }
 
-fn service_allowed(filter: &TelemetryServiceFilter, entity_id: &str) -> bool {
+pub(crate) fn service_allowed(filter: &TelemetryServiceFilter, entity_id: &str) -> bool {
     filter.allows(entity_id)
 }
 
-fn push_pg_service_filter(
+pub(crate) fn push_pg_service_filter(
     qb: &mut QueryBuilder<Postgres>,
     col_sql: &str,
     filter: &TelemetryServiceFilter,
@@ -774,6 +782,41 @@ async fn exception_group_fingerprints(
         return Ok((StatusCode::OK, Json(json!({ "exceptions": [] }))).into_response());
     }
 
+    let merged_by_survivor = read_merged_fingerprints(pool, &project_id, &readable_ids).await?;
+
+    let mut exceptions_out = Vec::with_capacity(readable_by_lower.len());
+    for req_id in &requested_ids {
+        let lower = req_id.to_ascii_lowercase();
+        let Some((canonical_id, own_fp)) = readable_by_lower.get(&lower) else {
+            continue;
+        };
+        let fps = group_of(
+            own_fp,
+            merged_by_survivor
+                .get(&lower)
+                .map_or(&[][..], Vec::as_slice),
+        );
+        exceptions_out.push(json!({
+            "telemetryExceptionId": canonical_id,
+            "fingerprints": fps,
+        }));
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "exceptions": exceptions_out })),
+    )
+        .into_response())
+}
+
+/// The fingerprints of the exceptions merged into each of `survivor_ids`, the most recently
+/// seen first, at most [`MAX_MERGED_FINGERPRINTS_PER_EXCEPTION`] of each
+/// (`TelemetryExceptionService.readMergedFingerprints`): by each survivor's id in lower case.
+async fn read_merged_fingerprints(
+    pool: &PgPool,
+    project_id: &str,
+    survivor_ids: &[String],
+) -> Result<HashMap<String, Vec<String>>, AnalyticsApiError> {
     let merged_rows: Vec<(String, Option<String>)> = sqlx::query_as(
         r#"SELECT "survivorId", "fingerprint"
            FROM (
@@ -793,8 +836,8 @@ async fn exception_group_fingerprints(
            ORDER BY "lastSeenAt" DESC NULLS LAST, "fingerprint" ASC
            LIMIT 10000"#,
     )
-    .bind(&project_id)
-    .bind(&readable_ids)
+    .bind(project_id)
+    .bind(survivor_ids)
     .bind(MAX_MERGED_FINGERPRINTS_PER_EXCEPTION)
     .fetch_all(pool)
     .await
@@ -809,32 +852,44 @@ async fn exception_group_fingerprints(
                 .push(fp);
         }
     }
+    Ok(merged_by_survivor)
+}
 
-    let mut exceptions_out = Vec::with_capacity(readable_by_lower.len());
-    for req_id in &requested_ids {
-        let lower = req_id.to_ascii_lowercase();
-        let Some((canonical_id, own_fp)) = readable_by_lower.get(&lower) else {
-            continue;
-        };
-        let mut fps = vec![own_fp.clone()];
-        if let Some(extra) = merged_by_survivor.get(&lower) {
-            for fp in extra {
-                if !fps.contains(fp) {
-                    fps.push(fp.clone());
-                }
-            }
+/// An exception's group (`toExceptionGroupFingerprints`): its own fingerprint, then those
+/// merged into it, each once.
+fn group_of(own: &str, merged: &[String]) -> Vec<String> {
+    let mut fingerprints = vec![own.to_string()];
+    for fingerprint in merged {
+        if !fingerprints.contains(fingerprint) {
+            fingerprints.push(fingerprint.clone());
         }
-        exceptions_out.push(json!({
-            "telemetryExceptionId": canonical_id,
-            "fingerprints": fps,
-        }));
     }
+    fingerprints
+}
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "exceptions": exceptions_out })),
-    )
-        .into_response())
+/// The fingerprints an exception's occurrences carry (`getGroupFingerprintsOf`): its own,
+/// then those of the exceptions merged into it, which count on it. Read as what the data
+/// means: who may read the occurrences is up to the read they are read with. When they cannot
+/// be read, its own alone, as before any merge.
+pub(crate) async fn group_fingerprints_of(
+    pool: &PgPool,
+    project_id: &str,
+    exception_id: &str,
+    fingerprint: &str,
+) -> Vec<String> {
+    let merged = match read_merged_fingerprints(pool, project_id, &[exception_id.to_string()]).await
+    {
+        Ok(mut merged) => merged
+            .remove(&exception_id.to_ascii_lowercase())
+            .unwrap_or_default(),
+        Err(error) => {
+            tracing::error!(
+                "Could not read the exceptions merged into 1 exception(s); their occurrences are read by their own fingerprints: {error}"
+            );
+            Vec::new()
+        }
+    };
+    group_of(fingerprint, &merged)
 }
 
 // ============================================================================
@@ -858,14 +913,6 @@ struct SimilaritySignature {
     normalized_message: String,
     words: HashSet<String>,
     code_location: Option<String>,
-}
-
-fn truncate_with_ellipsis(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
-    }
-    let prefix: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{prefix}\u{2026}")
 }
 
 fn normalize_similarity_message(raw: &str) -> String {
@@ -1006,17 +1053,75 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     }
 }
 
-async fn exception_similar(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    Path(id): Path<String>,
-) -> Result<Response, AnalyticsApiError> {
-    let target_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
-    let (_caller, project_id, scope) =
-        authorize_guarded_caller(&headers, None, "ExceptionItemV3", "Invalid Project ID").await?;
-    let pool = require_pg_pool(&state)?;
-    let service_filter = scope.to_service_filter(None, None);
+/// How much of a message and of a stack trace is read of each exception
+/// (`MESSAGE_HEAD_LENGTH`, `STACK_TRACE_HEAD_LENGTH`).
+const MESSAGE_HEAD_LENGTH: i32 = 1000;
+const STACK_TRACE_HEAD_LENGTH: i32 = 4000;
 
+/// An exception as the similar-exceptions reader reads it: its row, and the first characters
+/// of its message and stack trace, cut by Postgres (`readTextHeads`).
+#[derive(Debug, Clone)]
+pub(crate) struct ExceptionWithHeads {
+    pub(crate) id: String,
+    pub(crate) primary_entity_id: String,
+    pub(crate) exception_type: String,
+    pub(crate) occurrence_count: i32,
+    pub(crate) last_seen_at: Option<DateTime<Utc>>,
+    pub(crate) is_resolved: bool,
+    pub(crate) is_archived: bool,
+    pub(crate) message: String,
+    pub(crate) stack_trace: String,
+}
+
+/// The exception, and the exceptions like it - each with the JSON the Dashboard lists it by -
+/// the most similar first (`SimilarExceptionsWithEvidence`).
+#[derive(Debug, Clone)]
+pub(crate) struct SimilarWithEvidence {
+    pub(crate) target: ExceptionWithHeads,
+    pub(crate) similar: Vec<(Value, ExceptionWithHeads)>,
+}
+
+/// The exception's text, as the Dashboard lists a similar one (`toSimilarException`).
+fn similar_json(candidate: &ExceptionWithHeads, reason: &str, target_entity_id: &str) -> Value {
+    let mut obj = Map::new();
+    obj.insert("telemetryExceptionId".into(), json!(candidate.id));
+    obj.insert(
+        "exceptionType".into(),
+        json!(bounded_text(
+            &candidate.exception_type,
+            MAX_SIMILAR_TYPE_LENGTH
+        )),
+    );
+    obj.insert(
+        "message".into(),
+        json!(similar_message_text(&candidate.message)),
+    );
+    obj.insert("occurrenceCount".into(), json!(candidate.occurrence_count));
+    if let Some(last_seen) = candidate.last_seen_at {
+        obj.insert("lastSeenAt".into(), json!(iso_utc(last_seen)));
+    }
+    obj.insert("isResolved".into(), json!(candidate.is_resolved));
+    obj.insert("isArchived".into(), json!(candidate.is_archived));
+    obj.insert("reason".into(), json!(reason));
+    if candidate
+        .primary_entity_id
+        .eq_ignore_ascii_case(target_entity_id)
+    {
+        obj.insert("isSameService".into(), json!(true));
+    }
+    Value::Object(obj)
+}
+
+/// The exceptions of `project_id` that look like `target_id`, read as the caller whose read
+/// scope `service_filter` is (`SimilarExceptionsReader.findWithEvidence`): the exception
+/// itself (one they may not read is not found), then the most recently seen exceptions of
+/// the same type and of the same service, every status, compared in memory.
+pub(crate) async fn find_similar_with_evidence(
+    pool: &PgPool,
+    project_id: &str,
+    target_id: &str,
+    service_filter: &TelemetryServiceFilter,
+) -> Result<SimilarWithEvidence, AnalyticsApiError> {
     let target: Option<SimilarCandidateTuple> = sqlx::query_as(
         r#"SELECT "_id"::text,
                   "primaryEntityId"::text,
@@ -1031,30 +1136,27 @@ async fn exception_similar(
              AND "deletedAt" IS NULL
            LIMIT 1"#,
     )
-    .bind(&target_id)
-    .bind(&project_id)
+    .bind(target_id)
+    .bind(project_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
 
-    let Some((t_id, t_entity_id, t_type_opt, _, _, _, _)) = target else {
+    let Some(target) = target
+        .map(candidate_row)
+        .filter(|target| service_allowed(service_filter, &target.primary_entity_id))
+    else {
         return Err(AnalyticsApiError::NotFound(
-            "Telemetry Exception not found.".to_string(),
+            SIMILAR_EXCEPTION_NOT_FOUND_MESSAGE.to_string(),
         ));
     };
-    if !service_allowed(&service_filter, &t_entity_id) {
-        return Err(AnalyticsApiError::NotFound(
-            "Telemetry Exception not found.".to_string(),
-        ));
-    }
-    let t_type = t_type_opt.unwrap_or_default();
 
-    // Candidate query 1: same exceptionType (limit 100)
     let mut candidates: Vec<SimilarCandidateRow> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    seen_ids.insert(t_id.to_ascii_lowercase());
+    seen_ids.insert(target.id.to_ascii_lowercase());
 
-    if !t_type.trim().is_empty() {
+    // Candidate query 1: same exceptionType (limit 100)
+    if !target.exception_type.is_empty() {
         let same_type_rows: Vec<SimilarCandidateTuple> = sqlx::query_as(
             r#"SELECT "_id"::text,
                       "primaryEntityId"::text,
@@ -1072,28 +1174,17 @@ async fn exception_similar(
                ORDER BY "lastSeenAt" DESC NULLS LAST
                LIMIT 100"#,
         )
-        .bind(&project_id)
-        .bind(&t_type)
+        .bind(project_id)
+        .bind(&target.exception_type)
         .fetch_all(pool)
         .await
         .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-        for (cid, cent, ctype, occ, last_seen, res, arch) in same_type_rows {
-            if !service_allowed(&service_filter, &cent) {
-                continue;
-            }
-            if seen_ids.insert(cid.to_ascii_lowercase()) {
-                candidates.push(SimilarCandidateRow {
-                    id: cid,
-                    primary_entity_id: cent,
-                    exception_type: ctype.unwrap_or_default(),
-                    occurrence_count: occ,
-                    last_seen_at: last_seen,
-                    is_resolved: res,
-                    is_archived: arch,
-                });
-            }
-        }
+        push_candidates(
+            &mut candidates,
+            &mut seen_ids,
+            same_type_rows,
+            service_filter,
+        );
     }
 
     // Candidate query 2: same service / primaryEntityId (limit 50)
@@ -1114,245 +1205,172 @@ async fn exception_similar(
            ORDER BY "lastSeenAt" DESC NULLS LAST
            LIMIT 50"#,
     )
-    .bind(&project_id)
-    .bind(&t_entity_id)
+    .bind(project_id)
+    .bind(&target.primary_entity_id)
     .fetch_all(pool)
     .await
     .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
+    push_candidates(
+        &mut candidates,
+        &mut seen_ids,
+        same_svc_rows,
+        service_filter,
+    );
 
-    for (cid, cent, ctype, occ, last_seen, res, arch) in same_svc_rows {
-        if !service_allowed(&service_filter, &cent) {
-            continue;
-        }
-        if seen_ids.insert(cid.to_ascii_lowercase()) {
-            candidates.push(SimilarCandidateRow {
-                id: cid,
-                primary_entity_id: cent,
-                exception_type: ctype.unwrap_or_default(),
-                occurrence_count: occ,
-                last_seen_at: last_seen,
-                is_resolved: res,
-                is_archived: arch,
-            });
-        }
-    }
-
-    if candidates.is_empty() {
-        return Ok((StatusCode::OK, Json(json!({ "similar": [] }))).into_response());
-    }
-
+    // The first characters of each one's message and stack trace - all a comparison reads -
+    // for the exceptions the caller was allowed to read above, and only those.
     let mut head_ids = Vec::with_capacity(candidates.len() + 1);
-    head_ids.push(t_id.clone());
-    for c in &candidates {
-        head_ids.push(c.id.clone());
-    }
-
+    head_ids.push(target.id.clone());
+    head_ids.extend(candidates.iter().map(|candidate| candidate.id.clone()));
     let text_heads: Vec<(String, String, String)> = sqlx::query_as(
         r#"SELECT "_id"::text AS "id",
-                  LEFT(COALESCE("message", ''), 1000) AS "message",
-                  LEFT(COALESCE("stackTrace", ''), 4000) AS "stackTrace"
+                  LEFT(COALESCE("message", ''), $3) AS "message",
+                  LEFT(COALESCE("stackTrace", ''), $4) AS "stackTrace"
            FROM "TelemetryException"
            WHERE "projectId" = $1::uuid
              AND "_id" = ANY($2::uuid[])"#,
     )
-    .bind(&project_id)
+    .bind(project_id)
     .bind(&head_ids)
+    .bind(MESSAGE_HEAD_LENGTH)
+    .bind(STACK_TRACE_HEAD_LENGTH)
     .fetch_all(pool)
     .await
     .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let mut heads_map: HashMap<String, (String, String)> = HashMap::new();
-    for (hid, msg, stack) in text_heads {
-        heads_map.insert(hid.to_ascii_lowercase(), (msg, stack));
-    }
-
-    let (t_msg, t_stack) = heads_map
-        .get(&t_id.to_ascii_lowercase())
-        .cloned()
-        .unwrap_or_default();
-    let t_sig = build_signature(&t_type, &t_msg, &t_stack);
-
-    let mut matches: Vec<(u8, usize, &SimilarCandidateRow, String, &'static str)> = Vec::new();
-    for (idx, cand) in candidates.iter().enumerate() {
-        let (c_msg, c_stack) = heads_map
-            .get(&cand.id.to_ascii_lowercase())
-            .cloned()
+    let mut heads: HashMap<String, (String, String)> = text_heads
+        .into_iter()
+        .map(|(id, message, stack)| (id.to_ascii_lowercase(), (message, stack)))
+        .collect();
+    let mut with_heads = |row: SimilarCandidateRow| {
+        let (message, stack_trace) = heads
+            .remove(&row.id.to_ascii_lowercase())
             .unwrap_or_default();
-        let c_sig = build_signature(&cand.exception_type, &c_msg, &c_stack);
+        ExceptionWithHeads {
+            id: row.id,
+            primary_entity_id: row.primary_entity_id,
+            exception_type: row.exception_type,
+            occurrence_count: row.occurrence_count,
+            last_seen_at: row.last_seen_at,
+            is_resolved: row.is_resolved,
+            is_archived: row.is_archived,
+            message,
+            stack_trace,
+        }
+    };
+    let target = with_heads(target);
+    let candidates: Vec<ExceptionWithHeads> = candidates.into_iter().map(&mut with_heads).collect();
 
-        let reason_opt = if !t_sig.normalized_message.is_empty()
-            && t_sig.normalized_message == c_sig.normalized_message
-            && t_sig.exception_type == c_sig.exception_type
+    let target_signature =
+        build_signature(&target.exception_type, &target.message, &target.stack_trace);
+    let mut matches: Vec<(u8, usize, &'static str)> = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let signature = build_signature(
+            &candidate.exception_type,
+            &candidate.message,
+            &candidate.stack_trace,
+        );
+        let reason = if !target_signature.normalized_message.is_empty()
+            && target_signature.normalized_message == signature.normalized_message
+            && target_signature.exception_type == signature.exception_type
         {
             Some((0u8, "same-message"))
-        } else if t_sig.code_location.is_some() && t_sig.code_location == c_sig.code_location {
+        } else if target_signature.code_location.is_some()
+            && target_signature.code_location == signature.code_location
+        {
             Some((1u8, "same-code-location"))
         } else {
-            let threshold = if t_sig.exception_type == c_sig.exception_type {
+            let threshold = if target_signature.exception_type == signature.exception_type {
                 0.6
             } else {
                 0.8
             };
-            if jaccard(&t_sig.words, &c_sig.words) >= threshold {
-                Some((2u8, "similar-message"))
-            } else {
-                None
-            }
+            (jaccard(&target_signature.words, &signature.words) >= threshold)
+                .then_some((2u8, "similar-message"))
         };
-
-        if let Some((rank, reason)) = reason_opt {
-            matches.push((rank, idx, cand, c_msg, reason));
+        if let Some((rank, reason)) = reason {
+            matches.push((rank, index, reason));
         }
     }
-
-    matches.sort_by_key(|(rank, idx, _, _, _)| (*rank, *idx));
+    matches.sort_by_key(|(rank, index, _)| (*rank, *index));
     matches.truncate(MAX_SIMILAR_EXCEPTIONS);
 
-    let similar_out: Vec<Value> = matches
+    let similar = matches
         .into_iter()
-        .map(|(_, _, cand, msg, reason)| {
-            let mut obj = Map::new();
-            obj.insert("telemetryExceptionId".into(), json!(cand.id));
-            obj.insert(
-                "exceptionType".into(),
-                json!(truncate_with_ellipsis(&cand.exception_type, 200)),
-            );
-            obj.insert("message".into(), json!(truncate_with_ellipsis(&msg, 500)));
-            obj.insert("occurrenceCount".into(), json!(cand.occurrence_count));
-            if let Some(last_seen) = cand.last_seen_at {
-                obj.insert("lastSeenAt".into(), json!(iso_utc(last_seen)));
-            }
-            obj.insert("isResolved".into(), json!(cand.is_resolved));
-            obj.insert("isArchived".into(), json!(cand.is_archived));
-            obj.insert("reason".into(), json!(reason));
-            if cand.primary_entity_id.eq_ignore_ascii_case(&t_entity_id) {
-                obj.insert("isSameService".into(), json!(true));
-            }
-            Value::Object(obj)
+        .filter_map(|(_, index, reason)| {
+            let candidate = candidates.get(index)?;
+            Some((
+                similar_json(candidate, reason, &target.primary_entity_id),
+                candidate.clone(),
+            ))
         })
         .collect();
+    Ok(SimilarWithEvidence { target, similar })
+}
 
-    Ok((StatusCode::OK, Json(json!({ "similar": similar_out }))).into_response())
+fn candidate_row(
+    (
+        id,
+        primary_entity_id,
+        exception_type,
+        occurrence_count,
+        last_seen_at,
+        is_resolved,
+        is_archived,
+    ): SimilarCandidateTuple,
+) -> SimilarCandidateRow {
+    SimilarCandidateRow {
+        id,
+        primary_entity_id,
+        exception_type: exception_type.unwrap_or_default(),
+        occurrence_count,
+        last_seen_at,
+        is_resolved,
+        is_archived,
+    }
+}
+
+fn push_candidates(
+    candidates: &mut Vec<SimilarCandidateRow>,
+    seen_ids: &mut HashSet<String>,
+    rows: Vec<SimilarCandidateTuple>,
+    service_filter: &TelemetryServiceFilter,
+) {
+    for row in rows.into_iter().map(candidate_row) {
+        if service_allowed(service_filter, &row.primary_entity_id)
+            && seen_ids.insert(row.id.to_ascii_lowercase())
+        {
+            candidates.push(row);
+        }
+    }
+}
+
+async fn exception_similar(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Path(id): Path<String>,
+) -> Result<Response, AnalyticsApiError> {
+    let target_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
+    let (_caller, project_id, scope) =
+        authorize_guarded_caller(&headers, None, "ExceptionItemV3", "Invalid Project ID").await?;
+    let pool = require_pg_pool(&state)?;
+    let found = find_similar_with_evidence(
+        pool,
+        &project_id,
+        &target_id,
+        &scope.to_service_filter(None, None),
+    )
+    .await?;
+    let similar: Vec<Value> = found
+        .similar
+        .into_iter()
+        .map(|(similar, _)| similar)
+        .collect();
+    Ok((StatusCode::OK, Json(json!({ "similar": similar }))).into_response())
 }
 
 // ============================================================================
 // 5, 6, 7. Merge, Unmerge, Merge-Split (`TelemetryExceptionMerge.ts`)
 // ============================================================================
-
-#[derive(Debug, Clone)]
-struct LockedExceptionRow {
-    id: String,
-    project_id: String,
-    primary_entity_id: String,
-    merged_into_id: Option<String>,
-    former_fingerprint_of_id: Option<String>,
-    occurance_count: i32,
-    first_seen_at: Option<DateTime<Utc>>,
-    last_seen_at: Option<DateTime<Utc>>,
-    first_seen_in_release: Option<String>,
-    last_seen_in_release: Option<String>,
-    unhandled: bool,
-}
-
-impl<'r> FromRow<'r, PgRow> for LockedExceptionRow {
-    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            id: row.try_get("id")?,
-            project_id: row.try_get("projectId")?,
-            primary_entity_id: row.try_get("primaryEntityId")?,
-            merged_into_id: row.try_get("mergedIntoId")?,
-            former_fingerprint_of_id: row.try_get("formerFingerprintOfId")?,
-            occurance_count: row.try_get("occuranceCount")?,
-            first_seen_at: row.try_get("firstSeenAt")?,
-            last_seen_at: row.try_get("lastSeenAt")?,
-            first_seen_in_release: row.try_get("firstSeenInRelease")?,
-            last_seen_in_release: row.try_get("lastSeenInRelease")?,
-            unhandled: row.try_get("unhandled")?,
-        })
-    }
-}
-
-#[derive(Debug, Default, Clone)]
-struct ExceptionTakeIn {
-    occurance_count: i32,
-    first_seen_at: Option<DateTime<Utc>>,
-    last_seen_at: Option<DateTime<Utc>>,
-    first_seen_in_release: Option<String>,
-    last_seen_in_release: Option<String>,
-    unhandled: bool,
-}
-
-impl ExceptionTakeIn {
-    fn fold_row(&mut self, row: &LockedExceptionRow) {
-        self.occurance_count = self
-            .occurance_count
-            .saturating_add(row.occurance_count.max(0));
-        self.unhandled = self.unhandled || row.unhandled;
-        if let Some(first) = row.first_seen_at {
-            if self.first_seen_at.is_none_or(|cur| first < cur) {
-                self.first_seen_at = Some(first);
-                if let Some(ref rel) = row.first_seen_in_release {
-                    if !rel.is_empty() {
-                        self.first_seen_in_release = Some(rel.clone());
-                    }
-                }
-            }
-        }
-        if let Some(last) = row.last_seen_at {
-            if self.last_seen_at.is_none_or(|cur| last > cur) {
-                self.last_seen_at = Some(last);
-                if let Some(ref rel) = row.last_seen_in_release {
-                    if !rel.is_empty() {
-                        self.last_seen_in_release = Some(rel.clone());
-                    }
-                }
-            }
-        }
-    }
-}
-
-const LOCKED_ROW_SELECT: &str = r#"
-SELECT "_id"::text AS "id",
-       "projectId"::text AS "projectId",
-       "primaryEntityId"::text AS "primaryEntityId",
-       "fingerprint",
-       "mergedIntoTelemetryExceptionId"::text AS "mergedIntoId",
-       "formerFingerprintOfTelemetryExceptionId"::text AS "formerFingerprintOfId",
-       COALESCE("occuranceCount", 0)::int AS "occuranceCount",
-       "firstSeenAt",
-       "lastSeenAt",
-       "firstSeenInRelease",
-       "lastSeenInRelease",
-       COALESCE("unhandled", false) AS "unhandled"
-FROM "TelemetryException"
-"#;
-
-async fn record_exception_activity(
-    pool: &PgPool,
-    project_id: &str,
-    exception_id: &str,
-    activity_type: &str,
-    user_id: Option<&str>,
-    related_id: Option<&str>,
-) {
-    let valid_user = user_id.filter(|u| Uuid::parse_str(u).is_ok());
-    let valid_related = related_id.filter(|r| Uuid::parse_str(r).is_ok());
-    let _ = sqlx::query(
-        r#"INSERT INTO "TelemetryExceptionActivity" (
-               "projectId", "telemetryExceptionId", "activityType",
-               "userId", "relatedTelemetryExceptionId",
-               "version", "isAssigneeNotified", "createdByActorType"
-           )
-           VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, 1, true, 'User')"#,
-    )
-    .bind(project_id)
-    .bind(exception_id)
-    .bind(activity_type)
-    .bind(valid_user)
-    .bind(valid_related)
-    .execute(pool)
-    .await;
-}
 
 async fn execute_merge(
     pool: &PgPool,
@@ -1417,194 +1435,23 @@ async fn execute_merge(
         }
     }
 
-    let valid_user = user_id.filter(|u| Uuid::parse_str(u).is_ok());
-    let mut tx = pool
-        .begin()
+    let result = merge_exceptions(pool, survivor_id, merged_ids, MergeActor::person(user_id))
         .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let lock_sql = format!(
-        r#"{LOCKED_ROW_SELECT}
-           WHERE ("_id" = ANY($1::uuid[]) OR "mergedIntoTelemetryExceptionId" = ANY($2::uuid[]))
-             AND "deletedAt" IS NULL
-           ORDER BY "projectId", "primaryEntityId", "fingerprint"
-           FOR UPDATE"#
-    );
-    let rows: Vec<LockedExceptionRow> = sqlx::query_as(sqlx::AssertSqlSafe(lock_sql))
-        .bind(&all_ids)
-        .bind(merged_ids)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let Some(survivor) = rows
-        .iter()
-        .find(|r| r.id.eq_ignore_ascii_case(survivor_id))
-        .cloned()
-    else {
-        return Err(AnalyticsApiError::BadData(
-            "Exception not found".to_string(),
-        ));
-    };
-
-    if survivor.former_fingerprint_of_id.is_some() {
-        return Err(AnalyticsApiError::BadData(
-            "A former fingerprint row cannot be merged directly.".to_string(),
-        ));
-    }
-    if survivor.merged_into_id.is_some() {
-        return Err(AnalyticsApiError::BadData(
-            "This exception was merged into another one. Merge into that one instead.".to_string(),
-        ));
-    }
-
-    let mut taken_in = ExceptionTakeIn::default();
-    let mut merged_outcomes = Vec::with_capacity(merged_ids.len());
-    let mut moved_for_activity: Vec<String> = Vec::new();
-    let mut any_merged = false;
-
-    for mid in merged_ids {
-        let Some(row) = rows.iter().find(|r| r.id.eq_ignore_ascii_case(mid)) else {
-            return Err(AnalyticsApiError::BadData(
-                "Exception not found".to_string(),
-            ));
-        };
-        if row.former_fingerprint_of_id.is_some() {
-            return Err(AnalyticsApiError::BadData(
-                "A former fingerprint row cannot be merged directly.".to_string(),
-            ));
-        }
-        if !row.project_id.eq_ignore_ascii_case(&survivor.project_id)
-            || !row
-                .primary_entity_id
-                .eq_ignore_ascii_case(&survivor.primary_entity_id)
-        {
-            return Err(AnalyticsApiError::BadData(
-                "Only exceptions of the same service can be merged.".to_string(),
-            ));
-        }
-        if let Some(ref existing_target) = row.merged_into_id {
-            if existing_target.eq_ignore_ascii_case(&survivor.id) {
-                merged_outcomes.push(json!({
-                    "telemetryExceptionId": row.id,
-                    "outcome": "already-merged",
-                }));
-                continue;
-            }
-            return Err(AnalyticsApiError::BadData(
-                "One of these exceptions is already merged into another exception.".to_string(),
-            ));
-        }
-
-        let members_count: i32 = rows
-            .iter()
-            .filter(|m| same_id(m.merged_into_id.as_deref(), Some(&row.id)))
-            .map(|m| m.occurance_count.max(0))
-            .sum();
-
-        taken_in.fold_row(row);
-        any_merged = true;
-        moved_for_activity.push(row.id.clone());
-
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "mergedIntoTelemetryExceptionId" = $1::uuid,
-                   "mergedAt" = now(),
-                   "mergedByUserId" = $2::uuid,
-                   "occuranceCount" = GREATEST(0, COALESCE("occuranceCount", 0) - $3),
-                   "updatedAt" = now()
-               WHERE "_id" = $4::uuid"#,
-        )
-        .bind(&survivor.id)
-        .bind(valid_user)
-        .bind(members_count)
-        .bind(&row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-        // Re-point transitive members directly to the new survivor.
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "mergedIntoTelemetryExceptionId" = $1::uuid,
-                   "updatedAt" = now()
-               WHERE "mergedIntoTelemetryExceptionId" = $2::uuid
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(&survivor.id)
-        .bind(&row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-        merged_outcomes.push(json!({
-            "telemetryExceptionId": row.id,
-            "outcome": "merged",
-        }));
-    }
-
-    if any_merged {
-        let first_rel = taken_in.first_seen_in_release.as_deref().unwrap_or("");
-        let last_rel = taken_in.last_seen_in_release.as_deref().unwrap_or("");
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "occuranceCount" = COALESCE("occuranceCount", 0) + $1,
-                   "firstSeenInRelease" = CASE
-                     WHEN $2::text <> '' AND ("firstSeenAt" IS NULL OR ($3::timestamptz IS NOT NULL AND $3::timestamptz < "firstSeenAt"))
-                       THEN $2::text
-                     ELSE "firstSeenInRelease"
-                   END,
-                   "lastSeenInRelease" = CASE
-                     WHEN $4::text <> '' AND ("lastSeenAt" IS NULL OR ($5::timestamptz IS NOT NULL AND $5::timestamptz > "lastSeenAt"))
-                       THEN $4::text
-                     ELSE "lastSeenInRelease"
-                   END,
-                   "firstSeenAt" = LEAST("firstSeenAt", $3::timestamptz),
-                   "lastSeenAt" = GREATEST("lastSeenAt", $5::timestamptz),
-                   "unhandled" = COALESCE("unhandled", false) OR $6::boolean,
-                   "updatedAt" = now()
-               WHERE "_id" = $7::uuid"#,
-        )
-        .bind(taken_in.occurance_count)
-        .bind(first_rel)
-        .bind(taken_in.first_seen_at)
-        .bind(last_rel)
-        .bind(taken_in.last_seen_at)
-        .bind(taken_in.unhandled)
-        .bind(&survivor.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-    }
-
-    tx.commit()
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    for moved_id in &moved_for_activity {
-        record_exception_activity(
-            pool,
-            &survivor.project_id,
-            &survivor.id,
-            "Merged",
-            valid_user,
-            Some(moved_id),
-        )
-        .await;
-        record_exception_activity(
-            pool,
-            &survivor.project_id,
-            moved_id,
-            "MergedInto",
-            valid_user,
-            Some(&survivor.id),
-        )
-        .await;
-    }
+        .map_err(|err| match err {
+            ExceptionMergeError::Refused(message) => AnalyticsApiError::BadData(message),
+            ExceptionMergeError::Database(err) => AnalyticsApiError::Internal(err.to_string()),
+        })?;
 
     Ok(json!({
-        "telemetryExceptionId": survivor.id,
-        "merged": merged_outcomes,
+        "telemetryExceptionId": result.telemetry_exception_id,
+        "merged": result
+            .merged
+            .iter()
+            .map(|entry| json!({
+                "telemetryExceptionId": entry.telemetry_exception_id,
+                "outcome": entry.outcome.as_str(),
+            }))
+            .collect::<Vec<_>>(),
     }))
 }
 
@@ -2019,22 +1866,26 @@ async fn exception_unmerge(
         .await
         .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
 
-    record_exception_activity(
-        pool,
-        &locked_merged.project_id,
-        &locked_merged.id,
-        "Unmerged",
-        caller.user_id.as_deref(),
-        Some(&actual_survivor_id),
-    )
-    .await;
+    // On the survivor: the other was unmerged from it. On the one taken out: it was unmerged
+    // from the survivor, which tells OneUptime never to merge it back on its own
+    // (`TelemetryExceptionSplitHeal`).
+    let actor = MergeActor::person(caller.user_id.as_deref());
     record_exception_activity(
         pool,
         &locked_merged.project_id,
         &actual_survivor_id,
         "Unmerged",
-        caller.user_id.as_deref(),
+        &actor,
         Some(&locked_merged.id),
+    )
+    .await;
+    record_exception_activity(
+        pool,
+        &locked_merged.project_id,
+        &locked_merged.id,
+        "UnmergedFrom",
+        &actor,
+        Some(&actual_survivor_id),
     )
     .await;
 

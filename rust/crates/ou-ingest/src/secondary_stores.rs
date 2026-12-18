@@ -2,11 +2,7 @@
 //! telemetry routes (`secondary.rs`):
 //!
 //! - [`ValkeyDedupStore`]: atomic `SET NX EX` / `DEL` deduplication in Valkey
-//!   for AWS Firehose, GCP Pub/Sub, and Product Analytics batches (using Node's
-//!   exact `product-analytics:batch:<projectId>:<batchId>` key format).
-//! - [`PgAnalyticsAppStore`]: PostgreSQL + Valkey application gate for Product
-//!   Analytics (`/session-replay/v1/events`) built on [`SessionReplayGate`] and
-//!   [`PgSessionReplayPolicySource`] (`Project` + `RumApplication` + kill key).
+//!   for AWS Firehose and GCP Pub/Sub.
 //! - [`PgSecondaryFeedStore`]: PostgreSQL persistence for OpenLineage
 //!   (`DataPipeline`, `DataPipelineRun`, `DataAssetLineage`), dbt artifacts
 //!   (`DataPipeline`, `DataPipelineRun`, `DataAsset.dbtNode`, `DataAssetLineage`,
@@ -15,7 +11,6 @@
 //!   OpAMP host collector management (`Host`, `HostCollectorConfig`), and
 //!   Android agent log sessions (`Host`, `HostLogSession`).
 
-use crate::auth::ProductAnalyticsAppPolicy;
 use crate::dbt::{
     build_check_metric_row, dbt_invocation_outcome, dbt_test_check_fields, dbt_test_run_status,
     dbt_test_value, read_dbt_manifest, read_dbt_run_results, CheckMetricValue, DbtManifestRead,
@@ -23,11 +18,6 @@ use crate::dbt::{
 };
 use crate::host_collector::opamp::{AgentToServer, ServerToAgent};
 use crate::host_collector::store::HostCollectorAgentStore;
-use crate::replay_policy::{
-    PgSessionReplayPolicySource, SessionReplayGate, SessionReplayPolicyRefusal,
-    SessionReplayPolicySource,
-};
-use crate::replay_valkey::{ReplayValkey, ValkeyReplay};
 use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -35,7 +25,6 @@ use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -53,17 +42,11 @@ use uuid::Uuid;
 pub const DEFAULT_FIREHOSE_DEDUP_TTL: Duration = Duration::from_secs(3600);
 /// Default TTL for GCP Pub/Sub message deduplication (1 hour).
 pub const DEFAULT_PUBSUB_DEDUP_TTL: Duration = Duration::from_secs(3600);
-/// Default TTL for Product Analytics batch deduplication (10 minutes,
-/// matching Node's `DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`).
-pub const DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL: Duration = Duration::from_secs(600);
 
 /// Key prefix for Firehose deduplication keys in Valkey.
 pub const FIREHOSE_DEDUP_KEY_PREFIX: &str = "firehose:dedup:";
 /// Key prefix for GCP Pub/Sub deduplication keys in Valkey.
 pub const PUBSUB_DEDUP_KEY_PREFIX: &str = "pubsub:dedup:";
-/// Key prefix for Product Analytics batch claims in Valkey (matches Node's
-/// `BATCH_CLAIM_KEY_PREFIX` in `ProductAnalyticsEventIngestService.ts`).
-pub const PRODUCT_ANALYTICS_BATCH_KEY_PREFIX: &str = "product-analytics:batch:";
 
 /// Deduplication feed namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,8 +55,6 @@ pub enum DedupNamespace {
     Firehose,
     /// GCP Pub/Sub `messageId`.
     PubSub,
-    /// Product Analytics `batchId`.
-    ProductAnalytics,
 }
 
 impl DedupNamespace {
@@ -82,7 +63,6 @@ impl DedupNamespace {
         match self {
             Self::Firehose => FIREHOSE_DEDUP_KEY_PREFIX,
             Self::PubSub => PUBSUB_DEDUP_KEY_PREFIX,
-            Self::ProductAnalytics => PRODUCT_ANALYTICS_BATCH_KEY_PREFIX,
         }
     }
 
@@ -91,7 +71,6 @@ impl DedupNamespace {
         match self {
             Self::Firehose => DEFAULT_FIREHOSE_DEDUP_TTL,
             Self::PubSub => DEFAULT_PUBSUB_DEDUP_TTL,
-            Self::ProductAnalytics => DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL,
         }
     }
 }
@@ -214,98 +193,7 @@ impl DedupStore for ValkeyDedupStore {
 }
 
 // ============================================================================
-// 2. Product Analytics Application Store (PG `Project` + `RumApplication`)
-// ============================================================================
-
-/// Outcome of resolving a Product Analytics application's gate policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnalyticsAppResolution {
-    /// Application exists, project allows replay, replay & product analytics are enabled.
-    Allowed(ProductAnalyticsAppPolicy),
-    /// Stopped / disabled for this project or application (`204 No Content` with reason header).
-    Disabled(&'static str),
-    /// Policy store unavailable (`503 Service Unavailable`).
-    Unavailable(String),
-}
-
-/// Async store resolving Product Analytics gate policies for `/session-replay/v1/events`.
-#[async_trait]
-pub trait AnalyticsAppStore: Send + Sync + fmt::Debug {
-    /// Resolves the Product Analytics policy for `(project_id, app_identifier)`.
-    async fn resolve(&self, project_id: &str, app_identifier: &str) -> AnalyticsAppResolution;
-}
-
-/// Production PostgreSQL + Valkey [`AnalyticsAppStore`] backed by [`SessionReplayGate`]
-/// and [`PgSessionReplayPolicySource`] (reading `"Project"."isSessionReplayAllowed"`,
-/// `"RumApplication"`, and the Valkey kill key `replay:gate:off:<projectId>`).
-#[derive(Debug)]
-pub struct PgAnalyticsAppStore {
-    gate: SessionReplayGate,
-}
-
-impl PgAnalyticsAppStore {
-    /// Creates a new PostgreSQL + optional Valkey Product Analytics application store.
-    pub fn new(pool: PgPool, valkey: Option<Client>, clock: Arc<dyn CacheClock>) -> Self {
-        let source: Arc<dyn SessionReplayPolicySource> =
-            Arc::new(PgSessionReplayPolicySource::new(pool));
-        let replay_valkey: Option<Arc<dyn ReplayValkey>> =
-            valkey.map(|c| Arc::new(ValkeyReplay::new(c)) as Arc<dyn ReplayValkey>);
-        Self {
-            gate: SessionReplayGate::new(source, replay_valkey, clock),
-        }
-    }
-
-    /// Creates a PostgreSQL Product Analytics store using [`SystemClock`].
-    pub fn from_pool(pool: PgPool, valkey: Option<Client>) -> Self {
-        Self::new(pool, valkey, Arc::new(SystemClock))
-    }
-
-    /// Creates a store wrapping an explicit [`SessionReplayGate`] (for custom sources/clocks).
-    pub fn from_gate(gate: SessionReplayGate) -> Self {
-        Self { gate }
-    }
-}
-
-#[async_trait]
-impl AnalyticsAppStore for PgAnalyticsAppStore {
-    async fn resolve(&self, project_id: &str, app_identifier: &str) -> AnalyticsAppResolution {
-        match self.gate.resolve_policy(project_id, app_identifier).await {
-            Ok(resolution) => match resolution.policy {
-                Some(policy) => {
-                    if !policy.is_product_analytics_enabled {
-                        return AnalyticsAppResolution::Disabled("product-analytics-not-enabled");
-                    }
-                    AnalyticsAppResolution::Allowed(ProductAnalyticsAppPolicy {
-                        project_id: policy.project_id.clone(),
-                        app_identifier: app_identifier.trim().to_string(),
-                        enabled: true,
-                        require_consent: policy.consent_mode == "RequireExplicit",
-                        allowed_origins: policy.allowed_origins.clone(),
-                    })
-                }
-                None => {
-                    let reason = resolution
-                        .refusal
-                        .map(SessionReplayPolicyRefusal::as_str)
-                        .unwrap_or("disabled");
-                    AnalyticsAppResolution::Disabled(reason)
-                }
-            },
-            Err(err) => {
-                tracing::warn!(
-                    project_id,
-                    app_identifier,
-                    error = %err,
-                    "PgAnalyticsAppStore policy lookup failed"
-                );
-                AnalyticsAppResolution::Unavailable(err.to_string())
-            }
-        }
-    }
-}
-
-// ============================================================================
-// 3. Secondary Specialized Feeds Store (PG Persistence for All 6 Feeds)
+// 2. Secondary Specialized Feeds Store (PG Persistence for All 6 Feeds)
 // ============================================================================
 
 /// Error returned by [`SecondaryFeedStore`] operations.
@@ -402,16 +290,57 @@ const DEFAULT_LOG_SESSION_DURATION_MINUTES: i32 = 30;
 /// Stale grace window after a requested session expires or an active session ends (15 minutes).
 const STALE_SESSION_GRACE_MINUTES: i64 = 15;
 
+/// What a data pipeline OneUptime records for the first time is handed to: the app hands the
+/// store one that applies the project's data pipeline owner rules to it, as Node's
+/// `DataPipelineService.onCreateSuccess` did (#9527, #14522).
+#[async_trait]
+pub trait DataPipelineFirstSeen: Send + Sync + std::fmt::Debug {
+    /// The pipeline `pipeline_id` of `project_id` was recorded just now.
+    async fn first_seen(&self, project_id: &str, pipeline_id: &str);
+}
+
 /// Production PostgreSQL implementation of [`SecondaryFeedStore`].
 #[derive(Debug, Clone)]
 pub struct PgSecondaryFeedStore {
     pool: PgPool,
+    /// What a pipeline recorded for the first time is handed to: its project's owner rules.
+    first_seen: Option<Arc<dyn DataPipelineFirstSeen>>,
 }
 
 impl PgSecondaryFeedStore {
     /// Creates a new PostgreSQL secondary feed store.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            first_seen: None,
+        }
+    }
+
+    /// The same, handing each pipeline it records for the first time to `first_seen`.
+    pub fn with_data_pipeline_first_seen(
+        mut self,
+        first_seen: Arc<dyn DataPipelineFirstSeen>,
+    ) -> Self {
+        self.first_seen = Some(first_seen);
+        self
+    }
+
+    /// Hands the pipeline `pipeline_id`, recorded just now, to [`DataPipelineFirstSeen`]: in
+    /// the background, so its owner rules never hold up, or fail, the event that named it, as
+    /// in Node.
+    async fn pipeline_first_seen(&self, project_id: &str, pipeline_id: Uuid) {
+        let Some(first_seen) = self.first_seen.clone() else {
+            return;
+        };
+        let project_id = project_id.to_string();
+        let pipeline_id = pipeline_id.to_string();
+        let first_seen = async move { first_seen.first_seen(&project_id, &pipeline_id).await };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(first_seen);
+            }
+            Err(_) => first_seen.await,
+        }
     }
 
     /// Returns a reference to the PostgreSQL pool.
@@ -493,6 +422,7 @@ impl PgSecondaryFeedStore {
         .bind(at)
         .execute(&self.pool)
         .await?;
+        self.pipeline_first_seen(project_id, new_id).await;
         Ok(new_id)
     }
 

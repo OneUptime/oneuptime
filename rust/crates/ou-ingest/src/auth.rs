@@ -3,8 +3,12 @@
 
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
-    AnalyticsAppStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgAnalyticsAppStore,
-    PgSecondaryFeedStore, SecondaryFeedStore, ValkeyDedupStore,
+    DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore, SecondaryFeedStore,
+    ValkeyDedupStore,
+};
+use crate::telemetry_writer::{
+    WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
 use crate::wire::{
     ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
@@ -22,6 +26,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_runtime::ingest_metrics::IngestionSwitchedOff;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -35,6 +40,10 @@ use ou_telemetry::auth::{
     RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
+use ou_telemetry::ingest_refusals::{
+    count_key_refusal, count_switched_off, count_unknown_key_refusal, queue_refusal_surface,
+    TelemetryIngestRefusalReason, UnknownIngestionKeyRefusal,
+};
 pub use ou_telemetry::ingestion_keys::IngestionKeyError;
 use ou_telemetry::ingestion_keys::{
     secret_digest, secret_digests_match, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
@@ -52,6 +61,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 // ============================================================================
@@ -265,8 +275,8 @@ pub enum CloudStreamRefusalReason {
     #[serde(rename = "wrong-key")]
     WrongKey,
     /// Cloud connection is switched off (`isEnabled = false`).
-    #[serde(rename = "disabled")]
-    Disabled,
+    #[serde(rename = "turned-off")]
+    TurnedOff,
     /// Project plan disallows telemetry, project is blocked, or PAYG payment required.
     #[serde(rename = "not-allowed")]
     NotAllowed,
@@ -289,7 +299,7 @@ impl CloudStreamRefusalReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WrongKey => "wrong-key",
-            Self::Disabled => "disabled",
+            Self::TurnedOff => "turned-off",
             Self::NotAllowed => "not-allowed",
             Self::Throttled => "throttled",
             Self::TooLarge => "too-large",
@@ -1021,19 +1031,67 @@ pub async fn authenticate_telemetry_token(
     token: Option<&str>,
     surface: TelemetryIngestSurface,
 ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
+    let policy = check_telemetry_token(store, headers, token, surface).await?;
+
+    // A key held to a ceiling, by its own or by its type, counts the request
+    // against it; one over it is told how long to wait.
+    if let Some(limit) = policy.effective_rpm_limit(surface) {
+        let limiter = store.rate_limiter();
+        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
+        {
+            count_key_refusal(surface, TelemetryIngestRefusalReason::KeyRequestsPerMinute);
+            return Err(AuthRefusal::rate_limited(retry_after_seconds));
+        }
+    }
+
+    note_taken_key(&policy.id);
+    Ok(policy)
+}
+
+/// [`authenticate_telemetry_token`] without counting the request against the key's ceiling: the
+/// key read and refused as Node refuses it - missing or unknown, switched off, expired, of a type
+/// that may not write here or sent from where it may not be - for a route that checks its
+/// caller's key before it reads a byte of the body (`RequestBodyAfterAuthentication`), and then
+/// authenticates again, counting, once it reads it.
+///
+/// Each refusal of a sender is counted in `telemetry.ingest.rejected.count` as Node counted it: a
+/// missing or unknown key, or the reason its key was refused. A key store that could not be read
+/// refuses nobody, and is not counted.
+pub async fn check_telemetry_token(
+    store: &dyn TelemetryKeyStore,
+    headers: &HeaderMap,
+    token: Option<&str>,
+    surface: TelemetryIngestSurface,
+) -> Result<TelemetryKeyPolicy, AuthRefusal> {
+    // The refusal of a key it knows, counted under its reason.
+    let refused = |reason: TelemetryIngestRefusalReason, refusal: AuthRefusal| {
+        count_key_refusal(surface, reason);
+        refusal
+    };
+
     let raw = token.unwrap_or("");
     if raw.is_empty() {
+        count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Missing);
         return Err(AuthRefusal::guard(
             StatusCode::UNAUTHORIZED,
             MISSING_INGESTION_TOKEN_MESSAGE,
         ));
     }
 
-    let found = store
-        .find_key_by_secret(raw)
-        .await
-        .map_err(|err| AuthRefusal::thrown(&err))?;
+    let found = store.find_key_by_secret(raw).await.map_err(|err| {
+        let refusal = AuthRefusal::thrown(&err);
+        match err {
+            IngestionKeyError::ProjectBlocked(_) => {
+                refused(TelemetryIngestRefusalReason::ProjectBlocked, refusal)
+            }
+            IngestionKeyError::PaymentRequired(_) => {
+                refused(TelemetryIngestRefusalReason::PaymentRequired, refusal)
+            }
+            IngestionKeyError::Unavailable(_) => refusal,
+        }
+    })?;
     let Some(policy) = found else {
+        count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Unknown);
         return Err(AuthRefusal::guard(
             StatusCode::UNAUTHORIZED,
             INVALID_INGESTION_TOKEN_MESSAGE,
@@ -1041,13 +1099,16 @@ pub async fn authenticate_telemetry_token(
     };
 
     if !policy.enabled {
-        return Err(not_authorized(DISABLED_INGESTION_KEY_MESSAGE.to_string()));
+        return Err(refused(
+            TelemetryIngestRefusalReason::KeyDisabled,
+            not_authorized(DISABLED_INGESTION_KEY_MESSAGE.to_string()),
+        ));
     }
 
     if policy.expired {
-        return Err(AuthRefusal::guard(
-            StatusCode::UNAUTHORIZED,
-            EXPIRED_INGESTION_KEY_MESSAGE,
+        return Err(refused(
+            TelemetryIngestRefusalReason::KeyExpired,
+            AuthRefusal::guard(StatusCode::UNAUTHORIZED, EXPIRED_INGESTION_KEY_MESSAGE),
         ));
     }
 
@@ -1057,35 +1118,32 @@ pub async fn authenticate_telemetry_token(
         KeyType::Server => {}
         KeyType::Browser => {
             if !surface.is_browser_allowed() {
-                return Err(not_authorized(browser_key_surface_refusal_message(surface)));
+                return Err(refused(
+                    TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+                    not_authorized(browser_key_surface_refusal_message(surface)),
+                ));
             }
             let origin = resolve_telemetry_client_origin(headers, surface, true);
             if let Some(message) =
                 browser_key_origin_refusal(origin.as_deref(), &policy.allowed_origins)
             {
-                return Err(not_authorized(message));
+                return Err(refused(
+                    TelemetryIngestRefusalReason::OriginNotAllowed,
+                    not_authorized(message),
+                ));
             }
         }
         KeyType::Mobile => {
             if let Some(message) =
                 mobile_key_refusal_message(headers, surface, policy.pinned_service_name.as_deref())
             {
-                return Err(not_authorized(message));
+                return Err(refused(
+                    TelemetryIngestRefusalReason::MobileKeyNotAllowedHere,
+                    not_authorized(message),
+                ));
             }
         }
     }
-
-    // A key held to a ceiling, by its own or by its type, counts the request
-    // against it; one over it is told how long to wait.
-    if let Some(limit) = policy.effective_rpm_limit(surface) {
-        let limiter = store.rate_limiter();
-        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
-        {
-            return Err(AuthRefusal::rate_limited(retry_after_seconds));
-        }
-    }
-
-    note_taken_key(&policy.id);
     Ok(policy)
 }
 
@@ -1238,23 +1296,35 @@ pub fn check_signal_shed_429(
     }
 }
 
-/// Refuses a request for `project_id` carrying `signal` while either the manual
+/// Refuses a request a key of `project_id` sent carrying `signal` while either the manual
 /// override or the live [`QueueShedder`] (Valkey memory / per-project `ou_jobs`
-/// backlog) is shedding it.
+/// backlog) is shedding it, counted against the key under the signal's own surface
+/// ([`ShedRefusal::count`]).
 pub fn check_project_signal_shed_429(
     shedding: &SheddingController,
     project_id: &str,
     signal: IngestSignal,
 ) -> Result<(), Response> {
-    match shedding.check_shed_for(project_id, signal) {
-        Some((retry, message)) => Err(shed_refusal_with_message(retry, message)),
+    match shedding.check_shed_refusal(project_id, signal) {
+        Some(shed) => {
+            shed.count();
+            Err(shed_refusal_with_message(
+                shed.retry_after_seconds,
+                shed.message,
+            ))
+        }
         None => Ok(()),
     }
 }
 
-/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`).
+/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`). Node gave it before a
+/// route's metrics were mounted, so it is marked as not a request taken in
+/// ([`IngestionSwitchedOff`]), and counted as one refused.
 pub fn ingestion_disabled_ok_response() -> Response {
-    (StatusCode::OK, Json(json!({}))).into_response()
+    count_switched_off();
+    let mut response = (StatusCode::OK, Json(json!({}))).into_response();
+    response.extensions_mut().insert(IngestionSwitchedOff);
+    response
 }
 
 // ============================================================================
@@ -1300,6 +1370,30 @@ impl IngestSignal {
     }
 }
 
+/// A request the telemetry queue refuses while it is shedding a signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShedRefusal {
+    /// The signal shed.
+    pub signal: IngestSignal,
+    /// How long the sender is told to wait.
+    pub retry_after_seconds: u64,
+    /// What the sender is told.
+    pub message: String,
+    /// Why, in Node's words: `queue-full` or `queue-backlogged`.
+    pub reason: TelemetryIngestRefusalReason,
+}
+
+impl ShedRefusal {
+    /// Counts the refusal of the key that sent it, under the surface of the signal it refused
+    /// (`QUEUE_REFUSAL_SURFACE_FOR_SIGNAL`), whatever endpoint carried it.
+    pub fn count(&self) {
+        count_key_refusal(
+            queue_refusal_surface(self.signal.to_budget_signal()),
+            self.reason,
+        );
+    }
+}
+
 /// Controls per-signal load shedding and telemetry-writer inflight admission.
 pub struct SheddingController {
     shed_signals: RwLock<HashMap<IngestSignal, u64>>,
@@ -1309,7 +1403,6 @@ pub struct SheddingController {
     writer_max_inflight_bytes: AtomicU64,
     writer_inflight_requests: AtomicUsize,
     writer_inflight_bytes: AtomicU64,
-    writer_shed_count: AtomicU64,
     writer_forwarding_enabled: AtomicBool,
 }
 
@@ -1326,7 +1419,6 @@ impl std::fmt::Debug for SheddingController {
             .field("writer_max_inflight_bytes", &self.writer_max_inflight_bytes)
             .field("writer_inflight_requests", &self.writer_inflight_requests)
             .field("writer_inflight_bytes", &self.writer_inflight_bytes)
-            .field("writer_shed_count", &self.writer_shed_count)
             .field("writer_forwarding_enabled", &self.writer_forwarding_enabled)
             .finish()
     }
@@ -1345,11 +1437,10 @@ impl SheddingController {
             shed_signals: RwLock::new(HashMap::new()),
             queue_shedder: RwLock::new(None),
             ingestion_disabled: AtomicBool::new(false),
-            writer_max_inflight_requests: AtomicUsize::new(64),
-            writer_max_inflight_bytes: AtomicU64::new(256 * 1024 * 1024),
+            writer_max_inflight_requests: AtomicUsize::new(DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS),
+            writer_max_inflight_bytes: AtomicU64::new(DEFAULT_WRITER_MAX_INFLIGHT_BYTES),
             writer_inflight_requests: AtomicUsize::new(0),
             writer_inflight_bytes: AtomicU64::new(0),
-            writer_shed_count: AtomicU64::new(0),
             writer_forwarding_enabled: AtomicBool::new(false),
         }
     }
@@ -1397,14 +1488,34 @@ impl SheddingController {
     /// Checks both manual per-signal shedding and the live [`QueueShedder`] for
     /// `(project_id, signal)`, returning `Some((retry_after_seconds, message))` when shed.
     pub fn check_shed_for(&self, project_id: &str, signal: IngestSignal) -> Option<(u64, String)> {
+        self.check_shed_refusal(project_id, signal)
+            .map(|shed| (shed.retry_after_seconds, shed.message))
+    }
+
+    /// [`Self::check_shed_for`], with the reason the queue refuses for: the manual override
+    /// says the queue is nearly full, the live shedder which of its limits refused.
+    pub fn check_shed_refusal(
+        &self,
+        project_id: &str,
+        signal: IngestSignal,
+    ) -> Option<ShedRefusal> {
         if let Some(retry) = self.shed_retry_after(signal) {
             let secs = retry.max(1);
-            return Some((secs, shed_message(signal, secs)));
+            return Some(ShedRefusal {
+                signal,
+                retry_after_seconds: secs,
+                message: shed_message(signal, secs),
+                reason: TelemetryIngestRefusalReason::QueueFull,
+            });
         }
         let shedder = self.queue_shedder.read().clone()?;
         let refusal = shedder.check_shed(project_id, signal.to_budget_signal())?;
-        let retry = refusal.retry_after_seconds.unwrap_or(30).max(1);
-        Some((retry, refusal.message))
+        Some(ShedRefusal {
+            signal,
+            retry_after_seconds: refusal.retry_after_seconds.unwrap_or(30).max(1),
+            reason: TelemetryIngestRefusalReason::of_budget(&refusal),
+            message: refusal.message,
+        })
     }
 
     /// Configures telemetry-writer inflight caps.
@@ -1426,7 +1537,19 @@ impl SheddingController {
         self.writer_forwarding_enabled.load(Ordering::SeqCst)
     }
 
-    /// Attempts to acquire a telemetry-writer inflight slot for `estimated_bytes`.
+    /// The posts the telemetry writer holds now (`InflightGate.inflight`).
+    pub fn writer_inflight_requests(&self) -> usize {
+        self.writer_inflight_requests.load(Ordering::SeqCst)
+    }
+
+    /// The bytes it holds now, as estimated when each was let in (`inflightBytes`).
+    pub fn writer_inflight_bytes(&self) -> u64 {
+        self.writer_inflight_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Attempts to acquire a telemetry-writer inflight slot for `estimated_bytes`
+    /// (`InflightGate.tryAcquire`): a post larger than the byte cap is let in when it is
+    /// the only one, as it would never be otherwise.
     pub fn try_acquire_writer(&self, estimated_bytes: u64) -> Option<WriterAdmissionGuard<'_>> {
         let max_req = self.writer_max_inflight_requests.load(Ordering::SeqCst);
         let max_bytes = self.writer_max_inflight_bytes.load(Ordering::SeqCst);
@@ -1434,22 +1557,17 @@ impl SheddingController {
         let cur_bytes = self
             .writer_inflight_bytes
             .fetch_add(estimated_bytes, Ordering::SeqCst);
-        if cur_req >= max_req || cur_bytes.saturating_add(estimated_bytes) > max_bytes {
+        let is_past_bytes = cur_bytes > 0 && cur_bytes.saturating_add(estimated_bytes) > max_bytes;
+        if cur_req >= max_req || is_past_bytes {
             self.writer_inflight_requests.fetch_sub(1, Ordering::SeqCst);
             self.writer_inflight_bytes
                 .fetch_sub(estimated_bytes, Ordering::SeqCst);
-            self.writer_shed_count.fetch_add(1, Ordering::SeqCst);
             return None;
         }
         Some(WriterAdmissionGuard {
             controller: self,
             estimated_bytes,
         })
-    }
-
-    /// Returns total shed events counted by the telemetry-writer gate.
-    pub fn writer_shed_count(&self) -> u64 {
-        self.writer_shed_count.load(Ordering::SeqCst)
     }
 }
 
@@ -1769,20 +1887,14 @@ pub struct TelemetryState {
     pub firehose_dedup: Arc<DeduplicationLedger>,
     /// GCP Pub/Sub `messageId` deduplication ledger.
     pub pubsub_dedup: Arc<DeduplicationLedger>,
-    /// Product Analytics `batchId` deduplication ledger.
-    pub analytics_dedup: Arc<DeduplicationLedger>,
     /// Optional OpenLineage / dbt / Android session store for inspection.
     pub side_effects: Arc<Mutex<Vec<SideEffectRecord>>>,
-    /// Configured product analytics application gates keyed by lowercase `appIdentifier`.
-    pub analytics_apps: Arc<RwLock<HashMap<String, ProductAnalyticsAppPolicy>>>,
     /// The dSYMs each project uploaded, by binary UUID (in-memory fallback / tests).
     pub dsyms: Arc<DsymStore>,
     /// Optional production dSYM backend (e.g. [`PgDsymStore`]); overrides `dsyms` when set.
     pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
     /// Serialized off-loop worker bounding concurrent dSYM uploads (429 + Retry-After).
     pub dsym_worker: Arc<DsymUploadWorker>,
-    /// Optional production Product Analytics app store (e.g. [`PgAnalyticsAppStore`]); overrides `analytics_apps` when set.
-    pub analytics_app_store: Option<Arc<dyn AnalyticsAppStore>>,
     /// Optional distributed deduplication store (e.g. [`ValkeyDedupStore`]); overrides in-memory ledgers when set.
     pub distributed_dedup: Option<Arc<dyn DedupStore>>,
     /// Optional production specialized-feed store (e.g. [`PgSecondaryFeedStore`]); overrides `side_effects` when set.
@@ -1799,6 +1911,18 @@ pub struct TelemetryState {
     /// Optional PostgreSQL pool (populated by `TelemetryState::postgres`) for resolving
     /// clusters/services on non-OTLP tables (`KubernetesCostAllocationV1`, `ChangeEventV1`, etc.).
     pub pg_pool: Option<PgPool>,
+    /// The most files one multipart dSYM upload may carry
+    /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
+    pub upload_max_files_per_request: usize,
+    /// The posts the telemetry writers refused as they were full, for KEDA.
+    pub writer_sheds: WriterSheds,
+    /// The turns of the posts a telemetry writer inserts at once
+    /// (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`, default 4).
+    pub writer_insert_turns: Arc<Semaphore>,
+    /// What a request that names one of the project's connections hands its alerts to: the
+    /// app's security connections (`PushedConnectionAlerts`). `None` keeps them as the project's
+    /// events.
+    pub pushed_alerts: Option<Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1823,21 +1947,6 @@ pub struct SideEffectRecord {
     pub payload: serde_json::Value,
 }
 
-/// Application policy governing `/session-replay/v1/events` (Product Analytics).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProductAnalyticsAppPolicy {
-    /// Owning project ID.
-    pub project_id: String,
-    /// Application identifier.
-    pub app_identifier: String,
-    /// Whether product analytics is enabled (false -> 204 stop).
-    pub enabled: bool,
-    /// Whether consent is required before accepting events (missing consent -> 409).
-    pub require_consent: bool,
-    /// Allowed origins for browser requests (empty -> allow all).
-    pub allowed_origins: Vec<String>,
-}
-
 impl TelemetryState {
     /// Constructs a `TelemetryState` backed by in-memory stores for tests or local dev.
     pub fn in_memory() -> (
@@ -1859,25 +1968,26 @@ impl TelemetryState {
             gcp_oidc: oidc.clone(),
             firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
-            analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             side_effects: Arc::new(Mutex::new(Vec::new())),
-            analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: None,
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            analytics_app_store: None,
             distributed_dedup: None,
             feed_store: None,
             vercel_marketplace_client_secret: None,
             otlp_service: None,
             budget_gate: None,
             pg_pool: None,
+            upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            writer_sheds: WriterSheds::default(),
+            writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
+            pushed_alerts: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
 
     /// Constructs a production `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
-    /// `PgDsymStore`, `PgAnalyticsAppStore`, `PgSecondaryFeedStore`) and Valkey
+    /// `PgDsymStore`, `PgSecondaryFeedStore`) and Valkey
     /// (`ValkeyDedupStore`) with zero in-memory production stores.
     pub fn postgres(
         key_store: Arc<dyn TelemetryKeyStore>,
@@ -1890,8 +2000,6 @@ impl TelemetryState {
         let distributed_dedup: Option<Arc<dyn DedupStore>> = valkey
             .as_ref()
             .map(|c| Arc::new(ValkeyDedupStore::new(c.clone())) as Arc<dyn DedupStore>);
-        let analytics_app_store: Arc<dyn AnalyticsAppStore> =
-            Arc::new(PgAnalyticsAppStore::from_pool(pool.clone(), valkey));
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
@@ -1904,20 +2012,45 @@ impl TelemetryState {
             gcp_oidc,
             firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
-            analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(600), 10_000)),
             side_effects: Arc::new(Mutex::new(Vec::new())),
-            analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: Some(dsym_store),
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            analytics_app_store: Some(analytics_app_store),
             distributed_dedup,
             feed_store: Some(feed_store),
             vercel_marketplace_client_secret: None,
             otlp_service: None,
             budget_gate: None,
             pg_pool: Some(pool),
+            upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            writer_sheds: WriterSheds::default(),
+            writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
+            pushed_alerts: None,
         }
+    }
+
+    /// Hands each data pipeline the PostgreSQL specialized-feed store records for the first
+    /// time to `first_seen` - the project's data pipeline owner rules, in production.
+    pub fn with_data_pipeline_first_seen(
+        mut self,
+        first_seen: Arc<dyn crate::secondary_stores::DataPipelineFirstSeen>,
+    ) -> Self {
+        if let Some(pool) = self.pg_pool.clone() {
+            self.feed_store = Some(Arc::new(
+                PgSecondaryFeedStore::new(pool).with_data_pipeline_first_seen(first_seen),
+            ));
+        }
+        self
+    }
+
+    /// Hands the alerts of a request that names one of the project's connections to
+    /// `pushed_alerts`: the app's security connections, in production.
+    pub fn with_pushed_connection_alerts(
+        mut self,
+        pushed_alerts: Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>,
+    ) -> Self {
+        self.pushed_alerts = Some(pushed_alerts);
+        self
     }
 
     /// Wires the production [`OtlpIngestService`] so every compatible and secondary
@@ -1943,6 +2076,26 @@ impl TelemetryState {
         self
     }
 
+    /// Holds a multipart dSYM upload to `max_files` files
+    /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`).
+    pub fn with_upload_max_files_per_request(mut self, max_files: usize) -> Self {
+        self.upload_max_files_per_request = max_files.max(1);
+        self
+    }
+
+    /// Counts the posts this telemetry writer refuses in `sheds`, the whole tier's.
+    pub fn with_writer_sheds(mut self, sheds: WriterSheds) -> Self {
+        self.writer_sheds = sheds;
+        self
+    }
+
+    /// Has this telemetry writer insert at most `inserts` posts at once
+    /// (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`).
+    pub fn with_writer_concurrent_inserts(mut self, inserts: usize) -> Self {
+        self.writer_insert_turns = Arc::new(Semaphore::new(inserts.max(1)));
+        self
+    }
+
     /// Claims a deduplication key using `distributed_dedup` (Valkey) when configured,
     /// falling back to the per-feed in-memory [`DeduplicationLedger`] otherwise.
     pub async fn claim_dedup(&self, namespace: DedupNamespace, key: &str) -> DedupClaimOutcome {
@@ -1952,7 +2105,6 @@ impl TelemetryState {
         let ledger = match namespace {
             DedupNamespace::Firehose => &self.firehose_dedup,
             DedupNamespace::PubSub => &self.pubsub_dedup,
-            DedupNamespace::ProductAnalytics => &self.analytics_dedup,
         };
         if ledger.claim(key) {
             DedupClaimOutcome::Claimed
@@ -1971,7 +2123,6 @@ impl TelemetryState {
         let ledger = match namespace {
             DedupNamespace::Firehose => &self.firehose_dedup,
             DedupNamespace::PubSub => &self.pubsub_dedup,
-            DedupNamespace::ProductAnalytics => &self.analytics_dedup,
         };
         ledger.release(key);
     }
@@ -1989,5 +2140,43 @@ impl TelemetryState {
             recorded_at: Utc::now(),
             payload,
         });
+    }
+}
+
+#[cfg(test)]
+mod refusal_reason_tests {
+    use super::CloudStreamRefusalReason;
+
+    /// Node's `CLOUD_STREAM_REFUSAL_REASONS`: a stored refusal whose reason is not one of these
+    /// is dropped when the summary is read, and the connection's page never says it.
+    const NODE_REASONS: [&str; 9] = [
+        "wrong-key",
+        "turned-off",
+        "not-allowed",
+        "too-large",
+        "malformed",
+        "throttled",
+        "wrong-token",
+        "no-access",
+        "unreachable",
+    ];
+
+    #[test]
+    fn every_refusal_is_stored_in_nodes_words() {
+        for reason in [
+            CloudStreamRefusalReason::WrongKey,
+            CloudStreamRefusalReason::TurnedOff,
+            CloudStreamRefusalReason::NotAllowed,
+            CloudStreamRefusalReason::Throttled,
+            CloudStreamRefusalReason::TooLarge,
+            CloudStreamRefusalReason::Malformed,
+            CloudStreamRefusalReason::WrongToken,
+        ] {
+            assert!(NODE_REASONS.contains(&reason.as_str()), "{reason:?}");
+            assert_eq!(
+                serde_json::to_value(reason).ok(),
+                Some(serde_json::Value::from(reason.as_str()))
+            );
+        }
     }
 }

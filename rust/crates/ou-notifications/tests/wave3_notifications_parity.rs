@@ -27,7 +27,8 @@ use hmac::{Hmac, Mac};
 use md5::{Digest as _, Md5};
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::{
-    InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -652,7 +653,8 @@ async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipt
     )
     .await?;
 
-    let sweep = process_pending_expo_push_receipts(&pool, &cache, None, None, now, 60_000).await?;
+    let sweep =
+        process_pending_expo_push_receipts(&pool, None, &cache, None, None, now, 60_000).await?;
     assert_eq!(sweep.checked, 2);
     assert_eq!(sweep.delivered, 1);
     assert_eq!(sweep.errors, 1);
@@ -825,16 +827,41 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
     let props = InteractionProps::root();
 
     // 1. UserIncomingCallNumberHooks forces isVerified = false and generates 6-digit code for non-root callers
-    let member_props = InteractionProps {
-        user_id: Some(user_id.to_string()),
-        tenant_id: Some(project_id.to_string()),
-        ..InteractionProps::default()
-    };
+    // A signed-in member of the project, as a request of theirs carries them: what everyone
+    // signed in holds (`CurrentUser`), and a role in the project.
+    let mut member_props =
+        InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    member_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![project_id.to_string()],
+        global_permissions: vec!["CurrentUser".to_owned(), "User".to_owned()],
+    });
+    member_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
     let mut num_row = PgRow::new();
     num_row.insert("projectId".to_owned(), json!(project_id.to_string()));
     num_row.insert("userId".to_owned(), json!(user_id.to_string()));
     num_row.insert("phone".to_owned(), json!("+14155550101"));
-    num_row.insert("isVerified".to_owned(), json!(true));
+    // Whether a number is verified is the server's to say: a member's create that says it is
+    // refused.
+    let mut claimed = num_row.clone();
+    claimed.insert("isVerified".to_owned(), json!(true));
+    let refused = service
+        .create(
+            table_desc(USER_INCOMING_CALL_NUMBER_TABLE)?,
+            claimed,
+            &member_props,
+            vec![],
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.contains("isVerified")),
+        "{refused:?}"
+    );
     let created_num = service
         .create(
             table_desc(USER_INCOMING_CALL_NUMBER_TABLE)?,
@@ -908,13 +935,42 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
         "escalation rule with neither user nor schedule must fail"
     );
 
-    // 4. WorkspaceUserGroupHooks refuses duplicate (projectId, workspaceType, workspaceGroupId)
+    // 4. WorkspaceUserGroupHooks: a group follows a schedule, and a project
+    // links a workspace's group once (`WorkspaceUserGroupService`).
+    let schedule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Primary', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(schedule_id)
+    .bind(project_id)
+    .bind(format!("primary-{schedule_id}"))
+    .execute(&pool)
+    .await?;
     let mut grp1 = PgRow::new();
     grp1.insert("projectId".to_owned(), json!(project_id.to_string()));
     grp1.insert("workspaceType".to_owned(), json!("Slack"));
-    grp1.insert("workspaceGroupId".to_owned(), json!("S12345"));
+    grp1.insert("workspaceGroupId".to_owned(), json!(" S12345 "));
     grp1.insert("name".to_owned(), json!("Oncallers"));
     grp1.insert("handle".to_owned(), json!("@oncallers"));
+    let mut no_schedule = grp1.clone();
+    no_schedule.insert("onCallDutyPolicySchedules".to_owned(), json!([]));
+    let no_schedule_err = service
+        .create(
+            table_desc(WORKSPACE_USER_GROUP_TABLE)?,
+            no_schedule,
+            &props,
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        no_schedule_err.err().map(|err| err.to_string()).as_deref(),
+        Some("A user group follows at least one on-call schedule. To stop OneUptime from updating it, delete it instead.")
+    );
+    grp1.insert(
+        "onCallDutyPolicySchedules".to_owned(),
+        json!([schedule_id.to_string()]),
+    );
     service
         .create(
             table_desc(WORKSPACE_USER_GROUP_TABLE)?,
@@ -931,9 +987,21 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
             vec![],
         )
         .await;
-    assert!(
-        dup_err.is_err(),
+    assert_eq!(
+        dup_err.err().map(|err| err.to_string()).as_deref(),
+        Some("This user group already follows on-call schedules in this project. Add the schedule to it instead."),
         "duplicate WorkspaceUserGroup must be refused"
+    );
+    let stored_group_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "workspaceGroupId" FROM "WorkspaceUserGroup" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(
+        stored_group_id.as_deref(),
+        Some("S12345"),
+        "the id is trimmed"
     );
 
     // 5. WorkspaceNotificationSummaryHooks validates numberOfDaysOfData 1..=365 and seeds nextSendAt

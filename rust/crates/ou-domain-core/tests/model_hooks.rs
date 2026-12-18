@@ -12,7 +12,7 @@ use ou_billing::{
     SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
     SubscriptionStatusPage, Trial,
 };
-use ou_cache::LocalCacheBackend;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
     InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
@@ -29,6 +29,8 @@ use ou_domain_core::hooks::{
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+use ou_telemetry::auth::{BatchCount, BudgetSignal};
+use ou_telemetry::PgValkeyBudgetGate;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -287,15 +289,16 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "AIAgent",
             "AuditLogExport",
             "BackupRun",
+            "CloudBudget",
             "CloudConnection",
+            "CloudCostGroup",
+            "CloudCostView",
             "CustomNotificationChannel",
             "DataCheck",
             "DataReconciliation",
             "DatabaseServerEndpoint",
             "DeviceManagementConnection",
-            "ExternalMcpServer",
             "File",
-            "HostCredentialProfile",
             "IncomingRequestSecret",
             "LlmObservabilityConnection",
             "MonitorGroup",
@@ -316,8 +319,8 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "TableView",
             "TeamMember",
             "TeamPermission",
+            "User",
             "VideoCallConnection",
-            "XcpNgConnection",
         ]
     );
     assert_eq!(
@@ -425,9 +428,17 @@ async fn a_person_reads_the_shared_views_and_their_own() -> TestResult {
     assert_eq!(names(&rows), ["a mine", "c shared"]);
     assert!(has(&rows, "createdByUserId") && lacks(&rows, "facets"));
 
-    let rows = views(None, owner(ADA)).await?;
-    assert_eq!(names(&rows), ["a mine", "c shared"]);
-    assert!(has(&rows, "createdByUserId") && has(&rows, "facets"));
+    // A read that names no columns - what the API hands on for a request that names none -
+    // answers each of the same views' `_id` alone, as Node's `findBy` reads one.
+    let ids = |rows: &[PgRow]| -> Vec<Option<Value>> {
+        rows.iter().map(|row| row.get("_id").cloned()).collect()
+    };
+    let named = views(Some(json!({ "_id": true, "name": true })), owner(ADA)).await?;
+    let rows = views(Some(json!({})), owner(ADA)).await?;
+    assert_eq!(ids(&rows), ids(&named));
+    assert!(rows
+        .iter()
+        .all(|row| row.len() == 1 && row.contains_key("_id")));
 
     let every_view = ["a mine", "b theirs", "c shared", "d said to be shared"];
     let select = json!({ "_id": true, "name": true });
@@ -787,6 +798,71 @@ impl BillingProvider for RecordingRechargeBilling {
 /// Enabling SMS/Call or AI Auto Recharge through `PgService` immediately charges
 /// via `BillingProvider` when the project balance is below threshold, and direct
 /// `paymentProviderPlanId` updates are refused when billing is enabled (#14264).
+/// A project's ingestion budget, or whether it publishes its usage as metrics, saved through
+/// the API applies at once to the ingest of the server that saved it
+/// (`ProjectService.onUpdateSuccess`: `clearProjectCache` and `forgetProject`), not a minute
+/// later.
+#[tokio::test]
+async fn a_projects_budgets_saved_here_apply_at_once_to_this_servers_ingest() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    // This server's ingest: what it reads of the project is kept a minute.
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(valkey.client().clone()));
+    let batch = BatchCount {
+        bytes: 100,
+        charge: None,
+    };
+    assert_eq!(
+        gate.daily_limit_of_project(PROJECT, BudgetSignal::Logs)
+            .await,
+        None
+    );
+    assert!(gate
+        .attribute_at(PROJECT, BudgetSignal::Logs, &batch, Utc::now())
+        .await
+        .is_none());
+
+    let mut registry = PgHookRegistry::new();
+    registry.register("Project", Arc::new(ProjectHooks::default()))?;
+    let api = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    update(
+        &api,
+        "Project",
+        PROJECT,
+        json!({ "logsDailyIngestionBudgetInGB": 2 }),
+        &root,
+    )
+    .await??;
+    assert_eq!(
+        gate.daily_limit_of_project(PROJECT, BudgetSignal::Logs)
+            .await,
+        Some(2 * 1024 * 1024 * 1024)
+    );
+    update(
+        &api,
+        "Project",
+        PROJECT,
+        json!({ "publishTelemetryUsageMetrics": true }),
+        &root,
+    )
+    .await??;
+    assert!(gate
+        .attribute_at(PROJECT, BudgetSignal::Logs, &batch, Utc::now())
+        .await
+        .is_some());
+    Ok(())
+}
+
 #[tokio::test]
 async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(database().await?);
@@ -3083,5 +3159,89 @@ async fn delete_guards_monitor_group_cleanup_and_public_icon_hooks_work() -> Tes
         "AIAgent iconFileId must be marked public"
     );
 
+    Ok(())
+}
+
+/// While the server lets only its admins create projects (`disableUserProjectCreation`), anybody
+/// else's new project is refused in Node's words and nothing is written; a master admin still
+/// creates one, and once the setting is off everybody may again.
+#[tokio::test]
+async fn only_master_admins_create_projects_while_the_server_says_so() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+    let set_closed = |closed: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "GlobalConfig" ("_id", "version", "disableUserProjectCreation")
+                   VALUES ('00000000-0000-0000-0000-000000000000'::uuid, 1, $1)
+                   ON CONFLICT ("_id") DO UPDATE SET "disableUserProjectCreation" = $1"#,
+            )
+            .bind(closed)
+            .execute(&pool)
+            .await
+        }
+    };
+    set_closed(true).await?;
+    sqlx::query(r#"UPDATE "User" SET "isMasterAdmin" = true WHERE "_id" = $1::uuid"#)
+        .bind(BO)
+        .execute(&pool)
+        .await?;
+    let signed_in = |user: &str| {
+        let mut props = InteractionProps::for_user(user, None::<&str>);
+        props.is_multi_tenant_request = true;
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: Vec::new(),
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        });
+        props
+    };
+    let projects_named = |name: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "Project" WHERE "name" = $1"#)
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+        }
+    };
+
+    let refused = svc
+        .create(
+            project_table,
+            object(json!({ "name": "Closed Co" })),
+            &signed_in(ADA),
+            Vec::new(),
+        )
+        .await;
+    match refused {
+        Err(DbError::NotAuthorized(message)) => assert_eq!(
+            message,
+            ou_domain_core::project_defaults::PROJECT_CREATION_RESTRICTED_MESSAGE
+        ),
+        other => return Err(format!("expected the refusal, got {:?}", other.err()).into()),
+    }
+    assert_eq!(projects_named("Closed Co").await?, 0);
+
+    // A master admin, by their account, still creates projects.
+    svc.create(
+        project_table,
+        object(json!({ "name": "Admin Co" })),
+        &signed_in(BO),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(projects_named("Admin Co").await?, 1);
+
+    set_closed(false).await?;
+    svc.create(
+        project_table,
+        object(json!({ "name": "Open Co" })),
+        &signed_in(ADA),
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(projects_named("Open Co").await?, 1);
     Ok(())
 }

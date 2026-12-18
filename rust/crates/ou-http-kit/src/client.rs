@@ -194,6 +194,24 @@ impl PinnedRequest<'_> {
         self.tls_options = tls_options;
         self
     }
+    /// Sends it as [`send_pinned_request`] does, through the outbound proxy the
+    /// environment names where there is one, and keeps why it failed, as
+    /// [`PinnedRequestError`] tells it.
+    pub async fn send(
+        self,
+        policy: &SsrfPolicy,
+        retry: &RetryConfig,
+    ) -> Result<BoundedResponse, PinnedRequestError> {
+        send_pinned(
+            policy,
+            retry,
+            self,
+            Route::OutboundProxy,
+            Tls::Checked(TrustRoots::of_process().store()),
+        )
+        .await
+    }
+
     /// Sends it as [`send_pinned_request_direct`] does, never through a proxy,
     /// checking the certificate of an HTTPS server as `certificate_check`
     /// says, against this process's roots (see [`TrustRoots::of_process`]),
@@ -453,8 +471,11 @@ async fn send_pinned(
         }
         if let Some(ips) = pinned_ips {
             if !ips.is_empty() {
-                builder =
-                    builder.dns_resolver(Arc::new(PinnedDnsResolver::new(dial_host.clone(), ips)));
+                let pinned = PinnedDnsResolver::new(dial_host.clone(), ips);
+                builder = builder.dns_resolver(Arc::new(match route {
+                    Route::Direct => pinned,
+                    Route::OutboundProxy => pinned.finding_a_proxy(),
+                }));
             }
         }
         builder
@@ -707,6 +728,50 @@ pub fn unanswered_reason(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unan
     unanswered(error, dialled)
 }
 
+/// Node's code for why a request of a client of the caller's own got no
+/// response (`error.code`, as axios keeps it): `ENOTFOUND`, `ECONNREFUSED`,
+/// `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`. A certificate's refusal is known from a
+/// client made with [`crate::tls::node_tls_config`]. `None` where Node's code is
+/// not known.
+pub fn unanswered_code(error: &reqwest::Error) -> Option<&'static str> {
+    let known = causes(error).find_map(|cause| {
+        let io = cause
+            .downcast_ref::<io::Error>()
+            .and_then(|io| match io.kind() {
+                io::ErrorKind::ConnectionRefused => Some("ECONNREFUSED"),
+                io::ErrorKind::ConnectionReset => Some("ECONNRESET"),
+                io::ErrorKind::TimedOut => Some("ETIMEDOUT"),
+                io::ErrorKind::NetworkUnreachable => Some("ENETUNREACH"),
+                io::ErrorKind::HostUnreachable => Some("EHOSTUNREACH"),
+                _ => None,
+            });
+        let certificate = cause.downcast_ref::<rustls::Error>().and_then(|error| {
+            CertificateProblem::of(error)
+                .map(|problem| problem.code())
+                .or_else(|| NameMismatch::of(error).map(|_| "ERR_TLS_CERT_ALTNAME_INVALID"))
+        });
+        let hung_up = cause
+            .downcast_ref::<hyper::Error>()
+            .filter(|error| error.is_incomplete_message())
+            .map(|_| "ECONNRESET");
+        io.or(certificate).or(hung_up)
+    });
+    if known.is_some() {
+        return known;
+    }
+    // A name's failed lookup has no kind of its own: getaddrinfo's words tell it.
+    let words = chain_words(error);
+    if words.contains("dns error") {
+        return Some(if words.contains("Temporary failure in name resolution") {
+            "EAI_AGAIN"
+        } else {
+            "ENOTFOUND"
+        });
+    }
+    // axios gives up on a request that takes too long with a code of its own.
+    error.is_timeout().then_some("ECONNABORTED")
+}
+
 /// The addresses a request to `ips` on `port` dials, in the order Node dials
 /// them.
 pub fn node_dial_order(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
@@ -750,7 +815,7 @@ fn known_cause(cause: &(dyn StdError + 'static), dialled: &[SocketAddr]) -> Opti
 
 /// `error` and its causes, outermost first. An I/O error's `source` passes
 /// over the error it wraps, so that is taken instead.
-fn causes<'a>(
+pub(crate) fn causes<'a>(
     error: &'a (dyn StdError + 'static),
 ) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
     std::iter::successors(Some(error), |&cause| cause_of(cause))

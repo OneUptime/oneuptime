@@ -3265,7 +3265,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
       );
       expect(noLimit.sentence).toBe(
-        `Queue Valkey has no memory limit (maxmemory): it uses ${InstallationHealthUtil.formatBytes(500 * 1024 * 1024)}, and can grow until the server it runs on runs out of memory. Then it is killed, and every job queued in it is lost unless it keeps them on disk.`,
+        `Queue Valkey has no memory limit (maxmemory): it uses ${InstallationHealthUtil.formatBytes(500 * 1024 * 1024)}, and can grow until the server it runs on runs out of memory. Then it is killed, and what it holds is lost unless it keeps it on disk.`,
       );
       expect(noLimit.fix).toBe(INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix);
       expect(noLimit.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.capacity);
@@ -3314,7 +3314,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.evicted,
       );
       expect(evicted.sentence).toBe(
-        "Valkey evicted 1240 keys in the last 30 minutes, dropping BullMQ jobs, rate-limit counters or distributed locks (8410 since it started).",
+        "Valkey evicted 1240 keys in the last 30 minutes, dropping rate-limit counters, distributed locks or cached data (8410 since it started).",
       );
       expect(evicted.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
 
@@ -3357,7 +3357,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           }),
         ).sentence,
       ).toBe(
-        "Valkey evicted 42 keys in the last 50 minutes, dropping BullMQ jobs, rate-limit counters or distributed locks (42 since it started).",
+        "Valkey evicted 42 keys in the last 50 minutes, dropping rate-limit counters, distributed locks or cached data (42 since it started).",
       );
 
       // Refused connections: the same rule, something to fix from 100.
@@ -5393,7 +5393,7 @@ describe("the runtime checks, in every process (#12772)", () => {
     const answering: InstallationHealthFacts = healthyFacts({
       runtimeConfig: {
         isTlsVerifyDisabled: true,
-        invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"],
+        invalidEnvVars: ["DATABASE_STATEMENT_TIMEOUT_MS"],
       },
     });
 
@@ -5408,7 +5408,7 @@ describe("the runtime checks, in every process (#12772)", () => {
     ).toEqual([
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
         .words,
-      "Invalid environment variable values fell back to defaults: DATABASE_QUERY_TIMEOUT_MS.",
+      "Invalid environment variable values fell back to defaults: DATABASE_STATEMENT_TIMEOUT_MS.",
     ]);
 
     // A process in development says nothing of a shipped secret.

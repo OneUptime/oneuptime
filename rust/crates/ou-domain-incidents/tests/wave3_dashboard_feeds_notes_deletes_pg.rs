@@ -64,6 +64,29 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
     find_table(name).ok_or_else(|| format!("missing table {name}").into())
 }
@@ -81,6 +104,11 @@ fn build_service(pool: &PgPool, deps: &IncidentsHookDeps) -> TestResult<PgServic
     let base_deps = ModelHookDeps::default().with_postgres(pool.clone());
     register_base_model_hooks(&mut hooks, &base_deps)?;
     register_model_hooks(&mut hooks, deps)?;
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        &mut hooks,
+        Arc::new(LocalCacheBackend::new(1_000)),
+        ou_model_hooks::DashboardUrl::new(false, "localhost"),
+    )?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -599,8 +627,12 @@ async fn active_incidents_list_and_count_live_pg_parity() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestResult {
+#[test]
+fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestResult {
+    on_a_deep_stack(activity_feeds_follow_up_queues_and_internal_notes)
+}
+
+async fn activity_feeds_follow_up_queues_and_internal_notes() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     ensure_ou_jobs_table(&pool).await?;
     let (project_id, user_a, user_b) = seed_project_and_users(&pool).await?;
@@ -627,7 +659,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
         .record;
     let inc_id = inc["_id"].as_str().ok_or("incident _id")?.to_string();
 
-    // Update rootCause + title -> RootCause & IncidentUpdated feed entries.
+    // Update rootCause + title -> one IncidentUpdated entry that says both, as Node wrote it.
     service
         .update_by(
             table("Incident")?,
@@ -655,6 +687,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
         )
         .await?;
 
+    // Only OneUptime's own write - a monitor's evaluation - has its post wait for the job.
     let mut deferred_tl = CreateBy::new(
         row(json!({
             "projectId": project_id.to_string(),
@@ -662,7 +695,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
             "incidentStateId": states.inc_resolved.to_string(),
             "startsAt": (Utc::now() + Duration::seconds(5)).to_rfc3339(),
         })),
-        props.clone(),
+        InteractionProps::root(),
     );
     deferred_tl
         .misc_data_props
@@ -715,7 +748,6 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
     .await?;
     for expected in [
         "IncidentCreated",
-        "RootCause",
         "IncidentUpdated",
         "IncidentStateChanged",
         "OwnerUserAdded",
@@ -726,6 +758,26 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
             "missing IncidentFeed event {expected}; got {inc_feed_types:?}"
         );
     }
+
+    assert!(
+        !inc_feed_types.iter().any(|t| t == "RootCause"),
+        "an edit of the root cause is told in its IncidentUpdated entry; got {inc_feed_types:?}"
+    );
+    let updated: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1::uuid AND "incidentFeedEventType" = 'IncidentUpdated'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        updated
+            .iter()
+            .any(|entry| entry.contains("**📄 Root Cause**:\n\nRedis OOM")
+                && entry.contains("**Title**:\n\nCheckout 502 (Redis)")),
+        "{updated:?}"
+    );
 
     // Verify ou_jobs received RecordCreatedFollowUp AND RecordStateChangeFollowUp.
     let queued_names: Vec<String> = sqlx::query_scalar(
@@ -1251,6 +1303,133 @@ async fn public_note_approval_hooks_and_step_delete_guard_live_pg() -> TestResul
         ))
     );
 
+    Ok(())
+}
+
+/// What the comment and public note hooks keep between their stages is theirs alone: a write
+/// whose own misc data carries their keys changes what its data names, and nothing else.
+#[tokio::test]
+async fn comment_and_public_note_hook_state_comes_from_the_hooks_never_the_request_live_pg(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_a, _user_b) = seed_project_and_users(&pool).await?;
+    let states = seed_states(&pool, project_id).await?;
+    let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
+    let service = build_service(&pool, &deps)?;
+    let owner_a = owner_props(user_a, project_id);
+    let project = project_id.to_string();
+    let created_id = |record: &PgRow| -> TestResult<String> {
+        Ok(record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no _id")?
+            .to_string())
+    };
+    let inc_id = created_id(
+        &service
+            .create_with(
+                table("Incident")?,
+                CreateBy::new(
+                    row(json!({
+                        "projectId": &project,
+                        "title": "Checkout down",
+                        "incidentSeverityId": states.inc_sev.to_string(),
+                    })),
+                    owner_a.clone(),
+                ),
+            )
+            .await?
+            .record,
+    )?;
+    let comment_id = created_id(
+        &service
+            .create_with(
+                table("IncidentPostmortemComment")?,
+                CreateBy::new(
+                    row(json!({"projectId": &project, "incidentId": &inc_id, "note": "Disk filled up"})),
+                    owner_a.clone(),
+                ),
+            )
+            .await?
+            .record,
+    )?;
+    let note_id = created_id(
+        &service
+            .create_with(
+                table("IncidentPublicNote")?,
+                CreateBy::new(
+                    row(json!({"projectId": &project, "incidentId": &inc_id, "note": "Investigating"})),
+                    owner_a.clone(),
+                ),
+            )
+            .await?
+            .record,
+    )?;
+
+    // The comment's mentions marked told by OneUptime, as its job does, with the comment hook's
+    // key in the write's misc data: what the comment says, and who resolved it, stay as they were.
+    let mut marked = UpdateBy::new(
+        obj(json!({"_id": &comment_id})),
+        row(json!({"isMentionNotificationPending": false})),
+        InteractionProps::root(),
+    );
+    marked.misc_data_props = obj(json!({
+        "__ou_postmortem_comment_stamps": {"note": "Planted", "resolvedByUserId": user_a.to_string()}
+    }));
+    service
+        .update_by(table("IncidentPostmortemComment")?, marked)
+        .await?;
+    let (said, pending, resolved_by): (String, Option<bool>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "note", "isMentionNotificationPending", "resolvedByUserId" FROM "IncidentPostmortemComment" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&comment_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (said.as_str(), pending, resolved_by),
+        ("Disk filled up", Some(false), None)
+    );
+
+    // The public note's time changed by the project's owner, with the approval hook's key: its
+    // words, its approval and whether it is published stay as they were.
+    let before: (String, Option<String>, Option<bool>) = sqlx::query_as(
+        r#"SELECT "note", "approvalStatus", "isPublished" FROM "IncidentPublicNote" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&note_id)
+    .fetch_one(&pool)
+    .await?;
+    let mut moved = UpdateBy::new(
+        obj(json!({"_id": &note_id})),
+        row(json!({"postedAt": "2030-01-01T00:00:00.000Z"})),
+        owner_a.clone(),
+    );
+    moved.misc_data_props = obj(json!({
+        "__ou_public_note_approval_update": {
+            "columns": {"note": "Planted", "approvalStatus": "Approved", "isPublished": true}
+        }
+    }));
+    assert_eq!(
+        service
+            .update_by(table("IncidentPublicNote")?, moved)
+            .await?,
+        1
+    );
+    let after: (String, Option<String>, Option<bool>) = sqlx::query_as(
+        r#"SELECT "note", "approvalStatus", "isPublished" FROM "IncidentPublicNote" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&note_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after, before);
+    let posted_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "postedAt" FROM "IncidentPublicNote" WHERE "_id" = $1::uuid"#)
+            .bind(&note_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        posted_at.map(|at| at.to_rfc3339()),
+        Some("2030-01-01T00:00:00+00:00".to_string())
+    );
     Ok(())
 }
 
@@ -1968,12 +2147,61 @@ async fn delete_hooks_state_timelines_records_monitors_policies_schedules_live_p
     .execute(&pool)
     .await?;
 
+    // The on-call user groups that follow the schedule - one only it, one it
+    // and another - are due once it is gone, though their links cascade away.
+    let other_sched_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Secondary Rotation', $3, NOW(), NOW())"#,
+    )
+    .bind(other_sched_id)
+    .bind(project_id)
+    .bind(format!("secondary-{other_sched_id}"))
+    .execute(&pool)
+    .await?;
+    let mut user_groups = Vec::new();
+    for (group_id, schedules) in [
+        ("S0ONLY", vec![sched_id.clone()]),
+        ("S0BOTH", vec![sched_id.clone(), other_sched_id.to_string()]),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserGroup" ("_id", "version", "projectId", "workspaceType", "workspaceGroupId",
+                   "nextSyncAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Slack', $3, NOW() + INTERVAL '10 minutes', NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(group_id)
+        .execute(&pool)
+        .await?;
+        for schedule in schedules {
+            sqlx::query(
+                r#"INSERT INTO "WorkspaceUserGroupOnCallDutyPolicySchedule" ("workspaceUserGroupId", "onCallDutyPolicyScheduleId")
+                   VALUES ($1, $2::uuid)"#,
+            )
+            .bind(id)
+            .bind(schedule)
+            .execute(&pool)
+            .await?;
+        }
+        user_groups.push(id);
+    }
+
     service
         .delete_by(
             table("OnCallDutyPolicySchedule")?,
             DeleteBy::new(obj(json!({ "_id": &sched_id })), props),
         )
         .await?;
+
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "WorkspaceUserGroup" WHERE "_id" = ANY($1) AND "nextSyncAt" <= NOW()"#,
+    )
+    .bind(&user_groups)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(due, 2, "the user groups that followed the schedule are due");
 
     let tlog_end: Option<chrono::DateTime<Utc>> =
         sqlx::query_scalar(r#"SELECT "endsAt" FROM "OnCallDutyPolicyTimeLog" WHERE "_id" = $1"#)

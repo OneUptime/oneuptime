@@ -3,6 +3,8 @@
 //! and `TeamMemberAPI`.
 
 use crate::billing_projects;
+use crate::reauthentication;
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord, UserRecord,
 };
@@ -34,8 +36,8 @@ use ou_db_pg::unique_constraints::{
     unique_when_required_spec,
 };
 use ou_db_pg::{
-    find_column, find_table, quote_ident, quote_table_ident, PermissionScope, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    find_column, find_table, quote_ident, quote_table_ident, InteractionProps,
+    PermissionRefresher as _, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
@@ -46,6 +48,9 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_workers::executors::sign_in_settings_cleared::{
+    LocalSignInSettings, SignInSettingsClearedBy,
+};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -59,6 +64,19 @@ pub const CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE: &str = "This project 
 /// Exact message returned when a non-owner attempts to clear saved sign-in settings.
 pub const CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE: &str =
     "Only Project Owners can clear the sign-in settings this project's people saved.";
+
+/// Why one person's clear was refused: the rule, never which part of it
+/// (`CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE`).
+pub const CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE: &str = "You can't clear this person's sign-in settings from this project. You can clear them only for a member whose every project is one you own that manages sign-in with SSO, and who still has some saved.";
+
+/// The most people one ask of the project's Users list may name
+/// (`MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK`): a list's largest page.
+pub const MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK: usize = 100;
+
+/// An ask that names its people any other way than by user id
+/// (`SAVED_SIGN_IN_SETTINGS_OF_PEOPLE_BAD_REQUEST_MESSAGE`).
+pub const SAVED_SIGN_IN_SETTINGS_OF_PEOPLE_BAD_REQUEST_MESSAGE: &str =
+    "Name the people to ask about by user ID.";
 
 /// Exact message returned when trying to remove or leave as the last accepted member of a required team.
 pub const LAST_TEAM_MEMBER_ERROR_MESSAGE: &str =
@@ -289,6 +307,7 @@ pub(crate) async fn remove_user_memberships_in_project(
         removed += usize::from(state.store.delete_team_member(&id).await?);
     }
     if removed > 0 {
+        refresh_permissions_of_leaver(state, target_user_id, project_id).await;
         if let Some(pool) = state.store.pg_pool() {
             for team_id in &team_ids {
                 crate::project_defaults::end_on_call_time_logs_for_team(
@@ -304,6 +323,112 @@ pub(crate) async fn remove_user_memberships_in_project(
         }
     }
     Ok(removed)
+}
+
+/// What a member is told who would leave a team while SCIM Push Groups manages the project's
+/// teams (Node's `TeamMemberAPI` leave route).
+pub const LEAVE_MANAGED_BY_SCIM_MESSAGE: &str = "Team membership is managed by SCIM Push Groups for this project. Please contact your administrator to be removed.";
+
+/// What leaving `member`'s team is held to, as Node's leave route held it:
+///
+/// - While SCIM Push Groups manages the project's teams, only the identity provider takes people
+///   out of them.
+/// - Leaving lifts the team's blocks from the person who leaves, so it is held to what anybody
+///   else's removal of them is (`TeamMemberService.assertRemoverMayLiftBlocks`), with the
+///   leaver's own permissions in the team's project, whatever project the request names. A
+///   pending invitation holds no permissions, a master admin may lift any block, and somebody
+///   who keeps no other accepted membership of the project leaves it, and its blocks with it.
+async fn assert_may_leave_team(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    headers: &HeaderMap,
+    query: HashMap<String, String>,
+    props: &InteractionProps,
+    member: &TeamMemberRecord,
+) -> Result<(), DomainError> {
+    let Ok(project) = Uuid::parse_str(member.project_id.trim()) else {
+        return Ok(());
+    };
+    let push_groups: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "ProjectSCIM" WHERE "projectId" = $1
+           AND "enablePushGroups" = true AND "deletedAt" IS NULL)"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    if push_groups {
+        return Err(DomainError::BadData(
+            LEAVE_MANAGED_BY_SCIM_MESSAGE.to_string(),
+        ));
+    }
+    if !member.has_accepted_invitation || props.is_master_admin || member.team_id.is_empty() {
+        return Ok(());
+    }
+    let Ok(leaver) = Uuid::parse_str(member.user_id.as_deref().unwrap_or_default().trim()) else {
+        return Ok(());
+    };
+    let Ok(membership) = Uuid::parse_str(member.id.trim()) else {
+        return Ok(());
+    };
+    let keeps_another: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2
+           AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL AND "_id" <> $3)"#,
+    )
+    .bind(project)
+    .bind(leaver)
+    .bind(membership)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    if !keeps_another {
+        return Ok(());
+    }
+    // The leaver's permissions in the team's project.
+    let mut in_project = headers.clone();
+    in_project.remove("tenantid");
+    let project_header = axum::http::HeaderValue::from_str(&member.project_id)
+        .map_err(|_| DomainError::BadData("Invalid team member ID.".to_string()))?;
+    in_project.insert(ou_base_api::HEADER_PROJECT_ID, project_header);
+    let leaver_props = authenticate(state, &in_project, HashMap::new(), query, None).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    ou_db_pg::grant_ceiling::assert_can_lift_team_blocks(
+        &service,
+        std::slice::from_ref(&member.team_id),
+        &member.project_id,
+        &leaver_props,
+        true,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Builds `user_id`'s permissions in `project_id` again once a route here ended a membership of
+/// theirs, before anything else of their leaving (`TeamMemberService.refreshTokens`, as the
+/// membership's own delete hook does): what they may do there ends now, on every server, and not
+/// when the set kept of them runs out hours later. When that fails, the sets kept of them are
+/// dropped instead, to be built from their memberships at their next request; the membership
+/// stays removed either way.
+async fn refresh_permissions_of_leaver(state: &CoreDomainState, user_id: &str, project_id: &str) {
+    if let Err(err) = state
+        .permissions
+        .refresh_permissions_in_project(user_id, project_id)
+        .await
+    {
+        tracing::warn!(
+            project_id,
+            user_id,
+            error = %err,
+            "failed to build permissions again after a membership was removed: dropping the kept ones"
+        );
+        state
+            .permissions
+            .forget_permissions_in_projects(&[(user_id, project_id)])
+            .await;
+    }
 }
 
 // ============================================================================
@@ -574,54 +699,67 @@ async fn get_telemetry_retention_limits(
     })))
 }
 
-/// The project's people, other than the caller and master administrators,
-/// who saved a way to sign in of their own - as they were read, so the
-/// callers change exactly the accounts they counted.
-async fn eligible_local_sign_in_members(
+/// Who may clear their people's saved sign-in settings in `project_id`
+/// (`assertSignInClearingOwner`): a signed-in Project Owner of it by their own permission
+/// rows - never an API key, never by master-admin standing. Answers the owner's id.
+fn assert_sign_in_clearing_owner(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<String, DomainError> {
+    let caller_id = assert_authenticated_user(props)?;
+    if !sign_in_clearing::is_sign_in_clearing_owner(props, project_id) {
+        return Err(DomainError::NotAuthorized(
+            CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE.to_string(),
+        ));
+    }
+    Ok(caller_id)
+}
+
+/// A clear, which strips people of their passwords, passkeys and second steps and cannot
+/// be undone, waits until the owner's own session confirmed it's theirs
+/// (`assertSignInClearingOwnerConfirmed`, #10775): asked after the owner check, before
+/// anything is read or cleared, in the words of a change to how someone else signs in.
+async fn assert_sign_in_clearing_owner_confirmed(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<String, DomainError> {
+    let owner_id = assert_sign_in_clearing_owner(props, project_id)?;
+    reauthentication::assert_session_confirmed(state, props).await?;
+    Ok(owner_id)
+}
+
+/// Clears `people`, whom the rule has just let through, as an owner of `project_id`'s clear
+/// clears them (`clearBatch`): what each had, forgotten, recorded in the audit log of every
+/// project of theirs as the owner's, and emailed as cleared by an owner of the project.
+/// Answers how many it cleared: anybody another clear emptied meanwhile is left alone.
+async fn clear_for_owner(
     state: &CoreDomainState,
     project_id: &str,
-    caller_user_id: &str,
-) -> Result<Vec<UserRecord>, DomainError> {
-    let members = state.store.list_team_members_in_project(project_id).await?;
-    let mut seen = HashSet::new();
-    let mut eligible = Vec::new();
-    for m in members {
-        let Some(uid) = m.user_id else { continue };
-        let lower = uid.to_ascii_lowercase();
-        if lower == caller_user_id.to_ascii_lowercase() || !seen.insert(lower.clone()) {
-            continue;
-        }
-        if let Some(user) = state.store.get_user(&lower).await? {
-            if !user.is_master_admin
-                && (user.has_local_sign_in
-                    || user.password_hash.is_some()
-                    || user.enable_two_factor_auth)
-            {
-                eligible.push(user);
-            }
-        }
-    }
-    Ok(eligible)
+    owner_id: &str,
+    people: Vec<(UserRecord, LocalSignInSettings)>,
+) -> Result<usize, DomainError> {
+    let clearer = sign_in_clearing::Clearer {
+        user_id: owner_id.to_string(),
+        by: SignInSettingsClearedBy::ProjectOwner {
+            project_id: Uuid::parse_str(project_id)
+                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+        },
+    };
+    let mut user_ids: Vec<String> = people.into_iter().map(|(user, _)| user.id).collect();
+    user_ids.sort();
+    sign_in_clearing::clear_people(state, &user_ids, &clearer).await
 }
 
-/// Forgets every way `user` saved to sign in of their own.
-fn clear_saved_sign_in(mut user: UserRecord) -> UserRecord {
-    user.password_hash = None;
-    user.password_salt = None;
-    user.has_local_sign_in = false;
-    user.enable_two_factor_auth = false;
-    user.totp_authenticators.clear();
-    user.backup_code_hashes.clear();
-    user.webauthn_credentials.clear();
-    user
-}
-
+/// `GET /project/:id/saved-sign-in-settings`: how many of the project's people the signed-in
+/// owner may clear the saved sign-in settings of (`countClearablePeople`): nobody while the
+/// project does not manage sign-in with SSO, or is not there. Only reads.
 async fn get_saved_sign_in_settings(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let project_id = parse_uuid(&id, "Invalid project ID.")?;
     let props = authenticate(
         &state,
@@ -631,27 +769,21 @@ async fn get_saved_sign_in_settings(
         None,
     )
     .await?;
-    let caller_id = assert_authenticated_user(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner"],
-        CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
-    )?;
-    let project = require_project(&state, &project_id).await?;
-    let managed = project.require_sso_for_login && project.manage_sign_in_with_sso;
-    let eligible = if managed {
-        eligible_local_sign_in_members(&state, &project_id, &caller_id).await?
+    let owner_id = assert_sign_in_clearing_owner(&props, &project_id)?;
+    let people_count = if sign_in_clearing::manages_sign_in(&state, &project_id).await? {
+        let members = sign_in_clearing::members_of(&state, &project_id, &owner_id, None).await?;
+        sign_in_clearing::find_clearable(&state, &props, &owner_id, &members)
+            .await?
+            .len()
     } else {
-        Vec::new()
+        0
     };
-    Ok(Json(json!({
-        "projectId": project.id,
-        "managedWithSso": managed,
-        "clearableUserCount": eligible.len(),
-    })))
+    Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
 
+/// `POST /project/:id/saved-sign-in-settings/clear`: the owner clearing the saved sign-in
+/// settings of everyone they may clear in the project (`clearForProject`), each emailed.
+/// Refused while the project does not manage sign-in with SSO. Takes no body.
 async fn clear_saved_sign_in_settings(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
@@ -667,39 +799,61 @@ async fn clear_saved_sign_in_settings(
         None,
     )
     .await?;
-    let caller_id = assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner"],
-        CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
-    )?;
-    let project = require_project(&state, &project_id).await?;
-    if !(project.require_sso_for_login && project.manage_sign_in_with_sso) {
+    let owner_id = assert_sign_in_clearing_owner_confirmed(&state, &props, &project_id).await?;
+    require_project(&state, &project_id).await?;
+    if !sign_in_clearing::manages_sign_in(&state, &project_id).await? {
         return Err(DomainError::BadData(
             CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE.to_string(),
         ));
     }
-
-    let eligible = eligible_local_sign_in_members(&state, &project_id, &caller_id).await?;
-    let cleared = eligible.len();
-    for user in eligible {
-        state.store.upsert_user(clear_saved_sign_in(user)).await?;
-    }
-    Ok(Json(json!({
-        "projectId": project_id,
-        "clearedUserCount": cleared,
-    })))
+    let members = sign_in_clearing::members_of(&state, &project_id, &owner_id, None).await?;
+    // The rule, read right before the clear.
+    let clearable = sign_in_clearing::find_clearable(&state, &props, &owner_id, &members).await?;
+    let people_cleared = clear_for_owner(&state, &project_id, &owner_id, clearable).await?;
+    tracing::info!(
+        "An owner ({owner_id}) of project {project_id} cleared the saved sign-in settings of {people_cleared} of its people."
+    );
+    Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
+/// The people asked about, as the server takes them (`readSavedSignInSettingsOfPeopleRequest`):
+/// their user ids, each once, at most [`MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK`];
+/// anything else is refused rather than guessed at.
+fn read_people_asked_about(payload: &Map<String, Value>) -> Result<HashSet<String>, DomainError> {
+    let refused =
+        || DomainError::BadData(SAVED_SIGN_IN_SETTINGS_OF_PEOPLE_BAD_REQUEST_MESSAGE.to_string());
+    let user_ids = payload
+        .get("userIds")
+        .and_then(Value::as_array)
+        .ok_or_else(refused)?;
+    let mut asked = HashSet::new();
+    for user_id in user_ids {
+        let user_id = user_id
+            .as_str()
+            .filter(|id| sign_in_clearing::is_uuid(id))
+            .ok_or_else(refused)?;
+        asked.insert(user_id.to_ascii_lowercase());
+    }
+    if asked.len() > MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK {
+        return Err(DomainError::BadData(format!(
+            "Ask about at most {MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK} people at a time."
+        )));
+    }
+    Ok(asked)
+}
+
+/// `POST /project/:id/saved-sign-in-settings/people`: of the people the project's Users list
+/// shows (`userIds`), those the signed-in owner may clear, with what each has saved
+/// (`readSavedSettingsOfMembers`). Only members of this project who were asked about, by
+/// their ids alone; nobody while the project does not manage sign-in with SSO. Only reads.
 async fn get_saved_sign_in_settings_people(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let project_id = parse_uuid(&id, "Invalid project ID.")?;
     let payload = parse_json_object(&body)?;
     let props = authenticate(
@@ -710,43 +864,32 @@ async fn get_saved_sign_in_settings_people(
         Some(payload.clone()),
     )
     .await?;
-    let caller_id = assert_authenticated_user(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner"],
-        CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
-    )?;
-    let requested: HashSet<String> = payload
-        .get("userIds")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let people: Vec<Value> = eligible_local_sign_in_members(&state, &project_id, &caller_id)
-        .await?
-        .into_iter()
-        .filter(|user| requested.is_empty() || requested.contains(&user.id.to_ascii_lowercase()))
-        .map(|user| {
-            json!({
-                "userId": user.id,
-                "hasPassword": user.password_hash.is_some() || user.has_local_sign_in,
-                "hasTwoFactorAuth": user.enable_two_factor_auth,
-                "passkeyCount": user.webauthn_credentials.len(),
+    // Who may ask, before anything of the body is read.
+    let owner_id = assert_sign_in_clearing_owner(&props, &project_id)?;
+    let asked = read_people_asked_about(&payload)?;
+    let people: Vec<Value> = if sign_in_clearing::manages_sign_in(&state, &project_id).await? {
+        let members =
+            sign_in_clearing::members_of(&state, &project_id, &owner_id, Some(&asked)).await?;
+        sign_in_clearing::find_clearable(&state, &props, &owner_id, &members)
+            .await?
+            .into_iter()
+            .map(|(user, settings)| {
+                json!({
+                    "userId": user.id.to_ascii_lowercase(),
+                    "settings": settings.to_json(),
+                })
             })
-        })
-        .collect();
-    Ok(Json(json!({
-        "projectId": project_id,
-        "people": people,
-    })))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(no_cache_json(json!({ "people": people })))
 }
 
+/// `POST /project/:id/saved-sign-in-settings/people/:userId/clear`: the signed-in owner
+/// clearing one member's saved sign-in settings (`clearMember`), under the rule of the list,
+/// read again right before the clear, and exactly as the bulk clear clears a person. Refused,
+/// with the rule and never which part of it, for anybody else. Takes no body.
 async fn clear_person_saved_sign_in_settings(
     State(state): State<Arc<CoreDomainState>>,
     Path((id, user_id)): Path<(String, String)>,
@@ -754,7 +897,6 @@ async fn clear_person_saved_sign_in_settings(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(
         &state,
         &headers,
@@ -763,35 +905,33 @@ async fn clear_person_saved_sign_in_settings(
         None,
     )
     .await?;
-    let caller_id = assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner"],
-        CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
-    )?;
-    let project = require_project(&state, &project_id).await?;
-    if !(project.require_sso_for_login && project.manage_sign_in_with_sso) {
+    let owner_id = assert_sign_in_clearing_owner_confirmed(&state, &props, &project_id).await?;
+    let not_clearable =
+        || DomainError::BadData(CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE.to_string());
+    if !sign_in_clearing::is_uuid(&user_id) {
+        return Err(not_clearable());
+    }
+    let target = user_id.to_ascii_lowercase();
+    require_project(&state, &project_id).await?;
+    if !sign_in_clearing::manages_sign_in(&state, &project_id).await? {
         return Err(DomainError::BadData(
             CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE.to_string(),
         ));
     }
-    let user = eligible_local_sign_in_members(&state, &project_id, &caller_id)
-        .await?
-        .into_iter()
-        .find(|u| u.id.eq_ignore_ascii_case(&target_uid))
-        .ok_or_else(|| {
-            DomainError::NotFound(
-                "No clearable saved sign-in settings found for this member.".to_string(),
-            )
-        })?;
-    state.store.upsert_user(clear_saved_sign_in(user)).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "userId": target_uid,
-        "cleared": true,
-    })))
+    let asked = HashSet::from([target.clone()]);
+    let members =
+        sign_in_clearing::members_of(&state, &project_id, &owner_id, Some(&asked)).await?;
+    // The rule, read right before the clear.
+    let clearable = sign_in_clearing::find_clearable(&state, &props, &owner_id, &members).await?;
+    if clearable.len() != 1 {
+        return Err(not_clearable());
+    }
+    let people_cleared = clear_for_owner(&state, &project_id, &owner_id, clearable).await?;
+    tracing::info!(
+        "An owner ({owner_id}) of project {project_id} cleared the saved sign-in settings of user {target}."
+    );
+    Ok(Json(json!({ "peopleCleared": people_cleared })))
 }
 
 async fn list_user_projects(
@@ -3279,6 +3419,22 @@ async fn resend_invitation(
         .await?
         .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Team member invitation not found.".to_string()))?;
+    // Held to what inviting them to that team is held to (Node's
+    // `TeamMemberService.resendInvitation`): the inviter could grant every row of the team,
+    // which joining it hands the invitee. The in-memory store keeps no team permissions.
+    if let Some(pool) = state.store.pg_pool() {
+        let service = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        ou_db_pg::grant_ceiling::assert_can_grant_team_permissions(
+            &service,
+            &member.team_id,
+            &project_id,
+            &props,
+        )
+        .await?;
+    }
     if member.has_accepted_invitation {
         return Err(DomainError::BadData(
             "This user has already accepted the invitation.".to_string(),
@@ -3628,7 +3784,7 @@ async fn leave_team(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let member_id = parse_uuid(&id, "Invalid team member ID.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     let caller_id = assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
 
@@ -3646,12 +3802,16 @@ async fn leave_team(
             "You can only leave your own team membership.".to_string(),
         ));
     }
+    if let Some(pool) = state.store.pg_pool() {
+        assert_may_leave_team(&state, pool, &headers, qp, &props, &member).await?;
+    }
 
     let mut set = HashSet::new();
     set.insert(member.id.to_ascii_lowercase());
     enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
     let deleted = state.store.delete_team_member(&member.id).await?;
     if deleted {
+        refresh_permissions_of_leaver(&state, &caller_id, &member.project_id).await;
         if let Some(pool) = state.store.pg_pool() {
             if !member.team_id.is_empty() {
                 crate::project_defaults::end_on_call_time_logs_for_team(

@@ -1,0 +1,44 @@
+[package]
+name = "ou-domain-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
+ou-http-kit.workspace = true
+ou-markdown.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
+reqwest.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+ou-base-api.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+# The test ClickHouse, for the steps that read threat intel and security events.
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+# The incident hooks, which number an incident a step declares.
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
+# A CA made as the tests run, for the CA certificate a Send Webhook step holds.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-jobs.workspace = true
+ou-testkit.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+url.workspace = true

@@ -1,5 +1,13 @@
 import { SettingNoLongerReadDefinition } from "../../../packages/Common/Types/Configuration/Setting";
 
+// Why each setting of the second Valkey, the one for the queues, does nothing.
+const QUEUES_ARE_IN_POSTGRES: string =
+  "OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.";
+
+// Why each of OneUptime's services' Node.js heaps does nothing.
+const SERVICES_RUN_NO_NODE: string =
+  "OneUptime's services run no Node.js any more, so there is no heap to size.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -110,23 +118,13 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "CLOUD_APP_RETENTION_DAYS",
-      why: "OneUptime does not delete cloud apps that stopped reporting yet (#14468).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE",
-      why: "OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690).",
+      name: "DATABASE_QUERY_TIMEOUT_MS",
+      why: "OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).",
       lastShippedIn: "18.7.0",
     },
     {
       name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
       why: "A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "DATABASE_SERVER_MIN_CALLS",
-      why: "OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -168,21 +166,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
       why: "OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "INGEST_SNAPSHOT_THROTTLE_MS",
-      why: "OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_MIN_SPANS",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -238,16 +221,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP",
       why: "OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT",
-      why: "OneUptime does not limit the invitation emails one address receives yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT",
-      why: "OneUptime does not limit the invitation emails one address receives yet (#14689).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -538,32 +511,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1000"],
     },
     {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
-      why: "OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: [
-        "cloudMarketplace.googleCloud.serviceAccountKey",
-        "cloudMarketplace.googleCloud.existingSecret.name",
-      ],
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
-      why: "OneUptime does not report usage to Google Cloud Marketplace yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: ["cloudMarketplace.googleCloud.serviceName"],
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
-      why: "OneUptime does not report usage to Google Cloud Marketplace yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: ["cloudMarketplace.googleCloud.usageMetric"],
-    },
-    {
-      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "REDIS_IP_FAMILY",
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",
@@ -573,5 +520,189 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",
       helm: ["externalValkey.ipFamily", "valkey.ipFamily"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["268435456"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["1610612736"],
+    },
+    {
+      name: "VALKEY_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.enabled",
+        "valkey.queue.master.persistence.size",
+        "externalValkey.queue.host",
+      ],
+      shipped: ["8Gi"],
+    },
+    {
+      name: "VALKEY_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.port"],
+    },
+    {
+      name: "VALKEY_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.username"],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.auth.password",
+        "valkey.queue.auth.existingSecret.name",
+        "externalValkey.queue.password",
+        "externalValkey.queue.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.database"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.enabled",
+        "externalValkey.queue.sentinel.nodes",
+      ],
+      shipped: ["false", "[]"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.sentinel.masterName"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.password",
+        "externalValkey.queue.sentinel.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "APP_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["app.nodeMaxHeapMb", "ingest.nodeMaxHeapMb", "home.nodeMaxHeapMb"],
+    },
+    {
+      name: "WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["worker.nodeMaxHeapMb"],
+    },
+    {
+      name: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["criticalWorker.nodeMaxHeapMb"],
+    },
+    {
+      name: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["telemetryWriter.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["probes.*.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["globalRunner.nodeMaxHeapMb"],
+    },
+    {
+      name: "INGRESS_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["nginx.nodeMaxHeapMb"],
     },
   ];

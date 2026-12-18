@@ -68,12 +68,10 @@ struct WorkflowParts {
 
 fn build_webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let mut warnings = Vec::new();
-    let allow_private = env.parse_switch(
-        "ALLOW_PRIVATE_NETWORK_WEBHOOKS",
-        false,
-        false,
-        &mut warnings,
-    );
+    // Only `true`, exactly as written, opens private addresses (Node's
+    // `PrivateNetworkWebhookConfig`): `TRUE` or `1` keeps them shut, and is said in the log.
+    let allow_private =
+        env.parse_switch("ALLOW_PRIVATE_NETWORK_WEBHOOKS", false, true, &mut warnings);
     let allowlist = env
         .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
         .map(|raw| {
@@ -181,15 +179,23 @@ fn build_parts(
         Semaphore::from_backend(datastores.cache.as_deref()),
     );
 
+    let mut warnings = Vec::new();
+    let config = WorkflowEngineConfig::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let engine = WorkflowEngine::new(WorkflowEngineParts {
-        config: WorkflowEngineConfig::from_lookup(|key| env.get(key).map(ToString::to_string)),
+        config,
         store: Arc::clone(&store),
         queue: Arc::clone(&queue),
         model_store: Arc::clone(&model_store),
         approval_store: Arc::new(ApprovalStore::new(approval_storage)),
         integration_backend: Arc::new(integration_backend),
         oauth_refresher: Arc::new(oauth_refresher),
-    });
+    })
+    // A run of a workflow with a step that runs code or calls out is held back from a trial
+    // without a card.
+    .with_trial_gate(database.trial_gate());
     WorkflowParts {
         engine: Arc::new(engine),
         store,
@@ -235,13 +241,14 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
     );
     let app_cache = context.datastores.app_cache();
     let limits = Arc::new(CacheRateLimitStore::new(Arc::clone(&app_cache)));
-    let cluster_key = ClusterKeyAuthorization::new(
+    // The cluster key and its wrong-key limit, which every route that takes the key keeps.
+    let cluster_key_authorization = Arc::new(ClusterKeyAuthorization::new(
         context.env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key(),
         Arc::new(WrongClusterKeyLimit::new(limits)),
         ClientIpResolver::from_env(context.env),
-    )
-    .installation_cluster_key();
+    ));
+    let cluster_key = cluster_key_authorization.installation_cluster_key();
     // The products' warnings are said where the incidents' routes read them.
     let mut warnings = Vec::new();
     let server_products =
@@ -257,6 +264,7 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         huntress_deliveries: app_cache,
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: Some(resolver),
+        cluster_key_authorization: Some(cluster_key_authorization),
     };
     let wiring = vec![
         (
@@ -266,6 +274,10 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         (
             "refuses_while_workflows_off",
             state.server_products.is_some(),
+        ),
+        (
+            "limits_wrong_cluster_keys",
+            state.cluster_key_authorization.is_some(),
         ),
     ];
     (ou_workflow::api::build_router(Arc::new(state)), wiring)
@@ -1349,5 +1361,26 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
             slos,
             monitors,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_webhook_ssrf_policy;
+    use ou_config::EnvSource;
+
+    /// Workflows reach private addresses only with `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`, exactly
+    /// as written, as in Node (`PrivateNetworkWebhookConfig`): a near miss keeps them shut.
+    #[test]
+    fn only_true_as_written_opens_private_addresses_to_workflows() {
+        let policy = |value: &str| {
+            let env = EnvSource::from_pairs([("ALLOW_PRIVATE_NETWORK_WEBHOOKS", value)]);
+            build_webhook_ssrf_policy(&env).allow_private_networks
+        };
+        assert!(policy("true"));
+        for near_miss in ["TRUE", "True", "1", "yes", "on", "false"] {
+            assert!(!policy(near_miss), "{near_miss:?}");
+        }
+        assert!(!build_webhook_ssrf_policy(&EnvSource::new()).allow_private_networks);
     }
 }

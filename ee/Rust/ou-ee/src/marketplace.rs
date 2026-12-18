@@ -3,6 +3,7 @@
 //! claim-before-send hourly usage reporting and 72h+30d license classification (`#13754`).
 
 use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
+use crate::cloud_marketplace_adapters::{MarketplacePurchaseFacts, PurchaseStatus};
 use crate::license::{
     EnterpriseFeature, LicenseSnapshot, LicenseStatus, LicenseTokenSource, LicenseVerification,
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
@@ -15,11 +16,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use base64::alphabet;
-use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
-use ou_cache::DistributedLock;
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -30,8 +27,10 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
+pub use crate::marketplace_api::*;
 pub use crate::marketplace_clients::*;
 pub use crate::pg_marketplace::*;
+pub use crate::self_hosted_billing::*;
 
 /// Compiled-in allowlist of AWS EKS self-hosted Marketplace product codes
 /// (buyers cannot substitute an arbitrary product code via env vars).
@@ -131,6 +130,14 @@ impl CloudMarketplaceKind {
         }
     }
 
+    /// The marketplace `value` names exactly, as Node stores it
+    /// (`CloudMarketplaceUtil.isCloudMarketplace`).
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        [Self::Aws, Self::Azure, Self::GoogleCloud, Self::Vercel]
+            .into_iter()
+            .find(|kind| kind.as_db_str() == value)
+    }
+
     /// Returns the human-readable marketplace name (`CloudMarketplaceUtil.getDisplayName`).
     pub fn display_name(self) -> &'static str {
         match self {
@@ -157,65 +164,6 @@ pub fn marketplace_usage_hour(period_end: DateTime<Utc>) -> DateTime<Utc> {
         .and_then(|dt| dt.with_second(0))
         .and_then(|dt| dt.with_nanosecond(0))
         .unwrap_or(adjusted)
-}
-
-/// Checks whether a report for `hour` is permitted given `last_reported_hour`.
-pub fn can_file_usage_for_hour(
-    kind: CloudMarketplaceKind,
-    last_reported_hour: Option<DateTime<Utc>>,
-    target_hour: DateTime<Utc>,
-) -> bool {
-    if !kind.keeps_one_report_per_hour() {
-        return true;
-    }
-    last_reported_hour != Some(target_hour)
-}
-
-/// Cloud marketplace purchase/subscription status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MarketplaceSubscriptionStatus {
-    /// Marketplace identifier.
-    pub marketplace: CloudMarketplaceKind,
-    /// External subscription/entitlement ID.
-    pub external_id: String,
-    /// Active status (`active`, `pending`, `suspended`, `cancelled`).
-    pub status: String,
-    /// Optional plan identifier.
-    pub plan_id: Option<String>,
-}
-
-/// Adapter trait for AWS, Azure, Google Cloud, and Vercel Cloud marketplaces.
-#[async_trait]
-pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
-    /// Marketplace platform kind.
-    fn marketplace(&self) -> CloudMarketplaceKind;
-
-    /// Whether at most one usage report per UTC hour is allowed.
-    fn keeps_one_report_per_hour(&self) -> bool {
-        self.marketplace().keeps_one_report_per_hour()
-    }
-
-    /// Returns `true` if credentials/configuration are present.
-    fn is_configured(&self) -> bool;
-
-    /// Activates an external marketplace purchase/entitlement.
-    async fn activate(&self, external_id: &str) -> Result<(), MarketplaceError>;
-
-    /// Reports metered usage for `period_end`.
-    async fn report_usage(
-        &self,
-        external_id: &str,
-        dimension: &str,
-        quantity: u64,
-        period_end: DateTime<Utc>,
-    ) -> Result<String, MarketplaceError>;
-
-    /// Syncs current status from upstream marketplace.
-    async fn sync_status(
-        &self,
-        external_id: &str,
-    ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError>;
 }
 
 /// Constant-time shared-secret check (AWS events secret, inbound bearer tokens). It
@@ -261,7 +209,7 @@ fn vercel_signature(raw_body: &[u8], secret: &str) -> hmac::Tag {
 }
 
 // ============================================================================
-// Self-Hosted Kubernetes Marketplace Config, Crash-Safe Usage Reporter & License
+// Self-Hosted Kubernetes Marketplace Settings & License
 // ============================================================================
 
 /// Supported self-hosted Kubernetes marketplaces (Vercel explicitly excluded!).
@@ -276,7 +224,7 @@ pub enum SelfHostedMarketplaceKind {
     GoogleCloud,
 }
 
-/// Validated self-hosted Kubernetes marketplace configuration (`IsBillingEnabled == false`).
+/// Complete self-hosted Kubernetes marketplace settings (`SelfHostedMarketplaceSettings`).
 #[derive(Clone, PartialEq, Eq)]
 pub enum SelfHostedMarketplaceConfig {
     /// AWS EKS configuration.
@@ -349,110 +297,195 @@ impl fmt::Debug for SelfHostedMarketplaceConfig {
     }
 }
 
+/// What the environment says of the marketplace a self-hosted installation was
+/// bought on (`SelfHostedMarketplaceConfigResult`): none, one whose settings are
+/// complete, or one whose settings are not, with every problem named for the log
+/// and the admin dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfHostedMarketplaceSetup {
+    /// `ENTERPRISE_MARKETPLACE` names no marketplace.
+    None,
+    /// Every setting the marketplace needs is there.
+    Configured(SelfHostedMarketplaceConfig),
+    /// Some are missing or wrong.
+    Incomplete {
+        /// The marketplace named, when it is one.
+        marketplace: Option<CloudMarketplaceKind>,
+        /// What is wrong, in words for the operator.
+        problems: Vec<String>,
+    },
+}
+
+/// The marketplaces `ENTERPRISE_MARKETPLACE` may name (`MARKETPLACE_BY_NAME`):
+/// Vercel sells OneUptime Cloud only.
+fn self_hosted_marketplace_named(name: &str) -> Option<CloudMarketplaceKind> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "aws" => Some(CloudMarketplaceKind::Aws),
+        "azure" | "microsoft" => Some(CloudMarketplaceKind::Azure),
+        "google-cloud" | "gcp" => Some(CloudMarketplaceKind::GoogleCloud),
+        _ => None,
+    }
+}
+
+/// A setting as Node reads it (`read`): trimmed, `""` when unset.
+fn setting(env: &EnvSource, name: &str) -> String {
+    env.get(name).map(str::trim).unwrap_or_default().to_string()
+}
+
+/// Azure fills the `global.azure` values in when it installs the extension; the
+/// chart ships placeholders. A placeholder is no value (`isPlaceholder`).
+fn is_placeholder(value: &str) -> bool {
+    value.is_empty() || value.eq_ignore_ascii_case("DONOTMODIFY")
+}
+
 impl SelfHostedMarketplaceConfig {
-    /// Parses and strictly validates self-hosted marketplace env settings (`SelfHostedMarketplaceConfig.ts`).
-    pub fn from_env(env: &EnvSource) -> Result<Option<Self>, MarketplaceError> {
-        let Some(raw_kind) = env.get("ENTERPRISE_MARKETPLACE").map(str::trim) else {
-            return Ok(None);
-        };
-        if raw_kind.is_empty() {
-            return Ok(None);
+    /// What the environment the marketplace editions of the chart set says
+    /// (`SelfHostedMarketplaceConfig.read`). None of it grants anything by itself:
+    /// an installation is billed, and licensed, only once the marketplace accepts a
+    /// usage report from it.
+    pub fn read(env: &EnvSource) -> SelfHostedMarketplaceSetup {
+        let name = setting(env, "ENTERPRISE_MARKETPLACE");
+        if name.is_empty() {
+            return SelfHostedMarketplaceSetup::None;
         }
-        match raw_kind.to_ascii_lowercase().as_str() {
-            "vercel" => Err(MarketplaceError::Configuration(
-                "vercel is a cloud-only marketplace and cannot be used for self-hosted deployments"
+        let (marketplace, read) = match self_hosted_marketplace_named(&name) {
+            Some(CloudMarketplaceKind::Aws) => (CloudMarketplaceKind::Aws, Self::read_aws(env)),
+            Some(CloudMarketplaceKind::Azure) => {
+                (CloudMarketplaceKind::Azure, Self::read_azure(env))
+            }
+            Some(_) => (
+                CloudMarketplaceKind::GoogleCloud,
+                Self::read_google_cloud(env),
+            ),
+            None => {
+                return SelfHostedMarketplaceSetup::Incomplete {
+                    marketplace: None,
+                    problems: vec![format!(
+                        "ENTERPRISE_MARKETPLACE is \"{name}\", which is not aws, azure or google-cloud."
+                    )],
+                }
+            }
+        };
+        match read {
+            Ok(config) => SelfHostedMarketplaceSetup::Configured(config),
+            Err(problems) => SelfHostedMarketplaceSetup::Incomplete {
+                marketplace: Some(marketplace),
+                problems,
+            },
+        }
+    }
+
+    /// The complete settings, `None` when no marketplace is named, or a
+    /// configuration error naming every problem.
+    pub fn from_env(env: &EnvSource) -> Result<Option<Self>, MarketplaceError> {
+        match Self::read(env) {
+            SelfHostedMarketplaceSetup::None => Ok(None),
+            SelfHostedMarketplaceSetup::Configured(config) => Ok(Some(config)),
+            SelfHostedMarketplaceSetup::Incomplete { problems, .. } => {
+                Err(MarketplaceError::Configuration(problems.join(" ")))
+            }
+        }
+    }
+
+    fn read_aws(env: &EnvSource) -> Result<Self, Vec<String>> {
+        let mut problems = Vec::new();
+        let requested = setting(env, "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE");
+        let product_code = if requested.is_empty() {
+            AWS_SELF_HOSTED_PRODUCT_CODES[0].to_string()
+        } else if AWS_SELF_HOSTED_PRODUCT_CODES.contains(&requested.as_str()) {
+            requested
+        } else {
+            problems.push(format!(
+                "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE \"{requested}\" is not a OneUptime product on AWS Marketplace."
+            ));
+            String::new()
+        };
+        // AWS takes usage from EKS only when it is signed with IAM roles for service
+        // accounts - the role ARN and the web-identity token file together
+        // (`MarketplaceAwsCredentials`) - not EKS Pod Identity, the node's role or keys.
+        let token_file = setting(env, "AWS_WEB_IDENTITY_TOKEN_FILE");
+        if setting(env, "AWS_ROLE_ARN").is_empty() || token_file.is_empty() {
+            problems.push("OneUptime's Kubernetes service account has no IAM role (IAM roles for service accounts). AWS Marketplace takes usage only from a pod with one: create the role with the AWSMarketplaceMeteringFullAccess policy and annotate the service account with eks.amazonaws.com/role-arn.".to_string());
+        }
+        let region = aws_pod_region(env);
+        if region.is_none() {
+            problems.push("The pod has no AWS Region (AWS_REGION). EKS sets it on pods whose service account has an IAM role; ENTERPRISE_MARKETPLACE_AWS_REGION can name it instead.".to_string());
+        }
+        match region {
+            Some(region) if problems.is_empty() => Ok(Self::Aws {
+                product_code,
+                region,
+                web_identity_token_file: token_file,
+            }),
+            _ => Err(problems),
+        }
+    }
+
+    fn read_azure(env: &EnvSource) -> Result<Self, Vec<String>> {
+        let resource_id = setting(env, "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID");
+        let plan_id = setting(env, "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID");
+        let client_id = setting(env, "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID");
+        let mut problems = Vec::new();
+        if is_placeholder(&resource_id) {
+            problems.push("ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID (global.azure.extension.resourceId) is not set. Azure sets it when it installs OneUptime from Microsoft Marketplace.".to_string());
+        } else if !is_arm_resource_id(&resource_id) {
+            problems.push("ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID must be the ARM resource ID of the OneUptime Kubernetes application.".to_string());
+        }
+        if is_placeholder(&plan_id) {
+            problems.push(
+                "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID (global.azure.marketplace.planId) is not set."
                     .to_string(),
-            )),
-            "aws" => {
-                let product_code = env
-                    .get("ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(AWS_SELF_HOSTED_PRODUCT_CODES[0]);
-                if !AWS_SELF_HOSTED_PRODUCT_CODES.contains(&product_code) {
-                    return Err(MarketplaceError::Configuration(format!(
-                        "AWS product code '{product_code}' is not in compiled-in allowlist"
-                    )));
-                }
-                // AWS takes usage from EKS only when it is signed with IAM roles for
-                // service accounts: the role ARN and the web-identity token file
-                // together (`MarketplaceAwsCredentials`), not Pod Identity or keys.
-                let (Some(_), Some(web_identity_token_file)) = (
-                    env.get_non_empty("AWS_ROLE_ARN"),
-                    env.get_non_empty("AWS_WEB_IDENTITY_TOKEN_FILE"),
-                ) else {
-                    return Err(MarketplaceError::Configuration(
-                        "OneUptime's Kubernetes service account has no IAM role (IAM roles for service accounts). AWS Marketplace takes usage only from a pod with one: create the role with the AWSMarketplaceMeteringFullAccess policy and annotate the service account with eks.amazonaws.com/role-arn.".to_string(),
-                    ));
-                };
-                let region = aws_pod_region(env).ok_or_else(|| {
-                    MarketplaceError::Configuration(
-                        "The pod has no AWS Region (AWS_REGION). EKS sets it on pods whose service account has an IAM role; ENTERPRISE_MARKETPLACE_AWS_REGION can name it instead.".to_string(),
-                    )
-                })?;
-                Ok(Some(Self::Aws {
-                    product_code: product_code.to_string(),
-                    region,
-                    web_identity_token_file,
-                }))
-            }
-            "azure" | "microsoft" => {
-                let resource_id =
-                    require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID")?;
-                // ARM resource IDs are case-insensitive.
-                if !resource_id
-                    .to_ascii_lowercase()
-                    .starts_with("/subscriptions/")
-                {
-                    return Err(MarketplaceError::Configuration(
-                        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID must be the ARM resource ID of the OneUptime Kubernetes application.".to_string(),
-                    ));
-                }
-                let plan_id = require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID")?;
-                let client_id =
-                    require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID")?;
-                Ok(Some(Self::Azure {
-                    resource_id,
-                    plan_id,
-                    client_id,
-                }))
-            }
-            "google-cloud" | "gcp" => {
-                let service_name = env
-                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME")
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME (the product's Service Control service) is not set.".to_string(),
-                        )
-                    })?;
-                let consumer_id = env
-                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID")
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID is not set: mount the reporting secret Google Cloud Marketplace created for this deployment (its consumer-id key).".to_string(),
-                        )
-                    })?;
-                let reporting_key = env
-                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY")
-                    .filter(|key| is_service_account_key(key))
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY is not a service account key: mount the reporting secret's reporting-key.".to_string(),
-                        )
-                    })?;
-                // Shown only: a report is billed without it.
-                let entitlement_id =
-                    env.get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID");
-                Ok(Some(Self::GoogleCloud {
-                    service_name,
-                    consumer_id,
-                    reporting_key,
-                    entitlement_id,
-                }))
-            }
-            other => Err(MarketplaceError::Configuration(format!(
-                "unsupported ENTERPRISE_MARKETPLACE '{other}'"
-            ))),
+            );
+        }
+        if is_placeholder(&client_id) {
+            problems.push(
+                "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID (global.azure.identity.clientId) is not set."
+                    .to_string(),
+            );
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(Self::Azure {
+            resource_id,
+            plan_id,
+            client_id,
+        })
+    }
+
+    fn read_google_cloud(env: &EnvSource) -> Result<Self, Vec<String>> {
+        let service_name = setting(env, "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME");
+        let consumer_id = setting(env, "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID");
+        let entitlement_id = setting(env, "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID");
+        let reporting_key = setting(env, "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY");
+        let mut problems = Vec::new();
+        if service_name.is_empty() {
+            problems.push("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME (the product's Service Control service) is not set.".to_string());
+        }
+        if consumer_id.is_empty() {
+            problems.push("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID is not set: mount the reporting secret Google Cloud Marketplace created for this deployment (its consumer-id key).".to_string());
+        }
+        if GoogleServiceAccountKey::parse(&reporting_key).is_none() {
+            problems.push("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY is not a service account key: mount the reporting secret's reporting-key.".to_string());
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(Self::GoogleCloud {
+            service_name,
+            consumer_id,
+            reporting_key,
+            // Shown only: a report is billed without it.
+            entitlement_id: (!entitlement_id.is_empty()).then_some(entitlement_id),
+        })
+    }
+
+    /// The marketplace the settings are for.
+    pub fn marketplace(&self) -> CloudMarketplaceKind {
+        match self {
+            Self::Aws { .. } => CloudMarketplaceKind::Aws,
+            Self::Azure { .. } => CloudMarketplaceKind::Azure,
+            Self::GoogleCloud { .. } => CloudMarketplaceKind::GoogleCloud,
         }
     }
 
@@ -468,12 +501,14 @@ impl SelfHostedMarketplaceConfig {
 
     /// Returns Node's canonical `CloudMarketplace` string (`"AWS"`, `"Azure"`, `"GoogleCloud"`).
     pub fn marketplace_name(&self) -> &'static str {
-        match self {
-            Self::Aws { .. } => "AWS",
-            Self::Azure { .. } => "Azure",
-            Self::GoogleCloud { .. } => "GoogleCloud",
-        }
+        self.marketplace().as_db_str()
     }
+}
+
+/// Whether `value` is an ARM resource ID: `/subscriptions/...`, in any case, as ARM
+/// IDs are case-insensitive.
+pub(crate) fn is_arm_resource_id(value: &str) -> bool {
+    value.to_ascii_lowercase().starts_with("/subscriptions/")
 }
 
 /// The AWS Region the pod runs in: `AWS_REGION`, then `AWS_DEFAULT_REGION`, as EKS sets
@@ -504,329 +539,6 @@ fn is_aws_region(value: &str) -> bool {
                 !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase())
             }
         })
-}
-
-/// Whether `raw` is a Google service account key, as its JSON or base64 of it: an object
-/// with a `client_email` and a `private_key` that is one (`parseServiceAccountKey`).
-fn is_service_account_key(raw: &str) -> bool {
-    let json = if raw.starts_with('{') {
-        raw.as_bytes().to_vec()
-    } else {
-        decode_base64_leniently(raw)
-    };
-    let Ok(serde_json::Value::Object(key)) = serde_json::from_slice(&json) else {
-        return false;
-    };
-    let client_email = key.get("client_email").and_then(serde_json::Value::as_str);
-    let private_key = key.get("private_key").and_then(serde_json::Value::as_str);
-    client_email.is_some_and(|email| !email.is_empty())
-        && private_key.is_some_and(|private_key| private_key.contains("PRIVATE KEY"))
-}
-
-/// Base64 as Node's `Buffer.from(text, "base64")` takes it: either alphabet, padding or
-/// none, whitespace ignored. Anything else decodes to nothing.
-fn decode_base64_leniently(text: &str) -> Vec<u8> {
-    const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new()
-        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-        .with_decode_allow_trailing_bits(true);
-    const STANDARD: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, LENIENT);
-    const URL_SAFE: GeneralPurpose = GeneralPurpose::new(&alphabet::URL_SAFE, LENIENT);
-    let compact: String = text.split_ascii_whitespace().collect();
-    STANDARD
-        .decode(&compact)
-        .or_else(|_| URL_SAFE.decode(&compact))
-        .unwrap_or_default()
-}
-
-fn require_non_placeholder(env: &EnvSource, key: &str) -> Result<String, MarketplaceError> {
-    let val = env
-        .get(key)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| MarketplaceError::Configuration(format!("{key} is required")))?;
-    if val.eq_ignore_ascii_case("DONOTMODIFY") {
-        return Err(MarketplaceError::Configuration(format!(
-            "{key} still contains placeholder DONOTMODIFY"
-        )));
-    }
-    Ok(val.to_string())
-}
-
-fn default_billing_version() -> u32 {
-    1
-}
-
-/// Currently observed UTC hour (`EnterpriseMarketplaceObservedHour`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObservedUsageHour {
-    /// Start of the UTC hour.
-    pub hour_start: DateTime<Utc>,
-    /// Maximum users observed during this hour.
-    #[serde(default)]
-    pub users: u64,
-}
-
-/// A queued hourly usage report awaiting marketplace acceptance (`EnterpriseMarketplaceUsageReport`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingUsageReport {
-    /// Start of the reported UTC hour.
-    pub hour_start: DateTime<Utc>,
-    /// User-hours quantity to report.
-    #[serde(default)]
-    pub quantity: u64,
-    /// Stable idempotency key for this installation + hour.
-    pub idempotency_key: String,
-    /// Number of send attempts already claimed.
-    #[serde(default)]
-    pub attempts: u32,
-}
-
-/// Last report accepted by the marketplace (`EnterpriseMarketplaceAcceptedReport`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcceptedUsageReport {
-    /// Start of the reported UTC hour.
-    pub hour_start: DateTime<Utc>,
-    /// Reported user-hours quantity.
-    #[serde(default)]
-    pub quantity: u64,
-    /// Report identifier returned by or generated for the marketplace.
-    pub report_id: String,
-    /// When the marketplace accepted the report.
-    pub accepted_at: DateTime<Utc>,
-}
-
-/// Persisted self-hosted marketplace metering & verification state (`GlobalConfig.enterpriseMarketplaceBilling`).
-///
-/// Compatible with Node's `EnterpriseMarketplaceBillingState` (version 1) AND `ou-app`'s
-/// `EnterpriseMarketplaceBillingState::from_json`, preserving all unknown fields via `extra`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelfHostedUsageState {
-    /// Schema version (always `1` for Node & `ou-app` compatibility).
-    #[serde(default = "default_billing_version")]
-    pub version: u32,
-    /// Marketplace identifier (`"AWS"`, `"Azure"`, `"GoogleCloud"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub marketplace: Option<String>,
-    /// Highest user count observed in the current UTC hour.
-    #[serde(default)]
-    pub observed_users: u64,
-    /// Currently watched UTC hour (Node format).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed_hour: Option<ObservedUsageHour>,
-    /// Pending hourly reports awaiting acceptance (Node format).
-    #[serde(default)]
-    pub pending_reports: Vec<PendingUsageReport>,
-    /// Carried-over unreported user-hours (Node format).
-    #[serde(default)]
-    pub carried_user_hours: u64,
-    /// Last accepted report summary (Node format).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_accepted_report: Option<AcceptedUsageReport>,
-    /// UTC hour currently claimed for reporting (persisted BEFORE outbound HTTP call!).
-    #[serde(default)]
-    pub claimed_hour: Option<DateTime<Utc>>,
-    /// Last UTC hour successfully reported.
-    #[serde(default)]
-    pub last_reported_hour: Option<DateTime<Utc>>,
-    /// Timestamp of last accepted marketplace verification.
-    #[serde(default)]
-    pub verified_at: Option<DateTime<Utc>>,
-    /// Timestamp of last marketplace refusal (e.g. cancelled/unentitled).
-    #[serde(default)]
-    pub refused_at: Option<DateTime<Utc>>,
-    /// Marketplace refusal explanation, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<String>,
-    /// Last transient problem description, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_problem: Option<String>,
-    /// Timestamp of last transient problem, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_problem_at: Option<DateTime<Utc>>,
-    /// Any additional fields written by Node or newer releases, preserved untouched.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-impl Default for SelfHostedUsageState {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            marketplace: None,
-            observed_users: 0,
-            observed_hour: None,
-            pending_reports: Vec::new(),
-            carried_user_hours: 0,
-            last_accepted_report: None,
-            claimed_hour: None,
-            last_reported_hour: None,
-            verified_at: None,
-            refused_at: None,
-            refusal: None,
-            last_problem: None,
-            last_problem_at: None,
-            extra: BTreeMap::new(),
-        }
-    }
-}
-
-/// Outcome returned by the outbound self-hosted marketplace reporter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelfHostedReportOutcome {
-    /// Usage accepted and entitlement verified.
-    Accepted,
-    /// Entitlement explicitly refused (cancelled/revoked).
-    Refused,
-    /// Transient transport/5xx error (does not mark refused).
-    TransientError,
-}
-
-/// Outbound reporter trait for EKS/AKS/GKE usage APIs.
-#[async_trait]
-pub trait SelfHostedUsageTransport: Send + Sync + fmt::Debug {
-    /// Sends the claimed hour's user count to the cloud provider metering endpoint.
-    async fn report_usage(&self, hour: DateTime<Utc>, user_count: u64) -> SelfHostedReportOutcome;
-}
-
-/// Persistence hook for `SelfHostedUsageState` guaranteeing crash-safe claim-before-send ordering.
-#[async_trait]
-pub trait SelfHostedUsageStore: Send + Sync + fmt::Debug {
-    /// Loads persisted state.
-    async fn load(&self) -> Result<SelfHostedUsageState, String>;
-    /// Persists updated state synchronously before outbound HTTP calls.
-    async fn save(&self, state: &SelfHostedUsageState) -> Result<(), String>;
-}
-
-/// Executes the crash-safe hourly self-hosted marketplace reporting job under Valkey lock:
-/// `observe -> prepare -> persist claim BEFORE HTTP -> report -> applyOutcome -> persist`.
-/// Returns `Ok(true)` if `verified_at` or `refused_at` changed (signaling caller to refresh `LicenseProvider`).
-pub async fn run_self_hosted_usage_job(
-    lock: &dyn DistributedLock,
-    store: &dyn SelfHostedUsageStore,
-    transport: &dyn SelfHostedUsageTransport,
-    total_installation_users: u64,
-    now: DateTime<Utc>,
-) -> Result<bool, MarketplaceError> {
-    run_self_hosted_usage_job_for_marketplace(
-        lock,
-        store,
-        transport,
-        None,
-        total_installation_users,
-        now,
-    )
-    .await
-}
-
-/// Same as [`run_self_hosted_usage_job`], stamping `version: 1` and `marketplace` (e.g. `"AWS"`,
-/// `"Azure"`, `"GoogleCloud"`) onto the saved `GlobalConfig.enterpriseMarketplaceBilling` JSON
-/// so `ou-app`'s `EnterpriseMarketplaceBillingState::from_json` reads it reliably.
-pub async fn run_self_hosted_usage_job_for_marketplace(
-    lock: &dyn DistributedLock,
-    store: &dyn SelfHostedUsageStore,
-    transport: &dyn SelfHostedUsageTransport,
-    marketplace: Option<&str>,
-    total_installation_users: u64,
-    now: DateTime<Utc>,
-) -> Result<bool, MarketplaceError> {
-    let lease = lock
-        .acquire(SELF_HOSTED_USAGE_LOCK_KEY, SELF_HOSTED_USAGE_LOCK_TTL)
-        .await
-        .map_err(|e| MarketplaceError::Transient(format!("lock error: {e}")))?;
-    let Some(lease) = lease else {
-        return Ok(false);
-    };
-
-    let result = async {
-        let mut state = store.load().await.map_err(MarketplaceError::Transient)?;
-        state.version = 1;
-        if let Some(mp) = marketplace {
-            state.marketplace = Some(mp.to_string());
-        }
-        let prev_verified = state.verified_at;
-        let prev_refused = state.refused_at;
-
-        // 1. observe()
-        state.observed_users = state.observed_users.max(total_installation_users);
-        let current_hour = now
-            .with_minute(0)
-            .and_then(|dt| dt.with_second(0))
-            .and_then(|dt| dt.with_nanosecond(0))
-            .unwrap_or(now);
-        state.observed_hour = Some(ObservedUsageHour {
-            hour_start: current_hour,
-            users: state.observed_users,
-        });
-
-        // 2. prepare() — claim target hour ONLY if not already claimed or reported
-        let target_hour = marketplace_usage_hour(now);
-        if state.claimed_hour == Some(target_hour) || state.last_reported_hour == Some(target_hour)
-        {
-            store
-                .save(&state)
-                .await
-                .map_err(MarketplaceError::Transient)?;
-            return Ok(false);
-        }
-        let users_to_report = state.observed_users.max(1);
-        state.claimed_hour = Some(target_hour);
-        let idempotency_key = format!("usage-{}", target_hour.timestamp());
-
-        // 3. CRITICAL: persist claim BEFORE outbound HTTP call (crash-safe at-most-once per hour!)
-        store
-            .save(&state)
-            .await
-            .map_err(MarketplaceError::Transient)?;
-
-        // 4. transport.report_usage()
-        let outcome = transport.report_usage(target_hour, users_to_report).await;
-
-        // 5. applyOutcome()
-        match outcome {
-            SelfHostedReportOutcome::Accepted => {
-                state.last_reported_hour = Some(target_hour);
-                state.verified_at = Some(now);
-                state.observed_users = 0;
-                state.last_problem = None;
-                state.last_problem_at = None;
-                state
-                    .pending_reports
-                    .retain(|r| r.hour_start != target_hour);
-                state.last_accepted_report = Some(AcceptedUsageReport {
-                    hour_start: target_hour,
-                    quantity: users_to_report,
-                    report_id: idempotency_key,
-                    accepted_at: now,
-                });
-            }
-            SelfHostedReportOutcome::Refused => {
-                state.refused_at = Some(now);
-                state.refusal = Some("Marketplace refused usage report.".to_string());
-            }
-            SelfHostedReportOutcome::TransientError => {
-                // Leave claimed_hour intact to prevent double-billing if the request succeeded server-side.
-                state.last_problem =
-                    Some("Transient error reporting usage to marketplace.".to_string());
-                state.last_problem_at = Some(now);
-            }
-        }
-
-        // 6. persist final state
-        store
-            .save(&state)
-            .await
-            .map_err(MarketplaceError::Transient)?;
-
-        Ok(state.verified_at != prev_verified || state.refused_at != prev_refused)
-    }
-    .await;
-
-    let _ = lock.release(&lease).await;
-    result
 }
 
 /// Classifies a self-hosted Kubernetes marketplace license (`MarketplaceLicense.ts`):
@@ -957,11 +669,28 @@ pub struct PendingMarketplaceClaim {
 }
 
 /// A purchase as the marketplace that sold it resolved a buyer's token.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedMarketplacePurchase {
     /// The marketplace's id for the purchase (`externalSubscriptionId`): AWS's
     /// license ARN, Azure's SaaS subscription id, Google's account id.
     pub external_subscription_id: String,
+    /// What the marketplace said of it, written onto its record (`MarketplacePurchaseFacts`):
+    /// AWS the buyer's account its usage is metered against and the agreement it is read
+    /// back by; Microsoft the subscription's plan, offer, quantity, tenant, purchaser and
+    /// trial.
+    pub facts: MarketplacePurchaseFacts,
+    /// Where the marketplace says it stands, when it said so.
+    pub status: Option<PurchaseStatus>,
+}
+
+impl ResolvedMarketplacePurchase {
+    /// A purchase the marketplace named by `external_subscription_id` alone.
+    pub fn new(external_subscription_id: impl Into<String>) -> Self {
+        Self {
+            external_subscription_id: external_subscription_id.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Why a marketplace did not resolve a buyer's token to a purchase.
@@ -2097,7 +1826,6 @@ pub(crate) const VERCEL_SIGN_IN_UNCHECKED: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_app::licensing::EnterpriseMarketplaceBillingState;
 
     #[test]
     fn cloud_marketplace_kind_uses_node_db_names_and_accepts_legacy_aliases() {
@@ -2136,205 +1864,34 @@ mod tests {
     }
 
     #[test]
-    fn self_hosted_usage_state_reads_node_json_and_roundtrips_with_ou_app() {
-        // Exact Node EnterpriseMarketplaceBillingState JSON (no observedUsers field!).
-        let node_json = serde_json::json!({
-            "version": 1,
-            "marketplace": "AWS",
-            "observedHour": { "hourStart": "2026-12-10T10:00:00.000Z", "users": 14 },
-            "pendingReports": [{
-                "hourStart": "2026-12-10T09:00:00.000Z",
-                "quantity": 12,
-                "idempotencyKey": "k-1",
-                "attempts": 1
-            }],
-            "carriedUserHours": 3,
-            "verifiedAt": "2026-12-10T09:05:00.000Z",
-            "futureUnknownField": "preserved"
-        });
-        let parsed: SelfHostedUsageState = serde_json::from_value(node_json).unwrap_or_default();
-        assert_eq!(parsed.version, 1);
-        assert_eq!(parsed.marketplace.as_deref(), Some("AWS"));
-        assert_eq!(parsed.carried_user_hours, 3);
-        assert_eq!(parsed.pending_reports.len(), 1);
-        assert_eq!(
-            parsed
-                .extra
-                .get("futureUnknownField")
-                .and_then(serde_json::Value::as_str),
-            Some("preserved")
-        );
-
-        // Default version when omitted from stored JSON.
-        let minimal: SelfHostedUsageState =
-            serde_json::from_value(serde_json::json!({})).unwrap_or_default();
-        assert_eq!(minimal.version, 1);
-
-        // Must remain readable by ou-app's EnterpriseMarketplaceBillingState::from_json!
-        let reserialized = serde_json::to_value(&parsed).unwrap_or_default();
-        let app_state = EnterpriseMarketplaceBillingState::from_json(&reserialized);
-        assert!(app_state.is_some());
-        assert_eq!(
-            app_state.as_ref().map(|s| s.marketplace().as_str()),
-            Some("AWS")
-        );
-
-        let aws_cfg = SelfHostedMarketplaceConfig::Aws {
-            product_code: "pc".to_string(),
-            region: "us-east-1".to_string(),
-            web_identity_token_file: "/tmp/t".to_string(),
-        };
-        let az_cfg = SelfHostedMarketplaceConfig::Azure {
-            resource_id: "/subscriptions/1".to_string(),
-            plan_id: "p".to_string(),
-            client_id: "c".to_string(),
-        };
-        let gcp_cfg = SelfHostedMarketplaceConfig::GoogleCloud {
+    fn a_stored_marketplace_name_is_read_exactly() {
+        for kind in [
+            CloudMarketplaceKind::Aws,
+            CloudMarketplaceKind::Azure,
+            CloudMarketplaceKind::GoogleCloud,
+            CloudMarketplaceKind::Vercel,
+        ] {
+            assert_eq!(
+                CloudMarketplaceKind::from_db_str(kind.as_db_str()),
+                Some(kind)
+            );
+        }
+        // Node compares the stored value as it is: no other spelling is one.
+        assert_eq!(CloudMarketplaceKind::from_db_str("aws"), None);
+        let gcp = SelfHostedMarketplaceConfig::GoogleCloud {
             service_name: "s".to_string(),
             consumer_id: "project_number:1".to_string(),
             reporting_key: "{}".to_string(),
             entitlement_id: None,
         };
-        assert_eq!(aws_cfg.marketplace_name(), "AWS");
-        assert_eq!(az_cfg.marketplace_name(), "Azure");
-        assert_eq!(gcp_cfg.marketplace_name(), "GoogleCloud");
-    }
-
-    #[tokio::test]
-    async fn self_hosted_usage_job_sets_marketplace_and_prunes_pending_reports() {
-        #[derive(Debug)]
-        struct TestLock;
-        #[async_trait]
-        impl DistributedLock for TestLock {
-            async fn acquire(
-                &self,
-                key: &str,
-                _ttl: std::time::Duration,
-            ) -> Result<Option<ou_cache::LockLease>, ou_cache::CacheError> {
-                Ok(Some(ou_cache::LockLease {
-                    key: key.to_string(),
-                    token: "tok".to_string(),
-                }))
-            }
-            async fn release(
-                &self,
-                _lease: &ou_cache::LockLease,
-            ) -> Result<bool, ou_cache::CacheError> {
-                Ok(true)
-            }
-        }
-        #[derive(Debug)]
-        struct TestStore(RwLock<SelfHostedUsageState>);
-        #[async_trait]
-        impl SelfHostedUsageStore for TestStore {
-            async fn load(&self) -> Result<SelfHostedUsageState, String> {
-                Ok(self.0.read().clone())
-            }
-            async fn save(&self, state: &SelfHostedUsageState) -> Result<(), String> {
-                *self.0.write() = state.clone();
-                Ok(())
-            }
-        }
-        #[derive(Debug)]
-        struct AcceptTransport;
-        #[async_trait]
-        impl SelfHostedUsageTransport for AcceptTransport {
-            async fn report_usage(
-                &self,
-                _hour: DateTime<Utc>,
-                _user_count: u64,
-            ) -> SelfHostedReportOutcome {
-                SelfHostedReportOutcome::Accepted
-            }
-        }
-
-        let now = Utc::now();
-        let target_hour = marketplace_usage_hour(now);
-        let initial = SelfHostedUsageState {
-            pending_reports: vec![PendingUsageReport {
-                hour_start: target_hour,
-                quantity: 4,
-                idempotency_key: "k-1".to_string(),
-                attempts: 1,
-            }],
-            ..SelfHostedUsageState::default()
+        assert_eq!(gcp.marketplace_name(), "GoogleCloud");
+        assert_eq!(gcp.gcp_metric_name().as_deref(), Some("s/users"));
+        let aws = SelfHostedMarketplaceConfig::Aws {
+            product_code: "pc".to_string(),
+            region: "us-east-1".to_string(),
+            web_identity_token_file: "/t".to_string(),
         };
-        let store = TestStore(RwLock::new(initial));
-        assert!(format!("{TestLock:?}{store:?}{AcceptTransport:?}").contains("TestStore"));
-        let changed = run_self_hosted_usage_job_for_marketplace(
-            &TestLock,
-            &store,
-            &AcceptTransport,
-            Some("AWS"),
-            7,
-            now,
-        )
-        .await;
-        assert_eq!(changed.ok(), Some(true));
-        let saved = store.0.read().clone();
-        assert_eq!(saved.marketplace.as_deref(), Some("AWS"));
-        assert!(saved.pending_reports.is_empty());
-
-        // Exercise None marketplace + Refused + TransientError + load/save errors in lib test.
-        #[derive(Debug)]
-        struct FixedTransport(SelfHostedReportOutcome);
-        #[async_trait]
-        impl SelfHostedUsageTransport for FixedTransport {
-            async fn report_usage(
-                &self,
-                _hour: DateTime<Utc>,
-                _user_count: u64,
-            ) -> SelfHostedReportOutcome {
-                self.0
-            }
-        }
-        for outcome in [
-            SelfHostedReportOutcome::Refused,
-            SelfHostedReportOutcome::TransientError,
-        ] {
-            let st = TestStore(RwLock::new(SelfHostedUsageState::default()));
-            let tr = FixedTransport(outcome);
-            assert!(format!("{tr:?}").contains("FixedTransport"));
-            let _ =
-                run_self_hosted_usage_job_for_marketplace(&TestLock, &st, &tr, None, 3, now).await;
-        }
-        let claimed_store = TestStore(RwLock::new(saved.clone()));
-        assert_eq!(
-            run_self_hosted_usage_job_for_marketplace(
-                &TestLock,
-                &claimed_store,
-                &AcceptTransport,
-                None,
-                7,
-                now,
-            )
-            .await
-            .ok(),
-            Some(false)
-        );
-        // Exercise store.save failure on already-claimed hour (covers save error path).
-        #[derive(Debug)]
-        struct FailingSaveStore(SelfHostedUsageState);
-        #[async_trait]
-        impl SelfHostedUsageStore for FailingSaveStore {
-            async fn load(&self) -> Result<SelfHostedUsageState, String> {
-                Ok(self.0.clone())
-            }
-            async fn save(&self, _state: &SelfHostedUsageState) -> Result<(), String> {
-                Err("db save error".to_string())
-            }
-        }
-        let failing = FailingSaveStore(saved);
-        assert!(format!("{failing:?}").contains("FailingSaveStore"));
-        assert!(run_self_hosted_usage_job_for_marketplace(
-            &TestLock,
-            &failing,
-            &AcceptTransport,
-            Some("AWS"),
-            7,
-            now,
-        )
-        .await
-        .is_err());
+        assert_eq!(aws.gcp_metric_name(), None);
+        assert_eq!(aws.marketplace_name(), "AWS");
     }
 }

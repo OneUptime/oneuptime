@@ -10,16 +10,15 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
-use ou_app::workers::{
-    self, requeue_waiting_workflows_on_boot, run_adaptive_autonomy_evaluation, ServerProductsGate,
-};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_app::workers::{self, requeue_waiting_workflows_on_boot, ServerProductsGate};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::OwnerProductGate;
 use ou_workers::queues::QueueName;
@@ -79,7 +78,8 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     );
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
     // expiry, the discovered devices' age-out, the telemetry retention sweeps, the monitor
-    // heartbeat sweep and the answers to GitHub threads run here.
+    // heartbeat sweep, the answers to GitHub threads and the revocation of the tokens code
+    // fixes pushed with run here.
     let check_heartbeat = ou_monitor::incoming_jobs::CHECK_HEARTBEAT;
     let mut ported = vec![
         ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
@@ -90,6 +90,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         check_heartbeat,
         "TelemetryMonitor:MonitorTelemetryMonitor",
         ou_ai::code_fix::github_run_outcome_sweep::JOB_NAME,
+        ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
     ];
     ported.extend(
         ou_domain_core::infra_jobs::connection_tests::KINDS
@@ -97,6 +98,17 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             .map(|kind| kind.job_name),
     );
     for ported in ported {
+        assert!(
+            !jobs
+                .runtime
+                .unported_jobs()
+                .iter()
+                .any(|job| job.job_name == ported),
+            "{ported}: {info}"
+        );
+    }
+    // So do the custom domains' fifteen certificate jobs (#14509).
+    for ported in ou_domain_core::custom_domain_certificates::jobs::job_names() {
         assert!(
             !jobs
                 .runtime
@@ -399,6 +411,160 @@ async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valk
     Ok(())
 }
 
+/// `AIInsight:ScanForInsights` runs `ou-ai`'s scan in the server's workers (#14466 finding 6):
+/// a project's new exception becomes an insight for a person to act on.
+#[tokio::test]
+async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let mut comp = composition(&services, &[]).await?;
+    // Single-node: where the scan stopped is kept in the server's own memory.
+    comp.datastores.cache = None;
+    let pool = comp.datastores.postgres.clone();
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableExceptionInsights")
+           VALUES ($1, 1, 'Insights', $2, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("insights-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout', $3)"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("checkout-{service_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "message", "exceptionType", "fingerprint", "occuranceCount", "firstSeenAt",
+               "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'cart is empty', 'TypeError', 'fp-app', 4,
+                   NOW() - INTERVAL '1 hour', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(service_id)
+    .execute(&pool)
+    .await?;
+
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&comp).await?;
+    let job = workers::AI_INSIGHT_SCAN_JOB_NAME;
+    let handler = jobs
+        .runtime
+        .dictionary()
+        .get_handler(job)
+        .ok_or("the scan is registered")?;
+    handler
+        .run(WorkerJobContext::new(
+            job,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::none(),
+        ))
+        .await?;
+
+    let (insight_type, status, title): (String, String, String) = sqlx::query_as(
+        r#"SELECT "insightType", "status", "title" FROM "AIInsight" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(insight_type, "NewException");
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(title, "New exception: TypeError: cart is empty in checkout");
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
+/// The reads of the projects' AI connections run in the server's workers with `ou-ai`'s
+/// connectors (#14466 finding 3): the schedule queues a due connection's read, and the read of
+/// a connection whose provider is not ported says nothing was imported, never that it read.
+#[tokio::test]
+async fn the_server_s_workers_read_ai_connections() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let comp = composition(&services, &[]).await?;
+    let pool = comp.datastores.postgres.clone();
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'AI', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("ai-connections-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let connection_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets)
+           VALUES (1, $1, 'Cursor', 'cursor', '{}') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&comp).await?;
+    let run = |job: &'static str, payload: serde_json::Value| {
+        let handler = jobs.runtime.dictionary().get_handler(job);
+        async move {
+            handler
+                .ok_or("the job is registered")?
+                .run(WorkerJobContext::new(
+                    job,
+                    QueueName::Worker,
+                    payload,
+                    JobDeadline::none(),
+                ))
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        }
+    };
+    run("LlmObservability:PullDueConnections", json!({})).await?;
+    let queued: Vec<serde_json::Value> =
+        sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "idempotency_key" = $1"#)
+            .bind(format!("llm-connection-pull-{connection_id}"))
+            .fetch_all(&pool)
+            .await?;
+    // The server's own schedule may have queued it as well; it is the same read either way.
+    let read = json!({
+        "jobName": "LlmObservability:PullConnection",
+        "data": { "connectionId": connection_id.to_string() }
+    });
+    assert!(queued.contains(&read), "{queued:?}");
+    run(
+        "LlmObservability:PullConnection",
+        json!({ "data": { "connectionId": connection_id.to_string() } }),
+    )
+    .await?;
+    let (last_error, last_successful_pull_at): (Option<String>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "lastError", "lastSuccessfulPullAt" FROM "LlmObservabilityConnection"
+                WHERE "_id" = $1"#,
+        )
+        .bind(connection_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        last_error.as_deref(),
+        Some("Reading Cursor connections is not available on this server yet, so nothing was imported.")
+    );
+    assert_eq!(last_successful_pull_at, None);
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_module_that_names_nothing_leaves_oneuptime_s_own_name() -> TestResult {
     let unnamed: Arc<dyn EnterpriseModule> = Arc::new(Branded(None));
@@ -487,125 +653,5 @@ async fn waiting_workflows_are_requeued_idempotently_on_boot_and_blob_durability
     .fetch_one(&pool)
     .await?;
     assert_eq!(queued_count, 1);
-    Ok(())
-}
-
-/// Verifies the real `AI:EvaluateAdaptiveAutonomy` executor (`#14463` Finding 7)
-/// enforces `ou-ai`'s `evaluate_adaptive_autonomy_policy`:
-/// - `< 5` settled runs are NOT demoted (overriding `ou-workers`'s old `>= 3` stub),
-/// - `>= 60%` verified (3/5) is NOT demoted,
-/// - `< 60%` verified (2/5) IS demoted from `FullAuto` to `Suggest`,
-/// - a demoted rule re-enabled within 24h is protected by the cooldown cache.
-#[tokio::test]
-async fn adaptive_autonomy_executor_enforces_five_runs_sixty_percent_and_cooldown() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let cache = LocalCacheBackend::new(1024);
-    let now = Utc::now();
-
-    let project_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Autonomy', $1) RETURNING _id"#,
-    )
-    .bind(format!("autonomy-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-
-    let make_rule = |name: &str| {
-        let pool = pool.clone();
-        let name = name.to_string();
-        async move {
-            sqlx::query_scalar::<_, Uuid>(
-                r#"INSERT INTO "AutoRemediationRule" (
-                       version, "projectId", name, "isEnabled", "executionMode", "triggerEntityType"
-                   ) VALUES (1, $1, $2, TRUE, 'FullAuto', 'Incident') RETURNING _id"#,
-            )
-            .bind(project_id)
-            .bind(name)
-            .fetch_one(&pool)
-            .await
-        }
-    };
-
-    let rule_few = make_rule("Rule Few Runs").await?;
-    let rule_passing = make_rule("Rule Passing 60%").await?;
-    let rule_failing = make_rule("Rule Failing 40%").await?;
-
-    let add_suggestions = |rule_id: Uuid, verified: usize, failed: usize| {
-        let pool = pool.clone();
-        async move {
-            for (count, status) in [(verified, "Verified"), (failed, "Failed")] {
-                for _ in 0..count {
-                    sqlx::query(
-                        r#"INSERT INTO "AutoRemediationSuggestion" (
-                               "_id", version, "projectId", "autoRemediationRuleId",
-                               "suggestionType", "status", "executionMode", "verificationStatus",
-                               "createdAt", "updatedAt"
-                           ) VALUES ($1, 1, $2, $3, 'Runbook', 'AutoExecuted', 'FullAuto', $4, $5, $5)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(rule_id)
-                    .bind(status)
-                    .bind(now - ChronoDuration::hours(1))
-                    .execute(&pool)
-                    .await?;
-                }
-            }
-            Ok::<_, sqlx::Error>(())
-        }
-    };
-
-    // 4 failed runs (< 5 minimum) -> must stay FullAuto.
-    add_suggestions(rule_few, 0, 4).await?;
-    // 3 verified + 2 failed (60%) -> must stay FullAuto.
-    add_suggestions(rule_passing, 3, 2).await?;
-    // 2 verified + 3 failed (40% < 60%) -> must be demoted to Suggest.
-    add_suggestions(rule_failing, 2, 3).await?;
-
-    let demoted =
-        run_adaptive_autonomy_evaluation(&pool, &cache, &JobDeadline::none(), now).await?;
-    assert_eq!(demoted, 1);
-
-    let mode_of = |rule_id: Uuid| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query_scalar::<_, String>(
-                r#"SELECT "executionMode" FROM "AutoRemediationRule" WHERE "_id" = $1"#,
-            )
-            .bind(rule_id)
-            .fetch_one(&pool)
-            .await
-        }
-    };
-    assert_eq!(mode_of(rule_few).await?, "FullAuto");
-    assert_eq!(mode_of(rule_passing).await?, "FullAuto");
-    assert_eq!(mode_of(rule_failing).await?, "Suggest");
-
-    // Re-enabling FullAuto within 24h respects the cooldown and does not re-demote.
-    sqlx::query(
-        r#"UPDATE "AutoRemediationRule" SET "executionMode" = 'FullAuto' WHERE "_id" = $1"#,
-    )
-    .bind(rule_failing)
-    .execute(&pool)
-    .await?;
-    let within_cooldown = run_adaptive_autonomy_evaluation(
-        &pool,
-        &cache,
-        &JobDeadline::none(),
-        now + ChronoDuration::hours(12),
-    )
-    .await?;
-    assert_eq!(within_cooldown, 0);
-    assert_eq!(mode_of(rule_failing).await?, "FullAuto");
-
-    // After 25h (past 24h cooldown), it demotes again.
-    let after_cooldown = run_adaptive_autonomy_evaluation(
-        &pool,
-        &cache,
-        &JobDeadline::none(),
-        now + ChronoDuration::hours(25),
-    )
-    .await?;
-    assert_eq!(after_cooldown, 1);
-    assert_eq!(mode_of(rule_failing).await?, "Suggest");
     Ok(())
 }

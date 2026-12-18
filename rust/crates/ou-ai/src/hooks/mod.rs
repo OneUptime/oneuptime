@@ -7,29 +7,41 @@
 //! - `AIConversation`, `AIConversationMessage` and `AIRunEvent` (`pinQueryToRequestingUser`):
 //!   a person's AI conversations, and the events of their AI runs, are theirs alone - reads
 //!   (and a conversation's updates and deletes) are held to the person's own.
+//! - `ExternalMcpServer` (`ExternalMcpServerService`): see [`external_mcp_server`].
 //! - `ExternalMcpToolReadOnlyMark` (`ExternalMcpToolReadOnlyMarkService`): see
 //!   [`external_mcp_tool_read_only_mark`].
+//! - `AIRun` and `AIAgentTaskPullRequest` (`AIRunService`, `AIAgentTaskPullRequestService`):
+//!   who reads OneUptime AI's runs and the pull requests they opened, and what a run created
+//!   through the API carries; see [`ai_run`].
 //!
 //! [`register_model_hooks`] registers them into the registry the server hands every
 //! `PgService`.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
     operational_wildcard_for, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy,
     HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind,
     OnUpdate, PgHookRegistry, PgRow, PgService, RbacEngine, UpdateBy,
 };
+use ou_model_hooks::project_default_row::ProjectDefaultRow;
 use ou_schema_ir::PgTableDescriptor;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::daily_limits::apply_ai_daily_limit_rules;
 
+pub mod ai_run;
+pub mod external_mcp_server;
 pub mod external_mcp_tool_read_only_mark;
 
+pub use ai_run::{
+    AiAgentTaskPullRequestHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
+    PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE,
+};
+pub use external_mcp_server::ExternalMcpServerHooks;
 pub use external_mcp_tool_read_only_mark::ExternalMcpToolReadOnlyMarkHooks;
 
 /// Who may change a provider's Base URL, told to anyone else (`getBaseUrlRefusal`): the
@@ -72,7 +84,7 @@ fn id_in(row: &PgRow, column: &str) -> Option<String> {
 }
 
 /// The table named `name`.
-fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     ou_db_pg::metadata::find_table(name)
         .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
 }
@@ -115,30 +127,8 @@ fn is_valid_uuid(id: &str) -> bool {
         })
 }
 
-/// Takes the default from every other row of `project_id` (`takeDefaultFromOtherRows`): the
-/// rows `keep_ids` names stay its default.
-async fn take_default_from_other_rows(
-    ctx: &HookContext<'_>,
-    project_id: &str,
-    keep_ids: &[String],
-) -> Result<(), DbError> {
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(project_id));
-    query.insert("isDefault".to_string(), Value::Bool(true));
-    query.insert(
-        "_id".to_string(),
-        json!({"_type": "IncludesNoneOrNull", "value": keep_ids}),
-    );
-    let mut data = Map::new();
-    data.insert("isDefault".to_string(), Value::Bool(false));
-    ctx.service
-        .update_by(
-            ctx.table,
-            UpdateBy::new(query, data, InteractionProps::root()),
-        )
-        .await?;
-    Ok(())
-}
+/// A project has one default provider.
+const PROVIDER_DEFAULT: ProjectDefaultRow = ProjectDefaultRow::new("isDefault");
 
 #[async_trait]
 impl ModelHooks for LlmProviderHooks {
@@ -161,13 +151,7 @@ impl ModelHooks for LlmProviderHooks {
         _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if created.get("isDefault") == Some(&Value::Bool(true)) {
-            if let (Some(id), Some(project_id)) =
-                (id_in(&created, "_id"), id_in(&created, "projectId"))
-            {
-                take_default_from_other_rows(&ctx, &project_id, &[id]).await?;
-            }
-        }
+        PROVIDER_DEFAULT.after_create(&ctx, &created).await?;
         Ok(created)
     }
 
@@ -188,46 +172,9 @@ impl ModelHooks for LlmProviderHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if on_update.update_by.data.get("isDefault") != Some(&Value::Bool(true))
-            || updated_ids.is_empty()
-        {
-            return Ok(());
-        }
-        let ids: Vec<String> = updated_ids.iter().map(Uuid::to_string).collect();
-        let mut query = Map::new();
-        query.insert(
-            "_id".to_string(),
-            json!({"_type": "Includes", "value": ids}),
-        );
-        let select: Map<String, Value> = [("_id", true), ("projectId", true)]
-            .into_iter()
-            .map(|(column, on)| (column.to_string(), Value::Bool(on)))
-            .collect();
-        let limit = u32::try_from(updated_ids.len()).unwrap_or(u32::MAX);
-        let updated = ctx
-            .service
-            .find_by(
-                ctx.table,
-                query,
-                Some(&select),
-                None,
-                0,
-                limit,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?;
-        // Each project's rows the update made its default stay its default.
-        let mut by_project: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for row in &updated.rows {
-            if let (Some(id), Some(project_id)) = (id_in(row, "_id"), id_in(row, "projectId")) {
-                by_project.entry(project_id).or_default().push(id);
-            }
-        }
-        for (project_id, keep_ids) in &by_project {
-            take_default_from_other_rows(&ctx, project_id, keep_ids).await?;
-        }
-        Ok(())
+        PROVIDER_DEFAULT
+            .after_update(&ctx, &on_update.update_by, updated_ids)
+            .await
     }
 }
 
@@ -343,9 +290,10 @@ impl ModelHooks for ProjectAiDailyLimitsHooks {
 }
 
 /// The tables whose hooks this crate holds, each with them.
-fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 5] {
+fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
     [
         ("LlmProvider", Arc::new(LlmProviderHooks)),
+        ("ExternalMcpServer", Arc::new(ExternalMcpServerHooks)),
         (
             "ExternalMcpToolReadOnlyMark",
             Arc::new(ExternalMcpToolReadOnlyMarkHooks),
@@ -376,10 +324,19 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 5] {
     ]
 }
 
-/// Registers the hooks of the AI models into `registry`.
-pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+/// Registers the hooks of the AI models into `registry`: an AI run created through the API is
+/// refused while a product it works on is off, as `server_products` and what an admin saved say.
+pub fn register_model_hooks(
+    registry: &mut PgHookRegistry,
+    server_products: &ServerProductsSource,
+) -> Result<(), HookRegistryError> {
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }
+    registry.register("AIRun", Arc::new(AiRunHooks::new(server_products.clone())))?;
+    registry.register(
+        "AIAgentTaskPullRequest",
+        Arc::new(AiAgentTaskPullRequestHooks),
+    )?;
     Ok(())
 }

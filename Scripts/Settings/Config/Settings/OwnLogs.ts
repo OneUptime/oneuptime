@@ -384,7 +384,7 @@ const OwnLogsSettings: SettingGroupDefinition = {
         value: "false",
         isNewBlock: true,
         comment: [
-          "BullMQ Queue Dashboard (Bull Board)",
+          "Queue Dashboard",
           "When enabled, exposes the queue inspector UI at /worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>.",
           "Both must be set for the dashboard to be mounted. The secret acts as the URL path segment that",
           "operators must know to reach the UI.",
@@ -401,11 +401,20 @@ const OwnLogsSettings: SettingGroupDefinition = {
     },
     {
       name: "DATASTORE_BOOT_WAIT_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      description:
+        "How long the server waits for PostgreSQL, Valkey and ClickHouse as it starts before it exits. Unset, as long as they take.",
+      min: 0,
+      isMinExcluded: true,
     },
     {
       name: "GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      description:
+        "How long one part of the shutdown (the open HTTP connections, the OTLP/gRPC and MQTT listeners) may take, from 1 to 120 seconds and never past GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS.",
+      defaultValue: "5000",
+      min: 1000,
+      max: 120000,
     },
   ] as Array<SettingDefinition>,
 };

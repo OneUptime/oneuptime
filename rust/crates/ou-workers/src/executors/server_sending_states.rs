@@ -250,6 +250,74 @@ impl ServerTelephonySettings {
         self
     }
 
+    /// The provider SMS (`false`) or calls (`true`) go out through: its own,
+    /// else the shared one, else Twilio (`CallAndSmsProviders`).
+    fn provider_of(&self, is_call: bool) -> &str {
+        let own = if is_call {
+            self.call_provider.as_deref()
+        } else {
+            self.sms_provider.as_deref()
+        };
+        non_empty(own)
+            .or(non_empty(self.call_and_sms_provider.as_deref()))
+            .unwrap_or("Twilio")
+    }
+
+    /// The gateway's URL, when SMS or calls go out through it
+    /// (`CallAndSmsProviders.getGateway`).
+    pub fn gateway_in_use(&self) -> Option<&str> {
+        let is_gateway = |provider: &str| {
+            provider.eq_ignore_ascii_case("Custom Gateway")
+                || provider.eq_ignore_ascii_case("Gateway")
+        };
+        (is_gateway(self.provider_of(false)) || is_gateway(self.provider_of(true)))
+            .then(|| non_empty(self.gateway_url.as_deref()))
+            .flatten()
+    }
+
+    /// Whether SMS or calls go out through the server's Twilio account, set up
+    /// (`ServerChannelSetup.getTwilioSetUpProblem` for either is none).
+    pub fn is_twilio_set_up(&self) -> bool {
+        let (sms, call) = self.set_up_problems();
+        (self.provider_of(false).eq_ignore_ascii_case("Twilio") && sms.is_none())
+            || (self.provider_of(true).eq_ignore_ascii_case("Twilio") && call.is_none())
+    }
+
+    /// The server's settings as `GlobalConfig` and the environment hold them.
+    pub async fn read(pool: &PgPool, env: &EnvSource) -> Result<Self, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
+                      "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
+                      "callAndSmsProvider", "callAndSmsGatewayUrl",
+                      "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(Self::default().with_environment(env));
+        };
+        let sms_provider_config: Option<Value> = row.try_get("smsProviderConfig")?;
+        let call_provider_config: Option<Value> = row.try_get("callProviderConfig")?;
+        Ok(Self {
+            call_and_sms_provider: row.try_get("callAndSmsProvider")?,
+            gateway_url: row.try_get("callAndSmsGatewayUrl")?,
+            sms_provider: row.try_get("smsProvider")?,
+            call_provider: row.try_get("callProvider")?,
+            has_sms_provider_config: has_anything(sms_provider_config.as_ref()),
+            has_call_provider_config: has_anything(call_provider_config.as_ref()),
+            twilio_account_sid: row.try_get("twilioAccountSID")?,
+            twilio_auth_token: row.try_get("twilioAuthToken")?,
+            twilio_primary_phone_number: row.try_get("twilioPrimaryPhoneNumber")?,
+            twilio_secondary_phone_numbers: row.try_get("twilioSecondaryPhoneNumbers")?,
+            twilio_sms_phone_numbers: row.try_get("twilioSmsPhoneNumbers")?,
+            twilio_used_for: row.try_get("twilioUsedFor")?,
+        }
+        .with_environment(env))
+    }
+
     /// What is missing for SMS and for calls (`ServerChannelSetup.readSetUpProblem`).
     pub fn set_up_problems(&self) -> (Option<&'static str>, Option<&'static str>) {
         let has_credentials = non_empty(self.twilio_account_sid.as_deref()).is_some()
@@ -410,10 +478,255 @@ pub async fn read_server_sending_states(
     })
 }
 
+/// The server's WhatsApp and Telegram (`ServerExtendedSendingChannel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerExtendedChannel {
+    /// Its WhatsApp, through Meta.
+    WhatsApp,
+    /// Its Telegram bot.
+    Telegram,
+}
+
+impl ServerExtendedChannel {
+    /// Both, in Node's order (`SERVER_EXTENDED_SENDING_CHANNELS`).
+    pub const ALL: [Self; 2] = [Self::WhatsApp, Self::Telegram];
+
+    /// Its key in `serverSendingHealth`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::WhatsApp => "whatsapp",
+            Self::Telegram => "telegram",
+        }
+    }
+}
+
+/// The settings WhatsApp and Telegram need (`ServerChannelSetup.getExtendedSetUpProblem`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerExtendedSettings {
+    /// `metaWhatsAppAccessToken`.
+    pub whatsapp_access_token: Option<String>,
+    /// `metaWhatsAppPhoneNumberId`.
+    pub whatsapp_phone_number_id: Option<String>,
+    /// `telegramBotToken`.
+    pub telegram_bot_token: Option<String>,
+}
+
+impl ServerExtendedSettings {
+    /// What is missing for `channel`, or none (`getExtendedSetUpProblem`).
+    pub fn set_up_problem(&self, channel: ServerExtendedChannel) -> Option<&'static str> {
+        match channel {
+            ServerExtendedChannel::WhatsApp => {
+                if non_empty(self.whatsapp_access_token.as_deref()).is_none() {
+                    Some("Meta WhatsApp access token is not configured.")
+                } else if non_empty(self.whatsapp_phone_number_id.as_deref()).is_none() {
+                    Some("Meta WhatsApp phone number ID is not configured.")
+                } else {
+                    None
+                }
+            }
+            ServerExtendedChannel::Telegram => non_empty(self.telegram_bot_token.as_deref())
+                .is_none()
+                .then_some("Telegram bot token is not configured."),
+        }
+    }
+}
+
+/// Where one of the server's extended channels stands
+/// (`ServerExtendedChannelHealthStatus`, as far as OneUptime Health reads it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerExtendedChannelState {
+    /// Which.
+    pub channel: ServerExtendedChannel,
+    /// Where it stands.
+    pub state: ServerChannelState,
+    /// Whether it fails because its credentials were refused when last checked.
+    pub is_credentials_refused: bool,
+    /// When its credentials were last checked, while it is set up.
+    pub credentials_checked_at: Option<String>,
+}
+
+/// Where `channel` stands, from its settings and what it remembers
+/// (`ServerSendingStatus.getExtendedChannelStatusFrom`).
+pub fn extended_state_of(
+    channel: ServerExtendedChannel,
+    settings: &ServerExtendedSettings,
+    entry: Option<&Value>,
+) -> ServerExtendedChannelState {
+    let problem = settings.set_up_problem(channel);
+    let state = state_of(problem, entry);
+    let field = |name: &str| said(entry.and_then(|entry| entry.get(name)));
+    // Its credentials are why only when its sends are not (`getFailure`).
+    let is_credentials_refused = state.state == ServerSendingState::Failing
+        && field("failingSince").is_none()
+        && field("credentialsProblem").is_some();
+    ServerExtendedChannelState {
+        channel,
+        is_credentials_refused,
+        credentials_checked_at: problem
+            .is_none()
+            .then(|| field("credentialsCheckedAt").map(str::to_string))
+            .flatten(),
+        state,
+    }
+}
+
+/// WhatsApp's token and phone number ID, Telegram's bot token, and what each remembers.
+type ExtendedSettingsRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Value>,
+);
+
+/// Where the server's WhatsApp and Telegram stand now, from `GlobalConfig`
+/// (`ServerSendingStatus.getExtendedChannelStatuses`). With no `GlobalConfig`
+/// row, neither is set up.
+/// The settings WhatsApp and Telegram need, as `GlobalConfig` holds them.
+pub async fn read_extended_settings(pool: &PgPool) -> Result<ServerExtendedSettings, sqlx::Error> {
+    let row: Option<ExtendedSettingsRow> = sqlx::query_as(
+        r#"SELECT "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId",
+                      "telegramBotToken", "serverSendingHealth"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::nil())
+    .fetch_optional(pool)
+    .await?;
+    let (whatsapp_access_token, whatsapp_phone_number_id, telegram_bot_token, _) =
+        row.unwrap_or_default();
+    Ok(ServerExtendedSettings {
+        whatsapp_access_token,
+        whatsapp_phone_number_id,
+        telegram_bot_token,
+    })
+}
+
+pub async fn read_extended_channel_states(
+    pool: &PgPool,
+) -> Result<Vec<ServerExtendedChannelState>, sqlx::Error> {
+    let row: Option<ExtendedSettingsRow> = sqlx::query_as(
+        r#"SELECT "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId",
+                      "telegramBotToken", "serverSendingHealth"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::nil())
+    .fetch_optional(pool)
+    .await?;
+    let (whatsapp_access_token, whatsapp_phone_number_id, telegram_bot_token, health) =
+        row.unwrap_or_default();
+    let settings = ServerExtendedSettings {
+        whatsapp_access_token,
+        whatsapp_phone_number_id,
+        telegram_bot_token,
+    };
+    Ok(ServerExtendedChannel::ALL
+        .iter()
+        .map(|channel| {
+            extended_state_of(
+                *channel,
+                &settings,
+                health.as_ref().and_then(|health| health.get(channel.key())),
+            )
+        })
+        .collect())
+}
+
+/// The server's WhatsApp and Telegram, as OneUptime Health reads them.
+#[derive(Debug, Clone)]
+pub struct HealthExtendedChannels {
+    pool: PgPool,
+}
+
+impl HealthExtendedChannels {
+    /// Read from the `GlobalConfig` of `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+fn time_of(text: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(text?.trim())
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
+}
+
+#[async_trait::async_trait]
+impl ou_admin::extended_channels::ExtendedChannelSource for HealthExtendedChannels {
+    async fn channels(
+        &self,
+    ) -> Result<Vec<ou_admin::extended_channels::ExtendedChannelFacts>, String> {
+        let states = read_extended_channel_states(&self.pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(states
+            .into_iter()
+            .map(|entry| ou_admin::extended_channels::ExtendedChannelFacts {
+                channel: entry.channel.key().to_string(),
+                is_failing: entry.state.state == ServerSendingState::Failing,
+                failing_since: time_of(entry.state.failing_since.as_deref()),
+                credentials_refused_at: entry
+                    .is_credentials_refused
+                    .then(|| time_of(entry.credentials_checked_at.as_deref()))
+                    .flatten(),
+                last_failure: entry.state.last_failure,
+            })
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn whatsapp_and_telegram_stand_by_their_settings_and_what_they_remember() {
+        let set_up = ServerExtendedSettings {
+            whatsapp_access_token: Some("token".to_string()),
+            whatsapp_phone_number_id: Some(" ".to_string()),
+            telegram_bot_token: Some("bot".to_string()),
+        };
+        let whatsapp = extended_state_of(ServerExtendedChannel::WhatsApp, &set_up, None);
+        assert_eq!(whatsapp.state.state, ServerSendingState::NotSetUp);
+        assert_eq!(
+            whatsapp.state.set_up_problem.as_deref(),
+            Some("Meta WhatsApp phone number ID is not configured.")
+        );
+        // Refused when its credentials were last checked: failing, for that.
+        let refused = json!({
+            "credentialsProblem": "Telegram refused the bot token.",
+            "credentialsCheckedAt": "2026-12-17T11:00:00.000Z",
+        });
+        let telegram = extended_state_of(ServerExtendedChannel::Telegram, &set_up, Some(&refused));
+        assert_eq!(telegram.state.state, ServerSendingState::Failing);
+        assert!(telegram.is_credentials_refused);
+        assert_eq!(
+            telegram.state.last_failure.as_deref(),
+            Some("Telegram refused the bot token.")
+        );
+        assert_eq!(
+            telegram.credentials_checked_at.as_deref(),
+            Some("2026-12-17T11:00:00.000Z")
+        );
+        // Its sends fail: that is why, whatever its credentials say.
+        let sends = json!({
+            "failingSince": "2026-12-17T09:00:00.000Z",
+            "lastFailure": "Telegram answered 502.",
+            "credentialsProblem": "Telegram refused the bot token.",
+        });
+        let failing = extended_state_of(ServerExtendedChannel::Telegram, &set_up, Some(&sends));
+        assert_eq!(failing.state.state, ServerSendingState::Failing);
+        assert!(!failing.is_credentials_refused);
+        assert_eq!(
+            failing.state.last_failure.as_deref(),
+            Some("Telegram answered 502.")
+        );
+        assert_eq!(
+            ServerExtendedSettings::default().set_up_problem(ServerExtendedChannel::Telegram),
+            Some("Telegram bot token is not configured.")
+        );
+    }
 
     #[test]
     fn a_channel_is_failing_while_its_sends_fail_or_are_not_delivered_or_its_credentials_refused() {

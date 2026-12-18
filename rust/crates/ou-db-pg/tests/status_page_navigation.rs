@@ -3,7 +3,7 @@
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 const MIGRATION: &str =
-    include_str!("../migrations/1809353779101-AddStatusPageNavigationViews.sql");
+    include_str!("../migrations/1809354500101-AddStatusPageNavigationViews.sql");
 
 #[test]
 fn navigation_migration_uses_online_ddl() {
@@ -13,7 +13,7 @@ fn navigation_migration_uses_online_ddl() {
 #[tokio::test]
 async fn navigation_migration_preserves_external_links_and_rejects_invalid_destinations(
 ) -> TestResult {
-    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
     let mut connection = pool.acquire().await?;
     // Shadow the baseline table to exercise the exact migration without unrelated foreign keys.
     sqlx::raw_sql(

@@ -437,7 +437,8 @@ pub struct AggregateRequest {
     pub group_by: Vec<String>,
     /// Optional attribute map keys to group by (max 4, supported on `MetricItemV3`).
     pub group_by_attribute_keys: Vec<String>,
-    /// Carry a full sample attributes map via `any(attributes)` when grouping by attributes.
+    /// When grouping by attributes, answer each row with every attribute of its newest data point,
+    /// the grouped ones over them.
     pub include_sample_attributes: bool,
     /// Optional single-pass Top-K ranking.
     pub top_k: Option<TopKConfig>,
@@ -1126,6 +1127,182 @@ fn extract_string_list(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
 /// How much of a column name a refused sort quotes back (`MAX_QUOTED_LENGTH`
 /// in `SortValidator.ts`).
 const MAX_QUOTED_SORT_COLUMN_CHARS: usize = 60;
+
+/// An aggregate as [`StatementGenerator::to_grouped_statement`] writes it: a value of each time
+/// bucket and group of the rows a source gives.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AggregateShape<'a> {
+    /// What is asked: the groups, the order and how many rows.
+    pub(crate) req: &'a AggregateRequest,
+    /// The length of a bucket.
+    pub(crate) interval: AggregationInterval,
+    /// The value, over the source's columns.
+    pub(crate) value: &'a str,
+    /// The `FROM` clause, filters and all, with each attribute key's value as
+    /// [`push_attribute_group_values`] names it.
+    pub(crate) source: &'a Statement,
+    /// Whether a read of the top groups ranks them by the column itself, rather than by the
+    /// values of their buckets: every aggregation of the same rows then keeps the same groups, so
+    /// a count read beside an average is of the series the average shows.
+    pub(crate) ranks_by_column: bool,
+}
+
+/// What an aggregate groups by beside time: its columns, then its attribute keys' values.
+fn group_terms(req: &AggregateRequest) -> Vec<String> {
+    let values = (0..req.group_by_attribute_keys.len()).map(|idx| format!("__attr_grp_{idx}"));
+    req.group_by.iter().cloned().chain(values).collect()
+}
+
+/// Each attribute key's value of a row, out of its map `map`, as `__attr_grp_<i>`; with a sample
+/// asked for, the whole map and the row's time too
+/// (`MetricService.appendAttributeGroupExtractionColumns`).
+pub(crate) fn push_attribute_group_values(stmt: &mut Statement, req: &AggregateRequest, map: &str) {
+    if req.group_by_attribute_keys.is_empty() {
+        return;
+    }
+    for (idx, key) in req.group_by_attribute_keys.iter().enumerate() {
+        stmt.push_sql(&format!(", {map}["));
+        stmt.push_text_param(key, ParamOptions::plain());
+        stmt.push_sql(&format!("] AS __attr_grp_{idx}"));
+    }
+    if req.include_sample_attributes {
+        stmt.push_sql(&format!(
+            ", {map} AS __sample_attrs, {} AS __sample_time",
+            req.aggregation_timestamp_column_name
+        ));
+    }
+}
+
+/// The attribute keys with the group's values, as the row's `attributes`; with a sample asked
+/// for, over the whole map of the group's newest data point
+/// (`MetricService.appendAttributeGroupMapColumn`).
+fn push_attribute_group_map(stmt: &mut Statement, req: &AggregateRequest) {
+    if req.group_by_attribute_keys.is_empty() {
+        return;
+    }
+    let (opening, closing) = match req.include_sample_attributes {
+        true => (
+            ", mapUpdate(argMax(__sample_attrs, __sample_time), map(",
+            ")) AS attributes",
+        ),
+        false => (", map(", ") AS attributes"),
+    };
+    stmt.push_sql(opening);
+    for (idx, key) in req.group_by_attribute_keys.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(", ");
+        }
+        stmt.push_text_param(key, ParamOptions::plain());
+        stmt.push_sql(&format!(", __attr_grp_{idx}"));
+    }
+    stmt.push_sql(closing);
+}
+
+/// The top groups of an aggregate and how many groups there are in all (`__total_groups`), in one
+/// read of the table (`MetricService.buildSinglePassTopKStatement`): the groups are ranked over
+/// the whole window, and counted before they are trimmed. Its order and its limit are the
+/// caller's to add.
+fn top_groups_statement(
+    shape: AggregateShape<'_>,
+    top_k: TopKConfig,
+) -> Result<Statement, ClickHouseError> {
+    let AggregateShape {
+        req,
+        interval,
+        value,
+        source,
+        ranks_by_column,
+    } = shape;
+    let agg_col = req.aggregate_column_name.as_str();
+    let ts_col = req.aggregation_timestamp_column_name.as_str();
+    let rank_by = top_k.rank_by.as_sql();
+    let terms = group_terms(req);
+    let groups = terms.join(", ");
+    let ties = terms
+        .iter()
+        .map(|term| format!("{term} ASC NULLS LAST"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let listed = |columns: &[String]| -> String {
+        columns.iter().map(|column| format!(", {column}")).collect()
+    };
+    let map = (!req.group_by_attribute_keys.is_empty()).then(|| "attributes".to_string());
+    let answered: Vec<String> = req.group_by.iter().cloned().chain(map.clone()).collect();
+    let answered = listed(&answered);
+
+    if interval.is_total() {
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{answered}, __total_groups FROM (SELECT {value} AS __agg_value, min({ts_col}) AS __agg_time{}",
+            listed(&req.group_by)
+        ));
+        push_attribute_group_map(&mut stmt, req);
+        let score = match ranks_by_column {
+            true => {
+                stmt.push_sql(&format!(", {rank_by}({agg_col}) AS __group_score"));
+                "__group_score"
+            }
+            false => "__agg_value",
+        };
+        stmt.push_sql(", count() OVER () AS __total_groups");
+        stmt.append(source);
+        stmt.push_sql(&format!(
+            " GROUP BY {groups} ORDER BY {score} DESC NULLS LAST, {ties} LIMIT "
+        ));
+        stmt.push_param(ChParamType::Int32, top_k.count.to_string());
+        stmt.push_sql(")");
+        return Ok(stmt);
+    }
+
+    let over_group = format!("OVER (PARTITION BY {groups})");
+    // What a bucket adds to its group's score, and the score.
+    let (ranked, score) = match (ranks_by_column, top_k.rank_by) {
+        (true, TopKRankBy::Max) => (
+            format!(", max({agg_col}) AS __rank_val"),
+            format!("max(__rank_val) {over_group}"),
+        ),
+        (true, TopKRankBy::Avg) => (
+            format!(
+                ", ifNull(sum(toFloat64({agg_col})), 0) AS __rank_sum, count({agg_col}) AS __rank_cnt"
+            ),
+            format!(
+                "sum(__rank_sum) {over_group} / nullIf(sum(__rank_cnt) {over_group}, 0)"
+            ),
+        ),
+        (false, _) => (
+            String::new(),
+            format!("{rank_by}(__agg_value) {over_group}"),
+        ),
+    };
+    let carried: Vec<String> = terms.iter().cloned().chain(map).collect();
+    let carried = listed(&carried);
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{answered}, __total_groups FROM (\
+         SELECT __agg_value, __agg_time{answered}, __group_rank, max(__group_rank) OVER () AS __total_groups FROM (\
+         SELECT __agg_value, __agg_time{answered}, dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, {ties}) AS __group_rank FROM (\
+         SELECT __agg_value, __agg_time{carried}, {score} AS __group_score FROM (\
+         SELECT {value} AS __agg_value, "
+    ));
+    stmt.append(&build_bucket_timestamp_select_statement(
+        interval,
+        ts_col,
+        "__agg_time",
+        req.timezone.as_deref(),
+    )?);
+    stmt.push_sql(&listed(&terms));
+    push_attribute_group_map(&mut stmt, req);
+    stmt.push_sql(&ranked);
+    stmt.append(source);
+    stmt.push_sql(&format!(
+        " GROUP BY __agg_time, {groups})))) WHERE __group_rank <= "
+    ));
+    stmt.push_param(ChParamType::Int32, top_k.count.to_string());
+    Ok(stmt)
+}
+
+/// A moment to the whole second, as `createdAt` keeps when a row arrived (`floorToSecond`).
+fn floor_to_second(at: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp(at.timestamp(), 0).unwrap_or(at)
+}
 
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
 #[derive(Debug, Clone)]
@@ -2818,11 +2995,16 @@ impl<'a> StatementGenerator<'a> {
             stmt.push_sql(" AND 0");
             return Ok(());
         };
+        // Whole seconds, as `createdAt` keeps an arrival (`readSecurityEventArrivalRange`).
+        let (after, until) = (floor_to_second(after), floor_to_second(until));
         if until <= after {
             stmt.push_sql(" AND 0");
             return Ok(());
         }
-        let happened_after = after - ChronoDuration::hours(24);
+        // What arrived in the range, within a day of when it happened - the condition a
+        // scheduled detection rule judges what arrived with (`isDetectionArrivalCandidate`),
+        // and no bound on when it happened besides: a source's clock may run ahead of its
+        // arrival, and the read's own `time` range holds it to the parts of the table it is in.
         stmt.push_sql(" AND (");
         stmt.push_column_ref("createdAt", table_alias);
         stmt.push_sql(" > ");
@@ -2835,18 +3017,7 @@ impl<'a> StatementGenerator<'a> {
         stmt.push_column_ref("time", table_alias);
         stmt.push_sql(" >= ");
         stmt.push_column_ref("createdAt", table_alias);
-        stmt.push_sql(" - toIntervalSecond(86400) AND ");
-        stmt.push_column_ref("time", table_alias);
-        stmt.push_sql(" >= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            format_clickhouse_datetime(happened_after),
-        );
-        stmt.push_sql(" AND ");
-        stmt.push_column_ref("time", table_alias);
-        stmt.push_sql(" <= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(until));
-        stmt.push_sql(")");
+        stmt.push_sql(" - toIntervalSecond(86400))");
         Ok(())
     }
 
@@ -3270,285 +3441,148 @@ impl<'a> StatementGenerator<'a> {
             req.end_timestamp,
             req.aggregation_interval,
         );
-        let bucket_by_time = !interval.is_total();
-        let agg_expr = req.aggregation_type.to_sql_expression(agg_col);
-
-        let sort_terms: Vec<(String, SortOrder)> = if req.sort.is_empty() {
-            vec![(ts_col.to_string(), SortOrder::Asc)]
-        } else {
-            for (c, _) in &req.sort {
-                if self.table.find_column(c).is_none() {
-                    return Err(self.no_column_to_sort_by(c));
-                }
-            }
-            req.sort.clone()
-        };
-
-        let mut output_columns = vec![agg_col.to_string(), ts_col.to_string()];
-        output_columns.extend(req.group_by.iter().cloned());
-        if has_attr_keys && !output_columns.iter().any(|c| c == "attributes") {
-            output_columns.push("attributes".to_string());
-        }
-
         let where_stmt = self.to_where_statement(&req.query, Some(self.table.table_name))?;
         let read_filter = self.read_filter_sql(Some(self.table.table_name));
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
-        let settings = QuerySettings::for_aggregate();
-
-        // Single-pass Top-K grouped query. Node's MetricService alone reads
-        // topK (the generic AnalyticsDatabaseService ignores it); only metric
-        // charts send one, and this applies it on any table.
-        if let Some(top_k) = req.top_k {
-            if !req.group_by.is_empty() || has_attr_keys {
-                let stmt = self.build_single_pass_top_k_statement(
-                    req,
-                    interval,
-                    bucket_by_time,
-                    &agg_expr,
-                    &where_stmt,
-                    &read_filter,
-                    &sort_terms,
-                    top_k,
-                    limit,
-                    &settings,
-                )?;
-                return Ok(CompiledQuery {
-                    statement: stmt,
-                    columns: output_columns,
-                    settings,
-                });
-            }
-        }
-
-        // Standard aggregate statement
-        let bucket_select = build_bucket_timestamp_select_statement(
+        let source = self.aggregate_source(req, &[agg_col], &where_stmt, &read_filter);
+        self.to_grouped_statement(AggregateShape {
+            req,
             interval,
-            ts_col,
-            ts_col,
-            req.timezone.as_deref(),
-        )?;
-
-        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as {agg_col}, "));
-        stmt.append(&bucket_select);
-
-        for g in &req.group_by {
-            stmt.push_sql(", ");
-            stmt.push_identifier(g);
-        }
-
-        if has_attr_keys {
-            self.append_attribute_group_map_select(
-                &mut stmt,
-                &req.group_by_attribute_keys,
-                req.include_sample_attributes,
-            );
-        }
-
-        stmt.push_sql(" FROM ");
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".");
-        stmt.push_identifier(self.table.table_name);
-        stmt.push_sql(" WHERE TRUE");
-        stmt.append(&where_stmt);
-        stmt.push_sql(&read_filter);
-
-        let has_groups = !req.group_by.is_empty() || has_attr_keys;
-        if bucket_by_time || has_groups {
-            stmt.push_sql(" GROUP BY ");
-            let mut first = true;
-            if bucket_by_time {
-                stmt.push_sql(ts_col);
-                first = false;
-            }
-            for g in &req.group_by {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_identifier(g);
-                first = false;
-            }
-            for k in &req.group_by_attribute_keys {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_sql("attributes[");
-                stmt.push_text_param(k, ParamOptions::plain());
-                stmt.push_sql("]");
-                first = false;
-            }
-        } else {
-            stmt.push_sql(" HAVING count() > 0");
-        }
-
-        stmt.push_sql(" ORDER BY ");
-        for (idx, (c, dir)) in sort_terms.iter().enumerate() {
-            if idx > 0 {
-                stmt.push_sql(", ");
-            }
-            stmt.push_identifier(c);
-            stmt.push_sql(" ");
-            stmt.push_sql(dir.as_sql());
-        }
-
-        stmt.push_sql(" LIMIT ");
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
-        stmt.push_sql(&settings.to_sql_clause());
-
-        Ok(CompiledQuery {
-            statement: stmt,
-            columns: output_columns,
-            settings,
+            value: &req.aggregation_type.to_sql_expression(agg_col),
+            source: &source,
+            ranks_by_column: true,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_single_pass_top_k_statement(
+    /// ` FROM` the rows an aggregate is over, `columns` being what its value reads. Grouped by
+    /// attribute keys, they are read one level down with each key's value beside them
+    /// ([`push_attribute_group_values`]): the map of those values is answered as `attributes`,
+    /// which would otherwise stand for the column everywhere the statement reads it, and
+    /// ClickHouse refuses it as neither grouped nor aggregated.
+    pub(crate) fn aggregate_source(
         &self,
         req: &AggregateRequest,
-        interval: AggregationInterval,
-        bucket_by_time: bool,
-        agg_expr: &str,
+        columns: &[&str],
         where_stmt: &Statement,
         read_filter: &str,
-        sort_terms: &[(String, SortOrder)],
-        top_k: TopKConfig,
-        limit: u32,
-        settings: &QuerySettings,
-    ) -> Result<Statement, ClickHouseError> {
+    ) -> Statement {
+        let is_nested = !req.group_by_attribute_keys.is_empty();
+        let mut source = Statement::from_sql(" FROM ");
+        if is_nested {
+            let mut read = vec![req.aggregation_timestamp_column_name.as_str()];
+            for column in columns
+                .iter()
+                .copied()
+                .chain(req.group_by.iter().map(String::as_str))
+            {
+                if !read.contains(&column) {
+                    read.push(column);
+                }
+            }
+            source.push_sql(&format!("(SELECT {}", read.join(", ")));
+            push_attribute_group_values(&mut source, req, "attributes");
+            source.push_sql(" FROM ");
+        }
+        source.push_identifier(&self.database);
+        source.push_sql(".");
+        source.push_identifier(self.table.table_name);
+        source.push_sql(" WHERE TRUE");
+        source.append(where_stmt);
+        source.push_sql(read_filter);
+        if is_nested {
+            source.push_sql(")");
+        }
+        source
+    }
+
+    /// The statement of an aggregate, whatever its value and its rows: one row for each time
+    /// bucket and group, of the top groups alone when the request asks for them.
+    pub(crate) fn to_grouped_statement(
+        &self,
+        shape: AggregateShape<'_>,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        let AggregateShape {
+            req,
+            interval,
+            value,
+            source,
+            ..
+        } = shape;
         let agg_col = req.aggregate_column_name.as_str();
         let ts_col = req.aggregation_timestamp_column_name.as_str();
         let has_attr_keys = !req.group_by_attribute_keys.is_empty();
 
-        let attr_aliases: Vec<String> = (0..req.group_by_attribute_keys.len())
-            .map(|i| format!("__attr_grp_{i}"))
-            .collect();
-        let mut group_terms: Vec<String> = req.group_by.clone();
-        group_terms.extend(attr_aliases.iter().cloned());
-        let group_list_sql = group_terms.join(", ");
-        let tie_breaker_sql: String = group_terms
-            .iter()
-            .map(|t| format!("{t} ASC NULLS LAST"))
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        // A top series is read only by a group (see to_aggregate_statement),
-        // so there is always a column to pass on.
-        let mut pass_cols: Vec<String> = req.group_by.clone();
-        if has_attr_keys {
-            pass_cols.push("attributes".to_string());
+        let mut sort_terms: Vec<(&str, SortOrder)> = Vec::with_capacity(req.sort.len());
+        for (column, direction) in &req.sort {
+            if self.table.find_column(column).is_none() {
+                return Err(self.no_column_to_sort_by(column));
+            }
+            sort_terms.push((column, *direction));
         }
-        let pass_clause = format!(", {}", pass_cols.join(", "));
-
-        let mut stmt = Statement::new();
-        if !bucket_by_time {
-            // Whole-window Total Top-K
-            stmt.push_sql(&format!(
-                "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{pass_clause}, __total_groups FROM (SELECT {agg_expr} AS __agg_value, min({ts_col}) AS __agg_time"
-            ));
-            for g in &req.group_by {
-                stmt.push_sql(&format!(", {g}"));
-            }
-            for (idx, k) in req.group_by_attribute_keys.iter().enumerate() {
-                stmt.push_sql(", attributes[");
-                stmt.push_text_param(k, ParamOptions::plain());
-                stmt.push_sql(&format!("] AS __attr_grp_{idx}"));
-            }
-            if has_attr_keys {
-                self.append_attribute_group_map_select(
-                    &mut stmt,
-                    &req.group_by_attribute_keys,
-                    req.include_sample_attributes,
-                );
-            }
-            stmt.push_sql(&format!(
-                ", {}({agg_col}) AS __group_score, count() OVER () AS __total_groups FROM ",
-                top_k.rank_by.as_sql()
-            ));
-            stmt.push_identifier(&self.database);
-            stmt.push_sql(".");
-            stmt.push_identifier(self.table.table_name);
-            stmt.push_sql(" WHERE TRUE");
-            stmt.append(where_stmt);
-            stmt.push_sql(read_filter);
-            stmt.push_sql(&format!(
-                " GROUP BY {group_list_sql} ORDER BY __group_score DESC NULLS LAST, {tie_breaker_sql} LIMIT "
-            ));
-            stmt.push_param(ChParamType::Int32, top_k.count.to_string());
-            stmt.push_sql(") ORDER BY ");
-        } else {
-            // Bucketed Top-K via dense_rank() + max(__group_rank) OVER ()
-            let bucket_select = build_bucket_timestamp_select_statement(
-                interval,
-                ts_col,
-                "__agg_time",
-                req.timezone.as_deref(),
-            )?;
-            let mut carry_cols = req.group_by.clone();
-            carry_cols.extend(attr_aliases.iter().cloned());
-            if has_attr_keys {
-                carry_cols.push("attributes".to_string());
-            }
-            let carry_clause = format!(", {}", carry_cols.join(", "));
-
-            stmt.push_sql(&format!(
-                "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{pass_clause}, __total_groups FROM ("
-            ));
-            stmt.push_sql(&format!(
-                "SELECT __agg_value, __agg_time{carry_clause}, __group_rank, max(__group_rank) OVER () AS __total_groups FROM ("
-            ));
-            stmt.push_sql(&format!(
-                "SELECT __agg_value, __agg_time{carry_clause}, dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, {tie_breaker_sql}) AS __group_rank FROM ("
-            ));
-            stmt.push_sql(&format!(
-                "SELECT __agg_value, __agg_time{carry_clause}, {}(__agg_value) OVER (PARTITION BY {group_list_sql}) AS __group_score FROM (SELECT {agg_expr} AS __agg_value, ",
-                top_k.rank_by.as_sql()
-            ));
-            stmt.append(&bucket_select);
-            for g in &req.group_by {
-                stmt.push_sql(&format!(", {g}"));
-            }
-            for (idx, k) in req.group_by_attribute_keys.iter().enumerate() {
-                stmt.push_sql(", attributes[");
-                stmt.push_text_param(k, ParamOptions::plain());
-                stmt.push_sql(&format!("] AS __attr_grp_{idx}"));
-            }
-            if has_attr_keys {
-                self.append_attribute_group_map_select(
-                    &mut stmt,
-                    &req.group_by_attribute_keys,
-                    req.include_sample_attributes,
-                );
-            }
-            stmt.push_sql(" FROM ");
-            stmt.push_identifier(&self.database);
-            stmt.push_sql(".");
-            stmt.push_identifier(self.table.table_name);
-            stmt.push_sql(" WHERE TRUE");
-            stmt.append(where_stmt);
-            stmt.push_sql(read_filter);
-            stmt.push_sql(&format!(
-                " GROUP BY __agg_time, {group_list_sql}))) WHERE __group_rank <= "
-            ));
-            stmt.push_param(ChParamType::Int32, top_k.count.to_string());
-            stmt.push_sql(") ORDER BY ");
+        if sort_terms.is_empty() {
+            sort_terms.push((ts_col, SortOrder::Asc));
+        }
+        let mut columns = vec![agg_col.to_string(), ts_col.to_string()];
+        columns.extend(req.group_by.iter().cloned());
+        if has_attr_keys && !columns.iter().any(|c| c == "attributes") {
+            columns.push("attributes".to_string());
         }
 
-        for (idx, (c, dir)) in sort_terms.iter().enumerate() {
+        // Node's MetricService alone reads topK (the generic AnalyticsDatabaseService ignores
+        // it); only metric charts send one, and this applies it on any table. A top series read
+        // is of groups: without any, it reads as one that asked for none.
+        let top_k = req
+            .top_k
+            .filter(|_| !req.group_by.is_empty() || has_attr_keys);
+        let mut stmt = match top_k {
+            Some(top_k) => top_groups_statement(shape, top_k)?,
+            None => {
+                let mut stmt = Statement::from_sql(format!("SELECT {value} as {agg_col}, "));
+                stmt.append(&build_bucket_timestamp_select_statement(
+                    interval,
+                    ts_col,
+                    ts_col,
+                    req.timezone.as_deref(),
+                )?);
+                for column in &req.group_by {
+                    stmt.push_sql(", ");
+                    stmt.push_identifier(column);
+                }
+                push_attribute_group_map(&mut stmt, req);
+                stmt.append(source);
+
+                let by_time = (!interval.is_total()).then(|| ts_col.to_string());
+                let terms: Vec<String> = by_time.into_iter().chain(group_terms(req)).collect();
+                if terms.is_empty() {
+                    stmt.push_sql(" HAVING count() > 0");
+                } else {
+                    stmt.push_sql(&format!(" GROUP BY {}", terms.join(", ")));
+                }
+                stmt
+            }
+        };
+
+        stmt.push_sql(" ORDER BY ");
+        for (idx, (column, direction)) in sort_terms.iter().enumerate() {
             if idx > 0 {
                 stmt.push_sql(", ");
             }
-            stmt.push_identifier(c);
+            stmt.push_identifier(column);
             stmt.push_sql(" ");
-            stmt.push_sql(dir.as_sql());
+            stmt.push_sql(direction.as_sql());
         }
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
         stmt.push_sql(" LIMIT ");
         stmt.push_param(ChParamType::Int32, limit.to_string());
         stmt.push_sql(" OFFSET ");
         stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        let settings = QuerySettings::for_aggregate();
         stmt.push_sql(&settings.to_sql_clause());
-        Ok(stmt)
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns,
+            settings,
+        })
     }
 
     /// The refusal of a sort by a column the table has not, in the words of
@@ -3566,29 +3600,6 @@ impl<'a> StatementGenerator<'a> {
             serde_json::Value::from(shown),
             serde_json::Value::from(self.table.default_sort_column),
         ))
-    }
-
-    pub(crate) fn append_attribute_group_map_select(
-        &self,
-        stmt: &mut Statement,
-        keys: &[String],
-        include_sample: bool,
-    ) {
-        if include_sample {
-            stmt.push_sql(", any(attributes) AS attributes");
-            return;
-        }
-        stmt.push_sql(", map(");
-        for (idx, k) in keys.iter().enumerate() {
-            if idx > 0 {
-                stmt.push_sql(", ");
-            }
-            stmt.push_text_param(k, ParamOptions::plain());
-            stmt.push_sql(", attributes[");
-            stmt.push_text_param(k, ParamOptions::plain());
-            stmt.push_sql("]");
-        }
-        stmt.push_sql(") AS attributes");
     }
 
     /// Builds a `SELECT 1 as existsFlag ... LIMIT 1` statement.

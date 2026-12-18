@@ -2,9 +2,12 @@
 //! they compare observables by (`SecurityConnectionMatch.ts`, `SecurityRecordReading.ts`).
 
 use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use super::js::{date_from_millis, js_date_parse, js_len, js_lower, js_string_to_number, js_trim};
-use super::json::{js_to_string, stringify, JsObject, JsValue};
+use super::json::{js_to_string, stringify, write_string, JsObject, JsValue};
+use crate::normalized_event::StoredTimeRange;
 
 /// `flattenPayload(payload, maxDepth)`: dot-notation keys with text values. Arrays of
 /// scalars become one comma-joined text, arrays of objects recurse with the index in the key;
@@ -323,6 +326,26 @@ pub fn get_resource_id_match_key(value: &str) -> String {
     get_azure_resource_id_key(value).unwrap_or_else(|| js_trim(value).to_owned())
 }
 
+/// `foldResourceIdObservables`: the observables with each Azure resource ID once, by its key.
+pub fn fold_resource_id_observables<S: AsRef<str>>(observables: &[S]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+
+    for observable in observables {
+        let observable = observable.as_ref();
+        match get_azure_resource_id_key(observable) {
+            None => kept.push(observable.to_owned()),
+            Some(key) if keys.contains(&key) => {}
+            Some(key) => {
+                keys.push(key.clone());
+                kept.push(key);
+            }
+        }
+    }
+
+    kept
+}
+
 /// The most cloud resources one event names among its observables.
 pub const MAX_EVENT_RESOURCE_IDS: usize = 10;
 
@@ -365,6 +388,145 @@ pub fn build_observables<S: AsRef<str>>(values: &[S]) -> Vec<String> {
     }
 
     observables
+}
+
+/// `flattenPayload(payload)` as an event keeps it: its attributes, the whole payload flat.
+pub fn payload_attributes(payload: &JsObject) -> Map<String, Value> {
+    flatten_payload(payload, 10)
+        .iter()
+        .map(|(key, value)| (key, Value::String(js_to_string(value))))
+        .collect()
+}
+
+/// `contentHashEventUid`: the id of a record its source gives none, the same each time the
+/// same record is read.
+pub fn content_hash_event_uid(payload: &JsObject) -> String {
+    let flattened = flatten_payload(payload, 10);
+    let mut entries: Vec<(String, &JsValue)> = flattened.iter().collect();
+    // Keys in the order JavaScript's sort() puts them: by UTF-16 code units.
+    entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+    let mut canonical = String::from("{");
+
+    for (index, (key, value)) in entries.iter().enumerate() {
+        if index > 0 {
+            canonical.push(',');
+        }
+
+        write_string(&mut canonical, key);
+        canonical.push(':');
+        write_string(&mut canonical, &js_to_string(value));
+    }
+
+    canonical.push('}');
+
+    format!("sha256:{}", hex::encode(Sha256::digest(canonical)))
+}
+
+/// `sourceTimeOrNow`: an event's time and where a copy of its record stored before can have
+/// its own. The record's own time - or now when its source gave none, and anywhere, as a copy
+/// was stamped with when it was read; `moves` says the time is one the record's source moves
+/// as the record changes (an `updatedAt` read for want of a `createdAt`).
+pub fn source_time_or_now(
+    time: Option<DateTime<Utc>>,
+    moves: bool,
+) -> (DateTime<Utc>, StoredTimeRange) {
+    match time {
+        None => (Utc::now(), StoredTimeRange::Anywhere),
+        Some(time) if moves => (time, StoredTimeRange::Anywhere),
+        Some(time) => (time, StoredTimeRange::Undefined),
+    }
+}
+
+/// `prettifyUdmEventType`: `NETWORK_CONNECTION` as `Network Connection`.
+pub fn prettify_event_type(event_type: &str) -> String {
+    event_type
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut characters = part.chars();
+            let first = characters.next().map(|c| c.to_uppercase().to_string());
+
+            format!(
+                "{}{}",
+                first.unwrap_or_default(),
+                js_lower(characters.as_str())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `joinPath`: a folder and a file name as one path, with the folder's own separator; the
+/// folder alone when it ends in the name already, nothing when either is missing.
+pub fn join_path(folder: &str, name: &str) -> String {
+    let folder = js_trim(folder);
+    let name = js_trim(name);
+
+    if folder.is_empty() || name.is_empty() {
+        return String::new();
+    }
+
+    if js_lower(&file_name_of_path(folder)) == js_lower(name) {
+        return folder.to_owned();
+    }
+
+    let separator = if folder.contains('\\') || folder.contains(':') {
+        '\\'
+    } else {
+        '/'
+    };
+
+    if folder
+        .as_bytes()
+        .last()
+        .copied()
+        .is_some_and(is_path_separator)
+    {
+        format!("{folder}{name}")
+    } else {
+        format!("{folder}{separator}{name}")
+    }
+}
+
+impl ProcessReading {
+    /// `namesProcess`: whether the source said anything about a process at all.
+    pub fn names_process(&self) -> bool {
+        [&self.name, &self.path, &self.command_line]
+            .iter()
+            .any(|text| !js_trim(text).is_empty())
+    }
+
+    fn file_name(&self) -> String {
+        let name = js_trim(&self.name);
+
+        js_lower(&if name.is_empty() {
+            file_name_of_path(&self.path)
+        } else {
+            name.to_owned()
+        })
+    }
+
+    /// `mergeProcessReadings`: one process from two readings of it, this one's fields first. Two
+    /// readings that name different processes are not mixed: this one stands alone.
+    pub fn merged_with(&self, other: &ProcessReading) -> ProcessReading {
+        let (first, second) = (self.file_name(), other.file_name());
+
+        if !first.is_empty() && !second.is_empty() && first != second {
+            return self.clone();
+        }
+
+        let either = |mine: &str, theirs: &str| {
+            let mine = js_trim(mine);
+
+            if mine.is_empty() { theirs } else { mine }.to_owned()
+        };
+
+        ProcessReading {
+            name: either(&self.name, &other.name),
+            path: either(&self.path, &other.path),
+            command_line: either(&self.command_line, &other.command_line),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -449,5 +611,86 @@ mod tests {
         );
         assert_eq!(file_name_of_path("/usr/bin/cat/"), "cat");
         assert_eq!(file_name_of_path(""), "");
+    }
+
+    #[test]
+    fn a_record_without_an_id_gets_the_hash_of_what_it_says_whatever_its_order() {
+        // JSON.stringify(flattened, Object.keys(flattened).sort()), hashed by Node.
+        let canonical = r#"{"a.b":"1","c":"x,y"}"#;
+        let hashed = format!("sha256:{}", hex::encode(Sha256::digest(canonical)));
+
+        assert_eq!(
+            content_hash_event_uid(&object(r#"{"c":["x","y"],"a":{"b":1}}"#)),
+            hashed
+        );
+        assert_eq!(
+            content_hash_event_uid(&object(r#"{"a":{"b":1},"c":["x","y"]}"#)),
+            hashed
+        );
+        assert_ne!(content_hash_event_uid(&object(r#"{"a":{"b":2}}"#)), hashed);
+    }
+
+    #[test]
+    fn a_time_the_source_gives_is_the_records_own_unless_it_moves() {
+        let time = DateTime::from_timestamp_millis(1_790_000_000_000);
+
+        assert_eq!(
+            Some(source_time_or_now(time, false)),
+            time.map(|time| (time, StoredTimeRange::Undefined))
+        );
+        assert_eq!(
+            Some(source_time_or_now(time, true)),
+            time.map(|time| (time, StoredTimeRange::Anywhere))
+        );
+        assert_eq!(source_time_or_now(None, false).1, StoredTimeRange::Anywhere);
+    }
+
+    #[test]
+    fn an_event_type_is_written_as_words() {
+        assert_eq!(
+            prettify_event_type("NETWORK_CONNECTION"),
+            "Network Connection"
+        );
+        assert_eq!(prettify_event_type("__update_PASSWORD_"), "Update Password");
+        assert_eq!(prettify_event_type(""), "");
+    }
+
+    #[test]
+    fn a_folder_and_a_name_are_one_path_with_the_folders_separator() {
+        assert_eq!(join_path("C:\\Temp", "a.exe"), "C:\\Temp\\a.exe");
+        assert_eq!(join_path("/usr/bin/", "cat"), "/usr/bin/cat");
+        assert_eq!(join_path("/usr/bin/cat", "CAT"), "/usr/bin/cat");
+        assert_eq!(join_path("", "cat"), "");
+    }
+
+    #[test]
+    fn two_readings_of_one_process_are_one_and_two_processes_are_not_mixed() {
+        let named = ProcessReading {
+            name: "cmd.exe".to_owned(),
+            ..ProcessReading::default()
+        };
+        let detailed = ProcessReading {
+            path: "C:\\Windows\\CMD.EXE".to_owned(),
+            command_line: "cmd /c whoami".to_owned(),
+            ..ProcessReading::default()
+        };
+
+        assert_eq!(
+            named.merged_with(&detailed),
+            ProcessReading {
+                name: "cmd.exe".to_owned(),
+                ..detailed.clone()
+            }
+        );
+
+        let other = ProcessReading {
+            name: "explorer.exe".to_owned(),
+            command_line: "explorer".to_owned(),
+            ..ProcessReading::default()
+        };
+
+        assert_eq!(named.merged_with(&other), named);
+        assert!(detailed.names_process());
+        assert!(!ProcessReading::default().names_process());
     }
 }

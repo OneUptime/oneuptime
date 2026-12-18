@@ -27,6 +27,7 @@ use crate::messaging_push::{
     ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoPushTicket, ExpoRelayOutcome, MessagingError,
     PushDeliveryLevel, PushEndpointOutcome,
 };
+use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
 };
@@ -483,6 +484,18 @@ pub struct SinglePushDispatchResult {
     pub via_relay: bool,
     pub server_failure: bool,
     pub error_code: Option<String>,
+}
+
+/// Why a push was not sent, as OneUptime Health > Delivery counts it: Expo's code for a
+/// ticket it refused (`PushSendFailure`'s `expoCode`). `None` for a push that went, and for a
+/// browser's or a UnifiedPush distributor's refusal, which carry no code of Expo's.
+pub fn push_failure_reason(result: &SinglePushDispatchResult) -> Option<String> {
+    if result.accepted || matches!(result.provider_label, "Web Push" | "UnifiedPush") {
+        return None;
+    }
+    result.error_code.as_deref().and_then(|code| {
+        ou_delivery_ledger::reason::of(ou_delivery_ledger::reason::ReasonSource::Expo, code)
+    })
 }
 
 /// Input for sending one push notification to any `UserPush` device type.
@@ -974,8 +987,13 @@ pub struct ExpoReceiptSweepSummary {
 /// deactivates `DeviceNotRegistered` devices in `UserPush` by exact `deviceToken`,
 /// and reports credential errors / successes to `GlobalConfig.serverSendingHealth`
 /// (`#14453` Findings 3 & 5).
+///
+/// With `service`, a push not delivered is written on its on-call page's notification through
+/// the records' service, as Node's `recordProviderReport` writes it, so the table's hooks tell
+/// the record's feed, the step's channel list and the run's chat message.
 pub async fn process_pending_expo_push_receipts(
     pool: &PgPool,
+    service: Option<&PgService>,
     cache: &Arc<dyn CacheBackend>,
     expo_access_token: Option<&str>,
     default_relay_url: Option<&str>,
@@ -1030,15 +1048,29 @@ pub async fn process_pending_expo_push_receipts(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
         );
-        poll_and_settle_receipt_group(pool, &client, due_direct, &mut keep_for_later, &mut summary)
-            .await;
+        poll_and_settle_receipt_group(
+            pool,
+            service,
+            &client,
+            due_direct,
+            &mut keep_for_later,
+            &mut summary,
+        )
+        .await;
     }
 
     for (relay_send_url, group) in due_by_relay {
         let receipts_url = push_relay_receipts_url(&relay_send_url);
         let client = ExpoPushClient::new(&relay_send_url, receipts_url, None);
-        poll_and_settle_receipt_group(pool, &client, group, &mut keep_for_later, &mut summary)
-            .await;
+        poll_and_settle_receipt_group(
+            pool,
+            service,
+            &client,
+            group,
+            &mut keep_for_later,
+            &mut summary,
+        )
+        .await;
     }
 
     summary.remaining = keep_for_later.len();
@@ -1059,6 +1091,7 @@ pub async fn process_pending_expo_push_receipts(
 
 async fn poll_and_settle_receipt_group(
     pool: &PgPool,
+    service: Option<&PgService>,
     client: &ExpoPushClient,
     group: Vec<PendingExpoPushReceipt>,
     keep_for_later: &mut Vec<PendingExpoPushReceipt>,
@@ -1084,6 +1117,14 @@ async fn poll_and_settle_receipt_group(
             continue;
         };
         summary.checked += 1;
+        // What Apple or Google did with it, for OneUptime Health > Delivery: each receipt is
+        // read once, as its entry leaves the queue.
+        crate::delivery_reports::count_push_receipt(
+            receipt.status.eq_ignore_ascii_case("ok"),
+            receipt.error_code.as_deref(),
+            entry.user_on_call_log_timeline_id.is_some(),
+            entry.project_id.as_deref(),
+        );
         if receipt.status.eq_ignore_ascii_case("ok") {
             summary.delivered += 1;
             let _ = record_server_sending_outcome(
@@ -1142,7 +1183,25 @@ async fn poll_and_settle_receipt_group(
             .await;
         }
 
-        if let Some(tl_id) = entry
+        if let (Some(tl_id), Some(service)) = (
+            entry
+                .user_on_call_log_timeline_id
+                .as_deref()
+                .and_then(|s| Uuid::try_parse(s).ok()),
+            service,
+        ) {
+            if let Err(err) = record_provider_report(
+                service,
+                tl_id,
+                "Error",
+                &status_msg,
+                &PROVIDER_REPORT_MOVES_ON_FROM[..2],
+            )
+            .await
+            {
+                tracing::warn!(error = %err, "Could not write an undelivered push on its on-call notification");
+            }
+        } else if let Some(tl_id) = entry
             .user_on_call_log_timeline_id
             .as_deref()
             .and_then(|s| Uuid::try_parse(s).ok())

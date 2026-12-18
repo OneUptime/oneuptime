@@ -6,6 +6,8 @@
 //! `DataObservabilityAPI`, `DataSecurityAPI`, and `DataSourceAPI` (100,000-char
 //! query cap + <=100 serviceIds / <=100 seriesLabels narrowing).
 
+use crate::dashboards_integrations::dashboard_pg_service;
+use crate::security_connections;
 use crate::security_data_hooks::network_address_block::{
     self, contains_block, parse as parse_address_block, AddressFamily,
 };
@@ -14,13 +16,15 @@ use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
 use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
+use crate::security_playbook_decision::{decide_step, StepDecision};
 use crate::state::{
-    BlocklistFeedEntry, DataSourceQueryRequest, PlatformDomainState, PlaybookRunStatus,
-    PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
+    BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
+    PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
+    SecurityPlaybookRunRecord,
 };
+use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    refusing, refusing_actions, refusing_each, Check, Envelope, Holding, Model, Permissions,
-    Unserved,
+    refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions, Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -35,11 +39,18 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
+use ou_analytics_api::scope::TelemetryServiceFilter;
+use ou_analytics_api::AnalyticsApiError;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
+use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_security::{
+    RateLimitDecision, SecurityBlocklistFeedRateLimit, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
+};
+use ou_wire::ExceptionCode;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -569,6 +580,18 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             MethodFilter::POST,
             &DETECTION_RULE_ACTIONS,
         ))
+        .route(
+            "/detection-rule/retention",
+            post(crate::detection_rule_routes::post_retention),
+        )
+        .route(
+            "/detection-rule/late-arrivals",
+            post(crate::detection_rule_routes::post_late_arrivals),
+        )
+        .route(
+            "/detection-rule/uncounted",
+            post(crate::detection_rule_routes::post_uncounted),
+        )
         // -- SecurityCaseAPI --
         .route("/security-case/overview", post(security_case_overview))
         .route(
@@ -726,15 +749,15 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-connection/test",
-            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
+            post(security_connections::post_test),
         )
         .route(
             "/security-event-connection/field-choices",
-            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
+            post(security_connections::post_field_choices),
         )
         .route(
             "/security-event-connection/{connectionId}/run",
-            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
+            post(security_connections::post_run),
         )
         .route(
             "/security-event-connection/{connectionId}/crowdsec/lift-ban",
@@ -746,7 +769,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-destination/test",
-            refusing(MethodFilter::POST, &DESTINATION_TEST),
+            post(crate::security_event_forward::destination_test::post_test),
         )
         .route(
             "/security-protected-entity/automatic",
@@ -758,7 +781,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-log-lines/check",
-            refusing(MethodFilter::POST, &LOG_LINE_CHECK),
+            post(crate::security_log_line_check::post_check),
         )
         .route(
             "/security-user-erasure-request/progress",
@@ -776,45 +799,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(blocklist_feed_revoke_secret),
         )
         // -- DataObservabilityAPI --
-        .route(
-            "/data-observability/data-products/{id}/badge",
-            refusing(MethodFilter::GET, &DATA_PRODUCT_BADGE),
-        )
-        .route(
-            "/data-observability/data-products/{id}/badge/reset",
-            refusing(MethodFilter::POST, &DO_OPERATE),
-        )
-        .route(
-            "/data-observability/data-products/{id}/sync",
-            refusing(MethodFilter::POST, &DO_OPERATE),
-        )
-        .route(
-            "/data-observability/attention/count",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/stores/connect",
-            refusing(MethodFilter::POST, &DO_CONNECT),
-        )
-        .route(
-            "/data-observability/stores/suggestions",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/stores/of-database-server",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/stores/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_STORE_ACTIONS),
-        )
+        .merge(crate::data_observability::store_routes::routes())
         .route(
             "/data-observability/alerts/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
-        )
-        .route(
-            "/data-observability/checks/health",
-            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/checks/suggest",
@@ -823,18 +811,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/data-observability/checks/apply",
             post(crate::data_observability::check_apply::post_check_apply),
-        )
-        .route(
-            "/data-observability/checks/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_CHECK_ACTIONS),
-        )
-        .route(
-            "/data-observability/reconciliations/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_RECONCILIATION_ACTIONS),
-        )
-        .route(
-            "/data-observability/bi-connections",
-            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/bi-connections/{id}/{action}",
@@ -853,30 +829,15 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             refusing(MethodFilter::POST, &DO_READ_BY_KEY),
         )
         .route(
-            "/data-observability/pipelines/{id}/circuit-breaker",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
-        .route(
             "/data-observability/lineage/{action}",
             refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
-        )
-        .route(
-            "/data-observability/storage-paths",
-            refusing(MethodFilter::POST, &DO_READ),
-        )
-        .route(
-            "/data-observability/storage-paths/{id}",
-            refusing(MethodFilter::POST, &DO_CONNECT),
-        )
-        .route(
-            "/data-observability/spend/summary",
-            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/{action}",
             refusing_actions(MethodFilter::POST, &DO_ACTIONS),
         )
         // -- DataSecurityAPI --
+        .merge(crate::data_security::routes::routes())
         .route(
             "/data-security/audit-evidence/{action}",
             refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
@@ -1728,12 +1689,28 @@ async fn security_case_declare_incident(
     })))
 }
 
+/// Node's refusal of a case's AI triage, its evidence and its run to somebody who may not read
+/// security cases.
+const READING_CASE_TRIAGE_REFUSED: &str =
+    "Reading a case's AI triage takes a Security role, or Project Owner or Project Admin.";
+
+/// Node's refusal of a case's AI work to somebody who may not change security cases
+/// (`SecurityCaseAPI.readCaseToWorkWithAi`).
+const WORKING_CASE_WITH_AI_REFUSED: &str =
+    "Asking OneUptime AI to work a case takes a role that can work security cases.";
+
 async fn security_case_ai_triage(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        READING_CASE_TRIAGE_REFUSED,
+    )?;
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1757,6 +1734,12 @@ async fn security_case_ai_triage_start(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        "Asking OneUptime AI to triage a case takes a role that can work security cases.",
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1773,7 +1756,13 @@ async fn security_case_ai_triage_evidence(
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        READING_CASE_TRIAGE_REFUSED,
+    )?;
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1791,7 +1780,13 @@ async fn security_case_ai_response(
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        "Reading what OneUptime AI did on a case takes a Security role, or Project Owner or Project Admin.",
+    )?;
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1815,6 +1810,12 @@ async fn security_case_ai_response_start(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1838,6 +1839,12 @@ async fn security_case_ai_response_take_over(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
 
     if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
         state.store.pg_pool(),
@@ -1913,6 +1920,12 @@ async fn security_case_ai_response_page_now(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        "Alerting people about a case OneUptime AI is on takes a role that can work security cases.",
+    )?;
 
     if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
         state.store.pg_pool(),
@@ -2025,6 +2038,12 @@ async fn security_case_ai_response_approve(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -2047,6 +2066,12 @@ async fn security_case_ai_response_decline(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -2435,125 +2460,6 @@ async fn playbook_run_reject(
     .await
 }
 
-/// Patches ONLY the approval decision fields in raw PostgreSQL `stepResults` JSONB
-/// (`SecurityPlaybookRunDecision.ts`, `#14476` Finding 1), preserving `action`, `status`,
-/// `startedAt`, `completedAt`, `message`, `error`, target `type`, and target `reason`!
-#[allow(clippy::too_many_arguments)]
-async fn pg_cas_playbook_decision_preserving_jsonb(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    run_uuid: Uuid,
-    expected_version: u64,
-    step_idx: usize,
-    approved: bool,
-    user_id: &str,
-    comment: &str,
-    kept_set: &HashSet<String>,
-) -> Result<bool, PlatformError> {
-    let raw_row = sqlx::query(
-        r#"SELECT "stepResults", "version", "status"
-           FROM "SecurityPlaybookRun"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(run_uuid)
-    .bind(project_uuid)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-    let Some(raw_row) = raw_row else {
-        return Ok(false);
-    };
-
-    let mut raw_val: Value = raw_row
-        .try_get::<Option<Value>, _>("stepResults")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!([]));
-
-    let steps_array_opt: Option<&mut Vec<Value>> = match &mut raw_val {
-        Value::Array(arr) => Some(arr),
-        Value::Object(obj) => obj.get_mut("stepResults").and_then(Value::as_array_mut),
-        _ => None,
-    };
-
-    if let Some(steps_arr) = steps_array_opt {
-        if let Some(step_obj) = steps_arr.get_mut(step_idx).and_then(Value::as_object_mut) {
-            let now_iso = Utc::now().to_rfc3339();
-            let mut kept_ordered: Vec<String> = Vec::new();
-            if let Some(targets_arr) = step_obj.get_mut("targets").and_then(Value::as_array_mut) {
-                for target in targets_arr.iter_mut() {
-                    if let Some(tobj) = target.as_object_mut() {
-                        let val = tobj
-                            .get("value")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        if approved && kept_set.contains(&val) {
-                            // Never falsely mark "Contained" before the playbook engine executes!
-                            tobj.insert("status".to_string(), json!("Pending"));
-                            tobj.insert("state".to_string(), json!("Pending"));
-                            kept_ordered.push(val);
-                        } else {
-                            tobj.insert("status".to_string(), json!("Skipped"));
-                            tobj.insert("state".to_string(), json!("Skipped"));
-                        }
-                    }
-                }
-            }
-            let decision = if approved { "Approved" } else { "Rejected" };
-            step_obj.insert("decision".to_string(), json!(decision));
-            step_obj.insert("decidedByUserId".to_string(), json!(user_id));
-            if !comment.is_empty() {
-                step_obj.insert("decisionComment".to_string(), json!(comment));
-            }
-            step_obj.insert("keptTargets".to_string(), json!(kept_ordered));
-            step_obj.insert(
-                "approval".to_string(),
-                json!({
-                    "decision": decision,
-                    "decidedByUserId": user_id,
-                    "decidedAt": now_iso,
-                    "comment": (!comment.is_empty()).then_some(comment),
-                    "keptTargets": kept_ordered,
-                }),
-            );
-            if !approved {
-                step_obj.insert("status".to_string(), json!("Cancelled"));
-            }
-        }
-    }
-
-    let expected_ver_i32 = i32::try_from(expected_version).unwrap_or(1);
-    let next_ver_i32 = expected_ver_i32.saturating_add(1);
-    let new_status = if approved { "Queued" } else { "Cancelled" };
-    let is_terminal = !approved;
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = $1,
-               "version" = $2,
-               "stepResults" = $3,
-               "completedAt" = CASE WHEN $4 THEN COALESCE("completedAt", NOW()) ELSE "completedAt" END,
-               "updatedAt" = NOW()
-           WHERE "_id" = $5
-             AND "projectId" = $6
-             AND "version" = $7
-             AND "status" IN ('Waiting for Approval', 'Pending Approval')
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(new_status)
-    .bind(next_ver_i32)
-    .bind(&raw_val)
-    .bind(is_terminal)
-    .bind(run_uuid)
-    .bind(project_uuid)
-    .bind(expected_ver_i32)
-    .execute(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    Ok(res.rows_affected() == 1)
-}
-
 async fn decide_playbook_run(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
@@ -2572,6 +2478,66 @@ async fn decide_playbook_run(
         DatabaseRequestType::Update,
         "Approving or rejecting a playbook step takes a role that can run playbooks.",
     )?;
+
+    // On PostgreSQL, the run's own decision, which a press in Slack or Microsoft Teams makes too.
+    if let (Some(pool), Ok(project_uuid), Ok(run_uuid), Ok(user_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(run_id.trim()),
+        Uuid::parse_str(user_id.trim()),
+    ) {
+        let comment: String = body
+            .get("comment")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().chars().take(APPROVAL_COMMENT_MAX_LENGTH).collect())
+            .unwrap_or_default();
+        let targets: Option<Vec<String>> = match body.get("targets") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(items)) => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                PlatformError::BadData(
+                                    "Each target in targets must be a non-empty string."
+                                        .to_string(),
+                                )
+                            })
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(_) => {
+                return Err(PlatformError::BadData(
+                    "targets must be an array of target values.".to_string(),
+                ));
+            }
+        };
+        let decided = decide_step(
+            pool,
+            state.workspace_messaging(),
+            &StepDecision {
+                project_id: project_uuid,
+                run_id: run_uuid,
+                user_id: user_uuid,
+                approved,
+                comment: &comment,
+                targets: targets.as_deref(),
+                expected: None,
+                from: None,
+            },
+        )
+        .await?;
+        return Ok(Json(json!({
+            "runId": run_id,
+            "decision": if approved { "Approved" } else { "Rejected" },
+            "status": decided.status,
+            "keptTargets": decided.kept,
+        })));
+    }
 
     let mut run = state
         .store
@@ -2610,13 +2576,12 @@ async fn decide_playbook_run(
         PlatformError::BadData("The step waiting for approval is missing.".to_string())
     })?;
 
-    let mut kept_set: HashSet<String> = HashSet::new();
     let mut kept_ordered: Vec<String> = Vec::new();
 
     if approved {
         // Target narrowing ONLY: approver may leave targets out, NEVER add new ones!
         let proposed: HashSet<String> = step.targets.iter().map(|t| t.value.clone()).collect();
-        kept_set = match body.get("targets") {
+        let kept_set: HashSet<String> = match body.get("targets") {
             None | Some(Value::Null) => proposed.clone(),
             Some(Value::Array(arr)) => {
                 let mut set = HashSet::new();
@@ -2673,75 +2638,15 @@ async fn decide_playbook_run(
         run.status = PlaybookRunStatus::Rejected;
     }
 
-    // On PostgreSQL, patch raw JSONB in place so action/status/startedAt/completedAt/
-    // message/error/approval and target type/reason are NEVER stripped (`#14476` Finding 1),
-    // then enqueue SecurityPlaybooks:RunPlaybook on approval!
-    let swapped = if let (Some(pool), Ok(project_uuid), Ok(run_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(run_id.trim()),
-    ) {
-        let ok = pg_cas_playbook_decision_preserving_jsonb(
-            pool,
-            project_uuid,
-            run_uuid,
+    // A store without PostgreSQL (a test's): the run as a whole, compared and set.
+    let swapped = state
+        .store
+        .cas_playbook_run(
             expected_version,
-            step_idx,
-            approved,
-            &user_id,
-            &comment,
-            &kept_set,
+            PlaybookRunStatus::WaitingForApproval,
+            run.clone(),
         )
         .await?;
-        if ok && approved {
-            enqueue_platform_worker_job(
-                pool,
-                RUN_PLAYBOOK_JOB_NAME,
-                json!({ "projectId": project_id, "runId": run_id }),
-                Some(format!("security-playbook-run-{run_id}")),
-            )
-            .await;
-        }
-        if ok {
-            if let Some(case_uuid) = run
-                .security_case_id
-                .as_deref()
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                let msg = if approved {
-                    format!(
-                        "Playbook **{}** step approved ({} target(s)) and queued to run.",
-                        run.playbook_name,
-                        kept_ordered.len()
-                    )
-                } else {
-                    format!(
-                        "Playbook **{}** step rejected and run cancelled.",
-                        run.playbook_name
-                    )
-                };
-                write_case_feed_pg(
-                    pool,
-                    project_uuid,
-                    case_uuid,
-                    "ResponseAction",
-                    &msg,
-                    Uuid::parse_str(&user_id).ok(),
-                )
-                .await;
-            }
-        }
-        ok
-    } else {
-        state
-            .store
-            .cas_playbook_run(
-                expected_version,
-                PlaybookRunStatus::WaitingForApproval,
-                run.clone(),
-            )
-            .await?
-    };
 
     if !swapped {
         return Err(PlatformError::BadData(
@@ -2763,7 +2668,13 @@ async fn playbook_run_approval_readout(
     headers: RequestHeaders,
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Read,
+        "Reading a playbook step's approval takes a role that can read security cases.",
+    )?;
     let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
@@ -2822,6 +2733,12 @@ async fn playbook_run_undo(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Update,
+        "Undoing a containment step takes a role that can run playbooks.",
+    )?;
 
     // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
     let step_id = body.get("stepId").and_then(Value::as_str).unwrap_or("");
@@ -3114,6 +3031,21 @@ async fn start_one_step_block(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    // Node's `SecurityPlaybookRunAPI`: a one-step run is a playbook run that writes a block.
+    const ONE_STEP_BLOCK_REFUSED: &str =
+        "Blocking an address from a case takes a role that can run playbooks and block addresses.";
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Create,
+        ONE_STEP_BLOCK_REFUSED,
+    )?;
+    assert_table_permission(
+        &principal,
+        "SecurityBlock",
+        DatabaseRequestType::Create,
+        ONE_STEP_BLOCK_REFUSED,
+    )?;
 
     let addresses: Vec<String> = if is_campaign {
         body.get("addresses")
@@ -3262,6 +3194,24 @@ async fn handle_blocklist_feed_fetch(
         return PlatformError::MethodNotAllowed {
             message: "A blocklist feed is read with GET on its full URL.".to_string(),
             allow: BLOCKLIST_FEED_ALLOWED_METHODS,
+        }
+        .into_response();
+    }
+
+    // Counted before anything reads the feed (`SecurityBlocklistFeedRateLimit`), per feed and
+    // address and per address; an address that cannot be told shares one bucket.
+    let feed_key = SecurityBlocklistFeedRateLimit::resolve_feed_key(feed_id);
+    let client_ip = headers.client_ip().unwrap_or("unknown");
+    if let RateLimitDecision::RateLimited {
+        retry_after_seconds,
+        ..
+    } = SecurityBlocklistFeedRateLimit::new(Arc::clone(&state.rate_limit_store))
+        .consume(&feed_key, client_ip)
+        .await
+    {
+        return PlatformError::TooManyRequests {
+            message: SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE.to_string(),
+            retry_after_secs: retry_after_seconds.max(1),
         }
         .into_response();
     }
@@ -3534,16 +3484,31 @@ fn blocklist_401_response() -> Response {
     resp
 }
 
+/// A feed's secret is changed as the feed is (Node's `SecurityBlocklistFeedService.rotateSecret`
+/// and `revokeSecret` write with the caller's props): by a person whose role may edit blocklist
+/// feeds - Project Owner, Project Admin, Security Admin or Edit Security Blocklist Feed.
+fn assert_may_change_blocklist_feed_secret(
+    principal: &CallerPrincipal,
+) -> Result<(), PlatformError> {
+    assert_table_permission(
+        principal,
+        "SecurityBlocklistFeed",
+        DatabaseRequestType::Update,
+        "Changing a blocklist feed's secret takes a role that can edit blocklist feeds.",
+    )
+}
+
 async fn blocklist_feed_rotate_secret(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_may_change_blocklist_feed_secret(&principal)?;
 
     let mut feed = state
         .store
@@ -3604,11 +3569,12 @@ async fn blocklist_feed_revoke_secret(
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_may_change_blocklist_feed_secret(&principal)?;
 
     let mut feed = state
         .store
@@ -3649,6 +3615,97 @@ async fn blocklist_feed_revoke_secret(
 // DataSourceAPI (100,000-char query cap & <=100 serviceIds / seriesLabels)
 // ============================================================================
 
+/// The built-in data source: the project's own metrics (`PROJECT_METRICS_DATA_SOURCE_ID`).
+const PROJECT_METRICS_DATA_SOURCE_IDS: [&str; 2] = ["oneuptime-metrics", "project-metrics"];
+
+/// What a caller is told of a data source they may not read, and of one there is none of.
+const DATA_SOURCE_NOT_FOUND: &str = "Data source not found, or you do not have access to it.";
+
+/// What a caller who may not read metrics is told (`PROJECT_METRICS_NOT_ALLOWED_MESSAGE`).
+const PROJECT_METRICS_NOT_ALLOWED: &str = "You do not have permission to read this project's metrics. Ask a Project Owner or Project Admin for a role that reads telemetry.";
+
+/// The data source a request names, with its credentials, once the caller's own
+/// permissions, its labels included, have read it (`DataSourceAPI.getAccessibleDataSource`).
+async fn accessible_data_source(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    project_id: &str,
+    data_source_id: Option<&Value>,
+) -> Result<DataSourceRecord, PlatformError> {
+    let bad_data = |message: &str| PlatformError::Thrown {
+        code: ExceptionCode::BadDataException,
+        message: message.to_string(),
+    };
+    let id = data_source_id
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| bad_data("dataSourceId is required"))?;
+    let id = Uuid::parse_str(id).map_err(|_| bad_data(DATA_SOURCE_NOT_FOUND))?;
+    let is_readable = match (state.store.pg_pool(), find_table("DataSource")) {
+        (Some(pool), Some(table)) => {
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            dashboard_pg_service(pool, state)
+                .find_one_by_id(table, id, Some(&select), headers.props()?)
+                .await
+                .map_err(|refused| PlatformError::Thrown {
+                    code: refused.exception_code(),
+                    message: refused.to_string(),
+                })?
+                .is_some()
+        }
+        _ => headers
+            .principal()
+            .is_some_and(|caller| caller.may("DataSource", DatabaseRequestType::Read)),
+    };
+    if !is_readable {
+        return Err(bad_data(DATA_SOURCE_NOT_FOUND));
+    }
+    let source = state
+        .store
+        .get_data_source(project_id, &id.to_string())
+        .await?
+        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))?;
+    // Testing or querying a data source connects to its host: held back from
+    // a trial without a card (`ou_db_pg::trial_features`), for sources saved
+    // before that was asked too. The project's own metrics, answered without
+    // connecting anywhere, never come here.
+    assert_may_use(
+        state.trial_gate.as_ref(),
+        Some(project_id),
+        TrialHeldBackFeature::DataSources,
+        headers.props()?,
+    )
+    .await
+    .map_err(|refused| PlatformError::Thrown {
+        code: refused.exception_code(),
+        message: refused.to_string(),
+    })?;
+    Ok(source)
+}
+
+/// The services of the project's metrics the caller may read, of those the request names.
+async fn readable_metric_services(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    requested: Option<&[String]>,
+) -> Result<TelemetryServiceFilter, PlatformError> {
+    service_filter_of(
+        state.store.pg_pool(),
+        headers.props()?,
+        "MetricItemV3",
+        requested,
+    )
+    .await
+    .map_err(|refused| PlatformError::Thrown {
+        code: refused.exception_code(),
+        message: match refused {
+            AnalyticsApiError::NotAuthorized(_) => PROJECT_METRICS_NOT_ALLOWED.to_string(),
+            other => other.to_string(),
+        },
+    })
+}
+
 async fn data_source_test(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -3656,18 +3713,8 @@ async fn data_source_test(
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::Dashboards).await?;
-    let data_source_id = body
-        .get("dataSourceId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("dataSourceId is required.".to_string()))?;
-
-    let source = state
-        .store
-        .get_data_source(&project_id, data_source_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Data source not found.".to_string()))?;
+    let source =
+        accessible_data_source(&state, &headers, &project_id, body.get("dataSourceId")).await?;
 
     match state.data_source_executor.test_connection(&source).await {
         Ok(()) => Ok(Json(json!({
@@ -3749,16 +3796,16 @@ async fn data_source_query(
     let service_ids = validate_narrowing_service_ids(body.get("serviceIds"))?;
     let series_labels = validate_narrowing_series_labels(body.get("seriesLabels"))?;
 
-    let data_source_id = body.get("dataSourceId").and_then(Value::as_str);
-    let source = match data_source_id {
-        None | Some("") | Some("project-metrics") | Some("oneuptime-metrics") => None,
-        Some(id) => Some(
-            state
-                .store
-                .get_data_source(&project_id, id)
-                .await?
-                .ok_or_else(|| PlatformError::NotFound("Data source not found.".to_string()))?,
-        ),
+    let data_source_id = body.get("dataSourceId");
+    let is_project_metrics = data_source_id
+        .and_then(Value::as_str)
+        .is_some_and(|id| PROJECT_METRICS_DATA_SOURCE_IDS.contains(&id));
+    let (source, services) = if is_project_metrics {
+        let services = readable_metric_services(&state, &headers, service_ids.as_deref()).await?;
+        (None, services)
+    } else {
+        let source = accessible_data_source(&state, &headers, &project_id, data_source_id).await?;
+        (Some(source), TelemetryServiceFilter::default())
     };
 
     let result = state
@@ -3771,7 +3818,8 @@ async fn data_source_query(
             start_date,
             end_date,
             step_in_seconds,
-            service_ids: service_ids.as_deref(),
+            service_ids: services.service_ids.as_deref(),
+            excluded_service_ids: services.excluded_service_ids.as_deref(),
             series_labels: series_labels.as_ref(),
         })
         .await
@@ -3788,7 +3836,7 @@ async fn data_source_query(
 // ============================================================================
 
 /// A security event read: `new SecurityEvent().getReadPermissions()`.
-const SECURITY_EVENT_READ: Permissions = Permissions::Of(
+pub(crate) const SECURITY_EVENT_READ: Permissions = Permissions::Of(
     Model::Analytics("SecurityEventItemV1"),
     DatabaseRequestType::Read,
 );
@@ -3810,7 +3858,7 @@ const SECURITY_EVENT_READER: &[Check] = &[
 
 /// `DetectionRuleAPI`'s routes: a signed-in member who may use the rules,
 /// and, to run them over events, read those events.
-static DETECTION_RULE_ACTIONS: [(&str, Unserved); 5] = [
+static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
     (
         "draft-with-ai",
         Unserved::thrown(
@@ -3841,49 +3889,6 @@ static DETECTION_RULE_ACTIONS: [(&str, Unserved); 5] = [
                 ),
             ],
             "Running a rule on past events is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "late-arrivals",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Seeing the events your rules did not check takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Seeing the events your rules did not check takes a role that can read security events.",
-                ),
-            ],
-            "Reading the events your rules did not check is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "uncounted",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Seeing what your rules could not count takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Seeing what your rules could not count takes a role that can read security events.",
-                ),
-            ],
-            "Reading what your rules could not count is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "retention",
-        Unserved::thrown(
-            &[Check::SignedIn, Check::Member],
-            "Reading how long security events are kept is not served by this OneUptime server yet.",
         ),
     ),
 ];
@@ -4148,21 +4153,6 @@ const CONNECTION_UPDATE: Permissions = Permissions::Of(
     DatabaseRequestType::Update,
 );
 
-/// `SecurityEventConnectionAPI`'s diagnostics: `/test`, `/field-choices`
-/// and `/:connectionId/run`.
-static CONNECTION_DIAGNOSTICS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            CONNECTION_UPDATE,
-            "Project Owners, Project Admins, and Security Admins can run connection diagnostics.",
-        ),
-    ],
-    "Running connection diagnostics is not served by this OneUptime server yet.",
-);
-
 /// `/:connectionId/crowdsec/lift-ban`.
 static CROWDSEC_LIFT_BAN: Unserved = Unserved::thrown(
     &[
@@ -4192,23 +4182,6 @@ static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
     "Turning blocking on and off is not served by this OneUptime server yet.",
 );
 
-/// `SecurityEventDestinationAPI`'s `/test`.
-static DESTINATION_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Of(
-                Model::Table("SecurityEventDestination"),
-                DatabaseRequestType::Update,
-            ),
-            "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
-        ),
-    ],
-    "Testing a destination is not served by this OneUptime server yet.",
-);
-
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     &[
@@ -4231,20 +4204,6 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
         Check::Member,
     ],
     "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
-
-/// `SecurityTrustedProxiesAPI`'s `/security-log-lines/check`.
-static LOG_LINE_CHECK: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            SECURITY_EVENT_READ,
-            "Checking a log line takes a role that can read security events.",
-        ),
-    ],
-    "Checking a log line is not served by this OneUptime server yet.",
 );
 
 /// `SecurityUserErasureRequestAPI`'s `/progress`.
@@ -4299,7 +4258,7 @@ const DATA_OBSERVABILITY_OPERATE: &[&str] = &[
 ];
 
 /// `DATA_OBSERVABILITY_CONNECT_PERMISSIONS`.
-const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
+pub(crate) const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "TelemetryAdmin",
@@ -4308,11 +4267,11 @@ const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
 ];
 
 /// What Data Observability refuses a caller without the role with.
-const DATA_OBSERVABILITY_REFUSED: &str =
+pub(crate) const DATA_OBSERVABILITY_REFUSED: &str =
     "You do not have permission to do this in Data Observability.";
 
 /// A Data Observability read: a signed-in member who may read it.
-const DO_READ: Unserved = Unserved::thrown(
+pub(crate) const DO_READ: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Member,
@@ -4326,7 +4285,7 @@ const DO_READ: Unserved = Unserved::thrown(
 
 /// A Data Observability read the project's API keys may make too
 /// (`allowsApiKey`): what a build in CI signs in with.
-const DO_READ_BY_KEY: Unserved = Unserved::thrown(
+pub(crate) const DO_READ_BY_KEY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::Principal,
@@ -4339,7 +4298,7 @@ const DO_READ_BY_KEY: Unserved = Unserved::thrown(
 );
 
 /// A Data Observability action.
-const DO_OPERATE: Unserved = Unserved::thrown(
+pub(crate) const DO_OPERATE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataObservability),
@@ -4367,7 +4326,7 @@ pub(crate) const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
 );
 
 /// A change of what Data Observability connects to.
-const DO_CONNECT: Unserved = Unserved::thrown(
+pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataObservability),
@@ -4380,62 +4339,19 @@ const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// The data product badge, which asks nothing of its caller: its token is
-/// its secret. Node answers what goes wrong in it as a 500 in plain text.
-static DATA_PRODUCT_BADGE: Unserved = Unserved {
-    checks: &[],
-    refusal: DATA_PRODUCT_BADGE_NOT_SERVED,
-    envelope: Envelope::PlainText,
-};
-
 /// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 7] = [
-    ("overview", DO_READ),
-    ("issues", DO_READ),
-    ("quality", DO_READ),
-    ("watched-tables", DO_READ),
-    ("stores", DO_READ),
-    ("database-agents", DO_READ),
-    ("circuit-breaker", DO_READ_BY_KEY),
-];
-
-/// `/data-observability/stores/:id/:action`.
-static DO_STORE_ACTIONS: [(&str, Unserved); 6] = [
-    ("watch", DO_OPERATE),
-    ("collect-now", DO_OPERATE),
-    ("settings", DO_READ),
-    ("update", DO_CONNECT),
-    ("remove", DO_CONNECT),
-    ("delete", DO_CONNECT),
-];
+static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 3] = [
-    ("explanation", DO_READ),
-    ("feedback", DO_OPERATE),
-    ("lineage", DO_READ_BY_KEY),
-];
-
-/// `/data-observability/checks/:id/:action`.
-static DO_CHECK_ACTIONS: [(&str, Unserved); 2] = [("alert", DO_OPERATE), ("run-now", DO_OPERATE)];
-
-/// `/data-observability/reconciliations/:id/:action`.
-static DO_RECONCILIATION_ACTIONS: [(&str, Unserved); 2] =
-    [("sync", DO_OPERATE), ("run-now", DO_OPERATE)];
+static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
+    [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
 
 /// `/data-observability/bi-connections/:id/:action`.
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
     [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
 /// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 6] = [
-    ("freshness", DO_READ_BY_KEY),
-    ("dashboards", DO_READ),
-    ("lineage", DO_READ_BY_KEY),
-    ("sensitivity", DO_READ),
-    ("errors", DO_READ),
-    ("ai-apps", DO_READ),
-];
+static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
 
 /// `/data-observability/lineage/:action`.
 static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
@@ -4488,7 +4404,7 @@ macro_rules! data_security_route {
 }
 
 /// `DATA_SECURITY_READ_PERMISSIONS`: who reads the stores.
-const DS_READ: Unserved = data_security_read_route!(
+pub(crate) const DS_READ: Unserved = data_security_read_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4498,7 +4414,7 @@ const DS_READ: Unserved = data_security_read_route!(
 );
 
 /// `DATA_SECURITY_OPERATE_PERMISSIONS`: who changes the stores.
-const DS_OPERATE: Unserved = data_security_route!(
+pub(crate) const DS_OPERATE: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4570,8 +4486,7 @@ const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 8] = [
-    ("overview", DS_READ),
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 7] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
@@ -4590,11 +4505,9 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 8] = [
+static DATA_STORE_ACTIONS: [(&str, Unserved); 6] = [
     ("record-field", DS_OPERATE),
     ("draft-record", DS_OPERATE),
-    ("scan-now", DS_OPERATE),
-    ("check-now", DS_OPERATE),
     ("respond", DS_OPERATE),
     ("declared", DS_READ),
     ("response-actions", DS_READ),

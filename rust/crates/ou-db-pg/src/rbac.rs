@@ -1,14 +1,16 @@
 //! Multi-tenant RBAC, column ACLs, label & owned record scoping, per-record column
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
+use crate::kept_columns;
+use crate::labelled_references::{labelled_references, LabelJoin, LabelledReference};
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
-    is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
-    is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
+    is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
+    is_retired_column, is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableRegistry, ParentListRule,
+    BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
 };
-use crate::owned_scope::{narrows_records, owned_records_condition};
+use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -16,9 +18,14 @@ use crate::props::{
 use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
 };
+use crate::related_columns::{
+    check_owner_only_columns, check_select_depth, is_held_to_its_own_read,
+    is_read_by_every_reader_of_relation,
+};
 use crate::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
-    missing_table_permission_refusal, relation_query_refusal, relation_select_refusal,
+    column_write_refusal, missing_table_permission_refusal, relation_query_refusal,
+    relation_select_refusal,
 };
 use ou_schema_ir::{
     permission_display_title, permission_title, PgColumnDescriptor, PgRelationDescriptor,
@@ -31,6 +38,17 @@ use uuid::Uuid;
 
 /// Minimum SCIM bearer token length permitted during tighten-only rotation without Enterprise license.
 pub const MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH: usize = 32;
+
+/// Why a row somebody adds for themselves is refused in a project they are not a member of
+/// (`CreatePermission.NOT_A_PROJECT_MEMBER_MESSAGE`): the words for a project the caller may
+/// not open, whether it exists or not.
+pub const NOT_A_PROJECT_MEMBER_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// Why such a create whose request names no project is refused
+/// (`CreatePermission.PROJECT_REQUIRED_MESSAGE`).
+pub const PROJECT_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
 
 /// Permissions every caller of a project holds without being given them (Node's
 /// `AUTO_GRANTED_TENANT_PERMISSIONS`): holding one says nothing about a role.
@@ -198,7 +216,7 @@ pub fn effective_relation_permissions(
 /// Node's `HeldPermissionsUtil.getColumnWildcard`: an operational resource column accepts its
 /// table's `*AllOperationalResources` wildcard only when the column lets in every permission its
 /// table accepts for `op`.
-fn column_wildcard_for(
+pub(crate) fn column_wildcard_for(
     table: &PgTableDescriptor,
     op: DatabaseRequestType,
     col_perms: &[&str],
@@ -216,7 +234,7 @@ fn column_wildcard_for(
 
 /// Node's `ColumnPermissions.getExcludedColumnNamesForRead`: while a session awaits its project's
 /// SSO sign-in, only `_id` is skipped so `createdAt`/`updatedAt`/`deletedAt`/`version` stay checked.
-fn is_excluded_for_read_with_props(col_name: &str, props: &InteractionProps) -> bool {
+pub(crate) fn is_excluded_for_read_with_props(col_name: &str, props: &InteractionProps) -> bool {
     let sso_awaited = props
         .normalized_tenant_id()
         .as_deref()
@@ -262,7 +280,7 @@ fn find_table_block_refusal(
 
 /// `table`'s own labels: their join table, and its columns naming the record and the label.
 /// `None` for a model that carries no labels.
-fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
+pub(crate) fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
     let rel = table
         .access_control_column
         .and_then(|col| find_relation(table, col))?;
@@ -271,108 +289,340 @@ fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> 
     Some((join_table.to_string(), source_fk, target_fk))
 }
 
-/// The rows of a model without labels whose parent carries one of `label_ids` (Node's
-/// `ReadPermission.getGrantedLabelsCondition`, by the key naming the parent or through the join
-/// table listing its parents): what a grant on the model limited to those labels reaches. `None`
-/// for a model read through no parent, or through parents that carry no labels.
-fn parent_labels_condition(
-    table: &PgTableDescriptor,
-    label_ids: Vec<Uuid>,
-) -> Option<ScopePredicate> {
-    let carrying = |parent_table: &str| {
-        let (join_table, source_fk, target_fk) = label_join_of(find_table(parent_table)?)?;
-        Some(vec![ScopePredicate::HasAnyLabel {
-            join_table,
-            source_fk,
-            target_fk,
-            label_ids: label_ids.clone(),
-        }])
-    };
-    if let Some(rule) = parent_access_rule(table) {
-        return Some(ScopePredicate::ParentReadable {
-            parent_predicates: carrying(&rule.parent_table)?,
-            child_fk_column: rule.parent_fk_column,
-            parent_table: rule.parent_table,
-        });
-    }
+/// The list of labelled parents `table`'s rows are read through (an announcement's status pages),
+/// and where the parents hold their labels.
+fn labelled_parent_list(table: &PgTableDescriptor) -> Option<(ParentListRule, LabelJoin)> {
     let list = parent_list_rule(table)?;
-    Some(list_condition(&list, carrying(&list.parent_table)?, true))
+    let labels = LabelJoin::of(find_table(&list.parent_table)?)?;
+    Some((list, labels))
 }
 
-/// Many-to-one foreign keys on `table` pointing at tables that carry labels
-/// (`access_control_column.is_some()`), matching Node's
-/// `ReadPermission.getLabelledReferences`.
-fn labelled_fk_references(
+/// The records `kind` holds the labels of that carry one of `label_ids`.
+fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
+    ScopePredicate::HasAnyLabel {
+        join_table: kind.join_table,
+        source_fk: kind.source_fk,
+        target_fk: kind.target_fk,
+        label_ids: label_ids.to_vec(),
+    }
+}
+
+/// Node's `ReadPermission.addParentLabelBlockToQuery`: what a block with labels leaves of a model
+/// without labels of its own - the rows that belong to, or name, no record carrying one of
+/// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
+/// none of them; and each labelled record a row names by key (its parent among them, and the
+/// resource whose telemetry it is) carries none, a row naming none there staying.
+fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
-) -> Vec<(String, String, String, String, String)> {
-    let mut out = Vec::new();
-    let mut seen_cols = HashSet::new();
-    for rel in table.relations() {
-        let Some(fk_col) = rel.join_column else {
-            continue;
-        };
-        if !seen_cols.insert(fk_col) {
-            continue;
+    label_ids: &[Uuid],
+) -> Vec<ScopePredicate> {
+    let on_no_parent = labelled_parent_list(table)
+        .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], false));
+    let naming_none =
+        references_of(table)
+            .into_iter()
+            .map(|reference| ScopePredicate::KeyLinkedToNoLabel {
+                column: reference.column.to_string(),
+                kinds: reference.kinds,
+                label_ids: label_ids.to_vec(),
+            });
+    on_no_parent.into_iter().chain(naming_none).collect()
+}
+
+/// The labelled records a row of `table` names ([`labelled_references`]), the key of a model read
+/// as the telemetry it came from weighed by every kind of resource that sends telemetry
+/// ([`telemetry_resource_kinds`]).
+fn references_of(table: &PgTableDescriptor) -> Vec<LabelledReference> {
+    let mut references = labelled_references(table).to_vec();
+    let Some((key, resources)) = telemetry_resource_kinds(table) else {
+        return references;
+    };
+    let kinds = resources.into_iter().map(|(_, labels)| labels);
+    match references
+        .iter_mut()
+        .find(|reference| reference.column == key)
+    {
+        Some(reference) => {
+            for kind in kinds {
+                if !reference.kinds.contains(&kind) {
+                    reference.kinds.push(kind);
+                }
+            }
         }
-        let Some(target) = find_table(rel.target_table) else {
-            continue;
-        };
-        let Some((join_table, source_fk, target_fk)) = label_join_of(target) else {
-            continue;
-        };
-        out.push((
-            fk_col.to_string(),
-            target.table_name.to_string(),
-            join_table,
-            source_fk,
-            target_fk,
-        ));
+        None => references.push(LabelledReference {
+            column: key,
+            kinds: kinds.collect(),
+        }),
     }
-    out
+    references
 }
 
-/// Node's `ReadPermission.getGrantedLabelsCondition` for a table without its own labels:
-/// - If read through a parent carrying labels, restrict to rows whose parent has one of `label_ids`.
-/// - Else if the table has FK columns pointing at labelled tables, keep rows naming no labelled
-///   record at all OR naming at least one record carrying one of `label_ids`.
-/// - Else (`None`), the table has nothing to do with labels (e.g., `IncidentState`,
-///   `IncidentSeverity`, `AlertState`, `AlertSeverity`, `MonitorStatus`, note templates), so a
-///   label-limited permission reaches EVERY row of the table (`#14487`).
-fn granted_labels_condition_for_unlabelled(
+/// The key of a model read as the telemetry it came from (an exception group) that names the
+/// resource that sent it, and each kind of resource that sends telemetry, with where the kind's
+/// labels are. Each operation on such a model keeps to the resources the caller's grants and
+/// blocks for it reach, as every read of the telemetry itself does (Node's
+/// `TelemetryExceptionService.addExceptionScope`). `None` for every other model.
+fn telemetry_resource_kinds(
     table: &PgTableDescriptor,
-    label_ids: Vec<Uuid>,
+) -> Option<(&'static str, Vec<(&'static str, LabelJoin)>)> {
+    let model = owned_through(table.table_name).filter(|model| model.includes_project_scope)?;
+    let kinds = OwnerTableRegistry::ALL
+        .iter()
+        .filter(|kind| kind.can_own_telemetry)
+        .filter_map(|kind| {
+            Some((
+                kind.table_name,
+                LabelJoin::of(find_table(kind.table_name)?)?,
+            ))
+        })
+        .collect();
+    Some((model.key, kinds))
+}
+
+/// What a caller whose grants on the metric catalogue reach some resources alone - by their labels,
+/// or by who owns them - reaches of it (Node's `MetricTypeService.addCatalogueScope`). A metric
+/// type names the services that report it, and no other resource that does: so whoever reaches a
+/// resource of any other kind reaches every metric type, since that resource may report any of
+/// them, and whoever reaches services alone reaches what one of them reports, and what no service
+/// does. `None` for every other model, for a grant over the project, and without a project.
+fn metric_catalogue_scope(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    held: &HeldPermissions,
 ) -> Option<ScopePredicate> {
-    if let Some(parent_pred) = parent_labels_condition(table, label_ids.clone()) {
-        return Some(parent_pred);
-    }
-    let refs = labelled_fk_references(table);
-    if refs.is_empty() {
+    let services = find_relation(table, "services").filter(|_| table.table_name == "MetricType")?;
+    let project_id = props
+        .normalized_tenant_id()
+        .and_then(|id| Uuid::parse_str(&id).ok())?;
+    let accepted = RbacEngine::table_permissions(table, op);
+    let grants = held.matching_allow_rows(accepted, None);
+    if grants.is_empty() || grants.iter().any(|row| row.is_project_wide()) {
         return None;
     }
-    let fk_cols: Vec<String> = refs.iter().map(|(fk, ..)| fk.clone()).collect();
-    let mut branches = Vec::with_capacity(refs.len() + 1);
-    branches.push(ScopePredicate::AllColumnsNull(fk_cols));
-    for (fk_col, target_table, join_table, source_fk, target_fk) in refs {
-        branches.push(ScopePredicate::ParentReadable {
-            child_fk_column: fk_col,
-            parent_table: target_table,
-            parent_predicates: vec![ScopePredicate::HasAnyLabel {
+    let ids = |texts: &mut dyn Iterator<Item = &String>| -> Vec<Uuid> {
+        texts
+            .filter_map(|text| Uuid::parse_str(text.trim()).ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let label_ids = ids(&mut grants
+        .iter()
+        .filter(|row| row.is_limited_to_labels())
+        .flat_map(|row| &row.label_ids));
+    let owned: Vec<_> = grants.iter().filter(|row| row.is_owned_scoped()).collect();
+    let team_ids = ids(&mut owned.iter().filter_map(|row| row.team_id.as_ref()));
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let blocked_ids = held.matching_labelled_block_ids(accepted, None);
+
+    // The resources of a kind the grants reach, less those a block with labels takes away.
+    let reached = |kind: &OwnerTableEntry| -> Option<Vec<ScopePredicate>> {
+        let (join_table, source_fk, target_fk) = label_join_of(find_table(kind.table_name)?)?;
+        let mut by = vec![ScopePredicate::HasAnyLabel {
+            join_table: join_table.clone(),
+            source_fk: source_fk.clone(),
+            target_fk: target_fk.clone(),
+            label_ids: label_ids.clone(),
+        }];
+        if !owned.is_empty() {
+            by.push(ScopePredicate::OwnedByGrant {
+                owner_user_table: kind.owner_user_table.to_string(),
+                owner_team_table: kind.owner_team_table.to_string(),
+                fk_column: kind.fk_column.to_string(),
+                user_id,
+                grant_team_ids: team_ids.clone(),
+            });
+        }
+        let mut reached = vec![ScopePredicate::Or(by)];
+        if !blocked_ids.is_empty() {
+            reached.push(ScopePredicate::NotHasAnyLabel {
                 join_table,
                 source_fk,
                 target_fk,
-                label_ids: label_ids.clone(),
-            }],
+                label_ids: blocked_ids.clone(),
+            });
+        }
+        Some(reached)
+    };
+
+    let join_table = services.join_table?.to_string();
+    let (source_fk, service_fk) = join_table_columns(table, services);
+    let mut reaches = vec![ScopePredicate::LinkedToNothing {
+        join_table: join_table.clone(),
+        source_fk: source_fk.clone(),
+    }];
+    for kind in OwnerTableRegistry::ALL
+        .iter()
+        .filter(|kind| kind.can_own_telemetry)
+    {
+        let Some(predicates) = reached(kind) else {
+            continue;
+        };
+        reaches.push(match kind.table_name == services.target_table {
+            true => ScopePredicate::ParentListReadable {
+                join_table: join_table.clone(),
+                child_fk: source_fk.clone(),
+                parent_fk: service_fk.clone(),
+                parent_table: kind.table_name.to_string(),
+                parent_predicates: predicates,
+                on_one: true,
+                is_live: true,
+            },
+            false => ScopePredicate::ProjectHasRecord {
+                table: kind.table_name.to_string(),
+                project_id,
+                predicates,
+            },
+        });
+    }
+    Some(ScopePredicate::Or(reaches))
+}
+
+/// Node's `ReadPermission.getGrantedLabelsCondition`: what a grant limited to `label_ids` reaches
+/// of a model without labels of its own - the rows that name no labelled record at all, and those
+/// of which one record they belong to or name carries one of the labels, whichever it is. The
+/// telemetry of a resource (an exception group) is reached through the resource that sent it
+/// alone (Node's `TelemetryExceptionService.addExceptionScope`).
+///
+/// `None` for a model whose rows name no labelled record (`IncidentState`, `IncidentSeverity`,
+/// `AlertState`, `AlertSeverity`, `MonitorStatus`, the note templates): they are about none of
+/// them, and the grant reaches every one (#14487).
+fn granted_labels_condition_for_unlabelled(
+    table: &PgTableDescriptor,
+    label_ids: &[Uuid],
+) -> Option<ScopePredicate> {
+    if let Some((key, resources)) = telemetry_resource_kinds(table) {
+        let branches = resources
+            .into_iter()
+            .map(|(parent_table, labels)| ScopePredicate::ParentReadable {
+                child_fk_column: key.to_string(),
+                parent_table: parent_table.to_string(),
+                parent_predicates: vec![carrying(labels, label_ids)],
+            })
+            .collect();
+        return Some(ScopePredicate::Or(branches));
+    }
+    let references = labelled_references(table);
+    let list = labelled_parent_list(table);
+    if references.is_empty() && list.is_none() {
+        return None;
+    }
+    let keys = references
+        .iter()
+        .map(|reference| reference.column.to_string())
+        .collect();
+    let names_no_record = ScopePredicate::AllColumnsNull(keys);
+    let mut branches = Vec::with_capacity(references.len() + 2);
+    match list {
+        Some((list, labels)) => {
+            let on_no_parent = label_condition(&list, Vec::new(), false);
+            branches.push(ScopePredicate::And(vec![names_no_record, on_no_parent]));
+            let one_carries = vec![carrying(labels, label_ids)];
+            branches.push(label_condition(&list, one_carries, true));
+        }
+        None => branches.push(names_no_record),
+    }
+    for reference in references {
+        branches.push(ScopePredicate::KeyLinkedToAnyLabel {
+            column: reference.column.to_string(),
+            kinds: reference.kinds.clone(),
+            label_ids: label_ids.to_vec(),
         });
     }
     Some(ScopePredicate::Or(branches))
 }
 
+/// What `parent_predicates` - of the record `rule` names - leave of `table`'s rows: those whose
+/// parent meets them. A grant limited to labels or to owned records reaches some of the parents,
+/// so a row that names none is left out; blocks with labels alone take away only the parents
+/// carrying them, so it stays (Node's `ReadPermission.getParentBlockedLabelsCondition`).
+fn parent_condition(
+    table: &PgTableDescriptor,
+    rule: &ParentAccessRule,
+    parent_predicates: Vec<ScopePredicate>,
+) -> Option<ScopePredicate> {
+    if parent_predicates.is_empty() {
+        return None;
+    }
+    let key = &rule.parent_fk_column;
+    let may_name_none = find_column(table, key).is_some_and(|column| column.nullable);
+    let are_blocks = parent_predicates.iter().all(is_labelled_block);
+    let on_parent = ScopePredicate::ParentReadable {
+        child_fk_column: key.clone(),
+        parent_table: rule.parent_table.clone(),
+        parent_predicates,
+    };
+    if may_name_none && are_blocks {
+        let naming_none = ScopePredicate::AllColumnsNull(vec![key.clone()]);
+        return Some(ScopePredicate::Or(vec![naming_none, on_parent]));
+    }
+    Some(on_parent)
+}
+
+/// Whether `predicate` is what a block with labels leaves in (`blocked_label_predicates`).
+fn is_labelled_block(predicate: &ScopePredicate) -> bool {
+    matches!(
+        predicate,
+        ScopePredicate::NotHasAnyLabel { .. }
+            | ScopePredicate::KeyLinkedToNoLabel { .. }
+            | ScopePredicate::ParentListReadable { on_one: false, .. }
+    )
+}
+
+/// What `parent_predicates` - of the parents `list` names - leave of the rows: those on none of the
+/// parents carrying a label a block takes away, and those on one parent that meets the rest.
+pub(crate) fn list_conditions(
+    list: &ParentListRule,
+    parent_predicates: Vec<ScopePredicate>,
+) -> Vec<ScopePredicate> {
+    let mut conditions = Vec::new();
+    let mut reached = Vec::new();
+    for pred in parent_predicates {
+        match pred {
+            ScopePredicate::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids,
+            } => {
+                let carrying = ScopePredicate::HasAnyLabel {
+                    join_table,
+                    source_fk,
+                    target_fk,
+                    label_ids,
+                };
+                conditions.push(label_condition(list, vec![carrying], false));
+            }
+            other => reached.push(other),
+        }
+    }
+    if !reached.is_empty() {
+        conditions.push(list_condition(list, reached, (true, true)));
+    }
+    conditions
+}
+
 /// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
-/// `on_one`, on none that does.
-fn list_condition(
+/// `on_one`, on none that does - as the label rule weighs them: by every parent listed, a deleted
+/// one among them.
+fn label_condition(
     list: &ParentListRule,
     parent_predicates: Vec<ScopePredicate>,
     on_one: bool,
+) -> ScopePredicate {
+    list_condition(list, parent_predicates, (on_one, false))
+}
+
+/// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
+/// `on_one`, on none that does - a deleted parent counting as none when `is_live`.
+fn list_condition(
+    list: &ParentListRule,
+    parent_predicates: Vec<ScopePredicate>,
+    (on_one, is_live): (bool, bool),
 ) -> ScopePredicate {
     ScopePredicate::ParentListReadable {
         join_table: list.join_table.clone(),
@@ -381,6 +631,7 @@ fn list_condition(
         parent_table: list.parent_table.clone(),
         parent_predicates,
         on_one,
+        is_live,
     }
 }
 
@@ -556,6 +807,48 @@ impl ColumnWithholdingPlan {
             && self.owner_only_columns.is_empty()
     }
 
+    /// Adds `other`'s rules to this plan: a column kept back by either is kept back, on the
+    /// labels and owners of both. Labels and teams belong to one project each, so a row of one
+    /// project is weighed by that project's labels and teams alone; a column one project keeps
+    /// and another does not is kept back in both.
+    pub fn merge(&mut self, other: &ColumnWithholdingPlan) {
+        fn add<T: PartialEq + Clone>(into: &mut Vec<T>, from: &[T]) {
+            for item in from {
+                if !into.contains(item) {
+                    into.push(item.clone());
+                }
+            }
+        }
+        for (column, labels) in &other.columns_kept_to_labels {
+            add(
+                self.columns_kept_to_labels
+                    .entry(column.clone())
+                    .or_default(),
+                labels,
+            );
+        }
+        for (column, labels) in &other.columns_blocked_on_labels {
+            add(
+                self.columns_blocked_on_labels
+                    .entry(column.clone())
+                    .or_default(),
+                labels,
+            );
+        }
+        for (column, (user, teams)) in &other.columns_kept_to_owners {
+            let entry = self
+                .columns_kept_to_owners
+                .entry(column.clone())
+                .or_insert((*user, Vec::new()));
+            entry.0 = entry.0.or(*user);
+            add(&mut entry.1, teams);
+        }
+        add(&mut self.owner_only_columns, &other.owner_only_columns);
+        if self.caller_user_id.is_none() {
+            self.caller_user_id.clone_from(&other.caller_user_id);
+        }
+    }
+
     /// Strips withheld columns from `row` given the row's label IDs and owner user/team IDs.
     pub fn apply_to_row(
         &self,
@@ -610,13 +903,188 @@ impl ColumnWithholdingPlan {
     }
 }
 
+/// What a caller reads a table's records by, which a column read by fewer of their permissions is
+/// weighed against.
+struct ColumnReach<'a> {
+    /// The rows that let the caller read the records.
+    record_rows: Vec<&'a UserPermission>,
+    /// Whether a permission every caller holds reads the records too.
+    is_read_by_everyone: bool,
+    /// Whether the records carry labels of their own.
+    has_labels: bool,
+    /// Whether a read by a grant scoped to Owned reaches every record: a model without owners, or
+    /// one other records are set up with.
+    owned_reads_every_record: bool,
+    /// Who may change the records, of a model whose records have owners.
+    owners_change_by: &'static [&'static str],
+}
+
+impl<'a> ColumnReach<'a> {
+    fn of(table: &PgTableDescriptor, held: &'a HeldPermissions) -> Self {
+        let read = DatabaseRequestType::Read;
+        let readers = RbacEngine::table_permissions(table, read);
+        Self {
+            record_rows: held.matching_allow_rows(readers, operational_wildcard_for(table, read)),
+            is_read_by_everyone: readers.iter().any(|&reader| {
+                matches!(reader, "Public" | "CurrentUser")
+                    && held.allowed_project_wide.contains(reader)
+            }),
+            has_labels: label_join_of(table).is_some(),
+            owned_reads_every_record: !narrows_records(table, read),
+            owners_change_by: if has_owners(table) {
+                RbacEngine::table_permissions(table, DatabaseRequestType::Update)
+            } else {
+                &[]
+            },
+        }
+    }
+
+    /// Whether `granting`, the rows that let the caller read a column its `readers` read, read it
+    /// on every record the caller reads - so nothing is left out of any
+    /// (Node's `AccessControlPermission.getColumnsKeptToLabels` and `OwnedScopePermission
+    /// .getColumnsKeptToOwners`):
+    ///
+    /// - a grant scoped to Owned that reads every record reads its columns there too, but for the
+    ///   ones only those who may change the record read (a probe's key), which keep to its owners;
+    /// - a record without labels of its own has none to weigh a grant by: it is read by the records
+    ///   it names, and every grant that reads it there reads the column too.
+    fn reads_wherever_the_record_is(&self, readers: &[&str], granting: &[&UserPermission]) -> bool {
+        let is_kept_to_owners = self.owned_reads_every_record
+            && granting.iter().all(|row| row.is_owned_scoped())
+            && !self.owners_change_by.is_empty()
+            && readers
+                .iter()
+                .all(|reader| self.owners_change_by.contains(reader));
+        if is_kept_to_owners {
+            return false;
+        }
+        (self.owned_reads_every_record && granting.iter().any(|row| row.is_owned_scoped()))
+            || (!self.has_labels
+                && !self.is_read_by_everyone
+                && self.record_rows.iter().all(|row| granting.contains(row)))
+    }
+}
+
 /// Result of running the full RBAC pipeline for a Read/Update/Delete query.
 #[derive(Debug, Clone)]
 pub struct RbacQueryResult {
     /// One or more scoped query branches (multiple for multi-tenant reads, ORed in SQL).
     pub branches: Vec<ScopedQueryBranch>,
-    /// Per-record column withholding plan (populated for reads).
+    /// Per-record column withholding plan (populated for reads). For a read across projects,
+    /// every project's plan at once ([`ColumnWithholdingPlan::merge`]): what a row whose project
+    /// cannot be told is held to.
     pub withholding: ColumnWithholdingPlan,
+    /// For a read across projects, each project's own plan, by project: a row is held to its
+    /// own project's (Node's `getColumnsKeptToLabelsByProject`). A project that keeps no column
+    /// back is not listed.
+    pub withholding_by_tenant: Vec<(Uuid, ColumnWithholdingPlan)>,
+}
+
+impl RbacQueryResult {
+    /// The plan a row of `tenant` is held to: its project's own in a read across projects, else
+    /// the read's.
+    pub fn withholding_of(&self, tenant: Option<Uuid>) -> Option<&ColumnWithholdingPlan> {
+        if self.withholding_by_tenant.is_empty() {
+            return Some(&self.withholding);
+        }
+        match tenant {
+            Some(tenant) => self
+                .withholding_by_tenant
+                .iter()
+                .find(|(id, _)| *id == tenant)
+                .map(|(_, plan)| plan),
+            None => Some(&self.withholding),
+        }
+    }
+}
+
+/// The caller's projects a read across projects asks, of the ones its filter on the tenant
+/// column names (Node's `TenantPermission.getProjectsTheFilterKeeps`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProjectsKept {
+    /// Those of these ids (lower case).
+    Only(HashSet<String>),
+    /// All but these ids (lower case).
+    AllBut(HashSet<String>),
+}
+
+impl ProjectsKept {
+    /// Whether the read asks project `tenant`.
+    fn keeps(&self, tenant: &str) -> bool {
+        let tenant = tenant.trim().to_ascii_lowercase();
+        match self {
+            Self::Only(ids) => ids.contains(&tenant),
+            Self::AllBut(ids) => !ids.contains(&tenant),
+        }
+    }
+}
+
+/// What a read across projects asks of the tenant column, worked out on each project's id as the
+/// database works it out on the column: such a read is answered with a query per project, each
+/// naming its project in that column, which would replace the filter. It only ever narrows: a
+/// read of a project the caller is not in asks no project at all. `IncludesAll` on a column of one
+/// id keeps any of its ids, `EqualToOrNull` its one id, `NotEqualOrNull` every other and
+/// `IncludesNoneOrNull` every one but its ids; no record's tenant column is empty, so the "or
+/// empty" half never adds a project. A filter that cannot be worked out on an id - a text search,
+/// a range - is refused, never dropped.
+fn projects_the_filter_keeps(
+    table: &PgTableDescriptor,
+    filter: &Value,
+) -> Result<ProjectsKept, DbError> {
+    let refusal = || {
+        DbError::BadData(format!(
+            "A read of {} across projects can filter the project only by its ID or a list of IDs. Please pass the project ID in the 'tenantid' header to read one project.",
+            table.plural_name.to_lowercase()
+        ))
+    };
+    // An id as the database compares it: a uuid, whatever its case.
+    let id_of = |value: &Value| -> Option<String> {
+        match value {
+            Value::String(id) => Some(id.trim().to_ascii_lowercase()),
+            Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("ObjectID") => {
+                map.get("value")
+                    .and_then(Value::as_str)
+                    .map(|id| id.trim().to_ascii_lowercase())
+            }
+            _ => None,
+        }
+    };
+    let ids_of = |value: Option<&Value>| -> Result<HashSet<String>, DbError> {
+        match value {
+            Some(Value::Array(values)) => values
+                .iter()
+                .map(|value| id_of(value).ok_or_else(refusal))
+                .collect(),
+            _ => Err(refusal()),
+        }
+    };
+    let operator = match filter {
+        Value::Null => return Ok(ProjectsKept::Only(HashSet::new())),
+        Value::Object(map) => map.get("_type").and_then(Value::as_str),
+        _ => None,
+    };
+    let value = filter.get("value");
+    match operator {
+        None => Ok(ProjectsKept::Only(HashSet::from_iter([
+            id_of(filter).ok_or_else(refusal)?
+        ]))),
+        Some("ObjectID") => Ok(ProjectsKept::Only(HashSet::from_iter([
+            id_of(filter).ok_or_else(refusal)?
+        ]))),
+        Some("NotNull") => Ok(ProjectsKept::AllBut(HashSet::new())),
+        Some("IsNull") => Ok(ProjectsKept::Only(HashSet::new())),
+        Some("EqualTo" | "EqualToOrNull") => Ok(ProjectsKept::Only(HashSet::from_iter([value
+            .and_then(id_of)
+            .ok_or_else(refusal)?]))),
+        Some("NotEqual" | "NotEqualOrNull") => {
+            Ok(ProjectsKept::AllBut(HashSet::from_iter([value
+                .and_then(id_of)
+                .ok_or_else(refusal)?])))
+        }
+        Some("Includes" | "IncludesAll") => Ok(ProjectsKept::Only(ids_of(value)?)),
+        Some("IncludesNone" | "IncludesNoneOrNull") => Ok(ProjectsKept::AllBut(ids_of(value)?)),
+        Some(_) => Err(refusal()),
+    }
 }
 
 /// Result of running `CreatePermission` on an insert payload.
@@ -1085,6 +1553,7 @@ impl RbacEngine {
                     scope_predicates: Vec::new(),
                 }],
                 withholding: ColumnWithholdingPlan::default(),
+                withholding_by_tenant: Vec::new(),
             });
         }
 
@@ -1153,13 +1622,27 @@ impl RbacEngine {
             )));
         }
 
+        // The read's own filter on the tenant column chooses among the caller's projects, and is
+        // then left to each project's query, which names its project in that column (Node's
+        // `TenantPermission.getProjectsTheFilterKeeps`).
+        let mut query = raw_query.clone();
+        let kept = match table.tenant_column.and_then(|tc| query.remove(tc)) {
+            Some(filter) => Some(projects_the_filter_keeps(table, &filter)?),
+            None => None,
+        };
+
         let mut branches = Vec::new();
         let mut combined_withholding = ColumnWithholdingPlan::default();
+        let mut withholding_by_tenant = Vec::new();
+        let mut last_refusal = None;
         let mut tenants: Vec<(&String, &UserTenantAccessPermission)> =
             props.user_tenant_access_permission.iter().collect();
         tenants.sort_by(|a, b| a.0.cmp(b.0));
 
         for (tid, own_access) in tenants {
+            if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
+                continue;
+            }
             // The lookup every check makes; a tenant the caller holds access in always has it.
             let access = props.tenant_access(tid).unwrap_or(own_access);
             // Skip projects awaiting SSO sign-in (except Project table itself so UI can show SSO prompt).
@@ -1167,19 +1650,28 @@ impl RbacEngine {
                 continue;
             }
             let pinned = props.pinned_to_tenant(tid);
-            if let Ok(res) = self.check_single_tenant_query(
+            match self.check_single_tenant_query(
                 table,
-                raw_query,
+                &query,
                 raw_select,
                 raw_sort,
                 &pinned,
                 DatabaseRequestType::Read,
                 None,
             ) {
-                branches.extend(res.branches);
-                if combined_withholding.is_empty() && !res.withholding.is_empty() {
-                    combined_withholding = res.withholding;
+                Ok(res) => {
+                    branches.extend(res.branches);
+                    // Each project's rows are held to its own grants' columns.
+                    if !res.withholding.is_empty() {
+                        combined_withholding.merge(&res.withholding);
+                        if let Ok(tenant) = validate_uuid(tid) {
+                            withholding_by_tenant.push((tenant, res.withholding));
+                        }
+                    }
                 }
+                // A project whose grants refuse the read is left out, as one the caller may not
+                // reach is.
+                Err(refusal) => last_refusal = Some(refusal),
             }
         }
 
@@ -1199,9 +1691,19 @@ impl RbacEngine {
             );
         }
 
+        // No project lets the read through: refused with the last project's reason, as Node's
+        // `TenantPermission.addTenantScopeToQuery` refuses it, never answered with nothing.
+        if branches.is_empty() {
+            return Err(DbError::NotAuthorized(match last_refusal {
+                Some(refusal) => refusal.to_string(),
+                None => format!("Does not have permission to read {}", table.singular_name),
+            }));
+        }
+
         Ok(RbacQueryResult {
             branches,
             withholding: combined_withholding,
+            withholding_by_tenant,
         })
     }
 
@@ -1237,6 +1739,7 @@ impl RbacEngine {
                                     scope_predicates: vec![ScopePredicate::False],
                                 }],
                                 withholding: ColumnWithholdingPlan::default(),
+                                withholding_by_tenant: Vec::new(),
                             });
                         }
                     }
@@ -1268,6 +1771,11 @@ impl RbacEngine {
         // 3. QueryPermission (every queried column/relation, including tenant `projectId`, must be
         //    readable and unblocked; a blocked owner is refused here with `query on - projectId`)
         self.check_query_columns_permission(table, &query, props, &held)?;
+        // A person's contact details only in their own rows, and no relation of a relation.
+        check_owner_only_columns(table, &query, raw_select, raw_sort, props)?;
+        if let Some(select) = raw_select {
+            check_select_depth(table, select)?;
+        }
 
         // 4. Table-level Block + Read-for-Write (`BasePermission.addRecordScopeToQuery`)
         self.check_table_block_permission(table, props, op, &held)?;
@@ -1276,6 +1784,14 @@ impl RbacEngine {
         // Record Scope: Labelled Blocks + (Label Grants OR Owned Grants) + @CanAccessIfCanReadOn parent scope
         let record_preds = self.build_record_scope_predicates(table, props, op, &held)?;
         scope_predicates.extend(record_preds);
+        // A filter on a column the caller reads on fewer of the records reaches only those.
+        if op == DatabaseRequestType::Read {
+            for pred in kept_columns::query_narrowing(table, &query, props, &held) {
+                if !scope_predicates.contains(&pred) {
+                    scope_predicates.push(pred);
+                }
+            }
+        }
         // A write needs a read (Node's `ReadPermission.getNarrowingOperations`): an update's or a
         // delete's records are narrowed by the read's grants and blocks as well as by its own.
         if matches!(
@@ -1297,9 +1813,16 @@ impl RbacEngine {
             self.compute_default_owner_only_withholding(table, props)
         };
 
-        // SortValidator
+        // SortValidator, and no order by a column the caller reads on fewer of the records than
+        // the read reaches (Node's `checkSortOnColumnsKeptToOwners` and
+        // `checkSortOnColumnsKeptToLabels`).
         if let Some(sort) = raw_sort {
             self.check_sort_permission(table, sort, props, &held)?;
+            if op == DatabaseRequestType::Read {
+                if let Some(refusal) = kept_columns::sort_refusal(table, sort, props, &held) {
+                    return Err(self.deny(props, refusal));
+                }
+            }
         }
 
         Ok(RbacQueryResult {
@@ -1308,6 +1831,7 @@ impl RbacEngine {
                 scope_predicates,
             }],
             withholding,
+            withholding_by_tenant: Vec::new(),
         })
     }
 
@@ -1471,27 +1995,137 @@ impl RbacEngine {
         op: DatabaseRequestType,
         held: &HeldPermissions,
     ) -> Result<Vec<ScopePredicate>, DbError> {
-        let mut predicates = Vec::new();
+        let mut predicates = Self::own_record_scope_predicates(table, props, op, held);
+
+        // 3. @CanAccessIfCanReadOn parent inheritance (every parent a rule names is a table).
+        let parent = parent_access_rule(table).and_then(|rule| {
+            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
+        });
+        if let Some((parent_rule, parent_table)) = parent {
+            self.check_parent_read(table, parent_table, props, op, held)?;
+            let parent_preds = self.build_record_scope_predicates(
+                parent_table,
+                props,
+                DatabaseRequestType::Read,
+                held,
+            )?;
+            predicates.extend(parent_condition(table, &parent_rule, parent_preds));
+            // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
+            // the caller may update - their update grants on the parent's table limited to
+            // labels or to owned records, and their blocks with labels on updating it.
+            if op == DatabaseRequestType::Update {
+                let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
+                predicates.extend(parent_condition(table, &parent_rule, update_preds));
+            }
+        }
+
+        // A list of parents (an announcement's status pages): the rows on one the caller reads,
+        // and on none their block on reading the parents takes away (Node's `ReadPermission
+        // .addParentBlockedLabelsToQuery`, and the read of the relation) - and on an update, on
+        // one the caller may update, and on none their block on updating them takes away.
+        let list = parent_list_rule(table).and_then(|rule| {
+            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
+        });
+        if let Some((list, parent_table)) = list {
+            self.check_parent_read(table, parent_table, props, op, held)?;
+            let read = DatabaseRequestType::Read;
+            let read_preds = self.build_record_scope_predicates(parent_table, props, read, held)?;
+            predicates.extend(list_conditions(&list, read_preds));
+            if op == DatabaseRequestType::Update {
+                let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
+                predicates.extend(list_conditions(&list, update_preds));
+            }
+        }
+
+        Ok(predicates)
+    }
+
+    /// Node's record scope of `op` on `table`'s own records (`BasePermission.addRecordScopeToQuery`
+    /// before its parent's access): blocks with labels, and the grants limited to labels or to
+    /// owned records - leaving out the record a model is read through, which
+    /// [`Self::build_record_scope_predicates`] adds.
+    pub(crate) fn own_record_scope_predicates(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Vec<ScopePredicate> {
         let accepted = Self::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
+        Self::record_scope_predicates_by(table, props, op, held, (accepted, wildcard))
+    }
+
+    /// [`Self::own_record_scope_predicates`], by the grants and blocks of `accepted` and of
+    /// `wildcard`: the table's own, or those of a column held to a read of its own.
+    pub(crate) fn record_scope_predicates_by(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+        by: (&[&str], Option<&str>),
+    ) -> Vec<ScopePredicate> {
+        let mut predicates = Self::blocked_label_predicates(table, held, by);
+        predicates.extend(Self::grant_predicates(table, props, op, held, by));
+        predicates
+    }
+
+    /// What blocks with labels leave, whatever the grants reach: the records carrying none of the
+    /// blocked labels - a model's own labels, or, for a model without labels, those of the records
+    /// its rows belong to or name (Node's `ReadPermission.addLabelBlockToQuery`).
+    fn blocked_label_predicates(
+        table: &PgTableDescriptor,
+        held: &HeldPermissions,
+        (accepted, wildcard): (&[&str], Option<&str>),
+    ) -> Vec<ScopePredicate> {
+        let blocked_ids = held.matching_labelled_block_ids(accepted, wildcard);
+        if blocked_ids.is_empty() {
+            return Vec::new();
+        }
+        match label_join_of(table) {
+            Some((join_table, source_fk, target_fk)) => vec![ScopePredicate::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids: blocked_ids,
+            }],
+            None => blocked_labels_condition_for_unlabelled(table, &blocked_ids),
+        }
+    }
+
+    /// Node's `CreatePermission.reachesRecordsOfNoParent`: whether the caller reaches, of the rows
+    /// read through `table`'s records, those that name none - their read of the records is
+    /// limited neither to labels nor to the ones they or their teams own. Blocks with labels take
+    /// away only the records carrying them.
+    pub(crate) fn reads_records_of_no_parent(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+    ) -> bool {
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        let read = DatabaseRequestType::Read;
+        let by = (
+            Self::table_permissions(table, read),
+            operational_wildcard_for(table, read),
+        );
+        Self::grant_predicates(table, props, read, &held, by).is_empty()
+    }
+
+    /// What the grants of `op` among `accepted` and `wildcard` reach, when none reaches the whole
+    /// project: the records carrying one of the labels some are limited to, and the records the
+    /// caller or the teams of those scoped to Owned own.
+    fn grant_predicates(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+        (accepted, wildcard): (&[&str], Option<&str>),
+    ) -> Vec<ScopePredicate> {
+        let mut predicates = Vec::new();
+        predicates.extend(metric_catalogue_scope(table, props, op, held));
 
         // If table has an access_control_column (e.g. "labels"), resolve its join table
         let label_join = label_join_of(table);
 
-        // 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels
-        if let Some((ref jt, ref src, ref dst)) = label_join {
-            let blocked_ids = held.matching_labelled_block_ids(accepted, wildcard);
-            if !blocked_ids.is_empty() {
-                predicates.push(ScopePredicate::NotHasAnyLabel {
-                    join_table: jt.clone(),
-                    source_fk: src.clone(),
-                    target_fk: dst.clone(),
-                    label_ids: blocked_ids,
-                });
-            }
-        }
-
-        // 2. Check if any matching allow row is project-wide (or global CurrentUser/Public)
+        // Check if any matching allow row is project-wide (or global CurrentUser/Public)
         let matching_rows = held.matching_allow_rows(accepted, wildcard);
         let has_global_allow = accepted.iter().any(|&p| {
             matches!(p, "Public" | "CurrentUser") && held.allowed_project_wide.contains(p)
@@ -1526,7 +2160,7 @@ impl RbacEngine {
                         target_fk: dst.clone(),
                         label_ids,
                     }),
-                    None => match granted_labels_condition_for_unlabelled(table, label_ids) {
+                    None => match granted_labels_condition_for_unlabelled(table, &label_ids) {
                         Some(pred) => positive_branches.push(pred),
                         None => label_reaches_everything = true,
                     },
@@ -1573,62 +2207,7 @@ impl RbacEngine {
             }
         }
 
-        // 3. @CanAccessIfCanReadOn parent inheritance (every parent a rule names is a table).
-        let parent = parent_access_rule(table).and_then(|rule| {
-            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
-        });
-        if let Some((parent_rule, parent_table)) = parent {
-            self.check_parent_read(table, parent_table, props, op, held)?;
-            let parent_preds = self.build_record_scope_predicates(
-                parent_table,
-                props,
-                DatabaseRequestType::Read,
-                held,
-            )?;
-            if !parent_preds.is_empty() {
-                predicates.push(ScopePredicate::ParentReadable {
-                    child_fk_column: parent_rule.parent_fk_column,
-                    parent_table: parent_rule.parent_table,
-                    parent_predicates: parent_preds,
-                });
-            }
-        }
-
-        // A list of parents (an announcement's status pages): the rows on one the caller reads,
-        // and on none their block on reading the parents takes away (Node's `ReadPermission
-        // .addParentBlockedLabelsToQuery`, and the read of the relation).
-        let list = parent_list_rule(table).and_then(|rule| {
-            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
-        });
-        if let Some((list, parent_table)) = list {
-            self.check_parent_read(table, parent_table, props, op, held)?;
-            let mut reached = Vec::new();
-            let read = DatabaseRequestType::Read;
-            for pred in self.build_record_scope_predicates(parent_table, props, read, held)? {
-                match pred {
-                    ScopePredicate::NotHasAnyLabel {
-                        join_table,
-                        source_fk,
-                        target_fk,
-                        label_ids,
-                    } => {
-                        let carrying = ScopePredicate::HasAnyLabel {
-                            join_table,
-                            source_fk,
-                            target_fk,
-                            label_ids,
-                        };
-                        predicates.push(list_condition(&list, vec![carrying], false));
-                    }
-                    other => reached.push(other),
-                }
-            }
-            if !reached.is_empty() {
-                predicates.push(list_condition(&list, reached, true));
-            }
-        }
-
-        Ok(predicates)
+        predicates
     }
 
     /// Validates that every column/relation referenced in `query` is readable by caller
@@ -1671,17 +2250,7 @@ impl RbacEngine {
                         continue;
                     }
                     "OwnedBy" => {
-                        // A read of the owner table (every one the registry names is a table).
-                        if let Some(ut) = OwnerTableRegistry::get(table.table_name)
-                            .and_then(|entry| find_table(entry.owner_user_table))
-                        {
-                            self.check_table_permission(
-                                ut,
-                                props,
-                                DatabaseRequestType::Read,
-                                held,
-                            )?;
-                        }
+                        self.check_owned_by_filter(table, val, props, held)?;
                         continue;
                     }
                     "LinkedTo" => {
@@ -1759,6 +2328,70 @@ impl RbacEngine {
         Ok(())
     }
 
+    /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the owner tables:
+    /// the people's when it names people (by id or as `me`), the teams' when it names teams (by
+    /// id or as `myTeams`, even for somebody in no team), and both when it asks whether a record
+    /// has owners at all. So it is held to what listing those tables by the same owners would be
+    /// held to: the table's read, no block on it, and the read of the two columns it compares, the
+    /// record's key and `userId` or `teamId`. The query compiler keeps it under `owners`, and to
+    /// kinds with owners.
+    fn check_owned_by_filter(
+        &self,
+        table: &PgTableDescriptor,
+        filter: &Value,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let Some(entry) = OwnerTableRegistry::get(table.table_name) else {
+            return Ok(());
+        };
+        let reads_every_owner = matches!(
+            filter.get("match").and_then(Value::as_str),
+            Some("AnyOwner" | "NoOwner")
+        );
+        let names = |as_reader: &str, ids: &str| {
+            filter.get(as_reader).and_then(Value::as_bool) == Some(true)
+                || filter
+                    .get(ids)
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| !ids.is_empty())
+        };
+        let mut tables_read = Vec::new();
+        if reads_every_owner || names("me", "userIds") {
+            tables_read.push((entry.owner_user_table, "userId"));
+        }
+        if reads_every_owner || names("myTeams", "teamIds") {
+            tables_read.push((entry.owner_team_table, "teamId"));
+        }
+        for (owner_table, owner_column) in tables_read {
+            // Every table the registry names is in the schema.
+            let Some(owner_table) = find_table(owner_table) else {
+                continue;
+            };
+            self.check_table_permission(owner_table, props, DatabaseRequestType::Read, held)?;
+            for column in [entry.fk_column, owner_column] {
+                let Some(col) = find_column(owner_table, column) else {
+                    continue;
+                };
+                if !self.can_read_related_column(owner_table, col, held) {
+                    let why = self.none_read_reason_sentence(owner_table, held);
+                    let perms = Self::related_column_filter_permissions(owner_table, col);
+                    return Err(self.deny(
+                        props,
+                        relation_query_refusal(
+                            col.name,
+                            owner_table.singular_name,
+                            "owners",
+                            &perms,
+                            why.as_deref(),
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Node's `QueryPermission.checkRelationFilterPermission`: validates filter keys inside a
     /// nested relation predicate (`{ rel: { innerKey: ... } }`) using `RelationReadersUtil`.
     fn check_relation_filter_columns(
@@ -1785,7 +2418,7 @@ impl RbacEngine {
                 if is_excluded_for_read_with_props(col.name, props) {
                     continue;
                 }
-                if Self::is_read_by_every_reader_of_relation(col) {
+                if is_read_by_every_reader_of_relation(col) {
                     continue;
                 }
                 if !self.can_read_related_column(target, col, held) {
@@ -1820,16 +2453,6 @@ impl RbacEngine {
             }
         }
         Ok(())
-    }
-
-    /// Node's `RelationReadersUtil.isReadByEveryReaderOfTheRelation`.
-    fn is_read_by_every_reader_of_relation(col: &PgColumnDescriptor) -> bool {
-        col.can_read_on_relation_query && col.relation_readers != Some("column-readers")
-    }
-
-    /// Node's `RelationReadersUtil.isHeldToItsOwnRead`.
-    fn is_held_to_its_own_read(col: &PgColumnDescriptor) -> bool {
-        col.can_read_on_relation_query && col.relation_readers == Some("column-readers")
     }
 
     /// Why `held` may read none of `target`'s records (`RelationReadersUtil.getWhyNoneIsRead`
@@ -1981,6 +2604,7 @@ impl RbacEngine {
             caller_user_id: props.user_id.clone(),
             ..ColumnWithholdingPlan::default()
         };
+        let reach = ColumnReach::of(table, held);
 
         for (key, val) in select {
             if val == &Value::Bool(false) || val.is_null() || is_retired_column(table, key) {
@@ -2038,7 +2662,10 @@ impl RbacEngine {
             });
             let col_project_wide = col_global_wide || matching.iter().any(|r| r.is_project_wide());
 
-            if !col_project_wide && !matching.is_empty() {
+            if !col_project_wide
+                && !matching.is_empty()
+                && !reach.reads_wherever_the_record_is(&col_perms, &matching)
+            {
                 let mut label_ids = BTreeSet::new();
                 let mut owner_team_ids = BTreeSet::new();
                 let mut has_owned = false;
@@ -2146,12 +2773,10 @@ impl RbacEngine {
                     col.name, target.singular_name
                 )));
             }
-            if Self::is_read_by_every_reader_of_relation(col) {
+            if is_read_by_every_reader_of_relation(col) {
                 continue;
             }
-            if Self::is_held_to_its_own_read(col)
-                && !self.can_read_related_column(target, col, held)
-            {
+            if is_held_to_its_own_read(col) && !self.can_read_related_column(target, col, held) {
                 let why = self.none_read_reason_sentence(target, held);
                 let perms = Self::related_column_filter_permissions(target, col);
                 return Err(self.deny(
@@ -2282,8 +2907,8 @@ impl RbacEngine {
                 if !col.can_read_on_relation_query {
                     continue;
                 }
-                if Self::is_read_by_every_reader_of_relation(col)
-                    || (Self::is_held_to_its_own_read(col)
+                if is_read_by_every_reader_of_relation(col)
+                    || (is_held_to_its_own_read(col)
                         && self.can_read_related_column(target, col, held))
                 {
                     filtered.insert(key.clone(), val.clone());
@@ -2331,7 +2956,9 @@ impl RbacEngine {
     /// Evaluates `CreatePermission`:
     /// - Enforces `EditionPermissions` even for master admins
     /// - Strips `ColumnsOnlyOneUptimeWrites` & retired columns into `fields_left_out`
-    /// - Pins tenant column and checks column-level `create_permissions()` + `@OwnerOnlyColumn`
+    /// - Pins tenant column and checks column-level `create_permissions()` + `@OwnerOnlyColumn`:
+    ///   a column whose list is empty is the server's to set, and refused to everybody
+    /// - Keeps a row somebody adds for themselves to projects they are a member of
     pub fn check_create_permission(
         &self,
         table: &PgTableDescriptor,
@@ -2380,6 +3007,7 @@ impl RbacEngine {
 
         if !props.is_master_admin {
             self.check_table_permission(table, props, DatabaseRequestType::Create, &held)?;
+            Self::check_create_in_member_project(table, props, &held)?;
         }
 
         // Strip retired columns & server-owned/computed columns into fields_left_out on Create!
@@ -2403,6 +3031,9 @@ impl RbacEngine {
                         self.check_owner_only_write(raw_data, props, table, col.name)?;
                     }
                     // `_id` never gets here: it is server-owned on a create, and left out above.
+                    if is_replaced_on_create(table.table_name, col) {
+                        continue;
+                    }
                     let perms =
                         effective_column_permissions(table, col, DatabaseRequestType::Create);
                     let create_wc = column_wildcard_for(table, DatabaseRequestType::Create, &perms);
@@ -2416,14 +3047,22 @@ impl RbacEngine {
                             ),
                         ));
                     }
-                    if !perms.is_empty() && !held.is_granted_any(&perms, create_wc) {
-                        return Err(self.deny(
-                            props,
-                            format!(
-                                "You do not have permission to set column '{}' on {}.",
-                                col.name, table.singular_name
-                            ),
-                        ));
+                    // A column nobody may set (an empty list) is refused once the hooks have had
+                    // their turn, on the record as it will be written, as Node's
+                    // `checkCreatePermissionsOnRecord` refuses it: a hook may refuse the create
+                    // first, in its own words (`PgService::refuse_server_only_columns_sent`). No
+                    // plan is asked of it: Node asks a plan only of a column its caller may set.
+                    if perms.is_empty() {
+                        data.insert(key.clone(), val.clone());
+                        continue;
+                    }
+                    if !held.is_granted_any(&perms, create_wc) {
+                        return Err(DbError::BadData(column_write_refusal(
+                            DatabaseRequestType::Create.verb(),
+                            col.name,
+                            table.singular_name,
+                            &perms,
+                        )));
                     }
                     self.check_column_billing_permission(
                         table,
@@ -2434,8 +3073,10 @@ impl RbacEngine {
                     )?;
                 }
                 data.insert(key.clone(), val.clone());
-            } else if find_relation(table, key).is_some() {
-                // Allow relation fields (e.g. labels array) to pass through for M2M creation
+            } else if let Some(rel) = find_relation(table, key) {
+                if !props.is_master_admin {
+                    Self::check_list_write(table, rel, DatabaseRequestType::Create, &held)?;
+                }
                 data.insert(key.clone(), val.clone());
             } else {
                 return Err(DbError::BadData(format!(
@@ -2485,6 +3126,88 @@ impl RbacEngine {
             data,
             fields_left_out,
         })
+    }
+
+    /// Whether an update may change `lists` entry by entry (`addToList`, `removeFromList`):
+    /// each, as if the update sent it whole.
+    pub fn check_list_changes<'a>(
+        &self,
+        table: &PgTableDescriptor,
+        lists: impl Iterator<Item = &'a str>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        for rel in lists.filter_map(|list| find_relation(table, list)) {
+            Self::check_list_write(table, rel, DatabaseRequestType::Update, &held)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a write may name the list `rel` of `table` (its labels, its monitors): the
+    /// list's own permissions, as a column's. A relation to one record is checked by the
+    /// column that holds its id, which the write is given before it gets here.
+    fn check_list_write(
+        table: &PgTableDescriptor,
+        rel: &PgRelationDescriptor,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        if rel.relation_type != "many-to-many" {
+            return Ok(());
+        }
+        let perms = effective_relation_permissions(table, rel, op);
+        let wildcard = column_wildcard_for(table, op, &perms);
+        if held.find_table_wide_block(&perms).is_none() && held.is_granted_any(&perms, wildcard) {
+            return Ok(());
+        }
+        Err(DbError::BadData(column_write_refusal(
+            op.verb(),
+            rel.property_name,
+            table.singular_name,
+            &perms,
+        )))
+    }
+
+    /// Node's `CreatePermission.checkCreateInMemberProject`: a row somebody adds for themselves
+    /// goes into a project they are a member of.
+    ///
+    /// `CurrentUser` is granted to every signed-in person, whatever project their request
+    /// names. Where it is all that lets a caller create - a person's own notification methods,
+    /// rules, settings and shift reminders - the request must name a project, and the caller
+    /// must have been let into it: an accepted invitation, its sign-in rules met. A caller who
+    /// holds a role in the table's create list holds it as a member already.
+    fn check_create_in_member_project(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let is_of_a_project = table.tenant_column.is_some_and(|column| column != "_id");
+        if !is_of_a_project
+            || !Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
+        {
+            return Ok(());
+        }
+        if props.user_id.is_none() {
+            return Err(DbError::NotAuthorized(format!(
+                "A user session is required to create {}.",
+                table.singular_name
+            )));
+        }
+        let Some(project) = props.normalized_tenant_id() else {
+            return Err(DbError::BadData(PROJECT_REQUIRED_MESSAGE.to_string()));
+        };
+        let is_member = props
+            .tenant_access(&project)
+            .is_some_and(|access| !access.is_sso_sign_in_awaited);
+        if !is_member {
+            return Err(DbError::NotAuthorized(
+                NOT_A_PROJECT_MEMBER_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Node's `CreatePermission.checkCreateOwnership`: on a model whose rows belong to a user, a
@@ -2550,7 +3273,7 @@ impl RbacEngine {
                 ));
             }
             if let Some(col) = find_column(table, key) {
-                if is_server_owned_on_update(col) {
+                if is_server_owned_on_update(table, col) {
                     return Err(DbError::BadData(format!(
                         "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
                         col.name, table.singular_name
@@ -2614,7 +3337,7 @@ impl RbacEngine {
                 ));
             }
             if let Some(col) = find_column(table, key) {
-                if is_server_owned_on_update(col) {
+                if is_server_owned_on_update(table, col) {
                     return Err(DbError::BadData(format!(
                         "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
                         col.name, table.singular_name
@@ -2659,7 +3382,8 @@ impl RbacEngine {
                     DatabaseRequestType::Update,
                 )?;
                 clean_data.insert(key.clone(), val.clone());
-            } else if find_relation(table, key).is_some() {
+            } else if let Some(rel) = find_relation(table, key) {
+                Self::check_list_write(table, rel, DatabaseRequestType::Update, &held)?;
                 clean_data.insert(key.clone(), val.clone());
             } else {
                 return Err(DbError::BadData(format!(
@@ -3132,6 +3856,226 @@ mod tests {
             result.withholding.columns_kept_to_labels.get("title"),
             Some(&vec![uuid(L1)?])
         );
+        // The plan is P1's own, for P1's rows.
+        assert_eq!(
+            result
+                .withholding_of(Some(uuid(P1)?))
+                .and_then(|plan| plan.columns_kept_to_labels.get("title")),
+            Some(&vec![uuid(L1)?])
+        );
+        assert_eq!(result.withholding_of(Some(uuid(P2)?)), None);
+        Ok(())
+    }
+
+    /// Someone in two projects, reading incidents in both.
+    fn reader_in_both(p1: Vec<UserPermission>, p2: Vec<UserPermission>) -> InteractionProps {
+        let mut props = InteractionProps::for_user(U1, None::<&str>);
+        props.is_multi_tenant_request = true;
+        props.current_plan = Some(PlanType::Enterprise);
+        for (project, permissions) in [(P1, p1), (P2, p2)] {
+            props.user_tenant_access_permission.insert(
+                project.to_string(),
+                UserTenantAccessPermission {
+                    permissions,
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+        }
+        props
+    }
+
+    /// Node's `TenantPermission.getProjectsTheFilterKeeps`: a read across projects asks only the
+    /// projects its filter on the tenant column keeps, each pinned to its own; a filter that
+    /// cannot be worked out on an id is refused, and one that keeps none of the caller's
+    /// projects reads none.
+    #[test]
+    fn a_read_across_projects_asks_only_the_projects_its_filter_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let reads = || vec![UserPermission::allow("ReadProjectIncident")];
+        let props = reader_in_both(reads(), reads());
+        let asked = |query: Value| {
+            rbac.check_query_permissions(
+                incident,
+                &object(query),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .map(|result| {
+                result
+                    .branches
+                    .iter()
+                    .map(|branch| json!(branch.query))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let both = vec![json!({"projectId": P1}), json!({"projectId": P2})];
+        let p1 = vec![json!({"projectId": P1})];
+        let p2 = vec![json!({"projectId": P2})];
+        assert_eq!(asked(json!({}))?, both);
+        assert_eq!(asked(json!({"projectId": {"_type": "NotNull"}}))?, both);
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "Includes", "value": [P1]}}))?,
+            p1
+        );
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "IncludesAll", "value": [P2.to_uppercase()]}}))?,
+            p2
+        );
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "IncludesNone", "value": [P1]}}))?,
+            p2
+        );
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "NotEqualOrNull", "value": P2}}))?,
+            p1
+        );
+        assert_eq!(
+            asked(
+                json!({"projectId": {"_type": "EqualTo", "value": {"_type": "ObjectID", "value": P2}}})
+            )?,
+            p2
+        );
+        assert_eq!(
+            asked(json!({"projectId": P1, "title": "Down"}))?,
+            vec![json!({"projectId": P1, "title": "Down"})]
+        );
+        let refused = "A read of incidents across projects can filter the project only by its ID or a list of IDs. Please pass the project ID in the 'tenantid' header to read one project.";
+        for query in [
+            json!({"projectId": {"_type": "Search", "value": "11"}}),
+            json!({"projectId": {"_type": "Includes", "value": [7]}}),
+            json!({"projectId": {"_type": "Includes", "value": P1}}),
+            json!({"projectId": 7}),
+        ] {
+            assert_eq!(asked(query), Err(DbError::BadData(refused.to_string())));
+        }
+        let none_read =
+            DbError::NotAuthorized("Does not have permission to read Incident".to_string());
+        assert_eq!(asked(json!({"projectId": U1})), Err(none_read.clone()));
+        assert_eq!(asked(json!({"projectId": null})), Err(none_read.clone()));
+        assert_eq!(
+            asked(json!({"projectId": {"_type": "IsNull"}})),
+            Err(none_read)
+        );
+        Ok(())
+    }
+
+    /// A read across projects that no project lets through is refused with the last project's
+    /// reason, never answered with nothing (Node's `TenantPermission.addTenantScopeToQuery`).
+    #[test]
+    fn a_read_across_projects_none_lets_through_is_refused_with_why(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let reads_labels = || vec![UserPermission::allow("ReadProjectLabel")];
+        let props = reader_in_both(reads_labels(), reads_labels());
+        let read = DatabaseRequestType::Read;
+        let refused = rbac
+            .check_query_permissions(incident, &Map::new(), None, None, &props, read, None)
+            .err()
+            .ok_or("a read no project lets through was answered")?;
+        let in_p2 = user_with_perms(P2, reads_labels());
+        let why = rbac
+            .check_query_permissions(incident, &Map::new(), None, None, &in_p2, read, None)
+            .err()
+            .ok_or("a read in P2 was let through")?;
+        assert_eq!(refused, DbError::NotAuthorized(why.to_string()));
+        Ok(())
+    }
+
+    /// Each project of a read across projects holds its rows to its own grants' columns, and a
+    /// row whose project cannot be told to every project's at once.
+    #[test]
+    fn each_project_of_a_read_across_projects_withholds_its_own_columns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let on =
+            |label: &str| vec![UserPermission::allow("ReadProjectIncident").with_labels([label])];
+        let props = reader_in_both(on(L1), on(L2));
+        let select = object(json!({"title": true}));
+        let result = rbac.check_query_permissions(
+            incident,
+            &Map::new(),
+            Some(&select),
+            None,
+            &props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let kept = |plan: Option<&ColumnWithholdingPlan>| {
+            plan.and_then(|plan| plan.columns_kept_to_labels.get("title").cloned())
+        };
+        assert_eq!(
+            kept(result.withholding_of(Some(uuid(P1)?))),
+            Some(vec![uuid(L1)?])
+        );
+        assert_eq!(
+            kept(result.withholding_of(Some(uuid(P2)?))),
+            Some(vec![uuid(L2)?])
+        );
+        assert_eq!(
+            kept(result.withholding_of(None)),
+            Some(vec![uuid(L1)?, uuid(L2)?])
+        );
+        Ok(())
+    }
+
+    /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the people's
+    /// owner table when it names people, the teams' when it names teams, and both when it asks
+    /// whether a record has owners at all.
+    #[test]
+    fn a_filter_by_owners_reads_the_owner_tables_it_names() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let props = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadIncidentOwnerUser"),
+            ],
+        );
+        let filtered = |owners: Value| {
+            rbac.check_query_permissions(
+                incident,
+                &object(json!({"owners": owners})),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .map(|_| ())
+        };
+        filtered(json!({"_type": "OwnedBy", "match": "AnyOf", "me": true}))?;
+        filtered(json!({"_type": "OwnedBy", "match": "NoneOf", "userIds": [U2]}))?;
+        // What a list of the teams' owner rows is refused with.
+        let team_owners = find_table("IncidentOwnerTeam").ok_or("IncidentOwnerTeam")?;
+        let not_read = rbac
+            .check_query_permissions(
+                team_owners,
+                &Map::new(),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("the teams' owner rows were read")?;
+        for owners in [
+            json!({"_type": "OwnedBy", "match": "AnyOf", "myTeams": true}),
+            json!({"_type": "OwnedBy", "match": "AnyOf", "me": true, "teamIds": [T1]}),
+            json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+            json!({"_type": "OwnedBy", "match": "NoOwner"}),
+        ] {
+            assert_eq!(filtered(owners.clone()), Err(not_read.clone()), "{owners}");
+        }
         Ok(())
     }
 
@@ -3314,6 +4258,19 @@ mod tests {
                 }],
             })
         };
+        // The notes' own grant: the ones of an incident carrying the label, and of none at all.
+        let notes_of_labelled = ScopePredicate::Or(vec![
+            ScopePredicate::AllColumnsNull(vec!["incidentId".to_string()]),
+            ScopePredicate::KeyLinkedToAnyLabel {
+                column: "incidentId".to_string(),
+                kinds: vec![LabelJoin {
+                    join_table: "IncidentLabel".to_string(),
+                    source_fk: "incidentId".to_string(),
+                    target_fk: "labelId".to_string(),
+                }],
+                label_ids: vec![uuid(L1)?],
+            },
+        ]);
         let notes = UserPermission::allow("ReadIncidentInternalNote").with_labels([L1]);
         let every_incident = HeldPermissions::from_rows(
             &[notes.clone(), UserPermission::allow("ReadProjectIncident")],
@@ -3321,15 +4278,12 @@ mod tests {
         );
         assert_eq!(
             rbac.build_record_scope_predicates(note, &props, read, &every_incident)?,
-            vec![incidents_labelled(L1)?]
+            vec![notes_of_labelled.clone()]
         );
         let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L2]);
         let some_incidents = HeldPermissions::from_rows(&[notes, labelled], &[]);
         let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
-        assert_eq!(
-            scope,
-            vec![incidents_labelled(L1)?, incidents_labelled(L2)?]
-        );
+        assert_eq!(scope, vec![notes_of_labelled, incidents_labelled(L2)?]);
 
         // The owning teams of a data asset: the asset carries no labels and references no
         // labelled records, so Node's `ReadPermission.getGrantedLabelsCondition` reaches all rows
@@ -4525,20 +5479,22 @@ mod tests {
         let announcements = find_table("StatusPageAnnouncement").ok_or("StatusPageAnnouncement")?;
         let props = user_with_perms(P1, Vec::new());
         let read = DatabaseRequestType::Read;
-        let on_pages = |label: &str, on_one: bool| -> Result<ScopePredicate, uuid::Error> {
-            Ok(ScopePredicate::ParentListReadable {
-                join_table: "AnnouncementStatusPage".to_string(),
-                child_fk: "announcementId".to_string(),
-                parent_fk: "statusPageId".to_string(),
-                parent_table: "StatusPage".to_string(),
-                parent_predicates: vec![ScopePredicate::HasAnyLabel {
-                    join_table: "StatusPageLabel".to_string(),
-                    source_fk: "statusPageId".to_string(),
-                    target_fk: "labelId".to_string(),
-                    label_ids: vec![uuid(label)?],
-                }],
-                on_one,
-            })
+        let on = |parent_predicates, on_one, is_live| ScopePredicate::ParentListReadable {
+            join_table: "AnnouncementStatusPage".to_string(),
+            child_fk: "announcementId".to_string(),
+            parent_fk: "statusPageId".to_string(),
+            parent_table: "StatusPage".to_string(),
+            parent_predicates,
+            on_one,
+            is_live,
+        };
+        let carrying = |label: &str| -> Result<Vec<ScopePredicate>, uuid::Error> {
+            Ok(vec![ScopePredicate::HasAnyLabel {
+                join_table: "StatusPageLabel".to_string(),
+                source_fk: "statusPageId".to_string(),
+                target_fk: "labelId".to_string(),
+                label_ids: vec![uuid(label)?],
+            }])
         };
         let reads = || UserPermission::allow("ReadStatusPageAnnouncement");
         let pages = || UserPermission::allow("ReadProjectStatusPage");
@@ -4549,17 +5505,24 @@ mod tests {
 
         assert_eq!(
             scope(vec![reads(), pages().with_labels([L1])])?,
-            vec![on_pages(L1, true)?]
+            vec![on(carrying(L1)?, true, true)]
         );
         let blocked = UserPermission::block("ReadProjectStatusPage").with_labels([L2]);
         assert_eq!(
             scope(vec![reads(), pages(), blocked])?,
-            vec![on_pages(L2, false)?]
+            vec![on(carrying(L2)?, false, false)]
         );
         assert_eq!(scope(vec![reads(), pages()])?, Vec::new());
+        // The announcements' own grant: the ones on a page carrying the label, and on no page.
         assert_eq!(
             scope(vec![reads().with_labels([L1]), pages()])?,
-            vec![on_pages(L1, true)?]
+            vec![ScopePredicate::Or(vec![
+                ScopePredicate::And(vec![
+                    ScopePredicate::AllColumnsNull(Vec::new()),
+                    on(Vec::new(), false, false),
+                ]),
+                on(carrying(L1)?, true, false),
+            ])]
         );
         assert!(matches!(
             scope(vec![reads()]),

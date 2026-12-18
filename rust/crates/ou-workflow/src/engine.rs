@@ -12,8 +12,15 @@
 //! `WorkflowStepTrace` shape the dashboard reads (`StepTrace.ts`) and the
 //! resume state in its own shape. This engine logs a step's own lines and its
 //! failure, and keeps traces and resume state in the shapes in `types.rs`.
-//! Node's `failOnUnresolvedReferences` (a run that fails on a reference that
-//! does not resolve) is not ported either.
+//!
+//! A `{{...}}` reference in a step's setting that resolves to nothing is left
+//! as literal text, as in Node, and said out loud: a "Warning:" line in the
+//! run's log, and a warning on the step naming the setting and the reference,
+//! which marks the setting Did not resolve in the Steps view. A run started
+//! with `failOnUnresolvedReferences` fails that step instead
+//! (`RunWorkflow.logUnresolvedReferences`). The warning names the setting by
+//! its id where Node named it by its title, which needs the component
+//! catalogue this server does not have.
 
 use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
@@ -27,20 +34,27 @@ use crate::redaction::{
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
     DEFAULT_MAX_WORKFLOW_LOG_CHARS,
 };
+use crate::run_records::RunRecordRead;
 use crate::template::{
-    refresh_referenced_oauth_variables, EmptyValueOptions, OAuth2TokenRefresher, StorageMap,
-    TemplateEngine, UnreadableJsonArgument,
+    refresh_referenced_oauth_variables, unresolved_references, EmptyValueOptions,
+    OAuth2TokenRefresher, StorageMap, TemplateEngine, UnreadableJsonArgument,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
-    WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS,
-    WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry,
+    WorkflowStepTraceWarning, WorkflowVariable, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
+    DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::trial_features::{
+    workflow_component_calls_out, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
+};
+use ou_db_pg::InteractionProps;
 use ou_http_kit::SsrfPolicy;
+use ou_runtime::app_metrics::automation;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
+use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -324,6 +338,51 @@ pub trait WorkflowStore: Send + Sync + Debug {
     ) -> Result<RunAsGrant, WorkflowError> {
         Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as))
     }
+
+    /// Whether the caller `access.props` stands for may start a run of `workflow` by hand - the
+    /// whole of it, again, or one step - past the permission the route asked first
+    /// (`WorkflowRunAccess.assertMayRunWorkflow`, `assertMayRunStep`): they hold what the
+    /// workflow runs as, and the workflow is one their grant reaches. Refused with
+    /// [`WorkflowError::NotAuthorized`]. A store with no database has nothing more to ask.
+    async fn assert_may_run_by_hand(
+        &self,
+        _workflow: &WorkflowDefinition,
+        _access: &RunByHand<'_>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// The rows of `table` that `read` asks for - its query in its project, with the caller's
+    /// own permissions (`props`, held to that project), newest first, at most `read.limit` of
+    /// them, held to `read.narrowed_by` - for Run Workflow to look up the record a run names
+    /// (`RunRecordSearch.read`). A read the caller may not make is
+    /// [`WorkflowError::NotAuthorized`]. A store with no database finds none.
+    async fn find_run_records(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _read: &RunRecordRead,
+        _props: &InteractionProps,
+    ) -> Result<Vec<Map<String, Value>>, WorkflowError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Who starts a run of a workflow by hand, and with which of their grants
+/// ([`WorkflowStore::assert_may_run_by_hand`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RunByHand<'a> {
+    /// The caller, as the request's session read them.
+    pub props: &'a InteractionProps,
+    /// Whether they hold a permission that edits workflows (`WORKFLOW_EDIT_PERMISSIONS`).
+    pub may_edit: bool,
+    /// Whether they hold a permission that only runs them (`WORKFLOW_RUN_ONLY_PERMISSIONS`).
+    pub may_run_only: bool,
+    /// The run-only permissions, whose rows alone decide which workflows such a grant reaches.
+    pub run_only_permissions: &'a [&'a str],
+    /// One step on its own, which only an editor runs.
+    pub one_step: bool,
+    /// What a refusal says (`WORKFLOW_RUN_REFUSED_MESSAGE`, `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`).
+    pub refusal: &'a str,
 }
 
 /// Outcome of queueing a new workflow run through [`enqueue_workflow_run`]
@@ -775,10 +834,58 @@ pub struct WorkflowEngineConfig {
     pub ssrf_policy: SsrfPolicy,
 }
 
+/// The smallest `WORKFLOW_MAX_LOG_CHARS` and `WORKFLOW_MAX_RESUME_DATA_BYTES`
+/// take; below it the default holds (Node's `getMaxWorkflowLogChars`).
+pub const MIN_WORKFLOW_LIMIT: usize = 1024;
+
+/// The caps on a run's stored text (#14400): `WORKFLOW_MAX_LOG_CHARS` (the
+/// characters of its log kept, its head and tail, default 512 KiB) and
+/// `WORKFLOW_MAX_RESUME_DATA_BYTES` (what a sleeping run keeps to resume,
+/// default 1 MiB). Each is a whole number of at least 1024, else its default
+/// with a warning.
+pub fn workflow_storage_limits(
+    env: &ou_config::EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> (usize, usize) {
+    let mut read = |key: &str, default: usize| {
+        let value = env.parse_int(
+            key,
+            i64::try_from(default).unwrap_or(i64::MAX),
+            Some(i64::try_from(MIN_WORKFLOW_LIMIT).unwrap_or(1024)),
+            None,
+            warnings,
+        );
+        usize::try_from(value).unwrap_or(default)
+    };
+    (
+        read("WORKFLOW_MAX_LOG_CHARS", DEFAULT_MAX_WORKFLOW_LOG_CHARS),
+        read(
+            "WORKFLOW_MAX_RESUME_DATA_BYTES",
+            WORKFLOW_MAX_RESUME_DATA_BYTES,
+        ),
+    )
+}
+
 impl WorkflowEngineConfig {
+    /// Builds a [`WorkflowEngineConfig`] from `env` as [`Self::from_lookup`]
+    /// does, with each setting it does not take in `warnings`.
+    pub fn from_env(
+        env: &ou_config::EnvSource,
+        warnings: &mut Vec<ou_config::ConfigWarning>,
+    ) -> Self {
+        let (max_log_chars, max_resume_data_bytes) = workflow_storage_limits(env, warnings);
+        Self {
+            max_log_chars,
+            max_resume_data_bytes,
+            ..Self::from_lookup(|key| env.get(key).map(ToString::to_string))
+        }
+    }
+
     /// Builds a [`WorkflowEngineConfig`] reading `WORKFLOW_TIMEOUT_IN_MS`,
-    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and
-    /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` from `lookup` (`#14456` F3/F4, `#14459` F8).
+    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `ALLOW_PRIVATE_NETWORK_WEBHOOKS`,
+    /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`, `WORKFLOW_MAX_LOG_CHARS` and
+    /// `WORKFLOW_MAX_RESUME_DATA_BYTES` from `lookup` (`#14456` F3/F4, `#14459`
+    /// F8, `#14400`).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let parse_u64 = |key: &str, default: u64| {
             lookup(key)
@@ -793,11 +900,18 @@ impl WorkflowEngineConfig {
             lookup("ALLOW_PRIVATE_NETWORK_WEBHOOKS").as_deref(),
             lookup("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST").as_deref(),
         );
+        let limits_env = ou_config::EnvSource::from_pairs(
+            ["WORKFLOW_MAX_LOG_CHARS", "WORKFLOW_MAX_RESUME_DATA_BYTES"]
+                .into_iter()
+                .filter_map(|key| lookup(key).map(|value| (key, value))),
+        );
+        let (max_log_chars, max_resume_data_bytes) =
+            workflow_storage_limits(&limits_env, &mut Vec::new());
         Self {
             workflow_timeout_ms,
             script_timeout_ms,
-            max_log_chars: DEFAULT_MAX_WORKFLOW_LOG_CHARS,
-            max_resume_data_bytes: WORKFLOW_MAX_RESUME_DATA_BYTES,
+            max_log_chars,
+            max_resume_data_bytes,
             ssrf_policy,
         }
     }
@@ -839,6 +953,10 @@ pub struct WorkflowEngine {
     pub dns_lookup: Arc<dyn DnsLookup>,
     /// JIT OAuth 2.0 token refresher.
     pub oauth_refresher: Arc<dyn OAuth2TokenRefresher>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`): a run of a
+    /// workflow with a step that runs code or calls out. Nothing unless the server sets it
+    /// ([`WorkflowEngine::with_trial_gate`]).
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 /// What a production [`WorkflowEngine`] is built from ([`WorkflowEngine::new`]): every part
@@ -877,7 +995,16 @@ impl WorkflowEngine {
             sandbox_http_bridge: None,
             dns_lookup: default_dns_lookup(),
             oauth_refresher: parts.oauth_refresher,
+            trial_gate: Arc::new(NothingHeldBack),
         }
+    }
+
+    /// The same engine, holding a trial without a card back from running a workflow with a
+    /// step that runs code or calls out, as `gate` says (`ou_db_pg::trial_features`).
+    #[must_use]
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
     }
 
     /// Creates an engine wired with in-memory defaults, for tests: its OAuth 2.0 refresher
@@ -896,6 +1023,7 @@ impl WorkflowEngine {
             sandbox_http_bridge: None,
             dns_lookup: default_dns_lookup(),
             oauth_refresher: Arc::new(NoopOAuth2Refresher),
+            trial_gate: Arc::new(NothingHeldBack),
         }
     }
 
@@ -905,12 +1033,26 @@ impl WorkflowEngine {
         &self,
         req: ExecuteWorkflowRequest,
     ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
-        Box::pin(self.run_request(req))
+        Box::pin(async move {
+            let mode = if req.is_dry_run {
+                "dry_run"
+            } else if req.is_test_run {
+                "test_run"
+            } else {
+                "live"
+            };
+            let started = Instant::now();
+            let mut cancelled = false;
+            let ran = self.run_request(req, &mut cancelled).await;
+            count_workflow_run(&ran, cancelled, mode, started);
+            ran
+        })
     }
 
     async fn run_request(
         &self,
         req: ExecuteWorkflowRequest,
+        cancelled: &mut bool,
     ) -> Result<WorkflowLogRecord, WorkflowError> {
         let now = Utc::now();
         let started_instant = Instant::now();
@@ -964,11 +1106,34 @@ impl WorkflowEngine {
             Some(WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE)
         } else {
             None
+        }
+        .map(str::to_string);
+        // A workflow with a step that runs code or calls out is held back from a trial without
+        // a card (`ou_db_pg::trial_features`) - saved before that was asked, or queued before
+        // the card was removed. It does not start, and its log says what would let it.
+        let cancellation = match cancellation {
+            Some(message) => Some(message),
+            None if self.trial_gate.holds_back()
+                && workflow
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| workflow_component_calls_out(&node.component_id)) =>
+            {
+                let may_run = self
+                    .trial_gate
+                    .may_use(&workflow.project_id)
+                    .await
+                    .map_err(|err| WorkflowError::ServiceUnavailable(err.to_string()))?;
+                (!may_run).then(|| TrialHeldBackFeature::Workflows.held_back_message())
+            }
+            None => None,
         };
         if let Some(message) = cancellation {
+            *cancelled = true;
             // Node skips a scheduled run, which has no log, without writing one.
-            let mut log = existing_log.ok_or(WorkflowError::BadData(message.to_string()))?;
-            log.logs = [log.logs.as_str(), message]
+            let mut log = existing_log.ok_or_else(|| WorkflowError::BadData(message.clone()))?;
+            log.logs = [log.logs.as_str(), message.as_str()]
                 .into_iter()
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
@@ -1258,14 +1423,39 @@ impl WorkflowEngine {
             let mut resolved_args = Map::new();
             let mut empty_opts = EmptyValueOptions::default();
             let mut unreadable_argument = None;
+            // What is noticed about the step as its settings are filled in, kept for its
+            // trace entry (`currentStepWarnings`).
+            let mut step_warnings: Vec<WorkflowStepTraceWarning> = Vec::new();
             for (arg_id, raw_val) in configured_args {
                 let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
-                match TemplateEngine::render_value(
+                let rendered = TemplateEngine::render_value(
                     &storage_obj,
                     raw_val,
                     is_json_arg,
                     Some(&mut empty_opts),
-                ) {
+                );
+                // `logUnresolvedReferences`: a reference that went in and came out unchanged
+                // was left as literal text, which the run says out loud - in its log and on
+                // the step - and which fails the step when the run asked for that.
+                let filled = match &rendered {
+                    Ok(value) => value.clone(),
+                    Err(unreadable) => Value::String(unreadable.text.clone()),
+                };
+                let unresolved = unresolved_references(raw_val, &filled);
+                if !unresolved.is_empty() {
+                    let message = unresolved_references_message(&unresolved, arg_id);
+                    raw_logs.push(format!("Warning: {message}"));
+                    step_warnings.push(WorkflowStepTraceWarning {
+                        message: message.clone(),
+                        argument_id: Some(arg_id.clone()),
+                        unresolved_references: unresolved,
+                    });
+                    if req.fail_on_unresolved_references {
+                        unreadable_argument = Some(message);
+                        break;
+                    }
+                }
+                match rendered {
                     Ok(interpolated) => {
                         resolved_args.insert(arg_id.clone(), interpolated);
                     }
@@ -1293,7 +1483,7 @@ impl WorkflowEngine {
                     execute_port: String::new(),
                     arguments: json!({}),
                     return_values: json!({}),
-                    warnings: Vec::new(),
+                    warnings: redact_warnings(&step_warnings, &all_redaction_texts),
                     error_message: Some(redact_secrets_from_string(&message, &all_redaction_texts)),
                     finished_at: Utc::now(),
                 });
@@ -1363,9 +1553,13 @@ impl WorkflowEngine {
                     child_invoker: Arc::clone(&child_invoker),
                     logs: &mut step_logs,
                 };
-                self.registry
+                let component_started = Instant::now();
+                let ran = self
+                    .registry
                     .execute(&node.component_id, &resolved_args, &mut run_ctx)
-                    .await
+                    .await;
+                count_workflow_component(&node.component_id, &ran, component_started);
+                ran
             };
 
             // Global deadline check AFTER every step.
@@ -1492,16 +1686,11 @@ impl WorkflowEngine {
                             execute_port: outcome.execute_port.clone(),
                             arguments: redacted_args,
                             return_values: redacted_rv,
-                            warnings: empty_opts
-                                .recorded_empty_paths
-                                .iter()
-                                .map(|p| {
-                                    redact_secrets_from_string(
-                                        &format!("Empty value: {p}"),
-                                        &all_redaction_texts,
-                                    )
-                                })
-                                .collect(),
+                            warnings: step_warnings_with_empty_values(
+                                &step_warnings,
+                                &empty_opts.recorded_empty_paths,
+                                &all_redaction_texts,
+                            ),
                             error_message: None,
                             finished_at: Utc::now(),
                         });
@@ -1542,6 +1731,9 @@ impl WorkflowEngine {
                                     started_by_user_id: log_record.started_by_user_id.clone(),
                                     caller_run_as: req.caller_run_as.clone(),
                                     timeout_ms: req.timeout_ms,
+                                    // Node's resume job carries no failOnUnresolvedReferences
+                                    // (`addResumeJobToQueue`): the steps after a wait warn.
+                                    fail_on_unresolved_references: false,
                                 },
                                 delay_ms: suspend_ms,
                                 idempotency_key: Some(format!(
@@ -1574,16 +1766,11 @@ impl WorkflowEngine {
                         execute_port: outcome.execute_port.clone(),
                         arguments: redacted_args,
                         return_values: redacted_rv,
-                        warnings: empty_opts
-                            .recorded_empty_paths
-                            .iter()
-                            .map(|p| {
-                                redact_secrets_from_string(
-                                    &format!("Empty value: {p}"),
-                                    &all_redaction_texts,
-                                )
-                            })
-                            .collect(),
+                        warnings: step_warnings_with_empty_values(
+                            &step_warnings,
+                            &empty_opts.recorded_empty_paths,
+                            &all_redaction_texts,
+                        ),
                         error_message: error_msg.clone(),
                         finished_at: Utc::now(),
                     });
@@ -1604,7 +1791,7 @@ impl WorkflowEngine {
                             &all_redaction_texts,
                         ),
                         return_values: json!({ "error": redacted_err }),
-                        warnings: Vec::new(),
+                        warnings: redact_warnings(&step_warnings, &all_redaction_texts),
                         error_message: Some(redacted_err),
                         finished_at: Utc::now(),
                     });
@@ -1707,6 +1894,7 @@ impl WorkflowEngine {
                     started_by_user_id: None,
                     caller_run_as: None,
                     timeout_ms: None,
+                    fail_on_unresolved_references: false,
                 },
                 delay_ms: 0,
                 idempotency_key: Some(format!(
@@ -1775,6 +1963,53 @@ fn timed_out_lines(timeout_ms: u64) -> [String; 2] {
 
 /// Why a JSON, Query or Select argument stopped the run, in Node's words: a
 /// sensitive one without its text.
+/// What the run says about references in setting `arg_id` that were left as
+/// literal text (`logUnresolvedReferences`'s warning). The setting is named by
+/// its id: this server has no component catalogue to read its title from.
+fn unresolved_references_message(unresolved: &[String], arg_id: &str) -> String {
+    format!(
+        "{} in \"{arg_id}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
+        unresolved.join(", ")
+    )
+}
+
+/// `redactTraceWarning`, of each warning: its sentence and its references with
+/// the run's secrets taken out.
+fn redact_warnings(
+    warnings: &[WorkflowStepTraceWarning],
+    redaction_texts: &[String],
+) -> Vec<WorkflowStepTraceWarning> {
+    warnings
+        .iter()
+        .map(|warning| WorkflowStepTraceWarning {
+            message: redact_secrets_from_string(&warning.message, redaction_texts),
+            argument_id: warning.argument_id.clone(),
+            unresolved_references: warning
+                .unresolved_references
+                .iter()
+                .map(|reference| redact_secrets_from_string(reference, redaction_texts))
+                .collect(),
+        })
+        .collect()
+}
+
+/// A step's warnings for its trace entry: what was noticed as its settings were
+/// filled in, then each value that came through empty.
+fn step_warnings_with_empty_values(
+    warnings: &[WorkflowStepTraceWarning],
+    empty_paths: &[String],
+    redaction_texts: &[String],
+) -> Vec<WorkflowStepTraceWarning> {
+    let mut all = redact_warnings(warnings, redaction_texts);
+    all.extend(empty_paths.iter().map(|path| {
+        WorkflowStepTraceWarning::saying(redact_secrets_from_string(
+            &format!("Empty value: {path}"),
+            redaction_texts,
+        ))
+    }));
+    all
+}
+
 fn unreadable_argument_message(
     arg_id: &str,
     is_sensitive: bool,
@@ -1789,6 +2024,60 @@ fn unreadable_argument_message(
         "Invalid JSON provided for argument {arg_id}. JSON parse error: {}. JSON: {}",
         unreadable.reason, unreadable.text
     )
+}
+
+/// A workflow run counted in OneUptime's own metrics, as Node's `RunWorkflow` counted each
+/// (`recordWorkflowRunMetric`): by `outcome` (`success`, `error`, `timeout`, `suspended` while it
+/// waits, `cancelled` for a run that did not go on) and `mode` (`live`, `dry_run`, `test_run`).
+fn count_workflow_run(
+    ran: &Result<WorkflowLogRecord, WorkflowError>,
+    cancelled: bool,
+    mode: &str,
+    started: Instant,
+) {
+    let outcome = match ran {
+        Ok(_) if cancelled => "cancelled",
+        Ok(log) => match log.workflow_status {
+            WorkflowStatus::Success => "success",
+            WorkflowStatus::Error => "error",
+            WorkflowStatus::Timeout => "timeout",
+            WorkflowStatus::Waiting => "suspended",
+            WorkflowStatus::Scheduled
+            | WorkflowStatus::Running
+            | WorkflowStatus::WorkflowCountExceeded
+            | WorkflowStatus::NotScheduled => "cancelled",
+        },
+        Err(_) => "error",
+    };
+    automation::record(
+        &automation::WORKFLOW_RUN_COUNT,
+        &automation::WORKFLOW_RUN_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[("outcome", outcome), ("mode", mode)],
+    );
+}
+
+/// A component run counted in OneUptime's own metrics (`recordWorkflowComponentMetric`): by its
+/// id, as Node cut it, and `outcome`: `error` when it failed or went out of its error port.
+fn count_workflow_component<E>(
+    component_id: &str,
+    ran: &Result<crate::components::ComponentRunOutcome, E>,
+    started: Instant,
+) {
+    let outcome = match ran {
+        Ok(outcome) if outcome.execute_port != "error" => "success",
+        _ => "error",
+    };
+    let component = automation::bounded_name(component_id);
+    automation::record(
+        &automation::WORKFLOW_COMPONENT_COUNT,
+        &automation::WORKFLOW_COMPONENT_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[
+            ("workflow.component.id", component.as_str()),
+            ("outcome", outcome),
+        ],
+    );
 }
 
 /// Node's refusal of a step whose component it does not have.

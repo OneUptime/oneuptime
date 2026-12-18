@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey जवाब नहीं देता
 
-Valkey बैकग्राउंड जॉब की क्यू और लाइव अपडेट रखता है। जब तक यह जवाब नहीं देता, बैकग्राउंड जॉब और लाइव अपडेट रुक जाते हैं। जब क्यू अपने अलग Valkey पर चलती हैं (`VALKEY_QUEUE_HOST`, या Helm values में `valkey.queue.enabled`), तो निष्कर्ष **क्यू Valkey** कहता है, और टेलीमेट्री इंजेशन और प्रोब अपडेट भी रुक जाते हैं। आम कारण: इसका कंटेनर या पॉड रुक गया है, इसकी मेमोरी खत्म हो गई, या OneUptime जिस पासवर्ड से कनेक्ट होता है वह Valkey का नहीं है।
+Valkey में OneUptime का कैश, इसकी रेट लिमिट के काउंटर और इसके लॉक रहते हैं, और यह लाइव अपडेट पहुँचाता है। जब तक यह जवाब नहीं देता, लाइव अपडेट रुक जाते हैं, और वह सब भी जिसे काउंटर या लॉक चाहिए। आम कारण: इसका कंटेनर या पॉड रुक गया है, इसकी मेमोरी खत्म हो गई, या OneUptime जिस पासवर्ड से कनेक्ट होता है वह Valkey का नहीं है।
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-जब Valkey काम करता है, तो आख़िरी कमांड `PONG` जवाब देता है। इसे फिर से शुरू करने के लिए `npm start` चलाएँ। अपने खुद के Valkey के साथ, जाँचें कि `config.env` में `VALKEY_HOST` और `VALKEY_QUEUE_HOST` उसी का नाम देते हैं, और सर्वर उस तक पहुँच सकता है।
+जब Valkey काम करता है, तो आख़िरी कमांड `PONG` जवाब देता है। इसे फिर से शुरू करने के लिए `npm start` चलाएँ। अपने Valkey के साथ जाँचें कि `config.env` में `VALKEY_HOST` उसी का नाम बताता है, और सर्वर उस तक पहुँच सकता है।
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-`my-oneuptime-valkey-queue-0` पॉड केवल `valkey.queue.enabled` के साथ होता है। `kubectl describe pod` में `OOMKilled` हो: `valkey.master.resources.limits.memory` बढ़ाएँ (क्यू Valkey के लिए `valkey.queue.master.resources.limits.memory`), फिर `helm upgrade` चलाएँ।
+`kubectl describe pod` में `OOMKilled` हो: `valkey.master.resources.limits.memory` बढ़ाएँ, फिर `helm upgrade` चलाएँ।
 :::
 
 ## PostgreSQL स्वास्थ्य
@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-अगर OneUptime को ज़्यादा कनेक्शन चाहिए, तो `config.env` में `DATABASE_MAX_OPEN_CONNECTIONS` को उसके डिफ़ॉल्ट 20 से ज़्यादा सेट करें, और हर कंटेनर का पूल PostgreSQL के `max_connections` (`POSTGRES_MAX_CONNECTIONS`) के भीतर रखें। फिर `npm start` चलाएँ।
+अगर OneUptime को ज़्यादा कनेक्शन चाहिए, तो `config.env` में `DATABASE_MAX_OPEN_CONNECTIONS` को उसके डिफ़ॉल्ट 50 से ज़्यादा सेट करें, और हर कंटेनर का पूल PostgreSQL के `max_connections` (`POSTGRES_MAX_CONNECTIONS`) के भीतर रखें। फिर `npm start` चलाएँ।
 @tab Kubernetes
 देखें कि कौन-से पॉड कनेक्शन पकड़े हुए हैं, किस स्थिति में, और कौन-सी क्वेरी सबसे लंबे समय से चल रही हैं:
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL सत्र सेटिंग्स
 
-कनेक्ट होते समय OneUptime PostgreSQL से `lock_timeout` और `jit=off` माँगता है। PostgreSQL के आगे के किसी कनेक्शन पूलर, जैसे आपके अपने PgBouncer, ने इन्हें हटा दिया, इसलिए कोई क्वेरी लॉक के लिए अनंत समय तक प्रतीक्षा कर सकती है।
+`DATABASE_LOCK_TIMEOUT_MS` और `DATABASE_DISABLE_JIT` सेट होने पर, कनेक्ट होते समय OneUptime PostgreSQL से `lock_timeout` और `jit=off` माँगता है। PostgreSQL के आगे के किसी कनेक्शन पूलर, जैसे आपके अपने PgBouncer, ने इन्हें हटा दिया, इसलिए कोई क्वेरी लॉक के लिए अनंत समय तक प्रतीक्षा कर सकती है।
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`valkey.master.resources.limits.memory` बढ़ाएँ (Valkey की `maxmemory` इसका एक हिस्सा है), या `valkey.maxmemory` सेट करें। क्यू को कैश से अलग रखने के लिए, `valkey.queue.enabled: true` सेट करें। फिर `helm upgrade` चलाएँ।
+`valkey.master.resources.limits.memory` बढ़ाएँ (Valkey की `maxmemory` इसका एक हिस्सा है), या `valkey.maxmemory` सेट करें। फिर `helm upgrade` चलाएँ।
 :::
 
 ### Valkey कुंजी निष्कासन
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey रीस्टार्ट हुआ
 
-OneUptime की क्यू रखने वाला Valkey पिछले एक दिन में रीस्टार्ट हुआ: उसका कंटेनर या पॉड रीस्टार्ट किया गया, मेमोरी के कारण बंद किया गया या किसी दूसरे नोड पर ले जाया गया, या उसका सर्वर रीबूट हुआ। डिफ़ॉल्ट रूप से Valkey डिस्क पर कुछ नहीं रखता, इसलिए वह ख़ाली लौटता है, और उसमें इंतज़ार कर रहा हर जॉब खो जाता है: अभी न भेजी गई सूचनाएँ, जैसे अभी खुली किसी घटना के ईमेल, SMS और कॉल, वर्कफ़्लो रन, अपनी बारी का इंतज़ार कर रहे दोबारा प्रयास, और मॉनिटर के नतीजे और टेलीमेट्री जो अभी प्रोसेस नहीं हुए। शेड्यूल किए गए जॉब नहीं खोते: Valkey के लौटने पर OneUptime का हर सर्वर उन्हें फिर से जोड़ देता है।
+Valkey पिछले एक दिन में रीस्टार्ट हुआ: इसका कंटेनर या पॉड रीस्टार्ट हुआ, मेमोरी के कारण बंद किया गया या किसी दूसरे नोड पर ले जाया गया, या इसका सर्वर रीबूट हुआ। डिफ़ॉल्ट रूप से Valkey डिस्क पर कुछ नहीं रखता, इसलिए यह खाली लौटता है। क्यू का कोई जॉब नहीं खोता, क्योंकि OneUptime की क्यू PostgreSQL में हैं। Valkey में रखे कैश, रेट लिमिट के काउंटर और लॉक OneUptime चलते-चलते फिर से बना लेता है, इसलिए करना यह है कि इसके रीस्टार्ट होने का कारण ढूँढें।
 
-निष्कर्ष एक दिन तक बताता है कि Valkey कब रीस्टार्ट हुआ। जब Valkey एक append-only फ़ाइल रखता है, तो वह बताता है कि क्यू किए गए जॉब बचे रहे। जब OneUptime के चलते समय Valkey अपना रखा हुआ सब खो देता है, तो OneUptime यह भी दर्ज करता है कि किन क्यू में जॉब थे और कितने, और खोई हुई टेलीमेट्री का निष्कर्ष और डाउनटाइम और खोई हुई टेलीमेट्री कार्ड उनके नाम बताते हैं।
-
-जब क्यू का अपना अलग Valkey होता है (`VALKEY_QUEUE_HOST`, या Kubernetes पर `valkey.queue.enabled`), तो हर Valkey को उसके अपने निष्कर्ष के तहत जाँचा जाता है: मुख्य Valkey के लिए `valkey-restarted`, और क्यू Valkey के लिए `valkey-restarted-queue`। तब मुख्य Valkey में कोई क्यू किया गया जॉब नहीं होता, इसलिए जब वह खाली लौटता है, तो उसका निष्कर्ष इसके बजाय बताता है कि क्या खोया: वे पुश सूचनाएँ जिनकी डिलीवरी OneUptime ने अभी तक नहीं जाँची थी, वे लॉक जो दो सर्वरों को एक ही समय पर एक ही काम करने से रोकते हैं, गलत दो-कारक कोड जैसी गिनतियाँ, और कैश। OneUptime इन्हें काम करते-करते फिर से बना लेता है, इसलिए समाधान यह पता लगाना है कि वह क्यों रीस्टार्ट हुआ। क्यू Valkey अपने जॉब तभी रखता है जब उसकी अपनी append-only फ़ाइल हो, जैसा नीचे बताया गया है।
-
-जॉब बचाए रखने की एक कीमत है: Valkey हर बदलाव डिस्क पर, हर सेकंड सिंक होने वाली एक append-only फ़ाइल में लिखता है, जो डिस्क की जगह लेती है और धीमी डिस्क पर थोड़ी देरी जोड़ती है। Kubernetes पर उसकी मेमोरी सीमा भी कम रखी जाती है, ताकि फ़ाइल को फिर से लिखने की जगह बचे।
+Valkey अपना डेटा रीस्टार्ट के बाद भी बनाए रख सकता है, पर इसकी एक कीमत है: यह हर बदलाव डिस्क पर लिखता है, हर सेकंड सिंक होने वाली एक append-only फ़ाइल में, जो डिस्क की जगह लेती है और धीमी डिस्क पर थोड़ी देरी जोड़ती है। Kubernetes पर इसकी मेमोरी सीमा भी कम रखी जाती है, ताकि फ़ाइल को फिर से लिखने की जगह रहे।
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, `config.env` में `VALKEY_APPEND_ONLY=yes` सेट करें, फिर `npm start` चलाएँ। इसे चालू करने के लिए Valkey एक बार रीस्टार्ट होता है, और वह रीस्टार्ट उसका रखा हुआ नहीं बचाता।
-
-अपने ख़ुद के क्यू Valkey (`VALKEY_QUEUE_HOST`) के लिए, इसके बजाय उसके कॉन्फ़िगरेशन में `appendonly yes` सेट करें: `VALKEY_APPEND_ONLY` सिर्फ़ उस Valkey के लिए है जिसे Docker Compose चलाता है।
+Valkey का डेटा रीस्टार्ट के बाद भी बनाए रखने के लिए `config.env` में `VALKEY_APPEND_ONLY=yes` सेट करें, फिर `npm start` चलाएँ। इसे चालू करने के लिए Valkey एक बार रीस्टार्ट होता है, और उस रीस्टार्ट में उसका डेटा नहीं बचता।
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, क्यू को उनके अपने, डिस्क पर रखे जाने वाले Valkey पर चलाएँ (`valkey.queue.enabled: true`), या तेज़ डिस्क पर `valkey.master.persistence.enabled: true` सेट करें, फिर `helm upgrade` चलाएँ। Kubernetes किसी अपग्रेड को Valkey StatefulSet में वॉल्यूम नहीं जोड़ने देता, इसलिए उससे पहले StatefulSet हटाएँ और उसका पॉड चलता रहने दें: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`।
-
-क्यू Valkey (`valkey.queue.enabled`) एक append-only फ़ाइल रखता है, जब तक `valkey.queue.master.persistence.enabled` `false` न हो: इसे `true` पर सेट करें और उसी तरह पहले उसका StatefulSet हटाने के बाद (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`) `helm upgrade` चलाएँ। अपने ख़ुद के क्यू Valkey (`externalValkey.queue`) के लिए, उसके कॉन्फ़िगरेशन में `appendonly yes` सेट करें।
+Valkey का डेटा रीस्टार्ट के बाद भी बनाए रखने के लिए किसी तेज़ डिस्क पर `valkey.master.persistence.enabled: true` सेट करें, फिर `helm upgrade` चलाएँ। Kubernetes किसी अपग्रेड को Valkey StatefulSet में वॉल्यूम नहीं जोड़ने देता, इसलिए उससे पहले StatefulSet हटाएँ और उसका पॉड चलता रहने दें: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`।
 :::
 
 ## ClickHouse स्वास्थ्य
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### टेलीमेट्री अस्वीकार
 
-OneUptime वह टेलीमेट्री अस्वीकार करता है जिसके साथ वह नहीं चल पाता, और भेजने वालों से बाद में फिर से प्रयास करने को कहता है। जब तक उसका क्यू Valkey अपनी मेमोरी का `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` से ज़्यादा उपयोग कर रहा है, वह हर प्रोजेक्ट की टेलीमेट्री अस्वीकार करता है, और जब किसी प्रोजेक्ट की किसी तरह की टेलीमेट्री के `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` से ज़्यादा बैच प्रतीक्षा में हों, तो उस प्रोजेक्ट की उस तरह की टेलीमेट्री। दोनों ही स्थितियों में मॉनिटर जाँच करते रहते हैं।
+OneUptime वह टेलीमेट्री अस्वीकार करता है जिसके साथ वह नहीं चल पाता, और भेजने वालों से बाद में फिर से प्रयास करने को कहता है। जब तक Valkey अपनी मेमोरी का `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` से ज़्यादा उपयोग कर रहा है, वह हर प्रोजेक्ट की टेलीमेट्री अस्वीकार करता है, और जब किसी प्रोजेक्ट की किसी तरह की टेलीमेट्री के `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` से ज़्यादा बैच प्रतीक्षा में हों, तो उस प्रोजेक्ट की उस तरह की टेलीमेट्री। दोनों ही स्थितियों में मॉनिटर जाँच करते रहते हैं।
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-हर प्रोजेक्ट के लिए: `valkey.master.resources.limits.memory` बढ़ाएँ (अपने अलग क्यू Valkey के लिए `valkey.queue.master.resources.limits.memory`), फिर पता करें कि क्यू में इतना कुछ क्यों है: पीछे चल रहे वर्कर, या ClickHouse जो उनका सहेजा जाने वाला डेटा अस्वीकार कर रहा है। एक प्रोजेक्ट के लिए: उसके **इंजेशन बजट** पेज पर उसके बजट सेट करें, या `telemetry.projectQueueLimit` बढ़ाएँ। फिर `helm upgrade` चलाएँ।
+हर प्रोजेक्ट के लिए: `valkey.master.resources.limits.memory` बढ़ाएँ, फिर पता करें कि क्यू में इतना कुछ क्यों है: पीछे चल रहे वर्कर, या ClickHouse जो उनका सहेजा जाने वाला डेटा अस्वीकार कर रहा है। एक प्रोजेक्ट के लिए: उसके **इंजेशन बजट** पेज पर उसके बजट सेट करें, या `telemetry.projectQueueLimit` बढ़ाएँ। फिर `helm upgrade` चलाएँ।
 :::
 
 ### घड़ियाँ मेल नहीं खातीं

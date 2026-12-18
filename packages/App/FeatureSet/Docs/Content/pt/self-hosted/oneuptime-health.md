@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### O Valkey não responde
 
-O Valkey guarda as filas de trabalhos em segundo plano e as atualizações ao vivo. Enquanto ele não responde, os trabalhos em segundo plano e as atualizações ao vivo param. Quando as filas rodam num Valkey próprio (`VALKEY_QUEUE_HOST`, ou `valkey.queue.enabled` nos values do Helm), a descoberta diz **Valkey de filas**, e a ingestão de telemetria e as atualizações das sondas também param. As causas mais comuns: o contêiner ou o pod dele parou, ele ficou sem memória, ou a senha com que o OneUptime se conecta não é a do Valkey.
+O Valkey guarda o cache do OneUptime, os contadores dos seus limites de taxa e os seus bloqueios, e transmite as atualizações ao vivo. Enquanto ele não responde, as atualizações ao vivo param, assim como o que precisa de um contador ou de um bloqueio. As causas mais comuns: o contêiner ou o pod dele parou, ele ficou sem memória, ou a senha com que o OneUptime se conecta não é a do Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-O último comando responde `PONG` quando o Valkey funciona. Execute `npm start` para iniciá-lo de novo. Com um Valkey próprio, verifique se `VALKEY_HOST` e `VALKEY_QUEUE_HOST` no `config.env` o indicam, e se o servidor consegue alcançá-lo.
+O último comando responde `PONG` quando o Valkey funciona. Execute `npm start` para iniciá-lo de novo. Com um Valkey seu, verifique se `VALKEY_HOST` em `config.env` aponta para ele e se o servidor consegue alcançá-lo.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Só existe um pod `my-oneuptime-valkey-queue-0` com `valkey.queue.enabled`. `OOMKilled` no `kubectl describe pod`: aumente `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` para o Valkey de filas), depois execute `helm upgrade`.
+`OOMKilled` no `kubectl describe pod`: aumente `valkey.master.resources.limits.memory`, depois execute `helm upgrade`.
 :::
 
 ## Integridade do PostgreSQL
@@ -172,7 +172,7 @@ Veja quais contêineres ocupam conexões, em que estado, e as consultas que est�
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Se o OneUptime precisar de mais conexões, defina `DATABASE_MAX_OPEN_CONNECTIONS` no `config.env` acima de 20, o padrão, mantendo o pool de cada contêiner dentro do `max_connections` do PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Depois execute `npm start`.
+Se o OneUptime precisar de mais conexões, defina `DATABASE_MAX_OPEN_CONNECTIONS` no `config.env` acima de 50, o padrão, mantendo o pool de cada contêiner dentro do `max_connections` do PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Depois execute `npm start`.
 @tab Kubernetes
 Veja quais pods ocupam conexões, em que estado, e as consultas que estão rodando há mais tempo:
 
@@ -406,7 +406,7 @@ Inicie a réplica, ou corrija o endereço dela, depois execute `helm upgrade`. P
 
 ### Configurações de sessão do PostgreSQL
 
-O OneUptime pede ao PostgreSQL `lock_timeout` e `jit=off` quando se conecta. Um pooler de conexões na frente do PostgreSQL, como o seu próprio PgBouncer, os descartou, então uma consulta pode esperar por um bloqueio sem fim.
+Com `DATABASE_LOCK_TIMEOUT_MS` e `DATABASE_DISABLE_JIT` definidos, o OneUptime pede ao PostgreSQL `lock_timeout` e `jit=off` quando se conecta. Um pooler de conexões na frente do PostgreSQL, como o seu próprio PgBouncer, os descartou, então uma consulta pode esperar por um bloqueio sem fim.
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ Aumente `VALKEY_MAX_MEMORY` no `config.env` (`2gb` quando vazio), depois execute
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Aumente `valkey.master.resources.limits.memory` (o `maxmemory` do Valkey é uma parte dele), ou defina `valkey.maxmemory`. Para manter as filas separadas do cache, defina `valkey.queue.enabled: true`. Depois execute `helm upgrade`.
+Aumente `valkey.master.resources.limits.memory` (o `maxmemory` do Valkey é uma parte dele), ou defina `valkey.maxmemory`. Depois execute `helm upgrade`.
 :::
 
 ### Remoções de chaves no Valkey
@@ -564,13 +564,9 @@ Volume cheio: aumente `valkey.master.persistence.size`, depois execute `helm upg
 
 ### Valkey reiniciado
 
-O Valkey que guarda as filas do OneUptime reiniciou no último dia: o contêiner ou o pod dele foi reiniciado, encerrado por causa da memória ou movido para outro nó, ou o servidor dele reiniciou. Por padrão, o Valkey não guarda nada no disco, então ele volta vazio, e cada tarefa que esperava nele se perde: notificações ainda não enviadas, como os e-mails, SMS e chamadas de um incidente recém-aberto, execuções de workflow, novas tentativas esperando a vez, e resultados de monitores e telemetria ainda não processados. As tarefas agendadas não se perdem: cada servidor do OneUptime as adiciona de novo quando o Valkey volta.
+O Valkey reiniciou no último dia: o contêiner ou pod dele foi reiniciado, encerrado por causa da memória ou movido para outro nó, ou o servidor dele foi reiniciado. Por padrão, o Valkey não guarda nada em disco, então volta vazio. Nenhum job na fila se perde, pois as filas do OneUptime estão no PostgreSQL. Os caches, os contadores de limites de taxa e os bloqueios que o Valkey guardava, o OneUptime recria aos poucos; portanto, o que resta é descobrir por que ele reiniciou.
 
-A descoberta diz quando o Valkey reiniciou, durante um dia depois disso. Quando o Valkey mantém um arquivo append-only, ela diz que as tarefas na fila foram mantidas. Quando o Valkey perde o que guardava enquanto o OneUptime roda, o OneUptime também registra quais filas tinham tarefas e quantas, e a descoberta de telemetria perdida e o cartão Indisponibilidade e telemetria perdida as nomeiam.
-
-Com as filas num Valkey próprio (`VALKEY_QUEUE_HOST`, ou `valkey.queue.enabled` no Kubernetes), cada Valkey é verificado com a sua própria descoberta: `valkey-restarted` para o Valkey principal e `valkey-restarted-queue` para o Valkey de filas. O Valkey principal então não guarda nenhuma tarefa na fila, por isso, quando volta vazio, a descoberta dele diz o que se perdeu: notificações push cuja entrega o OneUptime ainda não tinha verificado, os bloqueios que impedem dois servidores de fazer o mesmo trabalho ao mesmo tempo, contagens como a de códigos de dois fatores errados, e caches. O OneUptime recria tudo isso à medida que trabalha, então a correção é descobrir por que ele reiniciou. O Valkey de filas só mantém as tarefas dele com um arquivo append-only próprio, como abaixo.
-
-Manter as tarefas tem um custo: o Valkey grava cada mudança no disco, num arquivo append-only sincronizado a cada segundo, o que ocupa espaço em disco e acrescenta um pouco de latência num disco lento. No Kubernetes, o limite de memória dele também é definido mais baixo, para deixar espaço para reescrever o arquivo.
+O Valkey pode manter o que guarda após um reinício, mas isso tem um custo: ele grava cada alteração em disco, em um arquivo somente de acréscimo sincronizado a cada segundo, o que ocupa espaço em disco e acrescenta um pouco de latência em um disco lento. No Kubernetes, o limite de memória dele também é definido mais baixo, para deixar espaço para regravar o arquivo.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Para manter as tarefas na fila depois de um reinício, defina `VALKEY_APPEND_ONLY=yes` no `config.env` e depois execute `npm start`. O Valkey reinicia uma vez para ativá-lo, e esse reinício não mantém o que ele guardava.
-
-Para um Valkey de filas próprio (`VALKEY_QUEUE_HOST`), defina em vez disso `appendonly yes` na configuração dele: `VALKEY_APPEND_ONLY` vale só para o Valkey que o Docker Compose executa.
+Para manter o que o Valkey guarda após um reinício, defina `VALKEY_APPEND_ONLY=yes` em `config.env` e depois execute `npm start`. O Valkey reinicia uma vez para ativar isso, e esse reinício não mantém o que ele guardava.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Para manter as tarefas na fila depois de um reinício, rode as filas num Valkey próprio mantido em disco (`valkey.queue.enabled: true`), ou defina `valkey.master.persistence.enabled: true`, num disco rápido, e depois execute `helm upgrade`. O Kubernetes não deixa uma atualização adicionar um volume ao StatefulSet do Valkey, então antes disso exclua o StatefulSet e deixe o pod dele rodando: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-O Valkey de filas (`valkey.queue.enabled`) mantém um arquivo append-only, a não ser que `valkey.queue.master.persistence.enabled` seja `false`: defina-o como `true` e execute `helm upgrade`, depois de excluir o StatefulSet dele da mesma forma (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Para um Valkey de filas próprio (`externalValkey.queue`), defina `appendonly yes` na configuração dele.
+Para manter o que o Valkey guarda após um reinício, defina `valkey.master.persistence.enabled: true`, em um disco rápido, e depois execute `helm upgrade`. O Kubernetes não deixa uma atualização adicionar um volume ao StatefulSet do Valkey, então antes disso exclua o StatefulSet e deixe o pod dele rodando: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Integridade do ClickHouse
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetria recusada
 
-O OneUptime recusa a telemetria que não consegue acompanhar, e diz aos remetentes para tentarem de novo mais tarde. Ele recusa a telemetria de todos os projetos enquanto o Valkey de filas dele usa mais de `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` da memória, e um tipo de telemetria de um projeto enquanto mais de `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` lotes dele esperam. Os monitores continuam verificando de qualquer forma.
+O OneUptime recusa a telemetria que não consegue acompanhar, e diz aos remetentes para tentarem de novo mais tarde. Ele recusa a telemetria de todos os projetos enquanto o Valkey usa mais de `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` da memória, e um tipo de telemetria de um projeto enquanto mais de `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` lotes dele esperam. Os monitores continuam verificando de qualquer forma.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Para todos os projetos: aumente `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` para um Valkey de filas próprio), depois descubra por que a fila guarda tanto: workers atrasados, ou o ClickHouse recusando o que eles armazenam. Para um projeto: defina os orçamentos dele na página **Orçamentos de ingestão** dele, ou aumente `telemetry.projectQueueLimit`. Depois execute `helm upgrade`.
+Para todos os projetos: aumente `valkey.master.resources.limits.memory`, depois descubra por que a fila guarda tanto: workers atrasados, ou o ClickHouse recusando o que eles armazenam. Para um projeto: defina os orçamentos dele na página **Orçamentos de ingestão** dele, ou aumente `telemetry.projectQueueLimit`. Depois execute `helm upgrade`.
 :::
 
 ### Relógios divergentes

@@ -5,6 +5,7 @@
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
+//! - `reads`: The same rows read for someone the server acts for, under their permissions.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
 //! - `promql_check`: Whether PromQL is a query this server runs as written, and why
@@ -15,10 +16,14 @@
 pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
+pub mod change_event_retention;
 pub mod cloud_cost;
+pub mod compatible_query_limit;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
+pub mod metric_baseline;
+pub(crate) mod network_traffic;
 pub mod network_traffic_api;
 pub mod pprof;
 pub mod product_analytics_api;
@@ -27,10 +32,13 @@ pub mod promql_check;
 pub mod promql_loki;
 pub mod query_rewrites;
 pub mod read_scope;
+pub mod reads;
 pub mod scope;
 pub mod session_replay;
 pub mod source_maps;
+pub mod telemetry_ai;
 pub mod telemetry_api;
+pub mod telemetry_exception_ai;
 pub mod telemetry_exception_api;
 
 use axum::extract::Request;
@@ -43,14 +51,15 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
-use scope::{ScopeError, SnappedWindowCache};
+use scope::{ScopeError, SnappedWindowCache, TelemetryReadScope};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
 /// Default maximum bytes of source maps loaded in one resolve-stack-trace request
-/// (50 MiB, matching Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE`).
-pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize = 50 * 1024 * 1024;
+/// (512 MiB, Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` default).
+pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize =
+    ou_telemetry::source_maps::DEFAULT_MAX_BYTES_PER_RESOLVE;
 
 tokio::task_local! {
     static CURRENT_REQUEST_ID: Option<String>;
@@ -101,6 +110,9 @@ pub struct AnalyticsApiState {
     source_map_max_bytes: usize,
     /// Who is calling each route.
     callers: Arc<dyn CallerResolver>,
+    /// How many Prometheus- and Loki-compatible queries each project may send a minute
+    /// (`CompatibleQueryRateLimit`); `None` counts nothing.
+    compatible_query_limit: Option<Arc<compatible_query_limit::CompatibleQueryRateLimit>>,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -118,11 +130,7 @@ impl AnalyticsApiState {
     /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default
     /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
     pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
-        let source_map_max_bytes = std::env::var("SOURCE_MAP_MAX_BYTES_PER_RESOLVE")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE);
+        let source_map_max_bytes = ou_telemetry::source_maps::max_bytes_per_resolve();
         Self {
             client,
             cache: SnappedWindowCache::default(),
@@ -132,7 +140,24 @@ impl AnalyticsApiState {
             previous_encryption_secret: None,
             source_map_max_bytes,
             callers,
+            compatible_query_limit: None,
         }
+    }
+
+    /// Holds each project's Prometheus- and Loki-compatible queries to `limit`.
+    pub fn with_compatible_query_limit(
+        mut self,
+        limit: Arc<compatible_query_limit::CompatibleQueryRateLimit>,
+    ) -> Self {
+        self.compatible_query_limit = Some(limit);
+        self
+    }
+
+    /// What each project's Prometheus- and Loki-compatible queries are held to, if anything.
+    pub fn compatible_query_limit(
+        &self,
+    ) -> Option<&compatible_query_limit::CompatibleQueryRateLimit> {
+        self.compatible_query_limit.as_deref()
     }
 
     /// Replaces the cache backend (e.g. with a Valkey-backed `SnappedWindowCache`).
@@ -167,6 +192,23 @@ impl AnalyticsApiState {
     pub fn with_source_map_max_bytes(mut self, max_bytes: usize) -> Self {
         self.source_map_max_bytes = max_bytes.max(1);
         self
+    }
+
+    /// The project a request with `headers` reads, and whose rows of `table` it may read there,
+    /// refused as a route of that telemetry refuses it: for a read made in process that no route
+    /// makes, which holds itself to it.
+    pub async fn read_scope_of(
+        &self,
+        headers: HeaderMap,
+        table: &str,
+    ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+        telemetry_api::authorize_guarded_read(
+            &caller::RequestCaller::of_headers(headers, self),
+            None,
+            table,
+            "The credential names no project to read.",
+        )
+        .await
     }
 
     /// Returns the PostgreSQL pool attached to this state or its caller resolver.

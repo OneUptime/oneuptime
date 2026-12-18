@@ -3037,3 +3037,105 @@ async fn an_uncounted_master_password_is_refused_in_nodes_words() -> TestResult 
     }
     Ok(())
 }
+
+/// An event's time is somebody else's text: one with other letters in it is no time.
+#[test]
+fn an_events_time_with_other_letters_in_it_is_no_time() {
+    for text in [
+        "2026-06-10T1é:00:00Z",
+        "2026-06-10T12:0é:00Z",
+        "2026-06-10T12:00:0é",
+        "2026-06-10T12:00:00é",
+        "é026-06-10T12:00:00Z",
+        "2026-06-10 привет, мир",
+        "２０２６-06-10T12:00:00Z",
+    ] {
+        assert_eq!(
+            ou_security::event_normalizer::parse_event_timestamp_ms(Some(&serde_json::json!(text))),
+            None,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        ou_security::event_normalizer::parse_event_timestamp_ms(Some(&serde_json::json!(
+            "2026-06-10T12:00:00.250+01:30"
+        ))),
+        Some(1_781_087_400_250)
+    );
+}
+
+/// Each Slack request whose signature was checked is told to the outcome hook
+/// (#14707, `WorkspaceAppOutcomes.slackRequest`): accepted, or refused for its
+/// signature with its `Content-Type` and body, from which the Slack
+/// workspaces it names are read. A request with no fresh timestamp or no
+/// well-formed signature, which says nothing of the signing secret, is told
+/// nothing; a replay is told as accepted, as Node told it before its claim.
+#[tokio::test]
+async fn slack_authorization_tells_each_request_whose_signature_it_checked(
+) -> Result<(), Box<dyn std::error::Error>> {
+    type Told = Vec<(bool, Option<String>, Vec<u8>)>;
+    let clock = Arc::new(ManualClock::new(1_700_000_000_000));
+    let told: Arc<parking_lot::Mutex<Told>> = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let told_c = told.clone();
+    let hook: SlackRequestOutcomeHook = Arc::new(move |is_accepted, content_type, body| {
+        told_c
+            .lock()
+            .push((is_accepted, content_type.map(str::to_string), body.to_vec()));
+    });
+    let slack_auth = Arc::new(
+        SlackAuthorization::new(
+            Some("slack-secret".to_string()),
+            Arc::new(InMemoryRateLimitStore::with_clock(clock.clone())),
+        )
+        .with_clock(clock.clone())
+        .with_outcome_hook(hook),
+    );
+    let app = Router::new()
+        .route("/slack/command", post(|| async { StatusCode::OK }))
+        .layer(from_fn(move |req, next| {
+            slack_auth.clone().authorize_request(req, next)
+        }));
+    let ts = 1_700_000_000i64;
+    let body = b"command=%2Foneuptime&team_id=T0123";
+    let send = |timestamp: String, signature: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/slack/command")
+            .header("x-slack-request-timestamp", timestamp)
+            .header("x-slack-signature", signature)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body.as_slice()))
+    };
+
+    // Signed with another secret: refused, and told with its body.
+    let forged = SlackAuthorization::sign_body("another-secret", ts, body);
+    let refused = app.clone().oneshot(send(ts.to_string(), forged)?).await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        told.lock().clone(),
+        vec![(
+            false,
+            Some("application/x-www-form-urlencoded".to_string()),
+            body.to_vec()
+        )]
+    );
+
+    // Stale, or no signature of the right shape: told nothing.
+    let signed = SlackAuthorization::sign_body("slack-secret", ts, body);
+    for (timestamp, signature) in [
+        ((ts - 600).to_string(), signed.clone()),
+        (ts.to_string(), "v0=short".to_string()),
+    ] {
+        let answer = app.clone().oneshot(send(timestamp, signature)?).await?;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(told.lock().len(), 1);
+
+    // Signed with the signing secret: accepted, and told so.
+    let accepted = app.clone().oneshot(send(ts.to_string(), signed)?).await?;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let last = told.lock().last().cloned().ok_or("told")?;
+    assert!(last.0);
+    assert_eq!(told.lock().len(), 2);
+    Ok(())
+}

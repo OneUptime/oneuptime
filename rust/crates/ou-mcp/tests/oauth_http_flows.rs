@@ -7,12 +7,12 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt as _;
-use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+use ou_base_api::{InMemoryAuthResolver, SsoEvidence, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::UserPermission;
 use ou_mcp::*;
 use ou_security::{InMemoryRateLimitStore, ManualClock, McpOAuthRateLimitConfig};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -44,7 +44,7 @@ fn member(user_id: &str) -> LiveUserAccess {
         project_active: true,
         has_authorize_mcp_permission: true,
         sso_fresh: true,
-        permissions: vec!["ProjectOwner".to_string()],
+        permissions: vec![UserPermission::allow("ProjectOwner")],
     }
 }
 
@@ -105,7 +105,7 @@ fn build_harness_counting_with(
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
@@ -483,7 +483,7 @@ async fn issue_code(
     let code = h
         .state
         .oauth
-        .grant_consent(&request, MEMBER, PROJECT, scopes, Utc::now())
+        .grant_consent(&request, MEMBER, PROJECT, scopes, None, Utc::now())
         .await?;
     Ok((code, verifier))
 }
@@ -1018,6 +1018,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
         &self,
         user_id: &str,
         project_id: &str,
+        sso: Option<&SsoEvidence>,
     ) -> Result<Option<LiveUserAccess>, String> {
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("the database could not be reached".to_string());
@@ -1033,7 +1034,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
             let replayed = server.exchange_token(params, None, Utc::now()).await;
             assert!(replayed.is_err(), "the replay itself is refused");
         }
-        self.inner.check_live_access(user_id, project_id).await
+        self.inner.check_live_access(user_id, project_id, sso).await
     }
 }
 
@@ -2287,6 +2288,34 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
         })
     );
     assert!(retry_after(&headers).is_some());
+
+    // The live events stream and the agent webhooks are counted the same way, before anything
+    // about them is read (Node's mcpRateLimitMiddleware on them).
+    for (method, uri) in [
+        (Method::GET, "/mcp/events"),
+        (Method::POST, "/mcp/webhooks"),
+        (Method::GET, "/mcp/webhooks"),
+        (
+            Method::DELETE,
+            "/mcp/webhooks/5e000000-0000-4000-8000-000000000001",
+        ),
+    ] {
+        let (status, headers, body) = send(
+            &h.app,
+            method.clone(),
+            uri,
+            &json_headers(),
+            Some("{}".to_string()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{method} {uri}");
+        assert_eq!(
+            body["error"]["message"],
+            json!("Too many MCP requests. Please try again later."),
+            "{method} {uri}"
+        );
+        assert!(retry_after(&headers).is_some(), "{method} {uri}");
+    }
     Ok(())
 }
 

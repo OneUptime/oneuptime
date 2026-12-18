@@ -336,9 +336,11 @@ Hver attributt har én av noen få verdier, for eksempel navnet på en kø eller
 
 En måling dukker opp når OneUptime registrerer den for første gang: en sondemåling bare i sondene, og en jobbmåling når en jobb kjører.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-forespørsler
 
-Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen.
+Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sende
 
 ### Bakgrunnsjobber og køer
 
-Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak, varslinger, vakttilkallinger, resultatene fra monitorene og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobben.
+Jobbene OneUptime legger i kø i PostgreSQL og kjører i bakgrunnen: telemetriinntak, varslinger, vakttilkallinger, resultatene fra monitorene og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobben.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hvor lenge hver jobb ventet i køen før en worker startet den |
 | `worker.job.retry.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobber som ble startet på nytt etter et mislykket forsøk |
 | `worker.job.stalled.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Jobber der workeren sluttet å fornye låsen deres før de var ferdige |
-| `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Feil i selve workeren til en kø, for eksempel en mistet tilkobling til Valkey |
+| `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Feil i selve workeren til en kø, for eksempel en mistet tilkobling til PostgreSQL |
 | `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobber lagt i en kø, etter `outcome`: `enqueued`, `deduplicated`, eller `error` for en som ikke kunne legges til, for eksempel en som ble avvist mens kø-Valkey er borte |
 | `queue.size` | Måler | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobber i hver kø nå, etter `state`: `waiting`, `active`, `delayed`, `failed` og resten |
 
@@ -428,6 +430,8 @@ Hver OneUptime-prosess registrerer disse. I Prometheus-formatet har `process.run
 
 ### Helsesjekker, logger og feil
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Teller | `1` | — | Svar på `/status` |
@@ -444,7 +448,7 @@ Hver OneUptime-prosess registrerer disse. I Prometheus-formatet har `process.run
 
 ### Telemetriinntak
 
-Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sine. `telemetry.signal` er typen, som `logs` eller `traces`, og `telemetry.surface` hvordan den kom: OTLP, et kompatibelt endepunkt, en opplasting.
+Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sine. `telemetry.signal` er typen, som `logs` eller `traces`, og `telemetry.surface` hvordan den kom: OTLP, et kompatibelt endepunkt, en opplasting. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. It does not record yet `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -489,8 +493,6 @@ Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sin
 ### Sonder
 
 Sondene registrerer disse, bortsett fra målingene `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som `app`-serverne som deler ut arbeid til sondene, registrerer.
-
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -569,6 +571,8 @@ Sidene folk har åpne, følger postene de viser gjennom direkteoppdateringer.
 | `oneuptime.realtime.before_write.decision.skipped.count` | Teller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Endringer der ingens lesetilgang måtte sjekkes |
 
 ### Arbeidsflyter, runbooks, runneren og AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

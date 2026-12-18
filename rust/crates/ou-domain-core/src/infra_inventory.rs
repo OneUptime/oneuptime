@@ -9,9 +9,9 @@
 //! project the request names, and one the caller may read, labels and owners
 //! narrowing it (Node's `findOneById` with the caller's props) - answers
 //! Node's "not found" when it is not one of those, and then counts that
-//! record's inventory table in Postgres as Node's services count it. What
-//! this server cannot work out yet (a cluster's findings, parts and
-//! compliance) is refused after the same checks, never answered empty.
+//! record's inventory table in Postgres as Node's services count it. A
+//! cluster's findings and an object's page are worked out in
+//! `kubernetes_views`, and its compliance in `ou_workers::kubernetes_compliance`.
 
 use crate::network_inventory::auth_project_request;
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project, extract_row_uuid};
@@ -23,6 +23,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_kubernetes::compliance::cluster_compliance::KubernetesComplianceCluster;
+use ou_workers::kubernetes_compliance;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -606,20 +608,6 @@ const LONG_TEXT_LENGTH: usize = 500;
 /// `ColumnLength.ShortText`: the longest namespace a part read takes.
 const SHORT_TEXT_LENGTH: usize = 100;
 
-/// What reading what needs attention in a cluster answers: this server
-/// does not evaluate Kubernetes' health rules yet.
-pub const KUBERNETES_NEEDS_ATTENTION_NOT_SERVED_MESSAGE: &str =
-    "Reading what needs attention in a Kubernetes cluster is not served by this OneUptime server yet.";
-
-/// What reading one Kubernetes object with what it runs answers.
-pub const KUBERNETES_PART_NOT_SERVED_MESSAGE: &str =
-    "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.";
-
-/// What scoring a cluster against the Pod Security Standards and the CIS
-/// Kubernetes Benchmark answers.
-pub const KUBERNETES_COMPLIANCE_NOT_SERVED_MESSAGE: &str =
-    "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.";
-
 /// The cluster `raw_id` names, as the caller may read it.
 async fn kubernetes_cluster(
     state: &CoreDomainState,
@@ -1010,17 +998,6 @@ async fn latest_pod_metric_rows(
         .map_err(read_failed("the pods' latest readings"))
 }
 
-/// The cluster views this server cannot work out yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KubernetesView {
-    /// `POST /kubernetes-resource/needs-attention/:clusterId`.
-    NeedsAttention,
-    /// `POST /kubernetes-resource/part/:clusterId`.
-    Part,
-    /// `POST /kubernetes-resource/compliance/:clusterId`.
-    Compliance,
-}
-
 /// What a part read's body has to say (`KubernetesResourceAPI.getPart`):
 /// one of the kinds the inventory holds, a name, and a namespace that is
 /// text when there is one.
@@ -1030,50 +1007,148 @@ fn check_part_request(payload: &Map<String, Value>) -> Result<(), DomainError> {
         return Err(DomainError::BadData("Unsupported kind".to_string()));
     }
     let name = payload.get("name").and_then(Value::as_str);
-    if !name.is_some_and(|name| !name.trim().is_empty() && name.chars().count() <= LONG_TEXT_LENGTH)
-    {
+    if !name.is_some_and(|name| {
+        !name.trim().is_empty() && name.encode_utf16().count() <= LONG_TEXT_LENGTH
+    }) {
         return Err(DomainError::BadData("Name is required".to_string()));
     }
     match payload.get("namespace") {
         None | Some(Value::Null) => Ok(()),
-        Some(Value::String(namespace)) if namespace.chars().count() <= SHORT_TEXT_LENGTH => Ok(()),
+        Some(Value::String(namespace)) if namespace.encode_utf16().count() <= SHORT_TEXT_LENGTH => {
+            Ok(())
+        }
         Some(_) => Err(DomainError::BadData("Invalid namespace".to_string())),
     }
 }
 
-/// A cluster's findings, parts and compliance: Node's checks of the request,
-/// of the product and of the cluster - and then the honest answer that this
-/// server does not evaluate Kubernetes' health and compliance rules yet
-/// (#14503), rather than a view with nothing in it, which would call a
-/// broken cluster healthy.
-pub(crate) async fn kubernetes_view_not_served(
+/// `POST /kubernetes-resource/needs-attention/:clusterId`
+/// (`KubernetesResourceService.getNeedsAttention`): what in the cluster needs
+/// someone, the worst first, from the verdicts the ingest stored.
+pub(crate) async fn kubernetes_needs_attention(
     state: &CoreDomainState,
-    view: KubernetesView,
     raw_id: &str,
     headers: &HeaderMap,
     qp: HashMap<String, String>,
     body: &Bytes,
 ) -> Result<Value, DomainError> {
     let cluster_id = parse_owner_id(&KUBERNETES_CLUSTER, raw_id)?;
-    if view == KubernetesView::Part {
-        check_part_request(&parse_json_object(body)?)?;
-    }
+    let inventory = kubernetes_cluster(state, cluster_id, headers, qp, body).await?;
+    crate::kubernetes_views::needs_attention(
+        &inventory.pool,
+        inventory.project_id,
+        inventory.owner_id,
+        Utc::now(),
+    )
+    .await
+}
+
+/// `POST /kubernetes-resource/part/:clusterId` (`KubernetesResourceService.getPart`):
+/// one object with what it runs, for its own page.
+pub(crate) async fn kubernetes_part(
+    state: &CoreDomainState,
+    raw_id: &str,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    body: &Bytes,
+) -> Result<Value, DomainError> {
+    let cluster_id = parse_owner_id(&KUBERNETES_CLUSTER, raw_id)?;
+    let payload = parse_json_object(body)?;
+    check_part_request(&payload)?;
+    let inventory = kubernetes_cluster(state, cluster_id, headers, qp, body).await?;
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // An empty namespace is no namespace (`namespace ? namespace : undefined`).
+    let namespace = payload
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|namespace| !namespace.is_empty());
+    crate::kubernetes_views::part(
+        &inventory.pool,
+        inventory.project_id,
+        inventory.owner_id,
+        kind,
+        name,
+        namespace,
+    )
+    .await
+}
+
+/// `POST /kubernetes-resource/compliance/:clusterId` (`KubernetesResourceAPI.getCompliance`):
+/// how the cluster stands against the Pod Security Standards, the CIS Kubernetes Benchmark
+/// and the NSA and CISA's hardening guidance, scored now from its inventory for whoever may
+/// read the cluster. The answer just worked out is the cluster's summary too, so Kubernetes'
+/// own Compliance page shows it without waiting for `Kubernetes:RefreshComplianceSummaries`.
+pub(crate) async fn kubernetes_compliance(
+    state: &CoreDomainState,
+    raw_id: &str,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    body: &Bytes,
+) -> Result<Value, DomainError> {
+    let cluster_id = parse_owner_id(&KUBERNETES_CLUSTER, raw_id)?;
     let (project_id, props, _) = auth_project_request(state, headers, qp, body, false).await?;
-    if view == KubernetesView::Compliance {
-        // Refused while Kubernetes is switched off, as it sets Kubernetes to work.
-        if let Some(pool) = state.store.pg_pool() {
-            assert_product_is_on(state, pool, ProductKey::Kubernetes).await?;
-        }
+    // Refused while Kubernetes is switched off, as it sets Kubernetes to work.
+    if let Some(pool) = state.store.pg_pool() {
+        assert_product_is_on(state, pool, ProductKey::Kubernetes).await?;
     }
-    find_owner_as_caller(state, &KUBERNETES_CLUSTER, cluster_id, &project_id, &props).await?;
-    Err(DomainError::BadData(
-        match view {
-            KubernetesView::NeedsAttention => KUBERNETES_NEEDS_ATTENTION_NOT_SERVED_MESSAGE,
-            KubernetesView::Part => KUBERNETES_PART_NOT_SERVED_MESSAGE,
-            KubernetesView::Compliance => KUBERNETES_COMPLIANCE_NOT_SERVED_MESSAGE,
-        }
-        .to_string(),
-    ))
+    let inventory =
+        find_owner_as_caller(state, &KUBERNETES_CLUSTER, cluster_id, &project_id, &props).await?;
+    // The caller may read it (above): its name and platform, as OneUptime.
+    let what = "the cluster";
+    let row = sqlx::query(
+        r#"SELECT "name", "clusterIdentifier", "provider" FROM "KubernetesCluster"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inventory.owner_id)
+    .fetch_optional(&inventory.pool)
+    .await
+    .map_err(read_failed(what))?;
+    let column = |name: &str| -> Result<Option<String>, DomainError> {
+        row.as_ref()
+            .map(|row| row.try_get::<Option<String>, _>(name))
+            .transpose()
+            .map(Option::flatten)
+            .map_err(read_failed(what))
+    };
+    let named = |value: Option<String>| value.filter(|value| !value.is_empty());
+    let cluster = KubernetesComplianceCluster {
+        id: inventory.owner_id.to_string(),
+        name: named(column("name")?)
+            .or(named(column("clusterIdentifier")?))
+            .unwrap_or_else(|| inventory.owner_id.to_string()),
+        provider: named(column("provider")?),
+    };
+
+    // Read before the answer, so a change made while it is worked out stays due.
+    let change_mark = kubernetes_compliance::read_change_mark(&inventory.pool, inventory.owner_id)
+        .await
+        .map_err(read_failed("what changed on the cluster"))?;
+    let compliance = kubernetes_compliance::read_compliance(
+        &inventory.pool,
+        inventory.project_id,
+        inventory.owner_id,
+        cluster,
+        Utc::now(),
+    )
+    .await
+    .map_err(read_failed("the cluster's compliance"))?;
+    kubernetes_compliance::store_summary_quietly(
+        &inventory.pool,
+        inventory.owner_id,
+        &compliance,
+        Utc::now(),
+        change_mark.as_deref(),
+    )
+    .await;
+    serde_json::to_value(&compliance).map_err(|err| {
+        DomainError::Internal(format!("Failed writing the cluster's compliance: {err}"))
+    })
 }
 
 // ============================================================================

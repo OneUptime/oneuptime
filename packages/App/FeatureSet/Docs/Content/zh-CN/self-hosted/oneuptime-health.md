@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey 没有响应
 
-Valkey 保存后台任务队列和实时更新。它没有响应时，后台任务和实时更新都会停止。当队列在单独的 Valkey 上运行时（`VALKEY_QUEUE_HOST`，或 Helm values 中的 `valkey.queue.enabled`），该发现会显示 **队列 Valkey**，遥测摄取和探测器更新也会停止。常见原因：它的容器或 Pod 已停止、它的内存耗尽，或者 OneUptime 用来连接的密码不是 Valkey 的密码。
+Valkey 保存 OneUptime 的缓存、速率限制计数器和锁，并传递实时更新。在它没有响应期间，实时更新以及需要计数器或锁的操作都会停止。常见原因：它的容器或 Pod 已停止、它的内存耗尽，或者 OneUptime 用来连接的密码不是 Valkey 的密码。
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Valkey 正常工作时，最后一条命令会返回 `PONG`。运行 `npm start` 重新启动它。如果使用你自己的 Valkey，请检查 `config.env` 中的 `VALKEY_HOST` 和 `VALKEY_QUEUE_HOST` 是否指向它，以及服务器能否访问它。
+Valkey 正常工作时，最后一条命令会返回 `PONG`。运行 `npm start` 重新启动它。如果使用您自己的 Valkey，请检查 `config.env` 中的 `VALKEY_HOST` 是否指向它，以及服务器能否访问它。
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-只有设置了 `valkey.queue.enabled` 时才会有 `my-oneuptime-valkey-queue-0` Pod。`kubectl describe pod` 中出现 `OOMKilled`：调高 `valkey.master.resources.limits.memory`（队列 Valkey 则为 `valkey.queue.master.resources.limits.memory`），然后运行 `helm upgrade`。
+`kubectl describe pod` 中出现 `OOMKilled`：调高 `valkey.master.resources.limits.memory`，然后运行 `helm upgrade`。
 :::
 
 ## PostgreSQL 健康状况
@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-如果 OneUptime 需要更多连接，请把 `config.env` 中的 `DATABASE_MAX_OPEN_CONNECTIONS` 设为高于其默认值 20，同时让每个容器的连接池都保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之内。然后运行 `npm start`。
+如果 OneUptime 需要更多连接，请把 `config.env` 中的 `DATABASE_MAX_OPEN_CONNECTIONS` 设为高于其默认值 50，同时让每个容器的连接池都保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之内。然后运行 `npm start`。
 @tab Kubernetes
 查看哪些 Pod 持有连接、处于什么状态，以及运行时间最长的查询：
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 会话设置
 
-OneUptime 在连接时会向 PostgreSQL 请求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的连接池代理（例如你自己的 PgBouncer）丢弃了它们，因此查询可能会无休止地等待锁。
+设置了 `DATABASE_LOCK_TIMEOUT_MS` 和 `DATABASE_DISABLE_JIT` 时，OneUptime 在连接时会向 PostgreSQL 请求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的连接池代理（例如你自己的 PgBouncer）丢弃了它们，因此查询可能会无休止地等待锁。
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-调高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或设置 `valkey.maxmemory`。要把队列与缓存分开，请设置 `valkey.queue.enabled: true`。然后运行 `helm upgrade`。
+调高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或设置 `valkey.maxmemory`。然后运行 `helm upgrade`。
 :::
 
 ### Valkey 键淘汰
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey 已重启
 
-保存 OneUptime 队列的 Valkey 在过去一天内重启过：它的容器或 Pod 被重启、因内存被终止或被移到另一个节点，或者它所在的服务器重启了。默认情况下，Valkey 不在磁盘上保存任何内容，因此它重启后是空的，其中等待的每个任务都会丢失：尚未发送的通知（例如刚刚创建的事件的电子邮件、短信和电话）、工作流运行、等待轮到自己的重试，以及尚未处理的监视器结果和遥测数据。计划任务不会丢失：Valkey 恢复后，每台 OneUptime 服务器都会重新添加它们。
+Valkey 在过去一天内重启过：其容器或 Pod 被重启、因内存被终止或被移到另一个节点，或者其服务器重启过。默认情况下，Valkey 不在磁盘上保存任何内容，因此恢复后是空的。队列中的作业不会丢失，因为 OneUptime 的队列保存在 PostgreSQL 中。Valkey 保存的缓存、速率限制计数器和锁，OneUptime 会在运行中重新创建，所以要做的是找出它重启的原因。
 
-该发现会在 Valkey 重启后的一天内说明它何时重启。如果 Valkey 保存了仅追加文件，它会说明排队的任务已被保留。如果 Valkey 在 OneUptime 运行期间丢失了其中的内容，OneUptime 还会记录哪些队列中有任务以及各有多少，关于丢失遥测数据的发现和“停机和丢失的遥测数据”卡片都会列出它们。
-
-当队列运行在自己的 Valkey 上时（`VALKEY_QUEUE_HOST`，或 Kubernetes 上的 `valkey.queue.enabled`），每个 Valkey 都在自己的发现下检查：主 Valkey 为 `valkey-restarted`，队列 Valkey 为 `valkey-restarted-queue`。此时主 Valkey 不保存排队的任务，因此它重启后为空时，它的发现会改为说明丢失了什么：OneUptime 尚未确认送达的推送通知、防止两台服务器同时做同一项工作的锁、诸如错误的双因素验证码次数之类的计数，以及缓存。OneUptime 会在运行中重新建立这些内容，因此修复方法是查明它重启的原因。队列 Valkey 只有在有自己的仅追加文件时才会保留它的任务，见下文。
-
-保留任务是有代价的：Valkey 会把每次更改写入磁盘上的仅追加文件，并每秒同步一次，这会占用磁盘空间，在慢速磁盘上还会增加一点延迟。在 Kubernetes 上，它的内存上限也会设得更低，以便为重写该文件留出空间。
+Valkey 可以在重启后保留其内容，但有代价：它把每次更改都写入磁盘上一个每秒同步的仅追加文件，这会占用磁盘空间，并在较慢的磁盘上增加少许延迟。在 Kubernetes 上，其内存上限也会设置得更低，以便为重写该文件留出空间。
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-要在重启后保留排队的任务，请在 `config.env` 中设置 `VALKEY_APPEND_ONLY=yes`，然后运行 `npm start`。Valkey 会为开启它重启一次，而这次重启不会保留其中的内容。
-
-对于自有的队列 Valkey（`VALKEY_QUEUE_HOST`），请改为在它的配置中设置 `appendonly yes`：`VALKEY_APPEND_ONLY` 只作用于 Docker Compose 运行的 Valkey。
+要在重启后保留 Valkey 的内容，请在 `config.env` 中设置 `VALKEY_APPEND_ONLY=yes`，然后运行 `npm start`。Valkey 会重启一次以启用它，而这次重启不会保留其内容。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-要在重启后保留排队的任务，请让队列运行在一个保存在磁盘上的独立 Valkey 上（`valkey.queue.enabled: true`），或在快速磁盘上设置 `valkey.master.persistence.enabled: true`，然后运行 `helm upgrade`。Kubernetes 不允许升级为 Valkey 的 StatefulSet 添加卷，因此在此之前，请删除该 StatefulSet 并让它的 Pod 继续运行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
-
-队列 Valkey（`valkey.queue.enabled`）会保留仅追加文件，除非 `valkey.queue.master.persistence.enabled` 为 `false`：将它设为 `true`，并以同样的方式先删除它的 StatefulSet（`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`），然后运行 `helm upgrade`。对于自有的队列 Valkey（`externalValkey.queue`），请在它的配置中设置 `appendonly yes`。
+要在重启后保留 Valkey 的内容，请在快速磁盘上设置 `valkey.master.persistence.enabled: true`，然后运行 `helm upgrade`。Kubernetes 不允许升级为 Valkey 的 StatefulSet 添加卷，因此在此之前，请删除该 StatefulSet 并让它的 Pod 继续运行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse 健康状况
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### 遥测被拒绝
 
-OneUptime 会拒绝它跟不上的遥测数据，并让发送方稍后重试。当其队列 Valkey 使用的内存超过 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 时，它会拒绝所有项目的遥测数据；当某个项目的某类遥测数据有超过 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 个批次在等待时，它会拒绝该项目的这类遥测数据。无论哪种情况，监视器都会继续检查。
+OneUptime 会拒绝它跟不上的遥测数据，并让发送方稍后重试。当 Valkey 使用的内存超过 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 时，它会拒绝所有项目的遥测数据；当某个项目的某类遥测数据有超过 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 个批次在等待时，它会拒绝该项目的这类遥测数据。无论哪种情况，监视器都会继续检查。
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-针对所有项目：调高 `valkey.master.resources.limits.memory`（单独的队列 Valkey 则为 `valkey.queue.master.resources.limits.memory`），然后找出队列积压这么多的原因：worker 落后，或者 ClickHouse 拒绝它们存储的数据。针对单个项目：在它的 **摄取预算** 页面上设置预算，或者调高 `telemetry.projectQueueLimit`。然后运行 `helm upgrade`。
+针对所有项目：调高 `valkey.master.resources.limits.memory`，然后找出队列积压这么多的原因：worker 落后，或者 ClickHouse 拒绝它们存储的数据。针对单个项目：在它的 **摄取预算** 页面上设置预算，或者调高 `telemetry.projectQueueLimit`。然后运行 `helm upgrade`。
 :::
 
 ### 时钟不一致

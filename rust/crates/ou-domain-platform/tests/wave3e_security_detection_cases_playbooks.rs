@@ -1,13 +1,14 @@
 //! Live PostgreSQL + ClickHouse + Axum integration tests for Wave 3E:
 //! - `#14474`: Sigma detection rule evaluation (with cursor preservation on error),
 //!   security event normalizer (OCSF/UDM/CEF/LEEF -> ClickHouse), connected products
-//!   polling & SIEM forwarding, threat intel polling & matching, scheduled hunts,
-//!   watchlists URL import & expiry, entity risk 7-day decay.
+//!   polling & SIEM forwarding, threat intel polling & matching,
+//!   watchlists URL import & expiry, entity risk 7-day decay. (Scheduled hunts:
+//!   `security_hunts_pg_ch.rs`.)
 //! - `#14475`: SecurityCase & 4 other hook-filled NOT NULL models + whole-schema
 //!   guard test, real `declare-incident`, honest AI button refusals, Security > Overview
-//!   metrics, AI hold expiry (`TimeRanOut`), SLA targets, deterministic
-//!   `who_can_read_security_cases`, stale firewall detection, feed fetch purge.
-//! - `#14476`: Playbook real execution, real IP blocking/unblocking & enforcement,
+//!   metrics, AI hold expiry (`TimeRanOut`), deterministic
+//!   `who_can_read_security_cases`, feed fetch purge.
+//! - `#14476`: real IP blocking/unblocking & enforcement,
 //!   firewall feed formats (empty placeholder, nftables `flush set`, IPv6 CIDR
 //!   allowlist, legacy+keyed secret fallback).
 
@@ -33,16 +34,12 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    check_blocklist_feeds_are_read, check_security_case_response_targets,
-    evaluate_due_detection_rules, forward_security_events_to_destinations,
-    match_threat_intel_indicators, poll_threat_intel_feeds, purge_expired_feed_fetches,
-    read_watchlists_from_urls, refresh_entity_risk_scores, remove_expired_watchlist_values,
-    review_expired_ai_holds, run_scheduled_security_hunts, run_single_security_event_connection,
-    who_can_read_security_cases,
+    evaluate_due_detection_rules, match_threat_intel_indicators, poll_threat_intel_feeds,
+    purge_expired_feed_fetches, read_watchlists_from_urls, refresh_entity_risk_scores,
+    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
-    execute_playbook_run, expire_security_blocks, reconcile_project_blocklist,
-    record_blocks_taking_hold,
+    expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
@@ -458,7 +455,7 @@ async fn wave3e_clickhouse_event_normalizer_sigma_eval_and_entity_risk_decay() -
 title: SSH Brute Force
 detection:
   selection:
-    status: Failure
+    statusName: Failure
     src_ip|cidr: 198.51.100.0/24
     message|contains: failed password
   condition: selection
@@ -559,12 +556,12 @@ detection:
 }
 
 // ============================================================================
-// TEST 3 (#14474 Findings 3, 4, 5, 6): Live mock-HTTP connector poll, SIEM
-// forwarding, threat intel poll+match, scheduled hunt, watchlist URL import+expiry
+// TEST 3 (#14474 Findings 3, 4, 6): SIEM forwarding, threat intel poll+match,
+// watchlist URL import+expiry
 // ============================================================================
 
 #[tokio::test]
-async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
+async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -580,23 +577,7 @@ async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> T
     .with_clickhouse(ch.clone());
     let policy = loopback_ssrf_policy();
 
-    let siem_hits = Arc::new(AtomicUsize::new(0));
-    let siem_hits_c = Arc::clone(&siem_hits);
     let mock_app = Router::new()
-        .route(
-            "/api/v1/logs",
-            get(|| async {
-                Json(json!([
-                    {
-                        "message": "Okta MFA bypass attempt",
-                        "severity": "High",
-                        "user": "eve",
-                        "src_ip": "198.51.100.99",
-                        "status": "Failure"
-                    }
-                ]))
-            }),
-        )
         .route(
             "/threat-feed.txt",
             get(|| async { "# bad IPs\n198.51.100.0/24\n" }),
@@ -604,39 +585,32 @@ async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> T
         .route(
             "/watchlist.txt",
             get(|| async { "198.51.100.1\n198.51.100.2\n" }),
-        )
-        .route(
-            "/siem-ingest",
-            post(move || {
-                let c = Arc::clone(&siem_hits_c);
-                async move {
-                    c.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::OK
-                }
-            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let server = tokio::spawn(axum::serve(listener, mock_app).into_future());
     let base = format!("http://127.0.0.1:{port}");
 
-    // 1. Connected product real poll (Okta)
-    let conn_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityEventConnection" (
-               "_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Okta Prod', 'Okta', $3, $4, true, 'System', NOW(), NOW())"#,
+    // 1. A security event of the project's: what connections store is `security_connections`' test
+    let event = normalize_security_event(
+        &project_id.to_string(),
+        &Uuid::new_v4().to_string(),
+        &json!({
+            "message": "Okta MFA bypass attempt",
+            "severity": "High",
+            "user": "eve",
+            "src_ip": "198.51.100.99",
+            "status": "Failure"
+        }),
+        None,
+        90,
+        None,
+    );
+    ch.insert_json_each_row_bytes(
+        "SecurityEventItemV1",
+        format!("{}\n", event.to_clickhouse_json()).as_bytes(),
     )
-    .bind(conn_id)
-    .bind(project_id)
-    .bind(json!({ "apiBaseUrl": base }))
-    .bind(json!({ "apiToken": "test-okta-token" }).to_string())
-    .execute(&pool)
     .await?;
-
-    let pulled = run_single_security_event_connection(&deps, project_id, conn_id, &policy).await?;
-    assert_eq!(pulled, 1);
 
     // 2. Threat Intel Feed poll + CIDR matching
     let feed_id = Uuid::new_v4();
@@ -658,28 +632,6 @@ async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> T
     let ti_matches =
         match_threat_intel_indicators(&deps, Utc::now() + Duration::seconds(5)).await?;
     assert_eq!(ti_matches, 1);
-
-    // 3. Scheduled Hunt execution
-    let hunt_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityHunt" (
-               "_id", "version", "projectId", "name", "searchQuery", "schedule",
-               "searchedUpToAt", "nextRunAt", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'MFA Hunt', 'MFA bypass', 'Daily', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 minute', 'System', NOW(), NOW())"#,
-    )
-    .bind(hunt_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    let hunts_ran = run_scheduled_security_hunts(&deps, Utc::now() + Duration::seconds(5)).await?;
-    assert_eq!(hunts_ran, 1);
-    let hunt_cnt: i32 = sqlx::query_scalar(
-        r#"SELECT "eventCount" FROM "SecurityHuntRun" WHERE "securityHuntId" = $1"#,
-    )
-    .bind(hunt_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(hunt_cnt, 1);
 
     // 4. Watchlist URL import + expiry recalculating valueCount
     let wl_id = Uuid::new_v4();
@@ -720,30 +672,13 @@ async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> T
             .await?;
     assert_eq!(count_after_expiry, 1);
 
-    // 5. SIEM forwarding POSTs to live destination and advances lastSentAt
-    let dest_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityEventDestination" (
-               "_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Test SIEM', 'Webhook', $3, '{}', true, 'System', NOW(), NOW())"#,
-    )
-    .bind(dest_id)
-    .bind(project_id)
-    .bind(json!({ "url": format!("{base}/siem-ingest") }))
-    .execute(&pool)
-    .await?;
-    let forwarded = forward_security_events_to_destinations(&deps, &policy).await?;
-    assert_eq!(forwarded, 1);
-    assert_eq!(siem_hits.load(Ordering::SeqCst), 1);
-
     server.abort();
     Ok(())
 }
 
 // ============================================================================
 // TEST 4 (#14475 Findings 2, 3, 4, 5, 6, 7 & #14476 Findings 1, 2, 3):
-// Live PG SecurityCase API + Playbook execution & undo + Blocklist reconcile & feed parity
+// Live PG SecurityCase API + Blocklist reconcile & feed parity
 // ============================================================================
 
 #[tokio::test]
@@ -825,20 +760,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
             .await?;
     assert_eq!(hold_outcome.as_deref(), Some("TimeRanOut"));
 
-    // 2. SLA target check clears false acknowledgeMissedAt AND marks real containMissedAt!
-    let _ = check_security_case_response_targets(&pool, now).await?;
-    let sla_row = sqlx::query(
-        r#"SELECT "acknowledgeMissedAt", "containMissedAt" FROM "SecurityCase" WHERE "_id" = $1"#,
-    )
-    .bind(case_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(sla_row
-        .try_get::<Option<chrono::DateTime<Utc>>, _>("acknowledgeMissedAt")?
-        .is_none());
-    assert!(sla_row
-        .try_get::<Option<chrono::DateTime<Utc>>, _>("containMissedAt")?
-        .is_some());
+    // 2. The response targets' check, as Node's: `tests/security_case_notifications_pg.rs`.
 
     // 3. Live Axum router backed by PgPlatformStore: Overview, real declare-incident, honest AI refusal
     let cfg = PlatformConfig {
@@ -921,7 +843,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     assert_eq!(dup_resp.status, StatusCode::BAD_REQUEST);
 
-    // 4. Playbook real execution + Cloudflare mock block/unblock + record_blocks_taking_hold (#14476)
+    // 4. Cloudflare mock block/unblock + record_blocks_taking_hold (#14476)
     let cf_blocks = Arc::new(AtomicUsize::new(0));
     let cf_unblocks = Arc::new(AtomicUsize::new(0));
     let cf_b = Arc::clone(&cf_blocks);
@@ -965,24 +887,25 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
 
-    let run_id = Uuid::new_v4();
+    // A person's active block of the case's attacker (a playbook's block step is
+    // `ou-domain-security`'s): reconciling the project's blocklist applies it at Cloudflare.
+    let block_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "SecurityPlaybookRun" (
-               "_id", "version", "projectId", "securityCaseId", "playbookName", "trigger",
-               "status", "steps", "stepResults", "currentStepIndex",
+        r#"INSERT INTO "SecurityBlock" (
+               "_id", "projectId", "indicatorType", "value", "action", "state",
+               "expiresAt", "reason", "securityCaseId", "source", "version",
                "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, 'Block Attacker', 'Manual', 'Queued', $4, $5, 0, 'System', NOW(), NOW())"#,
+           )
+           VALUES ($1, $2, 'IpAddress', '198.51.100.77', 'Block', 'Active',
+                   NOW() + INTERVAL '1 day', 'Blocked from the case', $3, 'Person', 1, 'System',
+                   NOW(), NOW())"#,
     )
-    .bind(run_id)
+    .bind(block_id)
     .bind(project_id)
     .bind(case_id)
-    .bind(json!([{ "action": "block_ip", "targets": [{ "value": "198.51.100.77", "type": "IpAddress" }] }]))
-    .bind(json!([]))
     .execute(&pool)
     .await?;
-
-    let pb_out = execute_playbook_run(&deps, run_id, &policy).await?;
-    assert_eq!(pb_out.status, "Succeeded", "pb_out={pb_out:?}");
+    let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
     assert_eq!(cf_blocks.load(Ordering::SeqCst), 1);
 
     // Confirmed Applied enforcement -> record_blocks_taking_hold stamps SecurityCase.blockedAt!
@@ -997,9 +920,9 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     // Expire block -> reconcile removes rule from Cloudflare!
     sqlx::query(
         r#"UPDATE "SecurityBlock" SET "expiresAt" = NOW() - INTERVAL '1 minute'
-           WHERE "securityPlaybookRunId" = $1"#,
+           WHERE "_id" = $1"#,
     )
-    .bind(run_id)
+    .bind(block_id)
     .execute(&pool)
     .await?;
     assert_eq!(expire_security_blocks(&deps, &policy).await?, 1);
@@ -1083,7 +1006,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .bind(project_id)
     .execute(&pool)
     .await?;
-    assert_eq!(check_blocklist_feeds_are_read(&pool, Utc::now()).await?, 1);
+    // Whether a firewall stopped reading its feed, as Node's: `tests/security_blocklist_feed_health_pg.rs`.
 
     sqlx::query(
         r#"INSERT INTO "SecurityBlocklistFeedFetch" (

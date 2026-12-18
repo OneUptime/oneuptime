@@ -11,7 +11,6 @@ use chrono::Utc;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::EnterpriseModule;
 use ou_app::keys::token_signing_key;
-use ou_app::not_ported::NOT_PORTED_ROUTES;
 use ou_app::{AppFiles, BootPolicy, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::store::{IdentityStore, UserRecord};
@@ -237,10 +236,32 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
-    // An OAuth 2.0 workflow variable's token is asked of its identity provider, and the
+    // Each project's Prometheus- and Loki-compatible queries a minute are counted.
+    assert_eq!(
+        has(
+            "ou_analytics_api::analytics_router",
+            "limits_compatible_queries"
+        ),
+        Some(true)
+    );
+    // The wrong keys sent for AI agents and Runners on the code-fix routes are counted in the
+    // counter every server shares.
+    assert_eq!(
+        has(
+            "ou_ai::build_app_pipelines_router",
+            "counts_wrong_agent_keys_together"
+        ),
+        Some(true)
+    );
+    // An OAuth 2.0 workflow variable's token is asked of its identity provider, the
     // workflow routes read the server's product switches for each request, so they are
-    // refused while Workflows is switched off.
-    for part in ["refreshes_oauth_tokens", "refuses_while_workflows_off"] {
+    // refused while Workflows is switched off, and the routes that take the cluster key
+    // keep its wrong-key limit.
+    for part in [
+        "refreshes_oauth_tokens",
+        "refuses_while_workflows_off",
+        "limits_wrong_cluster_keys",
+    ] {
         assert_eq!(
             has("ou_workflow::api::build_router", part),
             Some(true),
@@ -292,16 +313,22 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         ),
         Some(true)
     );
-    // A Database Agent is told Data Observability is not served, and the register says so.
-    let refused = NOT_PORTED_ROUTES
-        .iter()
-        .find(|entry| {
-            entry
-                .routes
-                .contains(&"POST /resource-ai-agent-ingest/data-observability/work")
-        })
-        .ok_or("the Database Agent's routes are not in the register")?;
-    assert_eq!(refused.issue, 14516);
+    // A Database Agent is handed its server's databases to read (`data_observability_agent.rs`).
+    assert_eq!(
+        has(
+            "ou_runbook::server_api::build_router",
+            "serves_data_observability"
+        ),
+        Some(true)
+    );
+    // An AI job's output is stored with what a model is never shown masked too.
+    assert_eq!(
+        has(
+            "ou_runbook::server_api::build_router",
+            "redacts_ai_job_text_for_models"
+        ),
+        Some(true)
+    );
 
     let seeded = seed(&pool, &env).await?;
     let router = &server.router;

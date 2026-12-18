@@ -4,8 +4,10 @@
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
+use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
@@ -24,12 +26,36 @@ pub struct SecurityDataHookDeps {
     pub postgres: Option<PgPool>,
     /// Valkey.
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Where the dashboard is, for the links a feed item writes.
+    pub dashboard_url: DashboardUrl,
+    /// What reads the state of a pull request a person links to a security case
+    /// (`LinkedPullRequestReader`); without it no link can be followed, and each is refused
+    /// saying so.
+    pub linked_pull_requests: Option<Arc<dyn LinkedPullRequestStates>>,
 }
 
 impl SecurityDataHookDeps {
-    /// The hooks' reach: `postgres` and `cache`.
+    /// The hooks' reach: `postgres` and `cache`, with the dashboard where Node's is when nothing
+    /// is set.
     pub fn new(postgres: Option<PgPool>, cache: Option<Arc<dyn CacheBackend>>) -> Self {
-        Self { postgres, cache }
+        Self {
+            postgres,
+            cache,
+            dashboard_url: DashboardUrl::default(),
+            linked_pull_requests: None,
+        }
+    }
+
+    /// The same, with the dashboard at `dashboard_url`.
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// The same, reading linked pull requests with `reader`.
+    pub fn with_linked_pull_requests(mut self, reader: Arc<dyn LinkedPullRequestStates>) -> Self {
+        self.linked_pull_requests = Some(reader);
+        self
     }
 }
 
@@ -38,18 +64,20 @@ impl std::fmt::Debug for SecurityDataHookDeps {
         f.debug_struct("SecurityDataHookDeps")
             .field("postgres", &self.postgres.is_some())
             .field("cache", &self.cache.is_some())
+            .field("dashboard_url", &self.dashboard_url.as_str())
+            .field("linked_pull_requests", &self.linked_pull_requests.is_some())
             .finish()
     }
 }
 
 /// The table `name`, which a hook reads or writes beside its own.
-pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     ou_db_pg::metadata::find_table(name)
         .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
 }
 
 /// A select of `columns`.
-pub(crate) fn select(columns: &[&str]) -> Map<String, Value> {
+pub fn select(columns: &[&str]) -> Map<String, Value> {
     columns
         .iter()
         .map(|column| ((*column).to_string(), Value::Bool(true)))
@@ -57,7 +85,7 @@ pub(crate) fn select(columns: &[&str]) -> Map<String, Value> {
 }
 
 /// An object of `entries`: a query, or a record.
-pub(crate) fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+pub fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
     entries
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
@@ -65,18 +93,18 @@ pub(crate) fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String,
 }
 
 /// The id `row` holds under `column`, if any.
-pub(crate) fn id_of(row: &PgRow, column: &str) -> Option<String> {
+pub fn id_of(row: &PgRow, column: &str) -> Option<String> {
     row.get(column).and_then(ou_db_pg::relation_id::read)
 }
 
 /// The text `row` holds under `column`, if any.
-pub(crate) fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     row.get(column).and_then(Value::as_str)
 }
 
 /// The text `row` holds under `column`, when JavaScript reads it as true: neither absent, `null`
 /// nor empty.
-pub(crate) fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     text_of(row, column).filter(|text| !text.is_empty())
 }
 
@@ -169,7 +197,7 @@ pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, accepted:
 /// the Rust worker reads it (`WorkerRuntime::enqueue_named_job`'s envelope): `name` with `data`,
 /// due after `delay`, and - Node's `deduplication.id` - never queued twice while one with the
 /// same key waits or runs.
-pub(crate) fn worker_job(
+pub fn worker_job(
     name: &str,
     data: Value,
     delay: Duration,
@@ -197,7 +225,7 @@ pub(crate) fn worker_job(
 /// Queues `job` on the worker queue in `postgres`, or logs why it could not be under `what`:
 /// whether it is queued - or waits already, under its key. What queues a job never fails for
 /// its queue, as Node's never does.
-pub(crate) async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) -> bool {
+pub async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) -> bool {
     let Some(pool) = postgres else {
         tracing::error!("{what} the worker queue is not reachable from this process");
         return false;
@@ -354,7 +382,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(

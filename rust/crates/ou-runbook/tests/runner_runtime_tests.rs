@@ -10,6 +10,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
+use ou_runbook::runner_runtime::DefaultJsStepEvaluator;
 use ou_runbook::{
     build_metrics_router, build_router, is_retryable_ingest_status, resolve_effective_capabilities,
     result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
@@ -343,7 +344,12 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
 
     let mut global_cfg = cfg.clone();
     global_cfg.is_global_runner = true;
-    let global_exec = RunnerStepExecutor::new(global_cfg, "gk");
+    let mut global_exec = RunnerStepExecutor::new(global_cfg, "gk");
+    // The step's own process runs the Runner's binary, which this test is not; the policy its
+    // HTTP is held to is the one the step's options carry (oneuptime-runner's tests run it there).
+    global_exec.js_evaluator = Arc::new(DefaultJsStepEvaluator::new(
+        ou_runbook::runner_runtime::process_trust_roots(),
+    ));
     // Global runner refuses Bash steps & metadata fetches in JS
     assert!(!global_exec.execute(&bash_job).await.success);
     let ssrf_js = ClaimedRunnerJob {
@@ -485,7 +491,11 @@ async fn a_javascript_step_is_refused_and_returns_as_on_nodes_runner(
     let mut global_config = own_config.clone();
     global_config.is_global_runner = true;
     let own = RunnerStepExecutor::new(own_config, "own-runner-key");
-    let global = RunnerStepExecutor::new(global_config, "global-runner-key");
+    let mut global = RunnerStepExecutor::new(global_config, "global-runner-key");
+    // As above: the step's own process is the Runner's binary, whose tests run it there.
+    global.js_evaluator = Arc::new(DefaultJsStepEvaluator::new(
+        ou_runbook::runner_runtime::process_trust_roots(),
+    ));
 
     assert_eq!(
         own.execute(&refusals).await,

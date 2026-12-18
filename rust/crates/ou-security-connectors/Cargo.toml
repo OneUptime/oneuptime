@@ -1,0 +1,43 @@
+[package]
+name = "ou-security-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A fake of a product's API to ask in tests (`ou_security_connectors::testing`).
+testing = []
+
+[dependencies]
+async-trait.workspace = true
+# A Google service account signs its sign-in with its RSA key.
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+http.workspace = true
+ou-http-kit.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-security.workspace = true
+parking_lot.workspace = true
+# A pasted certificate and key are checked as rustls will use them.
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-security-connectors = { path = ".", features = ["testing"] }
+rcgen.workspace = true
+tokio-rustls.workspace = true
+# A wait Cloudflare asks for is waited out on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }

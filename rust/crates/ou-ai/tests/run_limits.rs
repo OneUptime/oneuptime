@@ -430,16 +430,15 @@ async fn an_incident_investigation_keeps_to_the_incident_lanes_limits() -> TestR
         Some(AIRunLane::Incident),
     ));
 
-    let _ = execute_queued_ai_run(
-        &pool,
-        None,
-        Arc::new(ToolHungryProjectLlm::default()),
-        limits.clone(),
-        Some(run),
-        None,
-        None,
-    )
-    .await;
+    let services = QueuedRunServices {
+        pool: pool.clone(),
+        clickhouse: None,
+        project_llm: Arc::new(ToolHungryProjectLlm::default()),
+        run_limits: limits.clone(),
+        external_mcp: None,
+        model_service: None,
+    };
+    let _ = execute_queued_ai_run(&services, Some(run), None, None).await;
 
     // The run read its project's limits for the incident lane…
     assert_eq!(

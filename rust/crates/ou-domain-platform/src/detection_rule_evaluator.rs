@@ -25,10 +25,21 @@
 //! the hour when that is longer, and the run that works judges everything since its last good
 //! one, a day at a time (#10490).
 //!
-//! Not here yet: correlation rules (a rule whose YAML is a Sigma correlation fails, saying so),
-//! the real-time rules (`DetectionRules:EvaluateRealTime`), the read notice of a window past the
-//! events the project keeps, and linking alerts and incidents to the records their entities name.
+//! A Sigma correlation is judged the same way, by the windows its arrivals are in
+//! ([`crate::sigma_correlations`]); one that reaches back past the events the project keeps says
+//! so on the rule.
+//!
+//! A rule that runs in real time is judged as its events arrive, by the same judgement
+//! ([`real_time`]).
+//!
+//! Not here yet: linking alerts and incidents to the records their entities name.
 
+pub mod real_time;
+
+use crate::detection_reads::{
+    detection_read_settings, read_date, read_number, read_rows, read_text, read_texts,
+    ArrivedEvents, DetectionArrival, DetectionMatchGroup as MatchGroup,
+};
 use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
 };
@@ -39,7 +50,8 @@ use crate::security_event_alerting::{
     open_deduped_records, resolve_severity_id, AlertableMatch, SecurityRecordKind,
 };
 use crate::security_event_rows::{
-    insert_security_event_rows, retention_date, telemetry_service_from_name, time_ordered_id,
+    insert_security_event_rows, project_retention_days, retention_date,
+    telemetry_service_from_name, time_ordered_id,
 };
 use crate::security_signals::entities::{
     entities_from_observables, infer_security_entity_type, merge_security_entities,
@@ -49,22 +61,21 @@ use crate::security_signals::matched_events::{
     matched_events_share, matched_events_statement, matched_outcomes_statement,
     read_matched_events_rows, MatchedEvents, MatchedEventsRead,
 };
-use crate::security_signals::mitre::extract_mitre_from_sigma_tags;
 use crate::security_signals::{
     detection_fingerprints_of_source, is_severe_sigma_level, ocsf_severity_id,
     sigma_level_severity, DetectionFingerprintKind, DetectionFingerprints,
 };
+use crate::sigma_clickhouse::{
+    compile, distinct_count_expression, field_expression, field_has_value,
+};
+use crate::sigma_correlations::{Correlation, CorrelationRead, TEMPORAL_CANDIDATE_LIMIT};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
-    ParamOptions, QuerySettings, Statement,
-};
+use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Statement};
 use ou_security::entity_risk::{risk_points_for_severity, EntityRiskObservation};
-use ou_security::sigma::{
-    compile_sigma_to_clickhouse, parse_sigma_yaml, resolve_sigma_field, ResolvedColumn,
-    SigmaWatchlistValues, SqlPart,
-};
+use ou_security::sigma::rule_set::describe_timespan;
+use ou_security::sigma::{DetectionRuleDefinition, DetectionRuleHeader, SigmaCorrelationType};
+use ou_security_rules::reader::RuleReader;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -413,204 +424,6 @@ fn read_rule(row: &sqlx::postgres::PgRow) -> Option<DetectionRule> {
     })
 }
 
-/// What a rule's YAML says of itself, beside its condition (`SigmaRule`'s header).
-#[derive(Debug, Clone, Default)]
-struct SigmaHeader {
-    title: String,
-    id: String,
-    description: String,
-    level: String,
-    tactics: Vec<String>,
-    techniques: Vec<String>,
-    is_correlation: bool,
-}
-
-fn read_sigma_header(yaml: &str) -> SigmaHeader {
-    let mut header = SigmaHeader {
-        level: "medium".to_string(),
-        ..SigmaHeader::default()
-    };
-    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(yaml) else {
-        return header;
-    };
-    let Some(document) = documents.first() else {
-        return header;
-    };
-    let text = |key: &str| {
-        document[key]
-            .as_str()
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string()
-    };
-    header.title = text("title");
-    header.id = text("id");
-    header.description = text("description");
-    let level = text("level").to_lowercase();
-    if matches!(
-        level.as_str(),
-        "informational" | "low" | "medium" | "high" | "critical"
-    ) {
-        header.level = level;
-    }
-    let tags: Vec<String> = document["tags"]
-        .as_vec()
-        .map(|tags| {
-            tags.iter()
-                .filter_map(|t| t.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let (tactics, techniques) = extract_mitre_from_sigma_tags(&tags);
-    header.tactics = tactics;
-    header.techniques = techniques;
-    header.is_correlation = !document["correlation"].is_badvalue();
-    header
-}
-
-fn statement_of_parts(parts: &[SqlPart]) -> Statement {
-    let mut stmt = Statement::new();
-    for part in parts {
-        match part {
-            SqlPart::Raw(sql) => {
-                stmt.push_sql(sql);
-            }
-            SqlPart::Param(param) => {
-                let ty = match param.ch_type {
-                    "Int64" => ChParamType::Int64,
-                    "Float64" => ChParamType::Double,
-                    "Array(String)" => ChParamType::ArrayString,
-                    _ => ChParamType::String,
-                };
-                stmt.push_param(ty, param.value.clone());
-            }
-        }
-    }
-    stmt
-}
-
-/// The expression a rule groups by (`buildSigmaFieldExpression`).
-fn field_expression(field: &str) -> Statement {
-    match resolve_sigma_field(field) {
-        ResolvedColumn::Attribute(key) => {
-            let mut stmt = Statement::from_sql("attributes[");
-            stmt.push_text_param(&key, ParamOptions::plain());
-            stmt.push_sql("]");
-            stmt
-        }
-        ResolvedColumn::Number(column) => Statement::from_sql(format!("toString({column})")),
-        ResolvedColumn::Array(column) => {
-            Statement::from_sql(format!("arrayStringConcat({column}, ',')"))
-        }
-        ResolvedColumn::Text(column) => Statement::from_sql(column),
-    }
-}
-
-fn holds_shared_scrub_placeholder(column: &str) -> Statement {
-    let mut stmt = Statement::from_sql(format!("(position({column}, "));
-    stmt.push_text_param("[REDACTED]", ParamOptions::plain());
-    stmt.push_sql(&format!(") > 0 OR position({column}, "));
-    stmt.push_text_param("***", ParamOptions::plain());
-    stmt.push_sql(") > 0)");
-    stmt
-}
-
-fn is_user_column(column: &str) -> bool {
-    matches!(column, "principalUser" | "targetUser")
-}
-
-/// What a rule counts distinct values of (`buildSigmaDistinctCountExpression`): a hidden user is
-/// no value.
-fn distinct_count_expression(field: &str) -> Statement {
-    match resolve_sigma_field(field) {
-        ResolvedColumn::Number(column) => {
-            Statement::from_sql(format!("toString(nullIf({column}, 0))"))
-        }
-        ResolvedColumn::Text(column) if is_user_column(column) => {
-            let mut stmt = Statement::from_sql("if(");
-            stmt.append(&holds_shared_scrub_placeholder(column));
-            stmt.push_sql(&format!(", '', {column})"));
-            stmt
-        }
-        _ => field_expression(field),
-    }
-}
-
-/// Whether an event has a value for `field` (`buildSigmaFieldHasValue`).
-fn field_has_value(field: &str) -> Statement {
-    match resolve_sigma_field(field) {
-        ResolvedColumn::Attribute(key) => {
-            let mut stmt = Statement::from_sql("attributes[");
-            stmt.push_text_param(&key, ParamOptions::plain());
-            stmt.push_sql("] != ''");
-            stmt
-        }
-        ResolvedColumn::Number(column) => Statement::from_sql(format!("{column} != 0")),
-        ResolvedColumn::Array(column) => Statement::from_sql(format!("notEmpty({column})")),
-        ResolvedColumn::Text(column) if is_user_column(column) => {
-            let mut stmt = Statement::from_sql(format!("({column} != '' AND NOT "));
-            stmt.append(&holds_shared_scrub_placeholder(column));
-            stmt.push_sql(")");
-            stmt
-        }
-        ResolvedColumn::Text(column) => Statement::from_sql(format!("{column} != ''")),
-    }
-}
-
-/// A scheduled run's arrivals (`DetectionRunArrival`).
-#[derive(Debug, Clone, Copy)]
-struct RunArrival {
-    arrived_after: DateTime<Utc>,
-    arrived_until: DateTime<Utc>,
-    candidate_start: DateTime<Utc>,
-    candidate_end: DateTime<Utc>,
-}
-
-fn date_param(stmt: &mut Statement, at: DateTime<Utc>) {
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(at));
-}
-
-/// One of the events judged: one that arrived in the run, within a day of when it happened
-/// (`isDetectionArrivalCandidate`).
-fn arrival_candidate(arrival: &RunArrival) -> Statement {
-    let mut stmt = Statement::from_sql("(createdAt > ");
-    date_param(&mut stmt, arrival.arrived_after);
-    stmt.push_sql(" AND createdAt <= ");
-    date_param(&mut stmt, arrival.arrived_until);
-    stmt.push_sql(" AND time >= createdAt - toIntervalSecond(");
-    stmt.push_param(
-        ChParamType::Int64,
-        (DETECTION_LATE_EVENT_WINDOW_IN_MINUTES * 60).to_string(),
-    );
-    stmt.push_sql("))");
-    stmt
-}
-
-/// The window as it stood when the events judged came in (`detectionArrivedBy`).
-fn arrived_by(arrival: &RunArrival) -> Statement {
-    let mut stmt = Statement::from_sql("createdAt <= ");
-    date_param(&mut stmt, arrival.arrived_until);
-    stmt
-}
-
-/// What had come in before them (`detectionArrivedBefore`).
-fn arrived_before(arrival: &RunArrival) -> Statement {
-    let mut stmt = Statement::from_sql("createdAt <= ");
-    date_param(&mut stmt, arrival.arrived_after);
-    stmt
-}
-
-/// One group a rule's read matched (`DetectionMatchGroup`).
-#[derive(Debug, Clone, Default)]
-struct MatchGroup {
-    group_value: String,
-    match_count: i64,
-    distinct_count: i64,
-    sample_message: String,
-    sample_observables: Vec<String>,
-    first_seen_at: Option<DateTime<Utc>>,
-}
-
 /// What one judgement reads, and what its matches say they cover (`DetectionRuleRead`).
 #[derive(Debug, Clone)]
 struct RuleRead {
@@ -619,9 +432,10 @@ struct RuleRead {
     covered_from: Option<DateTime<Utc>>,
     covered_until: DateTime<Utc>,
     restrict_to: Option<Statement>,
-    count_arrival: Option<RunArrival>,
+    count_arrival: Option<DetectionArrival>,
     read_first_seen: bool,
-    firing: Firing,
+    /// Which firing it is, for a scheduled run's; a real-time one has no other to tell it from.
+    firing: Option<Firing>,
 }
 
 /// What a judgement did (`DetectionRuleEvaluationResult`).
@@ -632,7 +446,10 @@ struct Judgement {
     incidents_created: u64,
     findings_written: u64,
     cases_opened: u64,
+    /// That it matched more groups than it opens.
     overflow_notice: Option<String>,
+    /// That it did not read all it was asked to.
+    read_notice: Option<String>,
 }
 
 impl Judgement {
@@ -645,13 +462,40 @@ impl Judgement {
         if other.overflow_notice.is_some() {
             self.overflow_notice = other.overflow_notice;
         }
+        if other.read_notice.is_some() {
+            self.read_notice = other.read_notice;
+        }
+    }
+
+    /// What the rule says of the run (`joinDetectionRunNotices`).
+    fn notice(&self) -> Option<String> {
+        let notices: Vec<&str> = [&self.overflow_notice, &self.read_notice]
+            .into_iter()
+            .filter_map(Option::as_deref)
+            .collect();
+        (!notices.is_empty()).then(|| notices.join(" "))
     }
 }
 
 /// A rule with what its YAML compiles to, ready to judge.
 struct RuleDefinition {
-    header: SigmaHeader,
+    header: DetectionRuleHeader,
+    definition: DetectionRuleDefinition,
+    /// Every event it reads.
     condition: Statement,
+    /// What groups them; `None` for one group of all.
+    group: Option<Statement>,
+}
+
+impl RuleDefinition {
+    fn correlation(&self) -> Option<Correlation<'_>> {
+        match &self.definition {
+            DetectionRuleDefinition::Single { .. } => None,
+            DetectionRuleDefinition::Correlation {
+                correlation, steps, ..
+            } => Some(Correlation { correlation, steps }),
+        }
+    }
 }
 
 /// What evaluating one project's rules shares.
@@ -670,28 +514,13 @@ impl RunContext<'_> {
     }
 }
 
-fn read_number(value: Option<&Value>) -> i64 {
-    match value {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn read_ch_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = value?.as_str()?;
-    ou_db_ch::parse_datetime_str(text).ok()
-}
-
 /// Node's English long date: "Nov 5, 2025, 5:14 AM UTC" (`getDateAsFormattedString`).
 fn formatted_date(at: DateTime<Utc>) -> String {
     at.format("%b %-d, %Y, %-I:%M %p UTC").to_string()
 }
 
-fn format_count(count: usize) -> String {
+/// A count as Node writes it: 1,234.
+pub(crate) fn format_count(count: usize) -> String {
     let digits = count.to_string();
     let mut out = String::new();
     for (index, ch) in digits.chars().enumerate() {
@@ -834,25 +663,15 @@ async fn evaluate_project_rules(
             return;
         }
     };
-    let watchlists = match crate::security_detection::load_project_watchlists_map(
-        &context.deps.pool,
-        project_id,
-    )
-    .await
-    {
-        Ok(watchlists) => watchlists,
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "DetectionRuleEvaluator: the project's rules wait for the next turn");
-            return;
-        }
-    };
+    // Each watchlist and other rule they name is read once for the turn.
+    let mut reader = RuleReader::new(&context.deps.pool, project_id);
     for rule in rules {
         if !context.has_time_left() {
             return;
         }
         summary.rules_checked += 1;
         let rule_exceptions = exceptions.get(&rule.id).cloned().unwrap_or_default();
-        evaluate_scheduled_rule(context, rule.id, &rule_exceptions, &watchlists, summary).await;
+        evaluate_scheduled_rule(context, rule.id, &rule_exceptions, &mut reader, summary).await;
     }
 }
 
@@ -863,7 +682,7 @@ async fn evaluate_scheduled_rule(
     context: &RunContext<'_>,
     rule_id: Uuid,
     exceptions: &[DetectionRuleException],
-    watchlists: &BTreeMap<String, SigmaWatchlistValues>,
+    reader: &mut RuleReader<'_>,
     summary: &mut DetectionEvalSummary,
 ) {
     let semaphore = Semaphore::from_backend(context.deps.valkey.as_deref());
@@ -886,7 +705,7 @@ async fn evaluate_scheduled_rule(
         Ok(Some(row)) => {
             if let Some(rule) = read_rule(&row) {
                 if rule.is_enabled && !rule.is_real_time && rule.is_due(clock) {
-                    match run_scheduled(context, &rule, exceptions, watchlists).await {
+                    match run_scheduled(context, &rule, exceptions, reader).await {
                         Ok(judgement) => {
                             summary.rules_evaluated += 1;
                             summary.detections_created += judgement.matched_groups;
@@ -930,21 +749,26 @@ async fn record_failure(context: &RunContext<'_>, rule_id: Uuid, error: &str) {
     }
 }
 
-fn bind_definition(
+/// What the rule's YAML asks, its watchlists read (`bindDefinition`).
+async fn bind_definition(
     rule: &DetectionRule,
-    watchlists: &BTreeMap<String, SigmaWatchlistValues>,
+    reader: &mut RuleReader<'_>,
 ) -> Result<RuleDefinition, String> {
-    let header = read_sigma_header(&rule.sigma_rule_yaml);
-    if header.is_correlation {
-        return Err(
-            "Correlation rules are not evaluated by this OneUptime server yet.".to_string(),
-        );
-    }
-    let parsed = parse_sigma_yaml(&rule.sigma_rule_yaml).map_err(|e| e.to_string())?;
-    let compiled = compile_sigma_to_clickhouse(&parsed, watchlists).map_err(|e| e.to_string())?;
+    let definition = reader.parse(Some(rule.id), &rule.sigma_rule_yaml).await?;
+    let definition = reader.bind(definition).await?;
+    let (condition, group) = match &definition {
+        DetectionRuleDefinition::Single { rule: sigma, .. } => {
+            (compile(sigma)?, rule.group_field().map(field_expression))
+        }
+        DetectionRuleDefinition::Correlation {
+            correlation, steps, ..
+        } => Correlation { correlation, steps }.events_read()?,
+    };
     Ok(RuleDefinition {
-        header,
-        condition: statement_of_parts(&compiled.where_parts),
+        header: definition.header(),
+        definition,
+        condition,
+        group,
     })
 }
 
@@ -954,9 +778,9 @@ async fn run_scheduled(
     context: &RunContext<'_>,
     rule: &DetectionRule,
     exceptions: &[DetectionRuleException],
-    watchlists: &BTreeMap<String, SigmaWatchlistValues>,
+    reader: &mut RuleReader<'_>,
 ) -> Result<Judgement, String> {
-    let definition = bind_definition(rule, watchlists)?;
+    let definition = bind_definition(rule, reader).await?;
     let scheduled = scheduled_arrival_range(
         context.now,
         rule.last_evaluated_at,
@@ -989,7 +813,8 @@ async fn record_scheduled_run(
     judged_until: DateTime<Utc>,
     judgement: &Judgement,
 ) -> Result<(), String> {
-    if let Some(notice) = &judgement.overflow_notice {
+    let notice = judgement.notice();
+    if let Some(notice) = &notice {
         tracing::warn!(rule_id = %rule.id, "DetectionRuleEvaluator: {notice}");
     }
     sqlx::query(
@@ -1002,7 +827,7 @@ async fn record_scheduled_run(
     )
     .bind(rule.id)
     .bind(judged_until)
-    .bind(judgement.overflow_notice.as_deref())
+    .bind(notice)
     .bind(judgement.matched_groups > 0)
     .execute(&context.deps.pool)
     .await
@@ -1029,6 +854,18 @@ async fn mark_scheduled_run(
     Ok(())
 }
 
+/// The events of a scheduled run that arrived in `range` and happened from `start` to `end`.
+fn run_arrival(range: &ArrivalRange, start: DateTime<Utc>, end: DateTime<Utc>) -> DetectionArrival {
+    DetectionArrival {
+        events: ArrivedEvents::Run {
+            after: range.arrived_after,
+            until: range.arrived_until,
+        },
+        candidate_start: start,
+        candidate_end: end,
+    }
+}
+
 /// A stretch of arrivals, judged as the rule fires (`judgeArrivals`).
 async fn judge_arrivals(
     context: &RunContext<'_>,
@@ -1040,26 +877,21 @@ async fn judge_arrivals(
 ) -> Result<(DateTime<Utc>, Judgement), String> {
     let (happened_after, happened_before) = arrival_event_time_bounds(range);
     let mut marked = may_repeat;
-    if !rule.counts_in_windows() {
-        let arrival = RunArrival {
-            arrived_after: range.arrived_after,
-            arrived_until: range.arrived_until,
-            candidate_start: happened_after,
-            candidate_end: happened_before,
-        };
+    if !rule.counts_in_windows() && definition.correlation().is_none() {
+        let arrival = run_arrival(range, happened_after, happened_before);
         let read = RuleRead {
             start: happened_after,
             end: happened_before,
             covered_from: Some(range.arrived_after),
             covered_until: range.arrived_until,
-            restrict_to: Some(arrival_candidate(&arrival)),
+            restrict_to: Some(arrival.is_candidate()),
             count_arrival: None,
             read_first_seen: true,
-            firing: Firing {
+            firing: Some(Firing {
                 stretch_start: range.arrived_after,
                 window_start: None,
                 may_repeat,
-            },
+            }),
         };
         let judgement = judge(
             context,
@@ -1111,12 +943,11 @@ async fn judge_arrivals(
     let mut total = Judgement::default();
     for window in picked {
         let (window_start, window_end) = count_window(window.window_start, rule.interval);
-        let arrival = RunArrival {
+        let judged = ArrivalRange {
             arrived_after: range.arrived_after,
             arrived_until: judged_until,
-            candidate_start: window_start,
-            candidate_end: window_end,
         };
+        let arrival = run_arrival(&judged, window_start, window_end);
         let read = RuleRead {
             start: window_start,
             end: window_end,
@@ -1125,11 +956,11 @@ async fn judge_arrivals(
             restrict_to: None,
             count_arrival: Some(arrival),
             read_first_seen: false,
-            firing: Firing {
+            firing: Some(Firing {
                 stretch_start: range.arrived_after,
                 window_start: Some(window_start),
                 may_repeat,
-            },
+            }),
         };
         let judgement = judge(
             context,
@@ -1175,26 +1006,17 @@ async fn read_arrival_windows(
         format_clickhouse_datetime64(happened_before),
     );
     stmt.push_sql(" AND ");
-    stmt.append(&arrival_candidate(&RunArrival {
-        arrived_after: range.arrived_after,
-        arrived_until: range.arrived_until,
-        candidate_start: happened_after,
-        candidate_end: happened_before,
-    }));
+    stmt.append(&run_arrival(range, happened_after, happened_before).is_candidate());
     stmt.push_sql(" AND (");
     stmt.append(condition);
     stmt.push_sql(") GROUP BY windowIndex ORDER BY firstArrivedAt ASC, windowIndex ASC LIMIT ");
     stmt.push_param(ChParamType::Int64, limit.max(1).to_string());
-    let rows = context
-        .clickhouse
-        .query_statement_json_values(&stmt, &QuerySettings::background())
-        .await
-        .map_err(|e| format!("The rule's windows could not be read: {e}"))?;
+    let rows = read_rows(context.clickhouse, &stmt, "The rule's windows").await?;
     Ok(rows
         .iter()
         .filter_map(|row| {
             let index = read_number(row.get("windowIndex"));
-            let first = read_ch_date(row.get("firstArrivedAt"))?;
+            let first = read_date(row.get("firstArrivedAt"))?;
             let start = Utc.timestamp_opt(index * window_seconds, 0).single()?;
             Some(ArrivalWindow {
                 window_start: start,
@@ -1202,6 +1024,62 @@ async fn read_arrival_windows(
             })
         })
         .collect())
+}
+
+/// What a run says when its rule reaches back past the events the project keeps
+/// (`describeDetectionRetentionNotice`).
+fn describe_retention(correlation: &Correlation<'_>, retention_in_days: i64) -> Option<String> {
+    const DAY: i64 = 24 * 60 * 60;
+    let lookback = correlation.lookback_in_seconds();
+    if lookback <= retention_in_days * DAY {
+        return None;
+    }
+    let kept = describe_timespan(retention_in_days * DAY);
+    let needed = describe_timespan((lookback + DAY - 1) / DAY * DAY);
+    let lookback = describe_timespan(lookback);
+    let place = "Project Settings > Telemetry & APM > Data Retention";
+    Some(
+        if correlation.correlation.correlation_type == SigmaCorrelationType::NewValue {
+            format!("This run looked back {kept}, not the {lookback} this rule asks for: security events are kept for {kept}, so a value last seen before then reads as new. Keep them for at least {needed} under {place}, or shorten the rule's timespan to {kept}.")
+        } else {
+            format!("This run read {kept} of events, not the {lookback} this rule's window needs: security events are kept for {kept}, so it counts only those. Keep them for at least {needed} under {place}, or shorten the rule's timespan.")
+        },
+    )
+}
+
+/// The groups a correlation matched in one read, and what the run says of it.
+async fn find_correlation_matches(
+    context: &RunContext<'_>,
+    rule: &DetectionRule,
+    correlation: &Correlation<'_>,
+    read: &RuleRead,
+    filter: Option<&Statement>,
+) -> Result<(Vec<MatchGroup>, Option<String>), String> {
+    let retention_in_days = project_retention_days(&context.deps.pool, rule.project_id).await?;
+    let restrict_to = and_restrictions(read.restrict_to.as_ref(), filter);
+    let matches = CorrelationRead {
+        project_id: rule.project_id,
+        start: read.start,
+        end: read.end,
+        restrict_to: restrict_to.as_ref(),
+        arrival: read.count_arrival.as_ref(),
+        kept_at: Utc::now(),
+        retention_in_days,
+        max_groups: DETECTION_MAX_FINDINGS_PER_EVALUATION + 1,
+    }
+    .find_matches(correlation, context.clickhouse)
+    .await?;
+    let capped = matches.is_capped.then(|| {
+        format!("This run checked the {TEMPORAL_CANDIDATE_LIMIT} most recently active groups; the next runs check the rest.")
+    });
+    let notices: Vec<String> = [capped, describe_retention(correlation, retention_in_days)]
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok((
+        matches.groups,
+        (!notices.is_empty()).then(|| notices.join(" ")),
+    ))
 }
 
 /// The groups of one read (`findSingleRuleMatches` through `SecurityEventService.findDetectionMatches`).
@@ -1242,14 +1120,14 @@ async fn find_matches(
     stmt.push_sql(" AS distinctCount");
     if let Some(arrival) = &read.count_arrival {
         stmt.push_sql(", countIf(");
-        stmt.append(&arrived_before(arrival));
+        stmt.append(&arrival.arrived_before());
         stmt.push_sql(") AS matchCountBefore, ");
         match &distinct {
             Some(distinct) => {
                 stmt.push_sql("uniqExactIf(nullIf(");
                 stmt.append(distinct);
                 stmt.push_sql(", ''), ");
-                stmt.append(&arrived_before(arrival));
+                stmt.append(&arrival.arrived_before());
                 stmt.push_sql(")");
             }
             None => {
@@ -1257,7 +1135,7 @@ async fn find_matches(
             }
         }
         stmt.push_sql(" AS distinctCountBefore, countIf(");
-        stmt.append(&arrival_candidate(arrival));
+        stmt.append(&arrival.is_candidate());
         stmt.push_sql(") AS candidateMatches");
     }
     if read.read_first_seen {
@@ -1290,7 +1168,7 @@ async fn find_matches(
     }
     if let Some(arrival) = &read.count_arrival {
         stmt.push_sql(" AND ");
-        stmt.append(&arrived_by(arrival));
+        stmt.append(&arrival.arrived_by());
         if let Some(group) = &group {
             stmt.push_sql(" AND ");
             stmt.append(group);
@@ -1311,7 +1189,7 @@ async fn find_matches(
                 format_clickhouse_datetime64(arrival.candidate_end),
             );
             stmt.push_sql(" AND ");
-            stmt.append(&arrival_candidate(arrival));
+            stmt.append(&arrival.is_candidate());
             if leaves_out_no_value {
                 if let Some(has_value) = &has_value {
                     stmt.push_sql(" AND (");
@@ -1342,45 +1220,21 @@ async fn find_matches(
         ChParamType::Int64,
         (DETECTION_MAX_FINDINGS_PER_EVALUATION + 1).to_string(),
     );
-    let rows = context
-        .clickhouse
-        .query_statement_json_values(&stmt, &QuerySettings::background())
-        .await
-        .map_err(|e| format!("The rule's matches could not be read: {e}"))?;
+    let rows = read_rows(context.clickhouse, &stmt, "The rule's matches").await?;
     let uses_distinct = distinct.is_some();
     Ok(rows
         .iter()
         .map(|row| MatchGroup {
-            group_value: row
-                .get("groupValue")
-                .map(|v| match v {
-                    Value::String(s) => s.clone(),
-                    Value::Null => String::new(),
-                    other => other.to_string(),
-                })
-                .unwrap_or_default(),
+            group_value: read_text(row.get("groupValue")),
             match_count: read_number(row.get("matchCount")),
             distinct_count: read_number(row.get("distinctCount")),
-            sample_message: row
-                .get("sampleMessage")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            sample_observables: row
-                .get("sampleObservables")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            first_seen_at: if read.read_first_seen {
-                read_ch_date(row.get("firstSeenAt"))
-            } else {
-                None
-            },
+            sample_message: read_text(row.get("sampleMessage")),
+            sample_observables: read_texts(row.get("sampleObservables")),
+            first_seen_at: read
+                .read_first_seen
+                .then(|| read_date(row.get("firstSeenAt")))
+                .flatten(),
+            ..MatchGroup::default()
         })
         // The query's HAVING already enforces the threshold; it is applied again here so the
         // firing does not depend on which side built the rows (`doesGroupMeetDetectionThreshold`).
@@ -1414,10 +1268,12 @@ fn fingerprints_of(
 fn firing_keys_of(
     context: &RunContext<'_>,
     rule: &DetectionRule,
-    firing: &Firing,
+    firing: Option<&Firing>,
     group_value: &str,
-) -> (String, Vec<String>) {
-    let prefix = firing_key_prefix(firing);
+) -> (Option<String>, Vec<String>) {
+    let Some(prefix) = firing.map(firing_key_prefix) else {
+        return (None, Vec::new());
+    };
     let project = rule.project_id.to_string();
     let current = format!(
         "{prefix}{}",
@@ -1440,18 +1296,24 @@ fn firing_keys_of(
     } else {
         vec![legacy]
     };
-    (current, former)
+    (Some(current), former)
 }
 
-/// What a group is about: its value, typed by the field the rule groups on, and its sample
-/// observables (`getMatchGroupEntities`).
+/// What a group is about: its value - or each a correlation grouped by - typed by its field, and
+/// its sample observables (`getMatchGroupEntities`).
 fn group_entities(rule: &DetectionRule, group: &MatchGroup) -> Vec<SecurityEntity> {
-    let group_entities: Vec<SecurityEntity> = if group.group_value.is_empty() {
-        Vec::new()
-    } else {
-        let entity_type = security_entity_type_for_field(rule.group_field())
-            .unwrap_or_else(|| infer_security_entity_type(&group.group_value));
-        vec![SecurityEntity::new(entity_type, &group.group_value)]
+    let entity = |field: Option<&str>, value: &str| {
+        let entity_type = security_entity_type_for_field(field)
+            .unwrap_or_else(|| infer_security_entity_type(value));
+        SecurityEntity::new(entity_type, value)
+    };
+    let group_entities: Vec<SecurityEntity> = match &group.group_fields {
+        Some(fields) => fields
+            .iter()
+            .map(|(field, value)| entity(Some(field), value))
+            .collect(),
+        None if group.group_value.is_empty() => Vec::new(),
+        None => vec![entity(rule.group_field(), &group.group_value)],
     };
     let observed = entities_from_observables(&group.sample_observables);
     merge_security_entities(&[&group_entities, &observed])
@@ -1467,7 +1329,7 @@ fn match_title(rule: &DetectionRule, group: &MatchGroup) -> String {
 
 fn match_description(
     rule: &DetectionRule,
-    header: &SigmaHeader,
+    header: &DetectionRuleHeader,
     group: &MatchGroup,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -1488,7 +1350,9 @@ fn match_description(
         formatted_date(start),
         formatted_date(end)
     ));
-    if let Some(field) = rule.distinct_field() {
+    if let Some(summary) = &group.summary {
+        parts.push(format!("What happened: {summary}."));
+    } else if let Some(field) = rule.distinct_field() {
         parts.push(format!(
             "{} distinct {field} value{} across these events (rule threshold: {}).",
             group.distinct_count,
@@ -1545,7 +1409,17 @@ fn match_markdown(
             .build()
             .into_string(),
     );
-    if let Some((field, threshold)) = distinct {
+    if let Some(summary) = &group.summary {
+        parts.push(
+            FeedMarkdown::builder()
+                .lit("What happened: ")
+                .text(summary)
+                .lit(".")
+                .build()
+                .into_string(),
+        );
+    }
+    if let Some((field, threshold)) = distinct.filter(|_| group.summary.is_none()) {
         let distinct_count = group.distinct_count.to_string();
         let code = FeedMarkdown::code(field);
         let threshold = threshold.to_string();
@@ -1611,7 +1485,15 @@ async fn judge(
     marked: &mut bool,
 ) -> Result<Judgement, String> {
     let filter = exceptions_filter(exceptions);
-    let matched = find_matches(context, rule, definition, read, filter.as_ref()).await?;
+    let (matched, read_notice) = match definition.correlation() {
+        Some(correlation) => {
+            find_correlation_matches(context, rule, &correlation, read, filter.as_ref()).await?
+        }
+        None => (
+            find_matches(context, rule, definition, read, filter.as_ref()).await?,
+            None,
+        ),
+    };
     let recorded: Vec<MatchGroup> = matched
         .iter()
         .take(DETECTION_MAX_FINDINGS_PER_EVALUATION)
@@ -1647,6 +1529,7 @@ async fn judge(
     let mut judgement = Judgement {
         matched_groups: u64::try_from(recorded.len()).unwrap_or(u64::MAX),
         overflow_notice: overflow_notice.clone(),
+        read_notice,
         ..Judgement::default()
     };
     if recorded.is_empty() {
@@ -1683,6 +1566,7 @@ async fn judge(
                     ),
                     root_cause: root_cause(&rule.name),
                     entities: group_entities(rule, group),
+                    ..AlertableMatch::default()
                 }
             })
             .collect();
@@ -1741,7 +1625,7 @@ async fn judge(
             &rule_name,
             severity,
             &recorded,
-            &read.firing,
+            read.firing.as_ref(),
         )
         .await?;
         finding_uids = uids;
@@ -1761,7 +1645,7 @@ async fn judge(
             .map(|group| {
                 let fingerprints = fingerprints_of(context, rule, &group.group_value);
                 let (firing_key, former_firing_keys) =
-                    firing_keys_of(context, rule, &read.firing, &group.group_value);
+                    firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value);
                 SecurityDetectionSignal {
                     project_id: rule.project_id,
                     source: SOURCE_DETECTION_RULE.to_string(),
@@ -1785,8 +1669,8 @@ async fn judge(
                     event_count: u64::try_from(group.match_count).unwrap_or(0),
                     group_value: (!group.group_value.is_empty()).then(|| group.group_value.clone()),
                     entities: group_entities(rule, group),
-                    mitre_tactics: definition.header.tactics.clone(),
-                    mitre_techniques: definition.header.techniques.clone(),
+                    mitre_tactics: definition.header.mitre_tactics.clone(),
+                    mitre_techniques: definition.header.mitre_techniques.clone(),
                     rule_name: Some(rule_name.clone()),
                     detection_rule_id: Some(rule.id),
                     sample_message: (!group.sample_message.is_empty())
@@ -1794,7 +1678,7 @@ async fn judge(
                     event_uid: finding_uids.get(&group.group_value).cloned(),
                     matched_events: matched_events.get(&group.group_value).cloned(),
                     seen_at: covered_until,
-                    firing_key: Some(firing_key),
+                    firing_key,
                     former_firing_keys,
                     ..SecurityDetectionSignal::default()
                 }
@@ -1809,7 +1693,7 @@ async fn judge(
                 notice,
                 covered_from,
                 covered_until,
-                &read.firing,
+                read.firing.as_ref(),
             ));
         }
         let ingested = record_detections(context.deps, signals).await;
@@ -1839,7 +1723,7 @@ fn overflow_signal(
     summary: &str,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    firing: &Firing,
+    firing: Option<&Firing>,
 ) -> SecurityDetectionSignal {
     use ou_markdown::FeedMarkdown;
     let event_count: i64 = overflow.iter().map(|g| g.match_count).sum();
@@ -1874,14 +1758,14 @@ fn overflow_signal(
         fingerprint: format!("detection-rule:{}:overflow", rule.id),
         title: format!("{rule_name} — more matches than one run opens cases for"),
         description: Some(parts.join("\n\n")),
-        severity: sigma_level_severity(&definition.header.level).to_string(),
+        severity: sigma_level_severity(definition.header.level.as_str()).to_string(),
         event_count: u64::try_from(event_count).unwrap_or(0),
-        mitre_tactics: definition.header.tactics.clone(),
-        mitre_techniques: definition.header.techniques.clone(),
+        mitre_tactics: definition.header.mitre_tactics.clone(),
+        mitre_techniques: definition.header.mitre_techniques.clone(),
         rule_name: Some(rule_name.to_string()),
         detection_rule_id: Some(rule.id),
         seen_at: end,
-        firing_key: Some(format!("{}overflow", firing_key_prefix(firing))),
+        firing_key: firing.map(|firing| format!("{}overflow", firing_key_prefix(firing))),
         ..SecurityDetectionSignal::default()
     }
 }
@@ -1904,22 +1788,24 @@ async fn read_matched_events_of(
         .unwrap_or_else(|| definition.condition.clone());
     if let Some(arrival) = &read.count_arrival {
         condition =
-            and_restrictions(Some(&condition), Some(&arrived_by(arrival))).unwrap_or(condition);
+            and_restrictions(Some(&condition), Some(&arrival.arrived_by())).unwrap_or(condition);
     }
-    let group = rule.group_field().map(field_expression);
     let values: Vec<String> = opened.iter().map(|g| g.group_value.clone()).collect();
     let project = rule.project_id.to_string();
     let matched_read = MatchedEventsRead {
         database: context.clickhouse.database(),
         project_id: &project,
-        start: read.start,
+        // A correlation's events reach back past the window that completed it.
+        start: definition
+            .correlation()
+            .map_or(read.start, |correlation| correlation.reads_from(read.start)),
         end: read.end,
         condition: &condition,
-        group_expression: group.as_ref(),
+        group_expression: definition.group.as_ref(),
         group_values: &values,
     };
     let share = matched_events_share(values.len());
-    let settings = QuerySettings::background();
+    let settings = detection_read_settings();
     let events = context
         .clickhouse
         .query_statement_json_values(
@@ -1950,13 +1836,20 @@ async fn write_findings(
     rule_name: &str,
     severity: &str,
     groups: &[MatchGroup],
-    firing: &Firing,
+    firing: Option<&Firing>,
 ) -> Result<(BTreeMap<String, String>, u64), String> {
     let mut uids: BTreeMap<String, String> = BTreeMap::new();
     let mut former_uids: BTreeMap<String, String> = BTreeMap::new();
     for group in groups {
         let fingerprints = fingerprints_of(context, rule, &group.group_value);
         let (firing_key, former_keys) = firing_keys_of(context, rule, firing, &group.group_value);
+        // A firing with no other to tell it from is told by when it is.
+        let firing_key = firing_key.unwrap_or_else(|| {
+            let now = Utc::now();
+            now.timestamp_nanos_opt()
+                .unwrap_or_else(|| now.timestamp_millis())
+                .to_string()
+        });
         uids.insert(
             group.group_value.clone(),
             format!(
@@ -1974,7 +1867,8 @@ async fn write_findings(
             );
         }
     }
-    let written: BTreeSet<String> = if firing.may_repeat {
+    let repeated = firing.filter(|firing| firing.may_repeat);
+    let written: BTreeSet<String> = if let Some(firing) = repeated {
         let all: Vec<String> = uids.values().chain(former_uids.values()).cloned().collect();
         read_written_findings(context, rule.project_id, &all, firing.stretch_start).await?
     } else {
@@ -2006,10 +1900,11 @@ async fn write_findings(
     let rows: Vec<Value> = to_write
         .iter()
         .map(|group| {
-            let distinct_suffix = rule
-                .distinct_field()
-                .map(|field| format!(", {} distinct {field}", group.distinct_count))
-                .unwrap_or_default();
+            let distinct_suffix = match (&group.summary, rule.distinct_field()) {
+                (Some(summary), _) => format!("; {summary}"),
+                (None, Some(field)) => format!(", {} distinct {field}", group.distinct_count),
+                (None, None) => String::new(),
+            };
             let message = if group.group_value.is_empty() {
                 format!(
                     "Detection: {} ({} events{distinct_suffix})",
@@ -2021,11 +1916,7 @@ async fn write_findings(
                     rule.name, group.group_value, group.match_count
                 )
             };
-            let mut observables: Vec<String> = if group.group_value.is_empty() {
-                Vec::new()
-            } else {
-                vec![group.group_value.clone()]
-            };
+            let mut observables = group.group_observables();
             for observable in &group.sample_observables {
                 if !observables.contains(observable) {
                     observables.push(observable.clone());
@@ -2041,11 +1932,23 @@ async fn write_findings(
                 "oneuptime.detection.match_count".into(),
                 json!(group.match_count.to_string()),
             );
-            if rule.distinct_field().is_some() {
-                attributes.insert(
-                    "oneuptime.detection.distinct_count".into(),
-                    json!(group.distinct_count.to_string()),
-                );
+            match definition.definition.correlation_type() {
+                Some(correlation_type) => {
+                    attributes.insert(
+                        "oneuptime.detection.correlation_type".into(),
+                        json!(correlation_type.as_str()),
+                    );
+                    if let Some(summary) = &group.summary {
+                        attributes.insert("oneuptime.detection.summary".into(), json!(summary));
+                    }
+                }
+                None if rule.distinct_field().is_some() => {
+                    attributes.insert(
+                        "oneuptime.detection.distinct_count".into(),
+                        json!(group.distinct_count.to_string()),
+                    );
+                }
+                None => {}
             }
             if !group.group_value.is_empty() {
                 attributes.insert(
@@ -2085,7 +1988,10 @@ async fn write_findings(
                 row.insert(column.into(), json!(""));
             }
             row.insert("_id".into(), json!(time_ordered_id()));
-            row.insert("createdAt".into(), json!(format_clickhouse_datetime(now)));
+            row.insert(
+                "createdAt".into(),
+                json!(ou_db_ch::format_clickhouse_datetime(now)),
+            );
             row.insert("projectId".into(), json!(rule.project_id.to_string()));
             row.insert(
                 "primaryEntityId".into(),
@@ -2113,10 +2019,13 @@ async fn write_findings(
             row.insert("productName".into(), json!("OneUptime Detections"));
             row.insert("ruleId".into(), json!(rule.id.to_string()));
             row.insert("ruleName".into(), json!(rule_name));
-            row.insert("mitreTactics".into(), json!(definition.header.tactics));
+            row.insert(
+                "mitreTactics".into(),
+                json!(definition.header.mitre_tactics),
+            );
             row.insert(
                 "mitreTechniques".into(),
-                json!(definition.header.techniques),
+                json!(definition.header.mitre_techniques),
             );
             row.insert("targetPort".into(), json!(0));
             row.insert("observables".into(), json!(observables));
@@ -2155,11 +2064,7 @@ async fn read_written_findings(
     );
     stmt.push_sql(" LIMIT ");
     stmt.push_param(ChParamType::Int64, uids.len().to_string());
-    let rows = context
-        .clickhouse
-        .query_statement_json_values(&stmt, &QuerySettings::background())
-        .await
-        .map_err(|e| format!("The findings already written could not be read: {e}"))?;
+    let rows = read_rows(context.clickhouse, &stmt, "The findings already written").await?;
     Ok(rows
         .iter()
         .filter_map(|row| {
@@ -2195,7 +2100,8 @@ async fn record_risk(
             .iter()
             .map(SecurityEntity::to_json)
             .collect();
-        let (firing_key, _) = firing_keys_of(context, rule, &read.firing, &group.group_value);
+        let (firing_key, _) =
+            firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value);
         let observation = EntityRiskObservation {
             source_key: format!("rule:{}", rule.id),
             source: SOURCE_DETECTION_RULE.to_string(),
@@ -2203,12 +2109,12 @@ async fn record_risk(
             severity: severity.to_string(),
             points,
             seen_at_ms: seen_at.timestamp_millis(),
-            mitre_tactics: definition.header.tactics.clone(),
-            mitre_techniques: definition.header.techniques.clone(),
+            mitre_tactics: definition.header.mitre_tactics.clone(),
+            mitre_techniques: definition.header.mitre_techniques.clone(),
             detection_rule_id: Some(rule.id.to_string()),
             threat_intel_feed_id: None,
             security_event_connection_id: None,
-            firing_key: Some(firing_key),
+            firing_key,
         };
         if let Err(error) = crate::security_detection::record_entity_risk_for_entities(
             &context.deps.pool,
@@ -2227,6 +2133,9 @@ async fn record_risk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security::sigma::parse_definition;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -2330,16 +2239,31 @@ mod tests {
     }
 
     #[test]
-    fn a_rules_header_gives_its_level_and_attack_ids_and_says_when_it_is_a_correlation() {
-        let header = read_sigma_header(
-            "title: Brute force\nid: abc\nlevel: High\ntags:\n  - attack.credential_access\n  - attack.t1110\ndetection:\n  sel:\n    a: b\n  condition: sel\n",
+    fn a_correlation_that_reaches_past_the_events_kept_says_so() -> TestResult {
+        let definition = |timespan: &str| {
+            parse_definition(
+                &format!("title: New address\ncorrelation:\n  type: new_value\n  rules: [s]\n  group-by: user\n  timespan: {timespan}\n  condition: {{field: src_ip}}\n---\nname: s\ndetection:\n  a: [x]\n  condition: a"),
+                None,
+            )
+        };
+        let notice = |timespan: &str, days: i64| match definition(timespan) {
+            Ok(DetectionRuleDefinition::Correlation {
+                correlation, steps, ..
+            }) => describe_retention(
+                &Correlation {
+                    correlation: &correlation,
+                    steps: &steps,
+                },
+                days,
+            ),
+            _ => Some("no correlation".to_string()),
+        };
+        assert_eq!(notice("15d", 15), None);
+        assert_eq!(
+            notice("30d", 15).as_deref(),
+            Some("This run looked back 15 days, not the 30 days this rule asks for: security events are kept for 15 days, so a value last seen before then reads as new. Keep them for at least 30 days under Project Settings > Telemetry & APM > Data Retention, or shorten the rule's timespan to 15 days.")
         );
-        assert_eq!(header.title, "Brute force");
-        assert_eq!(header.level, "high");
-        assert_eq!(header.tactics, vec!["TA0006".to_string()]);
-        assert_eq!(header.techniques, vec!["T1110".to_string()]);
-        assert!(!header.is_correlation);
-        assert!(read_sigma_header("title: x\ncorrelation:\n  type: event_count\n").is_correlation);
+        Ok(())
     }
 
     #[test]

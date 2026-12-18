@@ -490,9 +490,8 @@ pub fn parse_queued_telemetry_job_key(key: &str) -> Option<(String, BudgetSignal
     // Find the UUID segment inside `<type>-<8-4-4-4-12>-...`.
     for (idx, _) in key.match_indices('-') {
         let rest = &key[idx + 1..];
-        if rest.len() >= 36 {
-            let candidate = &rest[..36];
-            let after_ok = rest.len() == 36 || rest.as_bytes().get(36) == Some(&b'-');
+        if let Some((candidate, after)) = rest.split_at_checked(36) {
+            let after_ok = after.is_empty() || after.starts_with('-');
             if after_ok && uuid::Uuid::parse_str(candidate).is_ok() {
                 let job_type = &key[..idx];
                 if let Some(signal) = budget_signal_for_job_type(job_type) {
@@ -606,7 +605,7 @@ impl ValkeyQueueShedder {
             if over_high_water {
                 return Some(BudgetRefusal {
                     kind: BudgetRefusalKind::RateLimited,
-                    scope: BudgetScope::QueueShedding,
+                    scope: BudgetScope::QueueFull,
                     message: format!(
                         "OneUptime's telemetry buffer is nearly full, so it is not taking {} for now. Retry in {retry} seconds.",
                         signal.words()
@@ -641,7 +640,7 @@ impl ValkeyQueueShedder {
             {
                 return Some(BudgetRefusal {
                     kind: BudgetRefusalKind::RateLimited,
-                    scope: BudgetScope::QueueShedding,
+                    scope: BudgetScope::QueueBacklogged,
                     message: format!(
                         "OneUptime has not yet stored the {} this project already sent, and the telemetry buffer is busy. Retry in {retry} seconds.",
                         signal.words()
@@ -834,7 +833,7 @@ impl QueueShedder for ValkeyQueueShedder {
         {
             return Some(BudgetRefusal {
                 kind: BudgetRefusalKind::RateLimited,
-                scope: BudgetScope::QueueShedding,
+                scope: BudgetScope::QueueFull,
                 message: format!(
                     "OneUptime's telemetry queue is nearly full, so it is not taking {} for now. Retry in {retry} seconds.",
                     signal.words()
@@ -848,7 +847,7 @@ impl QueueShedder for ValkeyQueueShedder {
         let queued = snap.refused_projects.get(&key).copied()?;
         Some(BudgetRefusal {
             kind: BudgetRefusalKind::RateLimited,
-            scope: BudgetScope::QueueShedding,
+            scope: BudgetScope::QueueBacklogged,
             message: format!(
                 "OneUptime has not yet stored the {} this project already sent: about {queued} batches are waiting, and a project may have {} waiting. Retry in {retry} seconds.",
                 signal.words(),

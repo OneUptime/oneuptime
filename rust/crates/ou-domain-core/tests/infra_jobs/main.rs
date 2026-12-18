@@ -3,8 +3,17 @@
 //! registry resolves for the job's catalog entry, against a database copied from Node's
 //! baseline; what it writes is what Node's job writes, as Node's tests pin it.
 
+mod alert_policies;
+mod auto_import;
 mod branding;
 mod connection_tests;
+mod controller_device_add;
+mod controller_read;
+mod device_management_read;
 mod discovered_device_age_out;
+mod discovered_inventory;
+mod discovery_imports;
+mod discovery_scans;
 mod packet_capture;
+mod site_rollups;
 mod support;

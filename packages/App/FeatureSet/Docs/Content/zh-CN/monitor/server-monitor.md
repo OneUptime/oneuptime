@@ -31,6 +31,7 @@ flowchart TB
 - 项目中有一个 服务器 / 虚拟机 监视器。
 - 编辑监视器的权限。密钥以及包含密钥的设置命令只对能编辑监视器的人显示。
 - 服务器上的 root 权限（Linux、macOS）或管理员权限（Windows）。代理会把自己安装为系统服务。
+- Linux with systemd, macOS or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - 服务器能通过 HTTPS 出站访问你的 OneUptime URL，可以直接访问，也可以通过 HTTP 代理。
 
 ## 连接代理
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## 代理参考
+
+### Supported systems
+
+The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64: as a systemd service on Linux, a launchd job on macOS and a Windows service on Windows. On any other system, the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+No agent is built for FreeBSD or OpenBSD, and on Linux without systemd, such as Alpine Linux or Termux, the agent cannot install itself as a service. A server there can keep the agent of 18.7.0, which goes on reporting to OneUptime but gets none of the fixes that come after it: see [Upgrading](/docs/installation/upgrading).
 
 ### 命令
 

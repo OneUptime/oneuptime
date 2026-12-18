@@ -336,9 +336,11 @@ Ogni attributo assume uno di pochi valori, come il nome di una coda o lo schema 
 
 Una metrica compare quando OneUptime la registra per la prima volta: quella di una sonda solo nelle sonde, e quella di un job quando un job viene eseguito.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### Richieste HTTP
 
-Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso.
+Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un 
 
 ### Job in background e code
 
-I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job.
+I job che OneUptime mette in coda in PostgreSQL ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizion
 | `worker.job.wait.duration` | Istogramma | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Quanto ha atteso ogni job nella sua coda prima che un worker lo avviasse |
 | `worker.job.retry.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Job riavviati dopo un tentativo non riuscito |
 | `worker.job.stalled.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name` | Job il cui worker ha smesso di rinnovarne il lock prima che finissero |
-| `worker.error.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name` | Errori del worker stesso di una coda, come una connessione a Valkey persa |
+| `worker.error.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name` | Errori del worker stesso di una coda, come una connessione a PostgreSQL persa |
 | `queue.enqueue.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Job aggiunti a una coda, per `outcome`: `enqueued`, `deduplicated`, oppure `error` per uno che non è stato possibile aggiungere, come uno rifiutato mentre il Valkey delle code non è raggiungibile |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Job in ogni coda ora, per `state`: `waiting`, `active`, `delayed`, `failed` e gli altri |
 
@@ -428,6 +430,8 @@ Le registra ogni processo di OneUptime. Nel formato di Prometheus, `process.runt
 
 ### Controlli di stato, log ed errori
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Contatore | `1` | — | Risposte a `/status` |
@@ -444,7 +448,7 @@ Le registra ogni processo di OneUptime. Nel formato di Prometheus, `process.runt
 
 ### Acquisizione della telemetria
 
-I log, le metriche, le tracce e il resto che OneUptime acquisisce per i suoi progetti. `telemetry.signal` è il tipo, come `logs` o `traces`, e `telemetry.surface` il modo in cui è arrivato: OTLP, un endpoint compatibile, un caricamento.
+I log, le metriche, le tracce e il resto che OneUptime acquisisce per i suoi progetti. `telemetry.signal` è il tipo, come `logs` o `traces`, e `telemetry.surface` il modo in cui è arrivato: OTLP, un endpoint compatibile, un caricamento. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. It does not record yet `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -489,8 +493,6 @@ I log, le metriche, le tracce e il resto che OneUptime acquisisce per i suoi pro
 ### Sonde
 
 Le registrano le sonde, tranne le metriche `probe.scheduling.*`, `probe.dispatch.lag` e `probe.monitor_test.wait`, registrate dai server `app` che assegnano il lavoro alle sonde.
-
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -569,6 +571,8 @@ Le pagine che le persone tengono aperte seguono i record che mostrano tramite ag
 | `oneuptime.realtime.before_write.decision.skipped.count` | Contatore | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Modifiche per cui non è stato necessario verificare la lettura di nessuno |
 
 ### Flussi di lavoro, runbook, il Runner e l'IA
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |

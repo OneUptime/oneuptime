@@ -20,7 +20,15 @@ use crate::billing_admission::PgBillingProjectAdmission;
 use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
 use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
-use crate::otlp_grpc::{spawn_otlp_grpc_server, OtlpGrpcServerHandle};
+use crate::inventory::openstack::store::OPENSTACK_INVENTORY_STALE_MINUTES_ENV;
+use crate::inventory::settings::{self as inventory_settings, InventorySettings};
+use crate::inventory::snapshot_throttle::{
+    self, throttle_ms_from_setting, DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+    INGEST_SNAPSHOT_THROTTLE_ENV,
+};
+use crate::otlp_grpc::{
+    spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+};
 use crate::otlp_http::{
     build_otlp_http_router, set_log_exception_extraction_enabled, OtlpIngestService,
     PipelineConfigProvider,
@@ -40,6 +48,7 @@ use ou_billing::{BillingService, SubscriptionPlans};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_model_hooks::DashboardUrl;
 use sqlx::PgPool;
 use std::fmt;
 use std::net::SocketAddr;
@@ -75,6 +84,23 @@ pub struct ProductionOtlpConfig {
     pub max_decompressed_bytes: usize,
     /// Whether error logs extract exception rows (`TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
     pub log_exception_extraction_enabled: bool,
+    /// How long the inventories' metric mirrors leave a row whose identity did not
+    /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
+    pub snapshot_throttle_ms: u64,
+    /// After how many minutes unseen the clean-up takes a part of an OpenStack cloud away, as
+    /// `OPENSTACK_INVENTORY_STALE_MINUTES` says: one that has not changed is written that much
+    /// more often.
+    pub openstack_stale_minutes: Option<String>,
+    /// What the inventory writers and discovery read: `VMWARE_INVENTORY_STALE_MINUTES`,
+    /// `PVE_NATIVE_NODE_SILENCE_DETECTION`, `PVE_SILENT_NODE_RETENTION_HOURS` and
+    /// `CLOUD_RESOURCE_AUTO_CREATE_BUDGET`.
+    pub inventory_settings: InventorySettings,
+    /// Where the dashboard is, for the links of the lines an ingest writes in a record's
+    /// feed, a new resource's among them (`HTTP_PROTOCOL`, `HOST`).
+    pub dashboard_url: DashboardUrl,
+    /// The databases discovery may create for a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500).
+    pub database_server_auto_create_budget: u64,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -115,12 +141,26 @@ impl ProductionOtlpConfig {
             max_wire_bytes: MAX_OTLP_REQUEST_BYTES,
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
+            snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+            openstack_stale_minutes: None,
+            inventory_settings: InventorySettings::default(),
+            dashboard_url: DashboardUrl::default(),
+            database_server_auto_create_budget:
+                crate::auto_create_budget::DEFAULT_DATABASE_SERVER_AUTO_CREATE_BUDGET,
         }
     }
 
     /// Applies registered telemetry environment settings from `env`
-    /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
+    /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`,
+    /// `INGEST_SNAPSHOT_THROTTLE_MS`, the inventories' [`InventorySettings`]), and where the
+    /// dashboard is.
     pub fn apply_env(&mut self, env: &EnvSource) {
+        self.dashboard_url = DashboardUrl::from_env(env);
+        self.snapshot_throttle_ms = throttle_ms_from_setting(env.get(INGEST_SNAPSHOT_THROTTLE_ENV));
+        self.openstack_stale_minutes = env
+            .get(OPENSTACK_INVENTORY_STALE_MINUTES_ENV)
+            .map(str::to_string);
+        self.inventory_settings = InventorySettings::from_env(env);
         let dir = env
             .get_non_empty("TELEMETRY_WAL_DIR")
             .map(std::path::PathBuf::from)
@@ -133,6 +173,8 @@ impl ProductionOtlpConfig {
             false,
             &mut warnings,
         );
+        self.database_server_auto_create_budget =
+            crate::auto_create_budget::database_server_auto_create_budget(env, &mut warnings);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -189,7 +231,12 @@ impl ProductionOtlpRuntime {
         &self,
         addr: SocketAddr,
     ) -> std::io::Result<OtlpGrpcServerHandle> {
-        spawn_production_otlp_grpc_server(addr, Arc::clone(&self.service)).await
+        spawn_production_otlp_grpc_server(
+            addr,
+            Arc::clone(&self.service),
+            DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+        )
+        .await
     }
 }
 
@@ -260,10 +307,18 @@ pub fn build_production_otlp_router(
     let service_cache: Arc<dyn CacheBackend> = cache
         .clone()
         .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
-    let service_resolver = Arc::new(TelemetryServiceResolver::new(
-        Arc::new(PgTelemetryServiceStore::new(config.pool).with_valkey(config.valkey.clone())),
-        service_cache,
-    ));
+    let service_resolver = Arc::new(
+        TelemetryServiceResolver::new(
+            Arc::new(
+                PgTelemetryServiceStore::new(config.pool)
+                    .with_valkey(config.valkey.clone())
+                    .with_dashboard_url(config.dashboard_url.clone())
+                    .with_database_server_budget(config.database_server_auto_create_budget),
+            ),
+            service_cache,
+        )
+        .with_dashboard_url(config.dashboard_url),
+    );
 
     let backpressure = cache.map(TelemetryInsertBackpressure::new).map(Arc::new);
     let mut wal_writer = WalBatchWriter::open(config.wal_config)?;
@@ -273,6 +328,10 @@ pub fn build_production_otlp_router(
     let wal_writer = Arc::new(wal_writer);
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
+    snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
+    inventory_settings::configure(config.inventory_settings);
+    crate::inventory::heartbeat::configure(config.valkey.clone());
+    crate::inventory::openstack::store::configure(config.openstack_stale_minutes.as_deref());
 
     let service = Arc::new(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),
@@ -303,10 +362,12 @@ pub fn build_production_otlp_router(
 }
 
 /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` for a production
-/// [`OtlpIngestService`].
+/// [`OtlpIngestService`], each connection taking at most
+/// `max_concurrent_streams` streams at once (`GRPC_MAX_CONCURRENT_STREAMS`).
 pub async fn spawn_production_otlp_grpc_server(
     addr: SocketAddr,
     service: Arc<OtlpIngestService>,
+    max_concurrent_streams: u32,
 ) -> std::io::Result<OtlpGrpcServerHandle> {
-    spawn_otlp_grpc_server(addr, service).await
+    spawn_otlp_grpc_server_with_streams(addr, service, max_concurrent_streams).await
 }

@@ -74,6 +74,7 @@ fn limits(per_client: u64, per_address: u64) -> MessageLimitConfig {
             .into_iter()
             .map(|kind| (kind, (per_client, per_address)))
             .collect(),
+        ..MessageLimitConfig::default()
     }
 }
 
@@ -272,6 +273,18 @@ impl Route {
         }
     }
 
+    /// How many emails it has sent: a private page's, dashboard's or form's reader is sent one
+    /// mail of the resource's own, every other route an account mail.
+    async fn sent(self, app: &App) -> Result<usize, Box<dyn std::error::Error>> {
+        Ok(match self {
+            Self::StatusPageForgotPassword
+            | Self::StatusPageMagicLink
+            | Self::DashboardForgotPassword
+            | Self::FormForgotPassword => app.extended_outbox().await?.len(),
+            _ => app.outbox().await?.len(),
+        })
+    }
+
     /// What a request for `email` needs kept first, and its path and body.
     async fn prepare(
         self,
@@ -281,6 +294,8 @@ impl Route {
         let data = json!({ "email": email });
         Ok(match self {
             Self::ForgotPassword | Self::MagicLink => {
+                // A server that can send email: one that cannot refuses every link.
+                sends_email(app);
                 app.store.upsert_user(user(email, &password())?).await?;
                 let name = match self {
                     Self::ForgotPassword => "forgot-password",
@@ -289,14 +304,7 @@ impl Route {
                 (format!("/api/identity/{name}"), json!({ "data": data }))
             }
             Self::SsoSignInLinks => {
-                app.store.set_server_email_config(Some(ServerEmailConfig {
-                    email_server_type: Some("Custom SMTP".to_string()),
-                    smtp_host: Some("smtp.example.com".to_string()),
-                    smtp_port: Some(587),
-                    smtp_from_email: Some("noreply@example.com".to_string()),
-                    smtp_from_name: Some("OneUptime".to_string()),
-                    ..Default::default()
-                }));
+                sends_email(app);
                 (
                     "/api/identity/send-sso-sign-in-links".to_string(),
                     json!({ "data": data }),
@@ -472,6 +480,8 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         ("SSO_SIGN_IN_LINKS_PER_CONTACT", "99999999999999999999"),
         ("SIGN_UP_EMAILS_PER_IP", "\t12"),
         ("SIGN_UP_EMAILS_PER_CONTACT", "\u{663}"),
+        ("INVITATIONS_PER_CONTACT_IN_PROJECT", "4"),
+        ("INVITATIONS_PER_CONTACT", "0"),
     ];
     let env = EnvSource::from_pairs(settings.map(|(setting, value)| (name(setting), value)));
     let (logs, _guard) = Logs::record();
@@ -489,13 +499,16 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         client_window_seconds: 7,
         address_window_seconds: 3600,
         limits: expected.into_iter().collect(),
+        invitations_per_address_in_project: 4,
+        invitations_per_address: 50,
     };
     assert_eq!(read, expected);
     let warned = logs.text();
     assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS=\"0\" (must be at least 1). Falling back to default 3600."), "{warned}");
     assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP=\"9007199254740993\" (integer is out of safe range). Falling back to default 30."), "{warned}");
     assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_SSO_SIGN_IN_LINKS_PER_IP=\"-\" (expected an integer >= 1). Falling back to default 30."), "{warned}");
-    assert_eq!(warned.matches("Invalid environment variable").count(), 10);
+    assert!(warned.contains("Invalid environment variable PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT=\"0\" (must be at least 1). Falling back to default 50."), "{warned}");
+    assert_eq!(warned.matches("Invalid environment variable").count(), 11);
     // Unset, each is Node's default.
     let defaults = [
         (MessageKind::StatusPagePasswordReset, (30, 5)),
@@ -510,6 +523,8 @@ fn the_limits_are_read_as_node_reads_them() -> TestResult {
         client_window_seconds: 900,
         address_window_seconds: 3600,
         limits: defaults.into_iter().collect(),
+        invitations_per_address_in_project: 10,
+        invitations_per_address: 50,
     };
     assert_eq!(MessageLimitConfig::default(), defaults);
     Ok(())
@@ -593,14 +608,14 @@ async fn refuses_a_client_that_has_had_enough(route: Route) -> TestResult {
     assert_eq!(counted, 1);
     let counted = counts.get_count(&address_count(kind, ADA_KEY)).await?;
     assert_eq!(counted, 1);
-    assert_eq!(app.outbox().await?.len(), sends);
+    assert_eq!(route.sent(&app).await?, sends);
 
     let (path, body) = route.prepare(&app, EVE).await?;
     let refused = post_from(&app, &path, "192.0.2.1", body).await?;
     assert_refused(refused, kind.client_refusal(), "100")?;
     let counted = counts.get_count(&address_count(kind, EVE_KEY)).await?;
     assert_eq!(counted, 0);
-    assert_eq!(app.outbox().await?.len(), sends);
+    assert_eq!(route.sent(&app).await?, sends);
     Ok(())
 }
 
@@ -617,7 +632,7 @@ async fn refuses_an_address_that_has_had_enough(route: Route) -> TestResult {
     let (path, body) = route.prepare(&app, ADA).await?;
     let refused = post_from(&app, &path, "192.0.2.2", body).await?;
     assert_refused(refused, kind.address_refusal(), "2800")?;
-    assert!(app.outbox().await?.is_empty());
+    assert_eq!(route.sent(&app).await?, 0);
     Ok(())
 }
 
@@ -853,3 +868,15 @@ ou_auth::twin_tests!(
     a_sign_up_that_makes_no_account_gives_the_address_its_count_back,
     a_sign_up_refused_at_its_create_gives_the_address_its_count_back,
 );
+
+/// A server whose email is set up, so the links it is asked for go out.
+fn sends_email(app: &App) {
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
+}

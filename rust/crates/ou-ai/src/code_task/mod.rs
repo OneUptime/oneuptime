@@ -5,10 +5,9 @@
 //!   repositories a member reads, with what their tasks are doing.
 //! - `POST /code-task/list`, `/summaries`, `/get/:taskId`, `/turns/:taskId`,
 //!   `/progress/:taskId`: tasks and their conversations, held to the runs the reader may read.
-//! - `POST /code-task/branches/:repositoryId` and `/source-links`: answered up to where they
-//!   need to read the repository from its Git server, which this server does not do yet -
-//!   there they say so ([`CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE`],
-//!   [`CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE`]).
+//! - `POST /code-task/branches/:repositoryId` and `/source-links`: a repository's branches,
+//!   for the person picking where a task starts, and where a stack frame's file lives in the
+//!   project's code, read from its Git server ([`host`], [`source_links`]).
 //! - `POST /code-task/create`, `/reply/:taskId`, `/retry/:taskId`, `/retry-many` and
 //!   `/stop/:taskId`: a person asks AI in a repository, replies to a task, asks a failed or
 //!   stopped request again, or stops the turn at work ([`writes`]) - refused while the server
@@ -17,6 +16,11 @@
 //!   Runner online).
 //! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
 //! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
+//! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
+//!   own): whether OneUptime AI can fix code in the project at all.
+//! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
+//!   the AI section of a telemetry product's menu - whether OneUptime AI can open pull requests
+//!   for the product's problems, and what it did with them.
 //!
 //! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
 //! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
@@ -24,18 +28,34 @@
 //! limit in front of `/retry` and `/retry-many`, which answers as Node's middleware does
 //! (`message`, with `Retry-After`).
 
-mod access;
+pub(crate) mod access;
 pub(crate) mod brief;
-mod context;
+pub(crate) mod context;
+mod declared_code_owner;
 mod filter;
+mod fix_retry;
 mod fix_runs;
-mod gate;
-mod present;
-mod pull_requests;
-mod reads;
+pub(crate) mod gate;
+mod host;
+pub(crate) mod present;
+pub(crate) mod pull_requests;
+pub mod readiness;
+pub(crate) mod reads;
 mod routes;
-mod runner;
+pub(crate) mod runner;
+mod runners;
+mod source_links;
+pub(crate) mod stack_repository;
+pub mod task_list;
+pub mod telemetry;
+pub mod telemetry_ai;
 mod writes;
+
+pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
+pub(crate) use source_links::{match_frames, normalize_path, Frame};
+pub(crate) use writes::{
+    read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -50,6 +70,7 @@ use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
+use ou_code_host::github::app::GitHubApp;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
@@ -58,8 +79,12 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::billing::AiBilling;
+use crate::code_fix::live::CodeTaskLive;
+use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
+pub use host::RepositoryReaders;
+use telemetry::TelemetryReads;
 
 pub use access::{
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
@@ -67,21 +92,29 @@ pub use access::{
     CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
 };
 pub use context::context_not_served_message;
+pub use fix_retry::{
+    CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
+    CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+};
 pub use gate::{
     CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_DETAIL,
     CODE_TASK_PLAN_REQUIRED_MESSAGE, CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE,
     CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
 };
+pub use pull_requests::FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE;
 pub use routes::{
-    CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE,
-    CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE,
+    CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
+    CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
 };
 pub use writes::{
-    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE,
-    CODE_TASK_BUSY_MESSAGE, CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE,
-    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE,
-    CODE_TASK_STOP_REFUSED_MESSAGE, CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
-    CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE, CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    read_task_branch, read_task_message, AgentTaskStarted, PreparedTask,
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
+    CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
+    CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE,
+    CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
 
 /// A request made by no one, to a route that needs someone
@@ -116,6 +149,13 @@ pub struct CodeTaskApiState {
     /// Whether global Runners stay out of repositories reached with their connection's own
     /// token (OneUptime Cloud, `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
     keeps_connection_tokens_off_global_runners: bool,
+    /// What the repositories' branches and files are read with.
+    readers: RepositoryReaders,
+    /// What tells a run's open pages that it changed.
+    live: Option<CodeTaskLive>,
+    /// What reads the traces, logs and profiles a person adds to a request, as they may read
+    /// them.
+    telemetry: Option<Arc<dyn TelemetryReads>>,
 }
 
 impl CodeTaskApiState {
@@ -132,6 +172,7 @@ impl CodeTaskApiState {
     ) -> Self {
         let server_products = ServerProducts::new(Arc::clone(&db), "", false);
         Self {
+            readers: RepositoryReaders::new(Arc::clone(&db)),
             resolver,
             db,
             pool,
@@ -143,7 +184,35 @@ impl CodeTaskApiState {
             counters: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
+            live: None,
+            telemetry: None,
         }
+    }
+
+    /// Announces a turn someone stops to the pages open on it, with `live`.
+    pub fn with_live(mut self, live: CodeTaskLive) -> Self {
+        self.live = Some(live);
+        self
+    }
+
+    /// Reads the traces, logs and profiles a person adds to a request with `telemetry`; without
+    /// it, each is refused, saying so.
+    pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
+        self.telemetry = Some(telemetry);
+        self
+    }
+
+    /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.
+    pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
+        self.readers = self.readers.with_github_app(app);
+        self
+    }
+
+    /// Reads the repositories of GitLab, Forgejo, Gitea and Git servers through their
+    /// connections, with `code_hosts`.
+    pub fn with_code_hosts(mut self, code_hosts: CodeHosts) -> Self {
+        self.readers = self.readers.with_code_hosts(code_hosts);
+        self
     }
 
     /// Reads which products are switched off from `server_products` (the server's own,
@@ -174,7 +243,32 @@ impl CodeTaskApiState {
         self
     }
 
-    fn gate(&self) -> gate::Gate<'_> {
+    /// The records Code reads and writes, through the model service.
+    pub(crate) fn db(&self) -> &PgService {
+        &self.db
+    }
+
+    /// The statements Node writes by hand run on it.
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// What reads the traces, logs and profiles a person may read.
+    pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
+        self.telemetry.as_ref()
+    }
+
+    /// Which services a repository serves, worked out as OneUptime itself, reading the
+    /// repositories' files with Code's readers.
+    pub(crate) fn telemetry_scope(&self) -> crate::code_fix::telemetry_scope::TelemetryScope {
+        crate::code_fix::telemetry_scope::TelemetryScope::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+        )
+        .with_readers(self.readers.clone())
+    }
+
+    pub(crate) fn gate(&self) -> gate::Gate<'_> {
         gate::Gate {
             db: &self.db,
             pool: &self.pool,
@@ -194,12 +288,77 @@ impl CodeTaskApiState {
         }
     }
 
-    fn access<'a>(&'a self, props: &'a InteractionProps, project_id: Uuid) -> access::Access<'a> {
+    /// What Code reads of the project's repositories, with `props`' permissions.
+    pub(crate) fn access<'a>(
+        &'a self,
+        props: &'a InteractionProps,
+        project_id: Uuid,
+    ) -> access::Access<'a> {
         access::Access {
             db: &self.db,
             props,
             project_id,
         }
+    }
+
+    /// The project's repositories AI can work in, ranked by what points to each as the code
+    /// that declares `resource`, the likeliest first (`DeclaredCodeOwner.findCandidates`).
+    pub async fn declared_code_candidates(
+        &self,
+        project_id: Uuid,
+        declared: &ou_code_host::declared_code::DeclaredCode,
+        resource: ou_code_host::declared_code::DeclaredResource<'_>,
+    ) -> Result<Vec<ou_code_host::declared_code::DeclaredCodeOwnerCandidate>, DbError> {
+        declared_code_owner::find_candidates(self, project_id, declared, resource).await
+    }
+
+    /// Starts a task in Code for `props` in the repository `repository_id`, asking `message`,
+    /// held to what asking in Code is held to (`CodeTaskRuns.start` after
+    /// `CodeTaskGate.assertCanStart`): the task's id, and the repository's full name.
+    pub async fn start_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for(self, props, project_id, repository_id, message).await
+    }
+
+    /// The task an agent asks for in the repository `repository_id` (MCP's `start_code_task`),
+    /// about the incidents and alerts `records` names: refused as asking in Code is refused,
+    /// and ready to start once the agent's own checks pass ([`Self::start_prepared_task`]).
+    pub async fn prepare_agent_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        records: &[(&'static str, Uuid)],
+    ) -> Result<PreparedTask, DbError> {
+        writes::prepare_for_agent(self, props, project_id, repository_id, records).await
+    }
+
+    /// Starts the task [`Self::prepare_agent_task`] prepared, asking `message`, from
+    /// `picked_branch` unless it is the main branch, on behalf of the insight `insight`.
+    pub async fn start_prepared_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        prepared: PreparedTask,
+        message: &str,
+        picked_branch: Option<String>,
+        insight: Option<Uuid>,
+    ) -> Result<AgentTaskStarted, DbError> {
+        writes::start_prepared(
+            self,
+            props,
+            project_id,
+            prepared,
+            message,
+            picked_branch,
+            insight,
+        )
+        .await
     }
 }
 
@@ -237,12 +396,35 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
         .route("/code-task/retry/{taskId}", post(writes::retry))
         .route("/code-task/retry-many", post(writes::retry_many))
         .route("/code-task/stop/{taskId}", post(writes::stop))
+        .route(
+            "/code-task/review-again/{taskId}",
+            post(writes::review_again),
+        )
+        .route(
+            "/code-task/review-pull-request/{repositoryId}",
+            post(writes::review_pull_request),
+        )
         .route("/code-fix-run/get/{runId}", post(fix_runs::get_run))
         .route("/code-fix-run/logs/{runId}", post(fix_runs::get_logs))
         .route(
             "/ai-agent-task-pull-request/outcome-stats",
             get(pull_requests::outcome_stats),
         )
+        .route(
+            "/ai-agent-task-pull-request/revert-pull-request",
+            post(pull_requests::revert_pull_request),
+        )
+        .route(
+            "/ai-agent-task-pull-request/retry-regressed-fix",
+            post(pull_requests::retry_regressed_fix),
+        )
+        .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
+        .route("/telemetry-ai/logs", post(telemetry_ai::logs))
+        .route(
+            "/telemetry-ai/fix-suggestion",
+            post(telemetry_ai::fix_suggestion),
+        )
+        .route("/telemetry-ai/fix", post(telemetry_ai::fix))
         .with_state(state)
 }
 
@@ -259,7 +441,7 @@ fn wire(answer: WireErrorResponse) -> Response {
 }
 
 /// The express error handler's answer (`next(err)`): the reason in `error`.
-fn next_err(error: &DbError, props: &InteractionProps) -> Response {
+pub(crate) fn next_err(error: &DbError, props: &InteractionProps) -> Response {
     if let DbError::Database(detail) = error {
         tracing::error!(error = %detail, "a Code route failed");
     }
@@ -291,6 +473,17 @@ async fn caller(
     path_params: HashMap<String, String>,
     body: &Map<String, Value>,
 ) -> Result<InteractionProps, Response> {
+    resolve(state.resolver.as_ref(), headers, path_params, body).await
+}
+
+/// [`caller`], told apart by `resolver`: for the routes of this module with a state of their
+/// own.
+pub(crate) async fn resolve(
+    resolver: &dyn AuthResolver,
+    headers: HeaderMap,
+    path_params: HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<InteractionProps, Response> {
     let request_id = request_id_of(&headers);
     let input = AuthRequestInput {
         path_params,
@@ -298,14 +491,15 @@ async fn caller(
         headers,
         body: Some(body.clone()),
     };
-    let mut props = resolve_caller(state.resolver.as_ref(), &input)
-        .await
-        .map_err(|AuthRefusal { error, refused_by }| {
-            wire(match refused_by {
-                RefusedBy::Middleware => middleware_error_answer(&error, request_id.as_deref()),
-                RefusedBy::ErrorHandler => route_error_answer(&error, request_id.as_deref()),
-            })
-        })?;
+    let mut props =
+        resolve_caller(resolver, &input)
+            .await
+            .map_err(|AuthRefusal { error, refused_by }| {
+                wire(match refused_by {
+                    RefusedBy::Middleware => middleware_error_answer(&error, request_id.as_deref()),
+                    RefusedBy::ErrorHandler => route_error_answer(&error, request_id.as_deref()),
+                })
+            })?;
     if props.request_id.is_none() {
         props.request_id = request_id;
     }
@@ -313,7 +507,9 @@ async fn caller(
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     if props.is_anonymous() {
         return Err(DbError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
@@ -378,4 +574,10 @@ fn read_number(raw: Option<&Value>, default: i64, min: i64, max: i64) -> i64 {
         })
         .unwrap_or(default);
     value.max(min).min(max)
+}
+
+/// Whether `task_context` holds a request as Code reads one.
+#[cfg(test)]
+pub(crate) fn reads_as_request(task_context: &Value) -> bool {
+    present::read_request(Some(task_context)).is_some()
 }

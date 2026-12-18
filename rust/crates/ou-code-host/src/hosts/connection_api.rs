@@ -5,6 +5,11 @@
 //! answered is settled on the connection (`callThroughConnection`): a refused token marks
 //! it refused, so its repositories show as not connected, and an answer after one clears
 //! that.
+//!
+//! A plain Git repository has no such API: what is read of one - its branches - is read with
+//! Git's own protocol, through its connection too ([`CodeHostConnectionApi::for_reading`]). One
+//! on Azure DevOps has its file API beside it, which takes the credentials Git signs in with:
+//! its tree is read there ([`crate::hosts::azure_devops`]).
 
 use std::fmt;
 use std::sync::Arc;
@@ -18,9 +23,17 @@ use crate::connections::{
     CONNECTION_TABLE,
 };
 use crate::hosts::address::trim_trailing_slashes;
+use crate::hosts::azure_devops::AzureDevOpsApi;
+use crate::hosts::failing_ci::HostFailingCi;
 use crate::hosts::forgejo::ForgejoApi;
 use crate::hosts::gitlab::GitLabApi;
-use crate::hosts::http::{CodeHostHttpError, CodeHostTransport};
+use crate::hosts::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
+use crate::hosts::smart_http::GitSmartHttp;
+use crate::hosts::types::{
+    is_commit_sha, CodeHostBranchNames, CodeHostChangedFile, CodeHostChangedFiles,
+    CodeHostCommitFile, CodeHostCommitRange, CodeHostCommitSummary, CodeHostPullRequestDetails,
+    CodeHostPullRequestStatus, CodeHostPullRequestSummary, MAX_BRANCH_NAMES,
+};
 use crate::kind::CodeRepositoryType;
 use crate::{object, table, uuid_of};
 
@@ -43,7 +56,7 @@ const REPOSITORY_COLUMNS: [&str; 8] = [
 pub struct CodeHostConnectionApi {
     /// The repository.
     pub repository_id: Uuid,
-    /// Its host: GitLab, or Forgejo (which reads Gitea too).
+    /// Its host: GitLab, or Forgejo (which reads Gitea too) - or Git, when it is only read.
     pub kind: CodeRepositoryType,
     /// Where a person reads it.
     pub web_url: String,
@@ -57,12 +70,24 @@ pub struct CodeHostConnectionApi {
     pub gitlab_project: String,
     /// Forgejo's and Gitea's API, for one of theirs.
     pub forgejo: Option<ForgejoApi>,
+    /// A plain Git repository, read with Git's own protocol.
+    pub git: Option<GitSmartHttp>,
+    /// A Git repository on Azure DevOps: its files, through the file API beside it.
+    pub azure_devops: Option<AzureDevOpsApi>,
     /// The repository's owner path.
     pub owner: String,
     /// Its own name.
     pub name: String,
     connection: CodeRepositoryConnection,
     db: Arc<PgService>,
+}
+
+/// What this repository's server has no API for.
+fn not_read() -> CodeHostHttpError {
+    CodeHostHttpError::new(
+        CodeHostHttpErrorKind::Rejected,
+        "This repository's Git server has no API OneUptime reads that with.",
+    )
 }
 
 /// The token is the connection's, which is never printed.
@@ -91,6 +116,17 @@ impl CodeHostConnectionApi {
         transport: Arc<dyn CodeHostTransport>,
         repository_id: Uuid,
     ) -> Result<Option<Self>, DbError> {
+        let api = Self::for_reading(db, transport, repository_id).await?;
+        Ok(api.filter(|api| api.kind.uses_access_token()))
+    }
+
+    /// As [`Self::for_repository`], for reading the repository's code alone, which a plain Git
+    /// repository's server answers too (`CodeHostAccess.getReader`).
+    pub async fn for_reading(
+        db: Arc<PgService>,
+        transport: Arc<dyn CodeHostTransport>,
+        repository_id: Uuid,
+    ) -> Result<Option<Self>, DbError> {
         let root = InteractionProps::root();
         let found = db
             .find_by(
@@ -115,7 +151,7 @@ impl CodeHostConnectionApi {
         ) else {
             return Ok(None);
         };
-        if !kind.uses_access_token() {
+        if kind == CodeRepositoryType::GitHub {
             return Ok(None);
         }
         let found = db
@@ -156,6 +192,8 @@ impl CodeHostConnectionApi {
         } else {
             repository_url
         };
+        // What git clones is the address the repository was connected with.
+        let clone_url = web_url.clone();
         let gitlab_project = match text(repository, "gitLabProjectId") {
             id if !id.is_empty() => id,
             _ if !owner.is_empty() && !name.is_empty() => format!("{owner}/{name}"),
@@ -184,12 +222,316 @@ impl CodeHostConnectionApi {
                     host_product.as_deref(),
                 )
             }),
+            git: (kind == CodeRepositoryType::Git).then(|| {
+                GitSmartHttp::new(
+                    &clone_url,
+                    &credentials.username,
+                    &credentials.token,
+                    transport.clone(),
+                )
+            }),
+            // A Git repository on Azure DevOps (Services, or a Server of the project's own):
+            // its files, with the credentials Git signs in with. None for any other Git server.
+            azure_devops: (kind == CodeRepositoryType::Git)
+                .then(|| {
+                    AzureDevOpsApi::for_clone_url(
+                        &clone_url,
+                        &credentials.username,
+                        &credentials.token,
+                        transport.clone(),
+                    )
+                })
+                .flatten(),
             host_product,
             owner,
             name,
             connection,
             db,
         }))
+    }
+
+    /// The repository's branch names, as its server lists them (`listBranchNames`): those
+    /// whose names start with `search`, at most `limit`.
+    pub async fn branch_names(
+        &mut self,
+        search: &str,
+        limit: usize,
+    ) -> Result<CodeHostBranchNames, CodeHostHttpError> {
+        let listed = match (&self.gitlab, &self.forgejo, &self.git) {
+            (Some(gitlab), _, _) => {
+                gitlab
+                    .branch_names(&self.gitlab_project, search, limit)
+                    .await
+            }
+            (None, Some(forgejo), _) => {
+                forgejo
+                    .branch_names(&self.owner, &self.name, search, limit)
+                    .await
+            }
+            (None, None, Some(git)) => git.get_refs().await.map(|refs| {
+                let limit = limit.clamp(1, MAX_BRANCH_NAMES);
+                let mut names: Vec<String> = refs
+                    .branches
+                    .into_iter()
+                    .map(|branch| branch.name)
+                    .filter(|name| name.starts_with(search.trim()))
+                    .collect();
+                let is_complete = names.len() <= limit;
+                names.truncate(limit);
+                CodeHostBranchNames { names, is_complete }
+            }),
+            (None, None, None) => Err(not_read()),
+        };
+        self.settle(listed).await
+    }
+
+    /// Whether the repository has the branch `name` now (`getBranch`).
+    pub async fn has_branch(&mut self, name: &str) -> Result<bool, CodeHostHttpError> {
+        let found = match (&self.gitlab, &self.forgejo, &self.git) {
+            (Some(gitlab), _, _) => gitlab.has_branch(&self.gitlab_project, name).await,
+            (None, Some(forgejo), _) => forgejo.has_branch(&self.owner, &self.name, name).await,
+            (None, None, Some(git)) => git
+                .get_refs()
+                .await
+                .map(|refs| refs.branches.iter().any(|branch| branch.name == name)),
+            (None, None, None) => Err(not_read()),
+        };
+        self.settle(found).await
+    }
+
+    /// Every file in the repository at `reference`, by its path (`getTreePaths`). A plain Git
+    /// server has no API that lists them.
+    pub async fn tree_paths(&mut self, reference: &str) -> Result<Vec<String>, CodeHostHttpError> {
+        // Azure DevOps' file API takes the credentials Git signs in with, but it is not Git:
+        // whether the server refuses them is for Git's own reads to say, so a read it refuses
+        // fails on its own and marks nothing on the connection.
+        if let Some(azure_devops) = &self.azure_devops {
+            return azure_devops
+                .tree_paths(reference, is_commit_sha(reference))
+                .await;
+        }
+        let paths = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.tree_paths(&self.gitlab_project, reference).await,
+            (None, Some(forgejo)) => forgejo.tree_paths(&self.owner, &self.name, reference).await,
+            (None, None) => Err(not_read()),
+        };
+        self.settle(paths).await
+    }
+
+    /// The text of the file at `file_path` on `reference`, a branch or a commit
+    /// (`getFileContent`): none when there is no such file, it is a folder, or it is binary. A
+    /// plain Git server has no API that reads one.
+    pub async fn file_text(
+        &mut self,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        // As for its tree: Azure DevOps' file API is not Git, and a read it refuses marks
+        // nothing on the connection.
+        if let Some(azure_devops) = &self.azure_devops {
+            return azure_devops
+                .file_text(reference, is_commit_sha(reference), file_path)
+                .await;
+        }
+        let text = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .file_text(&self.gitlab_project, reference, file_path)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .file_text(&self.owner, &self.name, reference, file_path)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(text).await
+    }
+
+    /// The pull (or merge) request `number`, as a command on it is carried out.
+    pub async fn pull_request(
+        &mut self,
+        number: i64,
+    ) -> Result<CodeHostPullRequestDetails, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.get_merge_request(&self.gitlab_project, number).await,
+            (None, Some(forgejo)) => {
+                forgejo
+                    .get_pull_request(&self.owner, &self.name, number)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The pull (or merge) request `number`'s state, with the commit it landed as once merged
+    /// (`CodeHostReader.getPullRequestState`, its CI left unread): a linked pull request
+    /// followed to its merge.
+    pub async fn pull_request_state(
+        &mut self,
+        number: i64,
+    ) -> Result<CodeHostPullRequestStatus, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .get_merge_request_state(&self.gitlab_project, number)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .get_pull_request_state(&self.owner, &self.name, number)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The files the pull (or merge) request `number` changes, as far as `max_files`.
+    pub async fn pull_request_files(
+        &mut self,
+        number: i64,
+        max_files: usize,
+    ) -> Result<CodeHostChangedFiles, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .merge_request_files(&self.gitlab_project, number, max_files)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .pull_request_files(&self.owner, &self.name, number, max_files)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// What the failing CI of the pull (or merge) request `number`, whose branch is
+    /// `head_ref_name`, said.
+    pub async fn failing_ci(
+        &mut self,
+        number: i64,
+        head_ref_name: &str,
+    ) -> Result<HostFailingCi, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.failing_pipeline(&self.gitlab_project, number).await,
+            (None, Some(forgejo)) => {
+                forgejo
+                    .failing_statuses(&self.owner, &self.name, head_ref_name)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The commits from `base` to `head`, newest first, and the files they changed
+    /// (`compareCommits`).
+    pub async fn compare_commits(
+        &mut self,
+        base: &str,
+        head: &str,
+    ) -> Result<CodeHostCommitRange, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .compare_commits(&self.gitlab_project, base, head)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .compare_commits(&self.owner, &self.name, base, head)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// One commit, and the files it changed (`getCommit`).
+    pub async fn commit(
+        &mut self,
+        sha: &str,
+    ) -> Result<(CodeHostCommitSummary, Vec<CodeHostCommitFile>), CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.get_commit(&self.gitlab_project, sha).await,
+            (None, Some(forgejo)) => forgejo.get_commit(&self.owner, &self.name, sha).await,
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// One commit, and the files it changed with their diffs where the server gives them
+    /// (`getCommitWithPatches`).
+    pub async fn commit_with_patches(
+        &mut self,
+        sha: &str,
+    ) -> Result<(CodeHostCommitSummary, Vec<CodeHostChangedFile>), CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .get_commit_with_patches(&self.gitlab_project, sha)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .get_commit_with_patches(&self.owner, &self.name, sha)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The recent commits that touched `file_path`, newest first, at `reference` when one is
+    /// given (`listCommitsForFile`).
+    pub async fn commits_of_file(
+        &mut self,
+        file_path: &str,
+        reference: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<CodeHostCommitSummary>, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .list_commits_for_file(&self.gitlab_project, file_path, reference, limit)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .list_commits_for_file(&self.owner, &self.name, file_path, reference, limit)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The pull (or merge) requests a commit came from (`listMergeRequestsOfCommit`,
+    /// `getPullRequestOfCommit`).
+    pub async fn pull_requests_of_commit(
+        &mut self,
+        sha: &str,
+    ) -> Result<Vec<CodeHostPullRequestSummary>, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .list_merge_requests_of_commit(&self.gitlab_project, sha)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .get_pull_request_of_commit(&self.owner, &self.name, sha)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
     }
 
     /// Settles what one call to the server answered on the connection: a refused token

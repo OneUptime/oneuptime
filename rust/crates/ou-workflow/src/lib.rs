@@ -34,6 +34,7 @@ mod record_files;
 pub mod redaction;
 pub mod run_as;
 pub mod run_queue;
+pub mod run_records;
 pub mod scheduler;
 mod sleep;
 pub mod step_trace;
@@ -73,7 +74,7 @@ pub use domain_steps::{
 pub use engine::NoopOAuth2Refresher;
 pub use engine::{
     enqueue_workflow_run, running_workflow_stale_threshold_ms, EnqueuedWorkflowRun,
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
     TimeoutJobsSweeper, TimeoutSweepReport, WorkflowEngine, WorkflowEngineConfig,
     WorkflowEngineParts, WorkflowQueue, WorkflowStore, MIN_RUNNING_STALE_TIMEOUT_MS,
     SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE, WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
@@ -112,9 +113,9 @@ pub use types::{
     ExecuteWorkflowRequest, IncidentSeveritySummary, ResumeState, UnhandledStepFailure,
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
     WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTraceEntry,
-    WorkflowVariable, WorkflowVariableType, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
-    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS, MAX_WORKFLOW_CALL_DEPTH,
-    WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowStepTraceWarning, WorkflowVariable, WorkflowVariableType, WorkflowWebhookState,
+    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
+    MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 pub use worker_executor::WorkflowJobExecutor;
 pub use workflow_store::PgWorkflowStore;

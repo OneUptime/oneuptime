@@ -2,19 +2,35 @@
 //! Writer, Telemetry Ingestion Pipelines, Fail-Closed Scrubbing, LLM Pricing,
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
+pub mod apple_crash_report;
+pub mod apple_symbolication;
+pub mod apple_symbols;
 pub mod auth;
+pub mod auto_create_budget;
+pub mod batch_meter;
+pub mod billable;
 pub mod billing_admission;
 pub mod budget_gate;
 pub mod cache_generations;
+pub mod cloud_connection_service;
+pub mod cloud_stream_summary;
 pub mod container_stats_percent_unit;
 pub mod correlation;
+pub mod database_servers;
 pub mod decompress;
+pub mod discovery;
 pub mod entity_registry;
 pub mod exception;
+pub mod exception_merge;
+pub mod exception_split_heal;
 pub mod exception_store;
 pub mod host_readings;
+pub mod ingest_attribution;
+pub mod ingest_refusals;
 pub mod ingestion_keys;
+pub mod inventory;
 pub mod key_rate_limit;
+pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
 pub mod otlp_codec;
@@ -23,11 +39,17 @@ pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
+pub mod profile_frames;
+pub mod scrub_built_in_patterns;
+pub mod scrub_json_keys;
 pub mod scrub_rules;
 pub mod service_resolution;
+pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
+pub mod swift_demangle;
+pub mod team_label_budget;
 pub mod telemetry_config;
 pub mod ttl_cache;
 pub mod validation;
@@ -35,16 +57,21 @@ pub mod valkey_gates;
 pub mod wal_writer;
 pub mod wall_clock;
 
+pub use apple_crash_report::{
+    find_apple_image, get_attributed_apple_thread, is_apple_app_frame, is_apple_system_binary,
+    parse_apple_crash_report, AppleBinaryImage, AppleCrashFrame, AppleCrashReport,
+    AppleCrashThread,
+};
 pub use auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,
     encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
     format_refusal_response, is_protobuf_request, resolve_telemetry_client_origin, AuthRefusal,
-    AuthorizedIngest, BudgetLimits, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal,
-    FormattedRefusalResponse, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
-    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, KeyLookupOutcome, OriginAllowList,
-    QueueShedder, RefusalField, RpmDecision, RpmRateLimiter, TelemetryIngestSurface,
-    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
-    ValidateTokenResponse,
+    AuthorizedIngest, BatchCount, BudgetCharge, BudgetLimits, BudgetRefusal, BudgetRefusalKind,
+    BudgetScope, BudgetSignal, ChargedScope, FormattedRefusalResponse, InMemoryBudgetGate,
+    InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup,
+    KeyLookupOutcome, OriginAllowList, QueueShedder, RefusalField, RpmDecision, RpmRateLimiter,
+    TelemetryIngestSurface, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    TelemetryIngestionSwitch, ValidateTokenResponse,
 };
 pub use billing_admission::{
     shared_generation_key, shared_verdict_key, PaymentAuthorization, PgBillingProjectAdmission,
@@ -53,18 +80,18 @@ pub use billing_admission::{
     SHARED_DENIAL_TTL, SHARED_GENERATION_TTL,
 };
 pub use budget_gate::{
-    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, BudgetDay,
+    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day,
+    forget_project_attribution, forget_project_budgets, AdmissionMode, BudgetDay,
     InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
     StoredSignalLimits, BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX, BUDGET_LUA_SCRIPT,
     BUDGET_RATE_KEY_PREFIX, BUDGET_RECONCILE_LUA_SCRIPT, BUDGET_SETTINGS_TTL,
-    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
+    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID, PROJECT_BUDGET_COLUMNS,
 };
 pub use cache_generations::CacheGenerations;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
-    key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    resolve_cloud_monitored_resource, CloudMonitoredResource, CloudMonitoredResources,
-    CloudMonitoringSource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
+    key_for_database_endpoint, key_for_database_server_row, key_for_message_queue,
+    key_for_openstack_resource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
     OpenStackTraceEntityKeys,
 };
 pub use decompress::{
@@ -114,10 +141,11 @@ pub use otlp_codec::{
     TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
 };
 pub use otlp_grpc::{
-    decode_grpc_frame, encode_grpc_frame, handle_grpc_request, map_auth_refusal_to_grpc,
-    signal_for_grpc_path, spawn_otlp_grpc_server, OtlpGrpcServerHandle, DEFAULT_OTLP_GRPC_PORT,
-    GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES, GRPC_PATH_TRACES,
-    GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
+    decode_grpc_frame, encode_grpc_frame, grpc_max_concurrent_streams, handle_grpc_request,
+    map_auth_refusal_to_grpc, signal_for_grpc_path, spawn_otlp_grpc_server,
+    spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+    DEFAULT_OTLP_GRPC_PORT, GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES,
+    GRPC_PATH_TRACES, GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
     GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
     GRPC_STATUS_UNIMPLEMENTED, MAX_GRPC_MESSAGE_BYTES,
 };
@@ -149,12 +177,12 @@ pub use production::{
 pub use service_resolution::{
     extract_oneuptime_label_names, log_severity_retention_bucket, not_a_host_reason,
     resolve_telemetry_retention_days, rum_client_kind_of_resource, service_name_header,
-    span_status_retention_bucket, NonServiceResourceKind, NonServiceResourceSpec,
-    PgTelemetryServiceStore, PrimaryEntity, RequestFiling, ResolvedPrimaryEntity, RumClientKind,
-    ServiceResolution, ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver,
-    TelemetryServiceStore, DOCKER_HOST_ENTITY_TYPE, HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS,
-    HOST_ENTITY_TYPE, KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE,
-    RUM_APPLICATION_ENTITY_TYPE, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
+    span_status_retention_bucket, NonServiceResourceKind, PgTelemetryServiceStore, PrimaryEntity,
+    RequestFiling, ResolvedPrimaryEntity, RumClientKind, ServiceResolution, ServiceResolutionError,
+    TelemetryPillar, TelemetryServiceResolver, TelemetryServiceStore, DOCKER_HOST_ENTITY_TYPE,
+    HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS, HOST_ENTITY_TYPE,
+    KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE, RUM_APPLICATION_ENTITY_TYPE,
+    SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
 pub use span_repair::{
     apply_obi_span_semantics, apply_span_repairs, build_session_trace_state_member,
@@ -175,11 +203,9 @@ pub use special_logs::{
     ProxmoxBackupGuestResult, OPENSTACK_SCRUBBED_VALUE,
 };
 pub use stack_trace_parser::{
-    apple_grouping_parts, detect_mobile_app_fault, is_app_code, is_apple_app_frame,
-    looks_like_stack_trace, parse_apple_crash_report, parse_log_error_header,
+    detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
-    AppleBinaryImage, AppleCrashReport, AppleFrame, AppleThread, DetectedMobileFault,
-    MobileAppFaultKind,
+    DetectedMobileFault, MobileAppFaultKind,
 };
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use validation::{

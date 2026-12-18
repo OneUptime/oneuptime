@@ -21,6 +21,9 @@ use ou_runbook::{
     WorkerStepExecutor as _, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS,
     MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
 };
+use ou_runtime::app_metrics::automation::{
+    RUNBOOK_EXECUTION_COUNT, RUNBOOK_EXECUTION_DURATION, RUNBOOK_STEP_COUNT, RUNBOOK_STEP_DURATION,
+};
 use ou_runtime::log_level::RaisedLogLevel;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -101,8 +104,6 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             webhook_ip_per_minute: 50,
             webhook_runbook_per_minute: 4,
             webhook_max_active_runs: 2,
-            wrong_key_max_attempts: 3,
-            wrong_key_lockout_secs: 60,
             ..ServerSecurityConfig::default()
         },
     ));
@@ -521,6 +522,28 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         exec.step_executions[1].status,
         RunbookStepExecutionStatus::WaitingForManualStep
     );
+    // Counted in OneUptime's own metrics, as Node's RunRunbook counted them: the pass by how
+    // the run stood when it ended, each step by its type and how it ended, timed while it ran.
+    // The counters are this process's, and nextest runs each test in a process of its own.
+    assert_eq!(
+        RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "waiting")]),
+        1.0
+    );
+    assert_eq!(
+        RUNBOOK_EXECUTION_DURATION.count_of(&[("outcome", "waiting")]),
+        1
+    );
+    let http_completed = [
+        ("runbook.step.type", "HttpRequest"),
+        ("outcome", "completed"),
+    ];
+    assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&http_completed), 1.0);
+    assert_eq!(RUNBOOK_STEP_DURATION.count_of(&http_completed), 1);
+    assert!(RUNBOOK_STEP_DURATION.sum_of(&http_completed) > 0.0);
+    assert_eq!(
+        RUNBOOK_STEP_COUNT.sum_of(&[("runbook.step.type", "Manual"), ("outcome", "waiting")]),
+        1.0
+    );
     let paused_version = exec.version;
 
     // Queue dispatch failure -> 503 AND rolls back execution status & version atomically!
@@ -566,6 +589,13 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         .runner_job_id
         .ok_or("job id")?;
     // Verify delayed check-back job was scheduled with 5s claim timeout!
+    // The step whose job went to its Runner waits for it, and so does the run.
+    let bash = |outcome: &'static str| [("runbook.step.type", "Bash"), ("outcome", outcome)];
+    assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&bash("waiting")), 1.0);
+    assert_eq!(
+        RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "waiting")]),
+        2.0
+    );
     let queued_after_park = queue.drain();
     assert_eq!(queued_after_park.len(), 1);
     assert_eq!(queued_after_park[0].delay, Duration::from_millis(5_000));
@@ -632,6 +662,12 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     assert!(!bash_out.contains("super-ephemeral-secret-999"));
     assert!(!bash_out.contains("runner-key-secret-value-12345"));
     assert_eq!(bash_out, "leaked [REDACTED] and [REDACTED]");
+    // The pass that took the Runner's result up completes the step and the run.
+    assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&bash("completed")), 1.0);
+    assert_eq!(
+        RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "completed")]),
+        1.0
+    );
 
     // Verify SSRF blocks private/metadata URL on default policy!
     let strict_worker = DefaultWorkerStepExecutor::default();
@@ -835,15 +871,8 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         )
         .await?;
     let state = Arc::new(
-        RunbookServerState::with_security(
-            engine.clone(),
-            ServerSecurityConfig {
-                wrong_key_max_attempts: 2,
-                wrong_key_lockout_secs: 120,
-                ..ServerSecurityConfig::default()
-            },
-        )
-        .with_raised_log_levels(raised_log_levels),
+        RunbookServerState::with_security(engine.clone(), ServerSecurityConfig::default())
+            .with_raised_log_levels(raised_log_levels),
     );
     state.add_telemetry_ingest_key("ingest-key-valid-123", project_id);
 
@@ -907,8 +936,14 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
 
     let app = build_router(state.clone());
 
-    // WrongComponentKeyLimit lockout after 2 bad attempts -> 429 + Retry-After!
-    for attempt in 0..2 {
+    // WrongComponentKeyLimit: one wrong key sent again is one key, answered 400 every time;
+    // ten different wrong keys from one address are answered 400, the 11th 429 + Retry-After.
+    for attempt in 0..12 {
+        let key = if attempt < 2 {
+            "wrong-key".to_string()
+        } else {
+            format!("wrong-key-{attempt}")
+        };
         let (st, hdrs, _) = send_req(
             &app,
             Method::POST,
@@ -917,13 +952,13 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
                 ("content-type", "application/json"),
                 ("x-forwarded-for", "198.51.100.7"),
                 ("x-agent-id", &global_id.to_string()),
-                ("x-agent-key", "wrong-key"),
+                ("x-agent-key", &key),
             ],
             b"{}".to_vec(),
         )
         .await?;
-        if attempt == 0 {
-            assert_eq!(st, StatusCode::BAD_REQUEST);
+        if attempt < 11 {
+            assert_eq!(st, StatusCode::BAD_REQUEST, "attempt {attempt}");
         } else {
             assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
             assert!(hdrs.contains_key(header::RETRY_AFTER));
@@ -1428,9 +1463,9 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(st_rres, StatusCode::OK);
     assert_eq!(rres["accepted"], true);
 
-    // A Database Agent's Data Observability work and results: refused once the agent is
-    // who it says it is, as Data Observability is not ported (#14516), and never answered
-    // with work or "accepted" it would take for collected.
+    // A Database Agent's Data Observability work and results, on a server built without the
+    // Data Observability that serves them: refused once the agent is who it says it is, and
+    // never answered with work or "accepted" it would take for collected.
     for route in [
         "/resource-ai-agent-ingest/data-observability/work",
         "/resource-ai-agent-ingest/data-observability/result",
@@ -1477,7 +1512,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
             id: Uuid::new_v4(),
             project_id,
             cluster_identifier: "c".to_string(),
-            key: "k".to_string(),
+            key: ou_runbook::sha256_hex("k"),
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
             version: None,
@@ -1488,7 +1523,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
             resource_type: "Host".to_string(),
             resource_identifier: "h".to_string(),
             resource_name: "h".to_string(),
-            key: "k".to_string(),
+            key: ou_runbook::sha256_hex("k"),
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
             version: None,

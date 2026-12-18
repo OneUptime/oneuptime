@@ -2,9 +2,9 @@
 //! (`ou_ai::pipelines`), matching Node's PostgreSQL tables:
 //! `"AIConversation"`, `"AIConversationMessage"`, `"AIRun"`, `"AIRunEvent"`,
 //! `"AutoRemediationSuggestion"`, `"AutoRemediationDecision"`,
-//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"ExternalMcpServer"`,
-//! `"SecurityCase"`, `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`,
-//! `"LlmProvider"`, and `"AIAgent"`.
+//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"SecurityCase"`,
+//! `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`, `"LlmProvider"`, and
+//! `"AIAgent"`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -15,9 +15,10 @@ use ou_db_pg::DbError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::code_fix::run_outcome::CodeTaskOutcomeRead;
 use crate::pipelines::{
-    CodeFixTaskRecord, ConfidenceSignal, ExternalMcpServerEntry, GlobalLlmEntry,
-    InvestigationRecord, InvestigationTldr, RemediationHandoff, SecurityCaseAiRecord,
+    CodeFixTaskRecord, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationTldr,
+    RemediationHandoff, SecurityCaseAiRecord,
 };
 
 /// Truncates `value` to at most `max_chars` Unicode scalar values so writes respect
@@ -171,6 +172,19 @@ pub struct CreateConversationMessageInput {
 // ============================================================================
 // AI Runs & Run Events (`AIRun`, `AIRunEvent`)
 // ============================================================================
+
+/// How a code-fix run's attempt ended, as its worker reported it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CodeFixRunEnd {
+    /// `Completed`, `NoFixFound` or `Error`.
+    pub status: String,
+    /// Why, for a run that failed or had no fix to propose (`AIRun.errorMessage`).
+    pub error_message: Option<String>,
+    /// The run's context with what the report adds to it, when it adds anything.
+    pub task_context: Option<Value>,
+    /// What the turn came to, when the worker said.
+    pub outcome: Option<CodeTaskOutcomeRead>,
+}
 
 /// A persisted AI run from `"AIRun"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -644,6 +658,13 @@ pub struct PullRequestRecord {
     pub repo_organization_name: Option<String>,
     /// Repository name (`varchar(100)`).
     pub repo_name: Option<String>,
+    /// How the worker's build and test of the change went (`Passed`, `Failed` or
+    /// `Skipped`), as it said (`runnerVerificationStatus`).
+    #[serde(default)]
+    pub runner_verification_status: Option<String>,
+    /// What that verification says (`runnerVerificationSummary`, `varchar(500)`).
+    #[serde(default)]
+    pub runner_verification_summary: Option<String>,
     /// Created UTC timestamp.
     pub created_at: DateTime<Utc>,
 }
@@ -671,6 +692,8 @@ impl PullRequestRecord {
             base_ref_name: None,
             repo_organization_name: None,
             repo_name: None,
+            runner_verification_status: None,
+            runner_verification_summary: None,
             created_at: Utc::now(),
         }
     }
@@ -854,25 +877,6 @@ pub struct SecurityCaseAiActionRecord {
     pub decided_by_user_id: Option<String>,
     /// Timestamp when execution finished.
     pub done_at: Option<DateTime<Utc>>,
-}
-
-// ============================================================================
-// External MCP Servers (`ExternalMcpServer`)
-// ============================================================================
-
-/// Input to persist discovered tools for an `"ExternalMcpServer"`.
-#[derive(Debug, Clone)]
-pub struct UpsertExternalMcpServerInput {
-    /// Optional existing server UUID (updates in place when set; creates new row when `None`).
-    pub id: Option<String>,
-    /// Project UUID (required when inserting a new row on PostgreSQL).
-    pub project_id: Option<String>,
-    /// Display name (`varchar(100)`).
-    pub name: String,
-    /// Remote MCP endpoint URL.
-    pub url: String,
-    /// Discovered read-only tool names.
-    pub discovered_tools: Vec<String>,
 }
 
 /// Which registry a code-fix worker credential matched (`CodeFixAgentAuth.ts`).
@@ -1064,6 +1068,15 @@ pub struct CodeFixExceptionDetails {
     pub service_language: Option<String>,
     /// Optional `"Service"."repositoryUrl"`.
     pub service_repository_url: Option<String>,
+    /// `"TelemetryException"."primaryEntityId"`: the service whose source maps its frames
+    /// resolve through.
+    #[serde(default)]
+    pub primary_entity_id: Option<String>,
+    /// The releases it was first and last seen in.
+    #[serde(default)]
+    pub first_seen_in_release: Option<String>,
+    #[serde(default)]
+    pub last_seen_in_release: Option<String>,
 }
 
 /// Connected code repository metadata (plus optional encrypted/decrypted access
@@ -1413,27 +1426,27 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         claimer: &CodeFixClaimer,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
 
-    /// Updates a code-fix task's status on `"AIRun"`.
-    async fn update_code_fix_task_status(
-        &self,
-        task_id: &str,
-        status: &str,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError>;
+    /// Ends a code fix as its worker reported it: `Running` -> `end.status` once, whoever
+    /// else ends it at the same moment, with what it came to
+    /// (`AIRunService.attemptStatusTransition`). Whether it did: a run that ended already -
+    /// cancelled, or swept as stale - keeps its own outcome.
+    async fn finish_code_fix_run(&self, run_id: &str, end: &CodeFixRunEnd)
+        -> Result<bool, DbError>;
 
-    /// Updates a code-fix `"AIRun"` status together with optional `statusMessage`
-    /// and `pullRequestUrls` outcome metadata (touching `lastHeartbeatAt` on `InProgress`).
-    async fn update_code_fix_task_outcome(
+    /// Queues a code fix again for its next attempt when its `failure` is one trying again
+    /// can fix and it has written nothing yet (`CodeFixAutoRetry.tryAgainLater`): the note
+    /// its conversation gets, or none when it should fail now.
+    async fn retry_code_fix_run(
         &self,
-        task_id: &str,
-        status: &str,
-        status_message: Option<&str>,
-        pull_request_urls: &[String],
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        let _ = (status_message, pull_request_urls);
-        self.update_code_fix_task_status(task_id, status).await
+        run_id: &str,
+        failure: &str,
+    ) -> Result<Option<String>, DbError> {
+        let _ = (run_id, failure);
+        Ok(None)
     }
 
-    /// Updates `"AIRun"."lastHeartbeatAt"` so a chatty worker is not swept as stale.
+    /// Updates `"AIRun"."lastHeartbeatAt"` of a run that is `Running`, so a chatty worker is
+    /// not swept as stale.
     async fn touch_run_heartbeat(&self, run_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
         let _ = (run_id, at);
         Ok(false)
@@ -1544,7 +1557,8 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// Records a heartbeat by updating `"AIAgent"."lastAlive"`.
+    /// Records a heartbeat by updating `"AIAgent"."lastAlive"` alone: its `connectionStatus` is
+    /// `AIAgent:UpdateConnectionStatus`'s.
     async fn heartbeat_ai_agent(
         &self,
         ai_agent_id: &str,
@@ -1653,28 +1667,14 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         project_id: Option<&str>,
     ) -> Result<Vec<GlobalLlmEntry>, DbError>;
 
-    // --- External MCP Servers ---
-
-    /// Persists discovered tools for an `"ExternalMcpServer"` (creating or updating the row).
-    async fn upsert_external_mcp_server(
-        &self,
-        input: UpsertExternalMcpServerInput,
-    ) -> Result<ExternalMcpServerEntry, DbError>;
-
-    /// Fetches an `"ExternalMcpServer"` entry by ID.
-    async fn get_external_mcp_server(
-        &self,
-        server_id: &str,
-    ) -> Result<Option<ExternalMcpServerEntry>, DbError>;
-
-    /// Lists `"ExternalMcpServer"` entries for a project.
-    async fn list_external_mcp_servers(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExternalMcpServerEntry>, DbError>;
-
     /// Returns the underlying PostgreSQL pool if this store is Postgres-backed.
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
+    /// The model service the store reads records through as a person (Node's services with
+    /// the caller's props), if it holds one.
+    fn pg_service(&self) -> Option<std::sync::Arc<ou_db_pg::PgService>> {
         None
     }
 

@@ -161,6 +161,15 @@ async fn sign_up_reads_the_registration_form() -> TestResult {
 
 async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> TestResult {
     let app = App::new()?;
+    // A server that can send email: one that cannot refuses every link.
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
     app.store.upsert_user(user(ADA, &password())?).await?;
 
     // The mobile app's `requestPasswordReset`.
@@ -193,14 +202,6 @@ async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> T
     assert_eq!(sent[1].kind, AccountMailKind::MagicLink);
     assert_eq!(sent[1].to, ADA);
 
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
     let links = json!({ "data": { "email": { "_type": "Email", "value": ADA } } });
     let (status, _, _) = app
         .post("/api/identity/send-sso-sign-in-links", links)
@@ -292,7 +293,8 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });
     let (status, _, answer) = app.post("/status-page/forgot-password", forgot).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let sent = app.outbox().await?;
+    // A page's reader is sent one mail, the page's own.
+    let sent = app.extended_outbox().await?;
     let link = sent.last().and_then(|mail| mail.link.as_deref());
     let token = link
         .and_then(|link| link.strip_prefix("https://private.example.com/reset-password/"))
@@ -317,7 +319,7 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
         json!({ "data": { "statusPageId": page, "email": { "_type": "Email", "value": ADA } } });
     let (status, _, answer) = app.post("/status-page/send-magic-link", magic).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let sent = app.outbox().await?;
+    let sent = app.extended_outbox().await?;
     let link = sent.last().and_then(|mail| mail.link.as_deref());
     assert!(link.is_some_and(|link| link.contains("/magic-link-login/")));
     Ok(())
@@ -438,7 +440,10 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
     let app = App::new()?;
     let password = password();
     let secret = generate_totp_secret();
-    let account = app.store.upsert_user(user(ADA, &password)?).await?;
+    // An account that must have a second step and has none yet.
+    let mut account = user(ADA, &password)?;
+    account.enable_two_factor_auth = true;
+    let account = app.store.upsert_user(account).await?;
     app.store
         .save_totp_authenticator(TotpAuthenticatorRecord {
             id: TOKEN.to_string(),
@@ -471,13 +476,13 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
 }
 
 /// A security key, as the browser hands what it answers to the page.
-struct SecurityKey {
+pub struct SecurityKey {
     key: EcdsaKeyPair,
     id: Vec<u8>,
 }
 
 impl SecurityKey {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let alg = &ECDSA_P256_SHA256_ASN1_SIGNING;
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &SystemRandom::new()).map_err(|_| "key")?;
         let key = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).map_err(|_| "key")?;
@@ -512,7 +517,7 @@ impl SecurityKey {
 
     /// `WebAuthn.register`'s answer to options holding `challenge`, as the
     /// browser posts it: a `none` attestation, as the options ask for.
-    fn register(&self, challenge: &str) -> Value {
+    pub fn register(&self, challenge: &str) -> Value {
         let id = URL_SAFE_NO_PAD.encode(&self.id);
         let client_data = json!({
             "type": "webauthn.create",
@@ -581,7 +586,10 @@ impl SecurityKey {
 async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -> TestResult {
     let app = App::new()?;
     let password = password();
-    app.store.upsert_user(user(ADA, &password)?).await?;
+    // An account that must have a second step and has none yet.
+    let mut account = user(ADA, &password)?;
+    account.enable_two_factor_auth = true;
+    app.store.upsert_user(account).await?;
     let key = SecurityKey::new()?;
     // The accounts app's second steps: the sign-in form's values
     // (`User.toJSON`, as Node writes it) and the key's answer.

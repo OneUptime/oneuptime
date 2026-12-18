@@ -193,7 +193,8 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     let parsed_a1: Value = serde_json::from_str(&body_a1)?;
     assert_eq!(parsed_a1["totalGroups"], json!(25));
     assert_eq!(parsed_a1["truncated"], json!(true));
-    assert_eq!(mock.request_count(), reqs_before + 1);
+    // What kind of metric it is, which decides how it is averaged, then the average.
+    assert_eq!(mock.request_count(), reqs_before + 2);
 
     // Second identical aggregate call hits SnappedWindowCache (zero extra ClickHouse queries!)
     let (st_a2, body_a2) = send_json(
@@ -206,7 +207,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     .await?;
     assert_eq!(st_a2, StatusCode::OK);
     assert_eq!(body_a2, body_a1);
-    assert_eq!(mock.request_count(), reqs_before + 1);
+    assert_eq!(mock.request_count(), reqs_before + 2);
 
     // Span and Log aggregate routing through SpanProjectionRouter & LogProjectionRouter
     let (st_span_agg, _) = send_json(
@@ -1981,5 +1982,50 @@ async fn metric_aggregate_resolves_and_caches_metric_point_type_for_histograms(
         "expected cached histogram routing on second query, got: {agg_sql2}"
     );
 
+    Ok(())
+}
+
+/// A chart's exemplars are looked for among the rows of the host it is filtered to, by the
+/// host's indexed key - and among the rows written before there was one - while any other list
+/// of metrics is read as it was asked.
+#[tokio::test]
+async fn a_list_of_a_hosts_exemplars_is_kept_to_the_hosts_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[]))).await?;
+    let router = mock.router()?;
+    let mut statements = Vec::new();
+    for trace in [
+        Some(json!({ "_type": "NotEqual", "value": "" })),
+        Some(json!("4bf92f3577b34da6a3ce929d0e0e4736")),
+        None,
+    ] {
+        let mut query = json!({
+            "name": "system.cpu.utilization",
+            "attributes": { "resource.host.name": "web-1" },
+        });
+        if let Some(trace) = trace {
+            query["traceId"] = trace;
+        }
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/metrics/get-list?limit=10",
+            &owner_headers(),
+            Some(json!({ "query": query, "select": { "time": true, "traceId": true } })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = mock.requests.lock().pop().ok_or("a statement")?;
+        statements.push(inlined_statement(&sent));
+    }
+    let key = ou_db_ch::rollup::key_for_host(TEST_TENANT_ID, "web-1");
+    assert!(
+        statements[0].contains("hostEntityKey") && statements[0].contains(&key),
+        "{}",
+        statements[0]
+    );
+    for other in &statements[1..] {
+        assert!(!other.contains("hostEntityKey"), "{other}");
+    }
     Ok(())
 }

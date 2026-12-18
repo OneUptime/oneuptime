@@ -360,10 +360,29 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
     .execute(&pool)
     .await?;
     assert!(store.mark_email_pending(lic_id).await?);
-    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
-    assert_eq!(store.process_expiry_reminders(now).await?, 1);
-    // Already reminded within window -> 0 on immediate repeat.
-    assert_eq!(store.process_expiry_reminders(now).await?, 0);
+    let url = "https://oneuptime.test";
+    assert_eq!(
+        store
+            .process_pending_customer_emails_with_mailer(Some(mailer.as_ref()), url, now)
+            .await?
+            .sent,
+        1
+    );
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(Some(mailer.as_ref()), url, now)
+            .await?
+            .expiry_reminders,
+        1
+    );
+    // Already reminded for this stage -> 0 on immediate repeat.
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(Some(mailer.as_ref()), url, now)
+            .await?
+            .expiry_reminders,
+        0
+    );
 
     // Access links & revocation (valid contact link succeeds; non-contact link is rejected).
     let portal_tok = "portal-token-abc";
@@ -399,7 +418,9 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
         .is_some());
-    assert_eq!(store.revoke_access_links(lic_id, now).await?, 4);
+    // The two above, and the links its contact was sent with the license email, the expiry
+    // reminder and the user limit email (its 102 users are over its 100).
+    assert_eq!(store.revoke_access_links(lic_id, now).await?, 5);
     assert!(store
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
@@ -585,6 +606,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     let val_server_url = format!("http://{val_addr}");
     client_store.configure_from_env(&EnvSource::from_pairs([
         ("ENTERPRISE_LICENSE_SERVER_URL", val_server_url.as_str()),
+        ("ENVIRONMENT", "test"),
         ("ENCRYPTION_SECRET", "license-enc-secret-test"),
         ("HOST", "selfhosted.example"),
         ("APP_VERSION", "18.7.0"),
@@ -873,6 +895,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     // Restore online config with key rotation test (previous secret decrypts old ciphertext!).
     client_store.configure_from_env(&EnvSource::from_pairs([
         ("ENTERPRISE_LICENSE_SERVER_URL", val_server_url.as_str()),
+        ("ENVIRONMENT", "test"),
         ("ENCRYPTION_SECRET", "rotated-new-secret"),
         ("ENCRYPTION_SECRET_PREVIOUS", "license-enc-secret-test"),
     ]));
@@ -1620,6 +1643,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
             format!("http://{addr}/ok").as_str(),
         ),
+        ("ENVIRONMENT", "test"),
         ("HOST", "selfhosted.example"),
         ("APP_VERSION", "18.7.0"),
     ]);
@@ -1627,10 +1651,13 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     assert!(out.reported);
     assert_eq!(out.aggregated_user_count, Some(7));
 
-    let fail_env = EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
-        format!("http://{addr}/fail").as_str(),
-    )]);
+    let fail_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{addr}/fail").as_str(),
+        ),
+        ("ENVIRONMENT", "test"),
+    ]);
     assert!(
         run_report_user_count(&client_store, &client_provider, &fail_env, now)
             .await
@@ -2002,6 +2029,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         &EnvSource::from_pairs([
             ("ENTERPRISE_MARKETPLACE", "aws"),
             ("ENTERPRISE_LICENSE_VALIDATION_URL", "http://127.0.0.1:9/v"),
+            ("ENVIRONMENT", "test"),
         ]),
     ));
     assert_eq!(store.validation_url(), "http://127.0.0.1:9/v");
@@ -2122,10 +2150,13 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     let out = run_report_user_count(
         &store,
         &provider,
-        &EnvSource::from_pairs([(
-            "ENTERPRISE_LICENSE_SERVER_URL",
-            format!("http://{r_addr}").as_str(),
-        )]),
+        &EnvSource::from_pairs([
+            (
+                "ENTERPRISE_LICENSE_SERVER_URL",
+                format!("http://{r_addr}").as_str(),
+            ),
+            ("ENVIRONMENT", "test"),
+        ]),
         now,
     )
     .await?;
@@ -2195,10 +2226,13 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         Arc::new(LocalCacheBackend::new(64)),
         &EnvSource::new(),
     ));
-    store.configure_from_env(&EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_VALIDATION_URL",
-        format!("http://{m_addr}/api/enterprise-license/validate").as_str(),
-    )]));
+    store.configure_from_env(&EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_VALIDATION_URL",
+            format!("http://{m_addr}/api/enterprise-license/validate").as_str(),
+        ),
+        ("ENVIRONMENT", "test"),
+    ]));
     let client_app = build_pg_license_client_router(
         Arc::new(PgLicenseApiState {
             is_billing_enabled: false,
@@ -2233,10 +2267,13 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     m_srv.abort();
 
     // Unreachable validation server on refresh covers send error (1533-1538) + refresh Err return (1802).
-    store.configure_from_env(&EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_VALIDATION_URL",
-        "http://127.0.0.1:1/api/enterprise-license/validate",
-    )]));
+    store.configure_from_env(&EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_VALIDATION_URL",
+            "http://127.0.0.1:1/api/enterprise-license/validate",
+        ),
+        ("ENVIRONMENT", "test"),
+    ]));
     assert_eq!(
         send(
             &client_app,
@@ -2326,8 +2363,22 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .await?;
     let mailer_ok = Arc::new(TestLicenseMailer::ok());
     store.set_mailer(Some(mailer_ok.clone()), "https://oneuptime.test");
-    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
-    assert_eq!(store.process_expiry_reminders(now).await?, 0);
+    let url = "https://oneuptime.test";
+    // A new license with no contact waits for one; its reminder goes to nobody.
+    assert_eq!(
+        store
+            .process_pending_customer_emails_with_mailer(Some(mailer_ok.as_ref()), url, now)
+            .await?
+            .waiting,
+        1
+    );
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(Some(mailer_ok.as_ref()), url, now)
+            .await?
+            .expiry_reminders,
+        0
+    );
 
     // 2. Renewal email (customerNotifiedExpiresAt IS NOT NULL) + expiry reminders with no mailer (DELIVERY_FAILED)
     //    and with partial-failure mailer.
@@ -2352,14 +2403,23 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .await?;
     let partial_mailer = Arc::new(TestLicenseMailer::failing_for("fail@"));
     // Without a mailer, process_pending_customer_emails fails delivery and keeps pending=true (1604).
+    let no_mailer = store
+        .process_pending_customer_emails_with_mailer(None, "https://oneuptime.test", now)
+        .await?;
+    assert_eq!((no_mailer.sent, no_mailer.undelivered), (0, 1));
+    store.set_mailer(Some(partial_mailer.clone()), "https://oneuptime.test");
+    // Tried again the next quarter hour.
     assert_eq!(
         store
-            .process_pending_customer_emails_with_mailer(None, "https://oneuptime.test", now)
-            .await?,
-        0
+            .process_pending_customer_emails_with_mailer(
+                Some(partial_mailer.as_ref()),
+                "https://oneuptime.test",
+                now + ChronoDuration::minutes(15),
+            )
+            .await?
+            .sent,
+        1
     );
-    store.set_mailer(Some(partial_mailer.clone()), "https://oneuptime.test");
-    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
 
     // Seed an instance with duplicate + new masterAdminEmails and matching notificationCopy to cover dedup branches (1693, 1699).
     let inst_admins = vec![
@@ -2386,14 +2446,15 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .execute(&pool)
     .await?;
 
-    // No-mailer expiry reminder fails delivery and does not mark reminded.
+    // A reminder is claimed before it is sent, as Node's was: one the mail service took for
+    // nobody is not sent again for its stage.
     assert_eq!(
         store
             .process_expiry_reminders_with_mailer(None, "https://oneuptime.test", now)
-            .await?,
+            .await?
+            .expiry_reminders,
         0
     );
-    // Partial-failure mailer sends to valid contact and marks reminder sent.
     assert_eq!(
         store
             .process_expiry_reminders_with_mailer(
@@ -2401,8 +2462,9 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
                 "https://oneuptime.test",
                 now,
             )
-            .await?,
-        1
+            .await?
+            .expiry_reminders,
+        0
     );
     // Clear temporary instance so legacy report-user-count test below sees 0 active instances.
     sqlx::query(r#"DELETE FROM "EnterpriseLicenseInstance" WHERE "enterpriseLicenseId" = $1"#)
@@ -2652,10 +2714,13 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     let srv_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, mock_lic_srv).await;
     });
-    let report_env = EnvSource::from_pairs([(
-        "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
-        format!("http://{addr}/api/enterprise-license/report-user-count"),
-    )]);
+    let report_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{addr}/api/enterprise-license/report-user-count"),
+        ),
+        ("ENVIRONMENT", "test".to_string()),
+    ]);
     let reported = run_report_user_count(&store, &provider, &report_env, now).await?;
     assert!(reported.reported);
     srv_handle.abort();

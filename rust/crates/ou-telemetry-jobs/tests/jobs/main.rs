@@ -2,7 +2,17 @@
 //! jobs. Each pins what the Node code does, over Node's tables.
 
 mod common;
+mod database_cleanup;
+mod database_discovery;
+mod measurement_backfill;
+mod merge_back_splits;
+mod message_queue_discovery;
 mod registry;
+mod rum_erasure;
+mod rum_finalize;
+mod rum_replay_budget_metrics;
+mod service_dependencies;
 mod telemetry_usage;
 mod telemetry_usage_meter;
+mod telemetry_usage_metrics;
 mod wave4d_jobs_live;

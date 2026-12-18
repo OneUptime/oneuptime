@@ -1,8 +1,8 @@
 //! Setup Health (`GET /setup-health`, `/setup-health/summary`, `/setup-health/record`) as the
 //! server answers it: a project's records, saved in PostgreSQL, read through the router as a
 //! signed-in member asks for them. What each person may read, the dismissed findings, the
-//! minute the findings are kept, and the answers refused while a check they need is not worked
-//! out here.
+//! minute the findings are kept, the monitors' chains as each reader's cards tell them, and the
+//! answers refused while what a rule inherits from a resource is not worked out here.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -15,9 +15,7 @@ use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantA
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::setup_health::model::iso;
-use ou_domain_incidents::setup_health::{
-    SetupHealthSettings, NOT_SERVED_CHAINS, NOT_SERVED_RESPONDERS, NOT_SERVED_SERVER_EMAIL,
-};
+use ou_domain_incidents::setup_health::{SetupHealthSettings, NOT_SERVED_INHERITED_RESOURCES};
 use ou_domain_incidents::state::{
     DomainClock, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
     OnCallStore, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
@@ -38,6 +36,7 @@ const SECRET: &str = "setup-health-secret";
 struct Project {
     pool: PgPool,
     state: Arc<IncidentsDomainState>,
+    resolver: Arc<InMemoryAuthResolver>,
     router: axum::Router,
     clock: Arc<ManualClock>,
     id: Uuid,
@@ -182,7 +181,7 @@ async fn project(pool: PgPool) -> TestResult<Project> {
     let oncall: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
     let clock = Arc::new(ManualClock::new(Utc::now()));
     let state = IncidentsDomainState::new(
-        resolver,
+        resolver.clone(),
         incidents,
         oncall,
         Arc::new(ReferenceAiDraftProvider),
@@ -200,6 +199,7 @@ async fn project(pool: PgPool) -> TestResult<Project> {
     Ok(Project {
         pool,
         state,
+        resolver,
         router,
         clock,
         id,
@@ -435,7 +435,8 @@ async fn a_projects_findings_are_kept_a_minute_unless_asked_again() -> TestResul
 }
 
 #[tokio::test]
-async fn an_answer_a_check_not_worked_out_here_would_change_is_refused() -> TestResult {
+async fn a_monitors_chain_is_checked_and_an_answer_an_inherited_resource_would_change_is_refused(
+) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = project(pool).await?;
     let status = Uuid::new_v4();
@@ -455,13 +456,34 @@ async fn an_answer_a_check_not_worked_out_here_would_change_is_refused() -> Test
     )
     .await?;
 
-    // Whom the monitor's incidents and alerts page is not worked out here.
+    // Its chain: none of its criteria does anything.
     let (code, answer) = project.get("/setup-health").await?;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["monitorCount"], json!(1));
+    assert!(
+        checks(&answer, "findings").contains(&"monitor_tells_nobody".to_string()),
+        "{answer}"
+    );
+    let (code, page) = project
+        .get(&format!("/setup-health/record?kind=Monitor&id={monitor}"))
+        .await?;
+    assert_eq!(code, StatusCode::OK, "{page}");
+    assert_eq!(checks(&page, "findings"), vec!["monitor_tells_nobody"]);
+
+    // An owner rule that inherits from hosts: what it adds is not worked out here.
+    exec(
+        &project.pool,
+        r#"INSERT INTO "IncidentOwnerRule" ("_id", "projectId", "name", "isEnabled", "inheritOwnersFromHosts", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Host owners', TRUE, TRUE, 1, NOW(), NOW())"#,
+        &[Uuid::new_v4(), project.id],
+    )
+    .await?;
+    let (code, answer) = project.get("/setup-health?refresh=true").await?;
     assert_eq!(code, StatusCode::BAD_REQUEST);
-    assert_eq!(answer, refusal(NOT_SERVED_CHAINS));
+    assert_eq!(answer, refusal(NOT_SERVED_INHERITED_RESOURCES));
     let (code, summary) = project.get("/setup-health/summary").await?;
     assert_eq!(code, StatusCode::BAD_REQUEST);
-    assert_eq!(summary, refusal(NOT_SERVED_CHAINS));
+    assert_eq!(summary, refusal(NOT_SERVED_INHERITED_RESOURCES));
     for uri in [
         format!("/setup-health/record?kind=Monitor&id={monitor}"),
         format!(
@@ -471,7 +493,7 @@ async fn an_answer_a_check_not_worked_out_here_would_change_is_refused() -> Test
     ] {
         let (code, answer) = project.get(&uri).await?;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(answer, refusal(NOT_SERVED_CHAINS), "{uri}");
+        assert_eq!(answer, refusal(NOT_SERVED_INHERITED_RESOURCES), "{uri}");
     }
     // A record whose findings no monitor's incidents or alerts bear on is answered.
     let (code, page) = project
@@ -486,42 +508,272 @@ async fn an_answer_a_check_not_worked_out_here_would_change_is_refused() -> Test
         vec!["schedule_has_nobody_on_call"]
     );
 
-    // A manual monitor opens nothing by itself; a person on the policy is paged, and whether
-    // they can be is not worked out here.
+    // A manual monitor opens nothing by itself: there is no chain to leave anything out of.
     exec(
         &project.pool,
         r#"UPDATE "Monitor" SET "monitorType" = 'Manual' WHERE "_id" = $1"#,
         &[monitor],
     )
     .await?;
-    let (code, _) = project.get("/setup-health?refresh=true").await?;
-    assert_eq!(code, StatusCode::OK);
-    let rule: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1"#,
-    )
-    .bind(project.policy)
-    .fetch_optional(&project.pool)
-    .await?;
-    exec(
-        &project.pool,
-        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, 1, NOW(), NOW())"#,
-        &[
-            Uuid::new_v4(),
-            project.id,
-            project.policy,
-            rule.ok_or("the policy has a rule")?,
-            project.owner,
-        ],
-    )
-    .await?;
     let (code, answer) = project.get("/setup-health?refresh=true").await?;
-    assert_eq!(code, StatusCode::BAD_REQUEST);
-    assert_eq!(answer, refusal(NOT_SERVED_RESPONDERS));
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["monitorCount"], json!(0));
     let (code, page) = project
         .get(&format!("/setup-health/record?kind=Monitor&id={monitor}"))
         .await?;
     assert_eq!(code, StatusCode::OK, "{page}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_private_incidents_breaks_and_owners_are_said_only_to_whoever_may_read_it() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let member = Uuid::new_v4();
+    add_user(&project.pool, member, "Mia Member").await?;
+    let member_token = sign_in(&project.resolver, project.id, member, "ProjectMember")?;
+    let (severity, status, monitor, eve) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    add_user(&project.pool, eve, "Eve Elsewhere").await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[severity, project.id],
+    )
+    .await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[status, project.id],
+    )
+    .await?;
+    let object_id = |id: Uuid| json!({ "_type": "ObjectID", "value": id.to_string() });
+    // A criteria that opens a private incident, owned by somebody not in the project, paging
+    // nobody.
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": {
+                "id": "step-1",
+                "monitorCriteria": { "_type": "MonitorCriteria", "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                            "id": "offline",
+                            "name": "Offline",
+                            "changeMonitorStatus": false,
+                            "createIncidents": true,
+                            "incidents": [{
+                                "id": "incident-1",
+                                "title": "Checkout is down",
+                                "incidentSeverityId": object_id(severity),
+                                "isPrivate": true,
+                                "ownerUserIds": [object_id(eve)]
+                            }]
+                        }
+                    }]
+                } }
+            }
+        }] }
+    });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "monitorSteps", "currentMonitorStatusId", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Checkout', 'checkout', 'Website', $3, $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(monitor)
+    .bind(project.id)
+    .bind(steps)
+    .bind(status)
+    .execute(&project.pool)
+    .await?;
+
+    let about_monitor = |answer: &Value| -> Vec<(String, String)> {
+        answer["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding["record"]["id"] == json!(monitor.to_string()))
+            .map(|finding| {
+                (
+                    finding["check"].as_str().unwrap_or_default().to_string(),
+                    finding["subject"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    };
+    // Its owner sees every private record.
+    let (code, owners) = project.get("/setup-health").await?;
+    assert_eq!(code, StatusCode::OK, "{owners}");
+    assert_eq!(
+        about_monitor(&owners),
+        vec![
+            ("monitor_pages_nobody".to_string(), "incident".to_string()),
+            (
+                "owner_not_emailed".to_string(),
+                "criteria_not_in_project".to_string()
+            ),
+        ]
+    );
+    // A member who is not its owner is told nothing of whom it tells.
+    let (code, members) = project.get_as(Some(&member_token), "/setup-health").await?;
+    assert_eq!(code, StatusCode::OK, "{members}");
+    assert_eq!(about_monitor(&members), Vec::<(String, String)>::new());
+    let (code, page) = project
+        .get_as(
+            Some(&member_token),
+            &format!("/setup-health/record?kind=Monitor&id={monitor}"),
+        )
+        .await?;
+    assert_eq!(code, StatusCode::OK, "{page}");
+    assert_eq!(page["findings"], json!([]));
+    Ok(())
+}
+
+/// A person on the policy's first rule, in the project's team `team` when it is given, and
+/// whether they accepted its invitation - which names them as they were invited.
+async fn add_person(
+    project: &Project,
+    rule: Uuid,
+    team: Option<(Uuid, bool)>,
+    name: &str,
+) -> TestResult<Uuid> {
+    let person = Uuid::new_v4();
+    add_user(&project.pool, person, name).await?;
+    if let Some((team, accepted)) = team {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project.id)
+        .bind(team)
+        .bind(person)
+        .bind(accepted)
+        .bind(name)
+        .execute(&project.pool)
+        .await?;
+    }
+    exec(
+        &project.pool,
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, 1, NOW(), NOW())"#,
+        &[Uuid::new_v4(), project.id, project.policy, rule, person],
+    )
+    .await?;
+    Ok(person)
+}
+
+/// The finding of `check` about the person `user`.
+fn about_person<'a>(answer: &'a Value, check: &str, user: Uuid) -> Option<&'a Value> {
+    answer["findings"].as_array()?.iter().find(|finding| {
+        finding["check"] == json!(check) && finding["record"]["id"] == json!(user.to_string())
+    })
+}
+
+#[tokio::test]
+async fn the_people_an_on_call_policy_pages_are_checked_as_readiness_sees_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let rule: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1"#,
+    )
+    .bind(project.policy)
+    .fetch_one(&project.pool)
+    .await?;
+    let team = Uuid::new_v4();
+    exec(
+        &project.pool,
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Responders', 'responders-' || $1::text, NOW(), NOW(), 1)"#,
+        &[team, project.id],
+    )
+    .await?;
+    exec(
+        &project.pool,
+        r#"UPDATE "Project" SET "requirePhoneMethodForOnCall" = TRUE WHERE "_id" = $1"#,
+        &[project.id],
+    )
+    .await?;
+    // Never in the project's teams, invited and not joined, joined with nothing verified, and
+    // joined with a verified email but no phone the project asks for.
+    let left = add_person(&project, rule, None, "Lou Left").await?;
+    let invited = add_person(&project, rule, Some((team, false)), "Ivy Invited").await?;
+    let unverified = add_person(&project, rule, Some((team, true)), "Max Member").await?;
+    let no_phone = add_person(&project, rule, Some((team, true)), "Pia Phoneless").await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified",
+                                   "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'pia@acme.test', TRUE, '000000', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.id)
+    .bind(no_phone)
+    .execute(&project.pool)
+    .await?;
+
+    let (code, answer) = project.get("/setup-health").await?;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    for (user, name, reason, sentence) in [
+        (
+            left,
+            "Lou Left",
+            "not_a_member",
+            "Lou Left is no longer a member of this project, but an on-call policy still pages them.",
+        ),
+        (
+            invited,
+            "Ivy Invited",
+            "invitation_not_accepted",
+            "Ivy Invited hasn't accepted the invitation to this project, so pages don't reach them.",
+        ),
+        (
+            unverified,
+            "Max Member",
+            "no_verified_method",
+            "Max Member has no verified notification method, so pages don't reach them.",
+        ),
+    ] {
+        let finding = about_person(&answer, "responder_cannot_be_paged", user)
+            .ok_or(format!("{name} can't be paged: {answer}"))?;
+        assert_eq!(finding["level"], json!("pages_will_not_arrive"), "{name}");
+        assert_eq!(finding["reason"], json!(reason), "{name}");
+        assert_eq!(finding["record"]["kind"], json!("User"), "{name}");
+        assert_eq!(finding["record"]["name"], json!(name), "{name}");
+        assert_eq!(finding["fix"], json!("OnCallReadiness"), "{name}");
+        assert_eq!(finding["sentence"], json!(sentence), "{name}");
+    }
+    // Somebody nothing reaches is told so once, not also for a phone.
+    assert!(about_person(&answer, "responder_has_no_phone", unverified).is_none());
+    let phone = about_person(&answer, "responder_has_no_phone", no_phone)
+        .ok_or(format!("Pia has no phone: {answer}"))?;
+    assert_eq!(phone["level"], json!("worth_fixing"));
+    assert_eq!(
+        phone["sentence"],
+        json!("Pia Phoneless is on call but has no verified phone method, which this project asks everyone on call to have.")
+    );
+    assert!(about_person(&answer, "responder_cannot_be_paged", no_phone).is_none());
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(3), "{answer}");
+
+    // Who may not read on-call policies is told nothing of the people on them.
+    let resolver = Arc::clone(&project.resolver);
+    let outsider = Uuid::new_v4();
+    add_user(&project.pool, outsider, "Sam Status").await?;
+    let token = sign_in(&resolver, project.id, outsider, "StatusPageViewer")?;
+    let (code, viewed) = project.get_as(Some(&token), "/setup-health").await?;
+    assert_eq!(code, StatusCode::OK, "{viewed}");
+    assert!(
+        about_person(&viewed, "responder_cannot_be_paged", left).is_none(),
+        "{viewed}"
+    );
+    assert!(about_person(&viewed, "responder_has_no_phone", no_phone).is_none());
     Ok(())
 }
 
@@ -593,18 +845,59 @@ async fn a_self_hosted_servers_email_is_read_as_it_was_learned() -> TestResult {
     let (_, answer) = project.get("/setup-health?refresh=true").await?;
     assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(1), "{answer}");
 
-    // Settings the environment gives are not described here: a failure is not judged.
-    project.state.setup_health.configure(SetupHealthSettings {
-        env: EnvSource::from_pairs([
-            ("GLOBAL_EMAIL_SERVER_TYPE", "Resend"),
-            ("GLOBAL_EMAIL_RESEND_API_KEY", "re_key"),
-            ("GLOBAL_EMAIL_FROM_EMAIL", "ops@acme.test"),
-        ]),
+    // Once GLOBAL_EMAIL_SERVER_TYPE is set, the variables' settings are the ones email goes
+    // out with: what was learned with the saved ones is nothing known of them.
+    let environment = |pairs: &[(&'static str, &'static str)]| SetupHealthSettings {
+        env: EnvSource::from_pairs(pairs.iter().copied()),
         ..SetupHealthSettings::default()
-    });
+    };
+    project.state.setup_health.configure(environment(&[
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Resend"),
+        ("GLOBAL_EMAIL_RESEND_API_KEY", " re_key "),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "Ops@Acme.test"),
+    ]));
     let (code, answer) = project.get("/setup-health?refresh=true").await?;
-    assert_eq!(code, StatusCode::BAD_REQUEST);
-    assert_eq!(answer, refusal(NOT_SERVED_SERVER_EMAIL));
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(0), "{answer}");
+
+    // Learned with the variables' settings, as Node describes them: the type, then that type's
+    // columns as they are read - trimmed, the address lowercased, no name.
+    let from_variables = fingerprint(&["email", "Resend", "re_key", "ops@acme.test", ""])?;
+    set_health(failing(Some(&from_variables))).await?;
+    let (code, answer) = project.get("/setup-health?refresh=true").await?;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["findings"][0]["check"], json!("server_cannot_send"));
+    assert_eq!(answer["findings"][0]["subject"], json!("email"));
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(1));
+
+    // This server marks nothing it remembers: what it remembers unmarked it learned with the
+    // settings it sends with now, the variables'.
+    set_health(failing(None)).await?;
+    let (_, answer) = project.get("/setup-health?refresh=true").await?;
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(1), "{answer}");
+
+    // Another key in the variables is other settings.
+    set_health(failing(Some(&from_variables))).await?;
+    project.state.setup_health.configure(environment(&[
+        ("GLOBAL_EMAIL_SERVER_TYPE", "resend"),
+        ("GLOBAL_EMAIL_RESEND_API_KEY", "re_other"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "ops@acme.test"),
+    ]));
+    let (_, answer) = project.get("/setup-health?refresh=true").await?;
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(0), "{answer}");
+
+    // Variables that repeat the saved settings keep what was learned with them.
+    set_health(failing(Some(&current))).await?;
+    project.state.setup_health.configure(environment(&[
+        ("GLOBAL_EMAIL_SERVER_TYPE", "sendgrid"),
+        ("GLOBAL_EMAIL_SENDGRID_API_KEY", "SG.key"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "ops@acme.test"),
+        ("GLOBAL_EMAIL_FROM_NAME", "Acme Ops"),
+    ]));
+    let (_, answer) = project.get("/setup-health?refresh=true").await?;
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(1), "{answer}");
+
+    // Working, whichever settings it was learned with.
     set_health(json!({ "email": { "lastSucceededAt": "2026-12-01T00:00:00.000Z" } })).await?;
     let (code, answer) = project.get("/setup-health?refresh=true").await?;
     assert_eq!(code, StatusCode::OK, "{answer}");

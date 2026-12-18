@@ -439,7 +439,8 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
         r4.json()?
     );
 
-    //    - project-wide EditMonitorLabelRule + EditMonitor -> passes RuleRunPermission (reaches unserved 400)
+    //    - project-wide EditMonitorLabelRule + EditMonitor -> passes RuleRunPermission (reaches the run:
+    //      this router has no engines to run rules with, so a 400)
     let both = member_headers(
         "rr-mon-both",
         project_id,
@@ -454,10 +455,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     )
     .await?;
     assert_eq!(r5.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        r5.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
-    );
+    assert_eq!(r5.json()?["error"], "This rule cannot be run.");
 
     // 3. Owner rule (`IncidentOwnerRule`): needs rule update + incident update + owner join create.
     let inc_no_owner_create = member_headers(
@@ -493,10 +491,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     )
     .await?;
     assert_eq!(r7.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        r7.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
-    );
+    assert_eq!(r7.json()?["error"], "This rule cannot be run.");
 
     // 4. Sync rule (`StatusPageMonitorRule`): needs ONLY rule edit permission.
     let sp_sync = member_headers("rr-sp-sync", project_id, "EditStatusPageMonitorRule");
@@ -509,10 +504,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     )
     .await?;
     assert_eq!(r8.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        r8.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
-    );
+    assert_eq!(r8.json()?["error"], "This rule cannot be run.");
 
     // 5. Master admin bypasses RuleRunPermission.
     let ma = master_admin_headers("rr-ma", project_id);
@@ -525,10 +517,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     )
     .await?;
     assert_eq!(r9.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        r9.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
-    );
+    assert_eq!(r9.json()?["error"], "This rule cannot be run.");
 
     Ok(())
 }

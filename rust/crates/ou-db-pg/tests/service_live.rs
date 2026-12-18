@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use ou_crypto::verify_password;
 use ou_db_pg::{
     compute_move_in_list, decode_buffer_object, encode_bytea_wire, AccessChange,
-    AccessChangeAnnouncer, AccessChangeRelay, CompiledSql, CreateBy, DbError, HookContext,
-    InteractionProps, ListChange, ListChanges, ModelHooks, MoveInListExecRequest, OnCreate,
-    PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlParam, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, HookContext, InteractionProps,
+    ListChange, ListChanges, LockListExecRequest, ModelHooks, MovedRow, OnCreate, PgExecutor,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -511,40 +512,122 @@ async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
     )?;
     assert_eq!(moved.changed_rows, expected);
     assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+    // Each row given another number is stamped as Node's move stamped it: its version one on.
+    let versions: Vec<i32> =
+        sqlx::query_scalar("SELECT version FROM \"OnCallDutyPolicyEscalationRule\" ORDER BY _id")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(versions, [2, 2, 2]);
 
-    // A statement of a move Postgres refuses: the statements before it are undone too.
-    let first = CompiledSql {
-        sql: "UPDATE \"OnCallDutyPolicyEscalationRule\" SET \"order\" = $1 WHERE \"_id\" = $2"
-            .into(),
-        params: vec![SqlParam::I64(9), SqlParam::Uuid(ids[0])],
+    // A move waits while another holds the list, then moves the list as that one left it:
+    // nothing comes out half moved, or with two rules at one number.
+    let list = LockListExecRequest {
+        table: rules,
+        column: "order".to_string(),
+        list: vec![
+            ("projectId".to_string(), json!(PROJECT)),
+            ("onCallDutyPolicyId".to_string(), json!(POLICY)),
+        ],
     };
-    let refused = CompiledSql {
-        sql: "UPDATE \"OnCallDutyPolicyEscalationRule\" SET \"order\" = $1 WHERE \"_id\" = $2"
-            .into(),
-        params: vec![SqlParam::Text("first".into()), SqlParam::Uuid(ids[1])],
-    };
-    let err = executor
-        .move_in_list(&MoveInListExecRequest {
-            table: rules,
-            column: "order".into(),
-            compiled_updates: vec![first, refused],
-            updates: vec![],
-        })
+    let held = executor.lock_list(&list).await?;
+    let mut places: Vec<(String, Option<i64>)> = held
+        .places()
+        .iter()
+        .map(|(id, order, _)| (id.clone(), *order))
+        .collect();
+    places.sort();
+    let mut expected_places: Vec<(String, Option<i64>)> = ids
+        .iter()
+        .map(ToString::to_string)
+        .zip([Some(2), Some(3), Some(1)])
+        .collect();
+    expected_places.sort();
+    assert_eq!(places, expected_places);
+    let mut waiting = std::pin::pin!(service.move_in_list(rules, ids[1], ids[2], &root));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), waiting.as_mut())
+            .await
+            .is_err(),
+        "a move went ahead while another held its list"
+    );
+    // The holder puts the first rule back on top: first, third, second.
+    held.write(&[
+        MovedRow {
+            id: ids[0].to_string(),
+            order: 1,
+        },
+        MovedRow {
+            id: ids[2].to_string(),
+            order: 2,
+        },
+    ])
+    .await?;
+    // The second rule then takes the third's place as it is now, the second.
+    let moved = waiting.await?;
+    assert_eq!(
+        moved.changed_rows,
+        [
+            MovedRow {
+                id: ids[1].to_string(),
+                order: 2,
+            },
+            MovedRow {
+                id: ids[2].to_string(),
+                order: 3,
+            },
+        ]
+    );
+    assert_eq!(orders().await?, [Some(1), Some(2), Some(3)]);
+
+    // A list let go without a write - a move its hooks refuse - keeps its numbers, and the next
+    // move goes ahead at once.
+    let held = executor.lock_list(&list).await?;
+    drop(held);
+    assert_eq!(orders().await?, [Some(1), Some(2), Some(3)]);
+    let moved = tokio::time::timeout(
+        Duration::from_secs(10),
+        service.move_in_list(rules, ids[2], ids[0], &root),
+    )
+    .await??;
+    assert_eq!(moved.changed_rows.len(), 3);
+    assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+
+    // The place of a rule of another policy is no place in this list: refused as Node refused it,
+    // and nothing moves.
+    let other_policy = Uuid::new_v4();
+    let elsewhere = Uuid::new_v4();
+    sqlx::query("INSERT INTO \"OnCallDutyPolicy\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'Secondary', 'secondary')")
+        .bind(other_policy)
+        .bind(Uuid::parse_str(PROJECT)?)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO \"OnCallDutyPolicyEscalationRule\" (_id, version, \"projectId\", \"onCallDutyPolicyId\", name, \"order\") VALUES ($1, 1, $2, $3, 'Elsewhere', 1)")
+        .bind(elsewhere)
+        .bind(Uuid::parse_str(PROJECT)?)
+        .bind(other_policy)
+        .execute(&pool)
+        .await?;
+    let refused = service
+        .move_in_list(rules, ids[0], elsewhere, &root)
         .await
         .err()
-        .ok_or("Postgres wrote a word into a number")?;
-    assert_eq!(err.http_status(), 500);
+        .ok_or("a rule took the place of a rule of another policy")?;
+    assert_eq!(refused.http_status(), 400);
+    assert_eq!(
+        refused.to_string(),
+        "The escalation rule to move it to is not in the same list. Reload to see the list as it is now, and move it to the place of a escalation rule in its list."
+    );
     assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
     Ok(())
 }
 
 #[tokio::test]
-async fn owners_and_replica_lag_are_read_from_postgres() -> TestResult {
+async fn owners_are_read_from_postgres() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let record = Uuid::new_v4();
 
     // An owner table that is not there is an error, not an empty answer.
-    let executor = SqlxPgExecutor::new(pool.clone(), Some(pool.clone()));
+    let executor = SqlxPgExecutor::new(pool.clone(), None);
     let err = executor
         .read_owners(
             "ServiceOwnerUser",
@@ -556,10 +639,6 @@ async fn owners_and_replica_lag_are_read_from_postgres() -> TestResult {
         .err()
         .ok_or("a missing owner table read as no owners")?;
     assert_eq!(err.http_status(), 500);
-
-    // A primary standing in as the replica replays no WAL: it reads as far behind, so the
-    // router keeps reads on the primary.
-    assert_eq!(executor.replica_lag_ms().await?, Some(999_999));
     Ok(())
 }
 
@@ -1123,6 +1202,8 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     let sp_pw = sp_pw.ok_or("status page masterPassword missing")?;
     assert_ne!(sp_pw, "StatusSecret1!");
     assert!(!sp_pw.contains("HashedString"));
+    // Salted at once, in the column's own salt column (Node's `hashSaltColumn`).
+    assert!(sp_salt.is_some() && sp_pw.starts_with("scrypt$"), "{sp_pw}");
     assert!(verify_password(
         "StatusSecret1!",
         &sp_pw,
@@ -1160,6 +1241,10 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     .fetch_one(&pool)
     .await?;
     let sp_pw2 = sp_pw2.ok_or("updated status page masterPassword missing")?;
+    assert!(
+        sp_salt2.is_some() && sp_pw2.starts_with("scrypt$"),
+        "{sp_pw2}"
+    );
     assert!(verify_password(
         "StatusSecret2!",
         &sp_pw2,
@@ -1210,6 +1295,10 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     let dash_pw = dash_pw.ok_or("dashboard masterPassword missing")?;
     assert_ne!(dash_pw, "DashboardSecret1!");
     assert!(!dash_pw.contains("HashedString"));
+    assert!(
+        dash_salt.is_some() && dash_pw.starts_with("scrypt$"),
+        "{dash_pw}"
+    );
     assert!(verify_password(
         "DashboardSecret1!",
         &dash_pw,
@@ -1247,6 +1336,10 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     .fetch_one(&pool)
     .await?;
     let dash_pw2 = dash_pw2.ok_or("updated dashboard masterPassword missing")?;
+    assert!(
+        dash_salt2.is_some() && dash_pw2.starts_with("scrypt$"),
+        "{dash_pw2}"
+    );
     assert!(verify_password(
         "DashboardSecret2!",
         &dash_pw2,
@@ -1448,6 +1541,136 @@ async fn archiving_stamps_and_clears_archived_at_and_preserves_unturned_rows() -
         .get("archivedByUserId")
         .is_none_or(Value::is_null));
 
+    Ok(())
+}
+
+/// "Is any of", and "is none of", on a column of each type. A list was bound as text whatever
+/// the column was, so PostgreSQL refused it on a number, a date or a true/false, where Node's
+/// took the column's own type.
+#[tokio::test]
+async fn a_list_is_compared_with_a_column_of_any_type() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    for (name, cores, cpu, healthy, memory, seen) in [
+        (
+            "web-1",
+            4,
+            12.5,
+            true,
+            8_589_934_592_i64,
+            "2026-12-17T09:00:00Z",
+        ),
+        (
+            "web-2",
+            8,
+            80.0,
+            false,
+            17_179_869_184,
+            "2026-12-17T10:00:00Z",
+        ),
+        (
+            "web-3",
+            16,
+            33.25,
+            true,
+            34_359_738_368,
+            "2026-12-17T11:00:00Z",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Host" (_id, version, "projectId", name, slug, "hostIdentifier",
+                   "cpuCores", "latestCpuPercent", "isCollectorHealthy", "totalMemoryBytes",
+                   "lastSeenAt")
+               VALUES (gen_random_uuid(), 1, $1::uuid, $2, $2, $2, $3, $4, $5, $6, $7::timestamptz)"#,
+        )
+        .bind(PROJECT)
+        .bind(name)
+        .bind(cores)
+        .bind(cpu)
+        .bind(healthy)
+        .bind(memory)
+        .bind(seen)
+        .execute(&pool)
+        .await?;
+    }
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig::default(),
+    );
+    let hosts = async |column: &str, operator: &str, list: Value| {
+        let mut query = Map::new();
+        query.insert(
+            column.to_string(),
+            json!({ "_type": operator, "value": list }),
+        );
+        let select = object(json!({ "name": true }))?;
+        let sort = object(json!({ "name": "ASC" }))?;
+        let found = service
+            .find_by(
+                table("Host")?,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                10,
+                &InteractionProps::root(),
+                false,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok::<Vec<String>, String>(
+            found
+                .rows
+                .iter()
+                .filter_map(|row| row["name"].as_str().map(str::to_string))
+                .collect(),
+        )
+    };
+    for (column, list) in [
+        ("cpuCores", json!([4, "16", 99])),
+        ("latestCpuPercent", json!([12.5, "33.25"])),
+        ("isCollectorHealthy", json!([true])),
+        (
+            "totalMemoryBytes",
+            json!([8_589_934_592_i64, 34_359_738_368_i64]),
+        ),
+        (
+            "lastSeenAt",
+            json!([
+                "2026-12-17T09:00:00.000Z",
+                { "_type": "DateTime", "value": "2026-12-17T11:00:00.000Z" },
+            ]),
+        ),
+        ("hostIdentifier", json!(["web-1", "web-3"])),
+    ] {
+        let found = hosts(column, "Includes", list.clone()).await?;
+        assert_eq!(found, ["web-1", "web-3"], "{column}");
+        let others = hosts(column, "IncludesNone", list).await?;
+        assert_eq!(others, ["web-2"], "{column}");
+    }
+    // What the column cannot hold is refused, as it is of an equality.
+    for (column, list, refused) in [
+        (
+            "cpuCores",
+            json!([4, "many"]),
+            "Invalid integer value for column 'cpuCores'.",
+        ),
+        (
+            "latestCpuPercent",
+            json!(["half"]),
+            "Invalid numeric value for column 'latestCpuPercent'.",
+        ),
+        (
+            "cpuCores",
+            json!([null]),
+            "Expected a scalar text, number, or boolean value.",
+        ),
+    ] {
+        assert_eq!(
+            hosts(column, "Includes", list).await,
+            Err(refused.to_string())
+        );
+    }
     Ok(())
 }
 

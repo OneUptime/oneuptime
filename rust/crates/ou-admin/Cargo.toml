@@ -16,6 +16,8 @@ bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
+# The keyed fingerprints of the settings every process must share (process_registry.rs).
+hmac.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
@@ -23,9 +25,12 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
 # The certificate people get at HOST, read with Node's words for a refusal.
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
+# What a finding quotes of a job's error, or a statement's text, without its secrets.
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-ops.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
@@ -33,6 +38,8 @@ ou-setup.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
+# A proxy's user name and password, as its URL holds them (network_check.rs).
+percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

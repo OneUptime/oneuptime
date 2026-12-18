@@ -18,13 +18,14 @@ On install, `@oneuptime/cli` downloads the prebuilt native `oneuptime-cli` binar
 
 ## Supported platforms
 
-- Linux x64 (`x86_64-unknown-linux-gnu`), with glibc 2.38 or newer
-- Linux arm64 (`aarch64-unknown-linux-gnu`), with glibc 2.38 or newer
+- Linux x64 (`x86_64-unknown-linux-musl`)
+- Linux arm64 (`aarch64-unknown-linux-musl`)
 - macOS x64 (`x86_64-apple-darwin`)
 - macOS arm64 (`aarch64-apple-darwin`)
 - Windows x64 (`x86_64-pc-windows-msvc`)
+- Windows arm64 (`aarch64-pc-windows-msvc`)
 
-The Linux builds need glibc 2.38 or newer: Ubuntu 24.04, Debian 13, Fedora 39, RHEL 10 and later. Alpine Linux and other Linux systems without glibc are not supported yet. On any other system the install stops and says so; build `oneuptime-cli` from source there (`rust/bins/oneuptime-cli`) and set `ONEUPTIME_CLI_BINARY_PATH` to it.
+The Linux builds are static: they bring everything they need, so they run on any Linux distribution of their CPU, whatever its C library and its age, such as Alpine Linux, Debian 12 and Ubuntu 22.04. On any other system the install stops and says so; build `oneuptime-cli` from source there (`rust/bins/oneuptime-cli`) and set `ONEUPTIME_CLI_BINARY_PATH` to it.
 
 ## Behind a proxy
 

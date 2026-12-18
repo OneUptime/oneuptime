@@ -1,0 +1,754 @@
+//! Table health collected by OneUptime's own workers (Node's `DataObservabilityRunner.ts`,
+//! `DataObservabilityJobs.ts` and `DatabaseConnectionGuard.ts` at `9d77202ce4e`).
+//!
+//! A self-managed database with a connection string saved on its store is collected here; one
+//! read by a probe or a Database Agent is collected by them and never here, so its credentials
+//! never have to leave the customer's network. Every five minutes the schedule claims the stores
+//! that are due and queues a job for each (`DataObservability:CollectStore`, deduplicated by the
+//! store); the job collects the store, runs its due checks in the same session, and records what
+//! it found.
+//!
+//! Before a worker connects, every host the connection string can reach is held to the egress
+//! guard every HTTP data source is: no loopback, link-local or metadata address anywhere, and no
+//! private address where the server keeps off them (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, or
+//! billing).
+
+use crate::data_observability::check_ingest::{record_check_results, IngestStore};
+use crate::data_observability::check_planner::plan_due_checks;
+use crate::data_observability::metric_rows::MetricRowsWriter;
+use crate::data_observability::table_health::{
+    collect_table_health, is_collected_here, query_history_lookback_in_seconds,
+    TableHealthCollectOptions,
+};
+use crate::data_observability::table_health_ingest::{
+    record_failure, record_snapshot, IngestContext, TableHealthIngestResult, WatchedTableRoom,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
+use ou_db_pg::PgService;
+use ou_http_kit::egress::{check_address, ip_literal};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::queues::QueueName;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::net::IpAddr;
+use uuid::Uuid;
+
+/// The job that collects one store.
+pub const COLLECT_STORE_JOB: &str = "DataObservability:CollectStore";
+/// The most stores one claim takes.
+pub const STORES_CLAIMED_PER_CLAIM: i64 = 500;
+/// The most stores one run of the schedule claims.
+pub const MOST_STORES_CLAIMED_PER_RUN: i64 = 10_000;
+/// How long one run goes on claiming.
+pub const CLAIM_RUN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+/// How long a claimed store is held for its collector before it is due again.
+pub const TABLE_HEALTH_CLAIM_IN_MINUTES: i64 = 15;
+
+/// The bucket kinds whose watched paths a cloud connection lists.
+pub const OBJECT_STORE_KINDS: [&str; 3] = [
+    "AWS S3 Bucket",
+    "Google Cloud Storage Bucket",
+    "Azure Storage Account",
+];
+/// A BigQuery dataset's kind.
+pub const BIGQUERY_DATASET_KIND: &str = "Google BigQuery Dataset";
+
+/// Why a store with no connection string is not collected.
+pub const NO_CONNECTION_STRING: &str = "No connection string is saved on this store. Save one, or have a probe collect it with an environment variable.";
+
+/// `CLAIM_DUE_WORKER_STORES_STATEMENT`: the stores due for a collection on a worker, oldest due
+/// first - never collected first of all - each held in the same statement (its next collection
+/// moved [`TABLE_HEALTH_CLAIM_IN_MINUTES`] on, until the collection sets its real one), a store
+/// another claim is holding skipped.
+const CLAIM_DUE_WORKER_STORES_STATEMENT: &str = r#"WITH "due" AS (
+  SELECT ds."_id" AS "_id", ds."projectId" AS "projectId", ds."nextTableHealthCollectionAt" AS "dueAt"
+  FROM "DataStore" ds
+  WHERE ds."deletedAt" IS NULL
+    AND ds."isArchived" = false
+    AND ds."isTableHealthEnabled" = true
+    AND ds."projectId" IS NOT NULL
+    AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $1::timestamptz)
+    AND (
+      (ds."kind" = ANY($2::text[]) AND ds."connectionString" IS NOT NULL
+        AND ds."scanProbeId" IS NULL AND ds."tableHealthDatabaseServerId" IS NULL)
+      OR (ds."kind" = $3 AND ds."connectionString" IS NULL AND ds."cloudConnectionId" IS NOT NULL)
+      OR (ds."kind" = ANY($4::text[]) AND ds."watchedPaths" IS NOT NULL AND ds."cloudConnectionId" IS NOT NULL)
+    )
+  ORDER BY ds."nextTableHealthCollectionAt" ASC NULLS FIRST, ds."_id" ASC
+  LIMIT $5
+  FOR NO KEY UPDATE OF ds SKIP LOCKED
+),
+"claimed" AS (
+  UPDATE "DataStore" AS ds
+  SET "nextTableHealthCollectionAt" = $6::timestamptz
+  FROM "due"
+  WHERE ds."_id" = "due"."_id"
+  RETURNING ds."_id"
+)
+SELECT "due"."_id" AS "_id", "due"."projectId" AS "projectId"
+FROM "due"
+INNER JOIN "claimed" ON "claimed"."_id" = "due"."_id"
+ORDER BY "due"."dueAt" ASC NULLS FIRST, "due"."_id" ASC"#;
+
+/// A store due for a collection on a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DueStoreCollection {
+    /// Its project.
+    pub project_id: Uuid,
+    /// The store.
+    pub data_store_id: Uuid,
+}
+
+/// `claimDueStores`: up to `limit` due stores, oldest due first, each held so the next claim
+/// skips it.
+pub async fn claim_due_stores(
+    pool: &PgPool,
+    limit: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<DueStoreCollection>, sqlx::Error> {
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let kinds: Vec<String> = DATA_OBSERVABILITY_KINDS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    let buckets: Vec<String> = OBJECT_STORE_KINDS.iter().map(|k| k.to_string()).collect();
+    let rows = sqlx::query(CLAIM_DUE_WORKER_STORES_STATEMENT)
+        .bind(now)
+        .bind(&kinds)
+        .bind(BIGQUERY_DATASET_KIND)
+        .bind(&buckets)
+        .bind(limit)
+        .bind(now + Duration::minutes(TABLE_HEALTH_CLAIM_IN_MINUTES))
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(DueStoreCollection {
+                project_id: row.try_get("projectId")?,
+                data_store_id: row.try_get("_id")?,
+            })
+        })
+        .collect()
+}
+
+/// The job that collects `store`, deduplicated by the store, keeping the latest asked for
+/// (`queueTableHealthCollection`).
+pub fn collect_store_job(store: &DueStoreCollection) -> EnqueueJob {
+    let mut job = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({
+            "jobName": COLLECT_STORE_JOB,
+            "isScheduledRun": false,
+            "dueAt": Utc::now().to_rfc3339(),
+            "data": {
+                "projectId": store.project_id.to_string(),
+                "dataStoreId": store.data_store_id.to_string(),
+            },
+        }),
+    );
+    job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
+    job.idempotency_key = Some(format!(
+        "data-observability-collect-{}",
+        store.data_store_id
+    ));
+    job
+}
+
+/// `queueTableHealthCollectionForEach`: each due store's collection; how many the queue took.
+/// One a collection already waits for counts as queued.
+pub async fn queue_collections(pool: &PgPool, stores: &[DueStoreCollection]) -> usize {
+    let queue = PgJobQueue::new(pool.clone());
+    for (queued, store) in stores.iter().enumerate() {
+        if let Err(error) = queue.enqueue(&collect_store_job(store)).await {
+            tracing::error!(
+                "DataObservability: could not queue the collection of {} stores: {error}",
+                stores.len()
+            );
+            return queued;
+        }
+    }
+    stores.len()
+}
+
+/// `claimAndQueueDueStores`: one run of the schedule - claims the due stores
+/// [`STORES_CLAIMED_PER_CLAIM`] at a time and queues each claim's collections, until none is
+/// left due, [`MOST_STORES_CLAIMED_PER_RUN`] or [`CLAIM_RUN_BUDGET`] is reached, or the run's
+/// deadline passes. A store claimed is always queued. Returns how many were queued.
+pub async fn claim_and_queue_due_stores(
+    pool: &PgPool,
+    has_deadline_passed: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<i64, sqlx::Error> {
+    let started = std::time::Instant::now();
+    let mut queued: i64 = 0;
+    while queued < MOST_STORES_CLAIMED_PER_RUN {
+        if has_deadline_passed() {
+            tracing::info!(
+                "DataObservability: the run's deadline passed with {queued} collections queued; the stores still due are left to the next run."
+            );
+            return Ok(queued);
+        }
+        let asked = STORES_CLAIMED_PER_CLAIM.min(MOST_STORES_CLAIMED_PER_RUN - queued);
+        let due = claim_due_stores(pool, asked, Utc::now()).await?;
+        // A claim the queue refuses ends the run: its stores are held, and claimed again once
+        // the hold lapses.
+        if !due.is_empty() && queue_collections(pool, &due).await < due.len() {
+            return Ok(queued);
+        }
+        queued += i64::try_from(due.len()).unwrap_or(0);
+        if i64::try_from(due.len()).unwrap_or(0) < asked {
+            return Ok(queued);
+        }
+        if started.elapsed() >= CLAIM_RUN_BUDGET {
+            tracing::info!(
+                "DataObservability: queued {queued} collections, as many as one run has time for; the stores still due are left to the next run."
+            );
+            return Ok(queued);
+        }
+    }
+    tracing::info!(
+        "DataObservability: queued {queued} collections, the most one run claims; the stores still due are left to the next run."
+    );
+    Ok(queued)
+}
+
+/// Where OneUptime itself may open a database connection.
+#[async_trait]
+pub trait DatabaseHostGuard: Send + Sync + std::fmt::Debug {
+    /// Why `host` may not be reached, in the egress guard's words; none when it may.
+    async fn refusal(&self, host: &str) -> Option<String>;
+}
+
+/// The egress guard, as every HTTP data source is held to it (`DataSourceEgressGuard`).
+#[derive(Debug, Clone, Copy)]
+pub struct EgressDatabaseHostGuard {
+    /// Whether private addresses are kept off (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, billing).
+    pub block_private_addresses: bool,
+}
+
+const DATABASE_LABEL: &str = "Database";
+
+#[async_trait]
+impl DatabaseHostGuard for EgressDatabaseHostGuard {
+    async fn refusal(&self, host: &str) -> Option<String> {
+        if host.is_empty() {
+            return Some(format!("{DATABASE_LABEL} host is required."));
+        }
+        let bare = host.strip_prefix('[').unwrap_or(host);
+        let bare = bare.strip_suffix(']').unwrap_or(bare);
+        let block = self.block_private_addresses;
+        if let Some(ip) = ip_literal(bare) {
+            return check_address(ip, block).map(|blocked| {
+                format!(
+                    "{DATABASE_LABEL} host {bare} is not allowed: {}.",
+                    blocked.reason
+                )
+            });
+        }
+        // What a host resolved to is said only where private networks are not kept off.
+        let detail = !block;
+        let unreachable = format!("{DATABASE_LABEL} host {bare} could not be reached.");
+        let lower = DATABASE_LABEL.to_lowercase();
+        let addresses: Vec<IpAddr> = match tokio::net::lookup_host((bare, 0)).await {
+            Ok(found) => found.map(|address| address.ip()).collect(),
+            Err(error) => {
+                tracing::debug!("EgressGuard: could not resolve {bare} - {error}");
+                return Some(if detail {
+                    format!("Could not resolve {lower} host {bare}: {error}")
+                } else {
+                    unreachable
+                });
+            }
+        };
+        if addresses.is_empty() {
+            return Some(if detail {
+                format!("Could not resolve {lower} host {bare}.")
+            } else {
+                unreachable
+            });
+        }
+        addresses.iter().find_map(|ip| {
+            check_address(*ip, block).map(|blocked| {
+                if detail {
+                    format!(
+                        "{DATABASE_LABEL} host {bare} resolves to {ip}, which is not allowed: {}.",
+                        blocked.reason
+                    )
+                } else {
+                    tracing::debug!(
+                        "EgressGuard: {bare} resolved to a blocked address {ip} - {}.",
+                        blocked.reason
+                    );
+                    unreachable.clone()
+                }
+            })
+        })
+    }
+}
+
+const SOCKET_PATH_REFUSAL: &str = "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.";
+
+/// The query parameters sqlx reads as a certificate or a key, from a file on the machine that
+/// connects. On a probe that machine is the customer's own; on OneUptime's servers it is
+/// OneUptime's, so here each is refused before the driver connects.
+const POSTGRES_FILE_PARAMETERS: &[&str] = &[
+    "sslrootcert",
+    "ssl-root-cert",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+];
+
+const POSTGRES_FILE_REFUSAL: &str = "sslrootcert, sslcert and sslkey name files on the machine that connects, so OneUptime's servers cannot use them. Use sslmode=verify-full to check the server against public certificate authorities, or connect it through a probe.";
+
+const MYSQL_FILE_PARAMETERS: &[&str] = &[
+    "sslca", "ssl-ca", "sslcert", "ssl-cert", "sslkey", "ssl-key",
+];
+
+const MYSQL_FILE_REFUSAL: &str = "ssl-ca, ssl-cert and ssl-key name files on the machine that connects, so OneUptime's servers cannot use them. Use ssl-mode=VERIFY_IDENTITY to check the server against public certificate authorities, or connect it through a probe.";
+
+/// Whether a connection string sets any of these parameters, in any case: the driver reads each
+/// as it connects.
+fn names_any(url: &url::Url, names: &[&str]) -> bool {
+    url.query_pairs()
+        .any(|(key, _)| names.iter().any(|name| key.eq_ignore_ascii_case(name)))
+}
+
+/// The query parameters of a connection string that name where its driver connects: each of them,
+/// repeated or not, since the driver takes the last.
+fn named_hosts(url: &url::Url, names: &[&str]) -> Vec<String> {
+    url.query_pairs()
+        .filter(|(key, _)| names.contains(&key.as_ref()))
+        .map(|(_, host)| host.into_owned())
+        .collect()
+}
+
+/// `getDatabaseConnectionHosts`: every host a connection string can reach, as its driver reads
+/// it - query-string overrides and host lists included.
+pub fn database_connection_hosts(
+    engine: &str,
+    connection_string: &str,
+) -> Result<Vec<String>, String> {
+    let value = connection_string.trim();
+    match engine {
+        "postgresql" | "redshift" => {
+            let hosts = if value.contains("://") {
+                let url = url::Url::parse(value).map_err(|e| e.to_string())?;
+                if names_any(&url, POSTGRES_FILE_PARAMETERS) {
+                    return Err(POSTGRES_FILE_REFUSAL.to_string());
+                }
+                // The driver connects to hostaddr, whatever host says, and to the URL's own host
+                // only when no host is named after it.
+                let mut hosts = named_hosts(&url, &["hostaddr"]);
+                let after = named_hosts(&url, &["host"]);
+                if after.is_empty() {
+                    hosts.push(
+                        percent_encoding::percent_decode_str(url.host_str().unwrap_or_default())
+                            .decode_utf8_lossy()
+                            .into_owned(),
+                    );
+                }
+                hosts.extend(after);
+                hosts
+            } else {
+                vec![value
+                    .split_whitespace()
+                    .find_map(|pair| pair.strip_prefix("host="))
+                    .unwrap_or_default()
+                    .trim_matches('\'')
+                    .to_string()]
+            };
+            if hosts.iter().any(|host| host.starts_with('/')) {
+                return Err(SOCKET_PATH_REFUSAL.to_string());
+            }
+            Ok(hosts
+                .iter()
+                .flat_map(|host| host.split(','))
+                .map(str::to_string)
+                .collect())
+        }
+        "mysql" => {
+            let normalized = match value.get(..8) {
+                Some(prefix) if prefix.eq_ignore_ascii_case("mariadb:") => {
+                    format!("mysql:{}", &value[8..])
+                }
+                _ => value.to_string(),
+            };
+            let url = url::Url::parse(&normalized).map_err(|e| e.to_string())?;
+            if names_any(&url, MYSQL_FILE_PARAMETERS) {
+                return Err(MYSQL_FILE_REFUSAL.to_string());
+            }
+            // The driver reads a socket's path from the query, as Node's read every parameter.
+            if !named_hosts(&url, &["socket", "socketPath"]).is_empty() {
+                return Err(SOCKET_PATH_REFUSAL.to_string());
+            }
+            let mut hosts = named_hosts(&url, &["host"]);
+            hosts.push(url.host_str().unwrap_or_default().to_string());
+            Ok(hosts)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// `assertDatabaseConnectionAllowed`.
+pub async fn database_connection_refusal(
+    guard: &dyn DatabaseHostGuard,
+    engine: &str,
+    connection_string: &str,
+) -> Option<String> {
+    let hosts = match database_connection_hosts(engine, connection_string) {
+        Ok(hosts) => hosts,
+        Err(error) => return Some(error),
+    };
+    for host in hosts {
+        if let Some(refusal) = guard.refusal(&host).await {
+            return Some(refusal);
+        }
+    }
+    None
+}
+
+/// What a store's collection needs.
+#[derive(Debug, Clone, Copy)]
+pub struct CollectionContext<'a> {
+    /// The primary database.
+    pub pool: &'a PgPool,
+    /// The records' service, hooks and all.
+    pub service: &'a PgService,
+    /// Where metric rows go.
+    pub writer: &'a dyn MetricRowsWriter,
+    /// How many more tables a project may watch.
+    pub watched_tables: &'a dyn WatchedTableRoom,
+    /// Where the server may open a database connection.
+    pub guard: &'a dyn DatabaseHostGuard,
+    /// The key connection strings are kept encrypted with, and the one before it.
+    pub encryption_secret: &'a str,
+    /// The previous encryption key, while a rotation is under way.
+    pub previous_encryption_secret: Option<&'a str>,
+}
+
+/// Why a store of `kind` is not collected by this server: the engines Node read that it does
+/// not read yet.
+pub fn not_collected_here(kind: &str) -> String {
+    format!(
+        "OneUptime does not collect {kind} stores on this server yet: it collects PostgreSQL, MySQL and MariaDB databases."
+    )
+}
+
+/// `DataObservabilityRunner.collectStore`: one store collected, its due checks run in the same
+/// session, and what it found recorded; none when the store is not this server's to collect.
+pub async fn collect_store(
+    ctx: &CollectionContext<'_>,
+    project_id: Uuid,
+    data_store_id: Uuid,
+) -> Result<Option<TableHealthIngestResult>, String> {
+    let Some(row) = sqlx::query(
+        r#"SELECT "_id", "name", "kind", "connectionString", "scanExclusions", "scanProbeId",
+                  "tableHealthDatabaseServerId", "isTableHealthEnabled", "isArchived",
+                  "tableHealthCollectedAt"
+           FROM "DataStore"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(data_store_id)
+    .bind(project_id)
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let read = |e: sqlx::Error| e.to_string();
+    let is_archived: Option<bool> = row.try_get("isArchived").map_err(read)?;
+    let is_enabled: Option<bool> = row.try_get("isTableHealthEnabled").map_err(read)?;
+    if is_archived == Some(true) || is_enabled == Some(false) {
+        return Ok(None);
+    }
+    // A probe's store is collected by its probe, and a Database Agent's by its agent.
+    let probe: Option<Uuid> = row.try_get("scanProbeId").map_err(read)?;
+    let agent: Option<Uuid> = row.try_get("tableHealthDatabaseServerId").map_err(read)?;
+    if probe.is_some() || agent.is_some() {
+        return Ok(None);
+    }
+    let kind: String = row.try_get("kind").map_err(read)?;
+    let name: Option<String> = row.try_get("name").map_err(read)?;
+    if OBJECT_STORE_KINDS.contains(&kind.as_str()) {
+        record_failure(ctx.pool, data_store_id, &not_collected_here(&kind))
+            .await
+            .map_err(read)?;
+        return Ok(None);
+    }
+    let Some(engine) = collector_engine_of_kind(Some(&kind)) else {
+        return Ok(None);
+    };
+    let stored: Option<String> = row.try_get("connectionString").map_err(read)?;
+    let connection_string = stored
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            decrypt_with_rotation(&s, ctx.encryption_secret, ctx.previous_encryption_secret)
+                .unwrap_or(s)
+        })
+        .filter(|s| !s.trim().is_empty());
+    let Some(connection_string) = connection_string else {
+        let error = if engine == "bigquery" {
+            not_collected_here(&kind)
+        } else {
+            NO_CONNECTION_STRING.to_string()
+        };
+        record_failure(ctx.pool, data_store_id, &error)
+            .await
+            .map_err(read)?;
+        return Ok(None);
+    };
+    if !is_collected_here(engine) {
+        record_failure(ctx.pool, data_store_id, &not_collected_here(&kind))
+            .await
+            .map_err(read)?;
+        return Ok(None);
+    }
+
+    // The store's checks that are due run in the same session.
+    let now = Utc::now();
+    let plan = plan_due_checks(ctx.pool, ctx.service, data_store_id, engine, now)
+        .await
+        .map_err(read)?;
+    let exclusions: Vec<String> = row
+        .try_get::<Option<Value>, _>("scanExclusions")
+        .map_err(read)?
+        .and_then(|value| {
+            value.as_array().map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let last_collected_at: Option<DateTime<Utc>> =
+        row.try_get("tableHealthCollectedAt").map_err(read)?;
+    let options = TableHealthCollectOptions {
+        exclusions,
+        checks: plan.planned.clone(),
+        freshness_reads: plan.freshness_reads.clone(),
+        wait_when_busy: plan.wait_when_busy,
+        query_history_lookback_in_seconds: query_history_lookback_in_seconds(
+            last_collected_at,
+            now,
+        ),
+        ..TableHealthCollectOptions::new()
+    };
+    let collected = match database_connection_refusal(ctx.guard, engine, &connection_string).await {
+        Some(refusal) => Err(refusal),
+        None => collect_table_health(engine, &connection_string, &options).await,
+    };
+    let mut snapshot = match collected {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            record_failure(ctx.pool, data_store_id, &error)
+                .await
+                .map_err(read)?;
+            return Ok(None);
+        }
+    };
+    let store = IngestStore {
+        id: data_store_id,
+        project_id,
+        name: name.unwrap_or_default(),
+        kind,
+    };
+    let ingest = IngestContext {
+        pool: ctx.pool,
+        service: ctx.service,
+        writer: ctx.writer,
+        watched_tables: ctx.watched_tables,
+    };
+    let result = record_snapshot(&ingest, &store, &mut snapshot).await?;
+    let mut results = plan.refused;
+    results.extend(snapshot.check_results.take().unwrap_or_default());
+    record_check_results(
+        ctx.pool,
+        ctx.service,
+        ctx.writer,
+        &store,
+        &results,
+        snapshot.collected_at,
+    )
+    .await?;
+    Ok(Some(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_host_a_connection_string_reaches_is_read_as_its_driver_reads_it() {
+        assert_eq!(
+            database_connection_hosts("postgresql", "postgres://u:p@db.example.com:5432/shop"),
+            Ok(vec!["db.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@good.example.com/db?host=evil.internal"
+            ),
+            Ok(vec!["evil.internal".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("postgresql", "host=a.example.com,b.example.com dbname=x"),
+            Ok(vec![
+                "a.example.com".to_string(),
+                "b.example.com".to_string()
+            ])
+        );
+        assert_eq!(
+            database_connection_hosts("postgresql", "postgres:///db?host=/var/run/postgresql"),
+            Err(SOCKET_PATH_REFUSAL.to_string())
+        );
+        assert_eq!(
+            database_connection_hosts("mysql", "mariadb://u:p@maria.example.com:3306/app"),
+            Ok(vec!["maria.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("mysql", "mysql://u:p@x/app?socketPath=/tmp/mysql.sock"),
+            Err(SOCKET_PATH_REFUSAL.to_string())
+        );
+        // Every parameter the driver reads a host from, and every time it is named.
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@good.example.com/db?hostaddr=10.1.2.3"
+            ),
+            Ok(vec!["10.1.2.3".to_string(), "good.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@x/db?host=good.example.com&host=evil.internal"
+            ),
+            Ok(vec![
+                "good.example.com".to_string(),
+                "evil.internal".to_string()
+            ])
+        );
+        assert_eq!(
+            database_connection_hosts("mysql", "mysql://u:p@x/app?socket=/tmp/mysql.sock"),
+            Err(SOCKET_PATH_REFUSAL.to_string())
+        );
+        assert_eq!(
+            database_connection_hosts("mysql", "mysql://u:p@x.example.com/app?host=y.example.com"),
+            Ok(vec![
+                "y.example.com".to_string(),
+                "x.example.com".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn certificate_files_a_connection_string_names_are_refused_before_the_driver_connects() {
+        for connection_string in [
+            "postgres://u:p@db.example.com/shop?sslmode=verify-full&sslrootcert=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?ssl-root-cert=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?ssl-ca=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?sslcert=/no/such/client.crt&sslkey=/no/such/client.key",
+            "postgres://u:p@db.example.com/shop?ssl%72ootcert=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?SSLKEY=/no/such/client.key",
+            "  postgres://u:p@db.example.com/shop?ssl-key=/no/such/client.key  ",
+        ] {
+            for engine in ["postgresql", "redshift"] {
+                assert_eq!(
+                    database_connection_hosts(engine, connection_string),
+                    Err(POSTGRES_FILE_REFUSAL.to_string()),
+                    "{connection_string}"
+                );
+            }
+        }
+        for connection_string in [
+            "mysql://u:p@db.example.com/app?ssl-ca=/no/such/ca.pem",
+            "mysql://u:p@db.example.com/app?sslca=/no/such/ca.pem",
+            "mariadb://u:p@db.example.com/app?ssl-cert=/no/such/client.pem&ssl-key=/no/such/client.key",
+            "mysql://u:p@db.example.com/app?SSLKEY=/no/such/client.key",
+        ] {
+            assert_eq!(
+                database_connection_hosts("mysql", connection_string),
+                Err(MYSQL_FILE_REFUSAL.to_string()),
+                "{connection_string}"
+            );
+        }
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@db.example.com/shop?sslmode=verify-full"
+            ),
+            Ok(vec!["db.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "mysql",
+                "mysql://u:p@db.example.com/app?ssl-mode=VERIFY_IDENTITY"
+            ),
+            Ok(vec!["db.example.com".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_certificate_file_is_refused_before_any_host_is_looked_up() {
+        let guard = EgressDatabaseHostGuard {
+            block_private_addresses: true,
+        };
+        assert_eq!(
+            database_connection_refusal(
+                &guard,
+                "postgresql",
+                "postgres://u:p@db.example.com/shop?sslrootcert=/no/such/root.crt"
+            )
+            .await,
+            Some(POSTGRES_FILE_REFUSAL.to_string())
+        );
+        assert_eq!(
+            database_connection_refusal(
+                &guard,
+                "mysql",
+                "mysql://u:p@db.example.com/app?ssl-ca=/no/such/ca.pem"
+            )
+            .await,
+            Some(MYSQL_FILE_REFUSAL.to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_and_metadata_addresses_are_never_reached() {
+        let guard = EgressDatabaseHostGuard {
+            block_private_addresses: false,
+        };
+        assert_eq!(
+            database_connection_refusal(&guard, "postgresql", "postgres://u:p@127.0.0.1:5432/db")
+                .await,
+            Some("Database host 127.0.0.1 is not allowed: loopback address.".to_string())
+        );
+        assert_eq!(
+            database_connection_refusal(&guard, "mysql", "mysql://u:p@169.254.169.254/db").await,
+            Some("Database host 169.254.169.254 is not allowed: link-local address (cloud metadata range).".to_string())
+        );
+        assert_eq!(
+            database_connection_refusal(&guard, "postgresql", "postgres://u:p@10.0.0.5/db").await,
+            None
+        );
+        let saas = EgressDatabaseHostGuard {
+            block_private_addresses: true,
+        };
+        assert_eq!(
+            database_connection_refusal(&saas, "postgresql", "postgres://u:p@10.0.0.5/db").await,
+            Some("Database host 10.0.0.5 is not allowed: private network address.".to_string())
+        );
+        assert_eq!(
+            database_connection_refusal(&saas, "postgresql", "postgres:///db").await,
+            Some("Database host is required.".to_string())
+        );
+    }
+}

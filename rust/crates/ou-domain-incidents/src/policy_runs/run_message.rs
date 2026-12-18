@@ -17,13 +17,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval,
+    ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval, WorkspaceAccount,
     WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel,
+    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType,
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
-use ou_notifications::teams::build_adaptive_card_v15;
+use ou_notifications::teams::{build_adaptive_card_v15, MicrosoftTeamsServiceUrl};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -32,6 +32,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
+
+/// Why a live message whose stored Bot Framework address is not a Microsoft Teams host is not
+/// updated (Node's `MicrosoftTeamsServiceUrl.resolve`).
+pub const UNTRUSTED_TEAMS_SERVICE_URL_MESSAGE: &str = "The Microsoft Teams service URL stored for this conversation is not a Microsoft Bot Framework endpoint, so OneUptime will not send to it. Remove the OneUptime app from this team or chat in Microsoft Teams and add it again.";
 
 /// Prefix of `WorkspaceLiveMessage.messageKey` for on-call policy runs (`WorkspaceLiveMessageKey.forOnCallPolicyRun`).
 pub const ON_CALL_POLICY_RUN_MESSAGE_KEY_PREFIX: &str = "OnCallPolicyRun:";
@@ -484,8 +488,10 @@ pub async fn refresh_on_call_policy_run_message_now(
     let new_hash = content_hash_of(&plain_text, &markdown);
 
     let slack_client = SlackClient::new(&config.slack_api_base_url, config.enforce_slack_hosts);
+    // The bot's token goes to the Bot Framework address alone: no redirect is followed.
     let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .timeout(WORKSPACE_UPDATE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
 
@@ -539,16 +545,24 @@ pub async fn refresh_on_call_policy_run_message_now(
                     .map(|_| ())
                     .map_err(|err| err.to_string())
             }
-            "MicrosoftTeams" => {
+            "MicrosoftTeams" => 'teams: {
+                let stored = message_data
+                    .as_ref()
+                    .and_then(|d| d.get("serviceUrl"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty());
+                // A stored address is sent the bot's token only when it is a Microsoft Teams host
+                // (Node's `MicrosoftTeamsServiceUrl.resolve`).
+                if config.teams_service_url_override.is_none()
+                    && stored.is_some_and(|url| !MicrosoftTeamsServiceUrl::is_trusted(url))
+                {
+                    break 'teams Err(UNTRUSTED_TEAMS_SERVICE_URL_MESSAGE.to_string());
+                }
                 let service_url = config
                     .teams_service_url_override
                     .as_deref()
-                    .or_else(|| {
-                        message_data
-                            .as_ref()
-                            .and_then(|d| d.get("serviceUrl"))
-                            .and_then(Value::as_str)
-                    })
+                    .or(stored)
                     .unwrap_or("https://smba.trafficmanager.net/amer/")
                     .trim_end_matches('/');
                 let card = build_adaptive_card_v15(&plain_text, &markdown, &[], 0, false);
@@ -656,10 +670,8 @@ async fn load_workspace_auth_token(
 /// Coalesces concurrent `refresh_on_call_policy_run_message(execution_log_id)` calls per run so
 /// bursts of timeline updates produce at most one in-flight edit plus one follow-up pass.
 pub struct OnCallWorkspaceMessaging {
-    pool: PgPool,
-    config: RunMessageConfig,
+    refresher: RunMessageRefresher,
     fallback: Arc<dyn WorkspaceMessaging>,
-    state: Arc<Mutex<CoalesceState>>,
 }
 
 #[derive(Debug, Default)]
@@ -668,10 +680,90 @@ struct CoalesceState {
     rerun: HashSet<String>,
 }
 
+/// Draws the live Slack and Microsoft Teams message of an on-call run again in the background
+/// (`OnCallPolicyRunMessage.refresh`): it returns at once and never waits on a workspace, and
+/// the refreshes asked for one run while one is running join into one more pass, as Node's do.
+#[derive(Clone)]
+pub struct RunMessageRefresher {
+    pool: PgPool,
+    config: RunMessageConfig,
+    state: Arc<Mutex<CoalesceState>>,
+}
+
+impl std::fmt::Debug for RunMessageRefresher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunMessageRefresher")
+            .field("slack_api_base_url", &self.config.slack_api_base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunMessageRefresher {
+    /// A refresher reading `pool` and editing the messages as `config` says.
+    pub fn new(pool: PgPool, config: RunMessageConfig) -> Self {
+        Self {
+            pool,
+            config,
+            state: Arc::new(Mutex::new(CoalesceState::default())),
+        }
+    }
+
+    /// Draws the message of the run `execution_log_id` again, awaited.
+    pub async fn refresh_now(
+        &self,
+        execution_log_id: Uuid,
+    ) -> Result<RunMessageRefreshReport, DomainError> {
+        refresh_on_call_policy_run_message_now(&self.pool, execution_log_id, &self.config).await
+    }
+
+    /// Asks for the message of the run `execution_log_id` to be drawn again, in the
+    /// background. Outside a Tokio runtime nothing is drawn.
+    pub fn refresh(&self, execution_log_id: Uuid) {
+        let key = execution_log_id.to_string();
+        {
+            let mut guard = self.state.lock();
+            if guard.in_flight.contains(&key) {
+                guard.rerun.insert(key);
+                return;
+            }
+            guard.in_flight.insert(key.clone());
+        }
+
+        let pool = self.pool.clone();
+        let config = self.config.clone();
+        let state = Arc::clone(&self.state);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                loop {
+                    if let Err(err) =
+                        refresh_on_call_policy_run_message_now(&pool, execution_log_id, &config)
+                            .await
+                    {
+                        tracing::warn!(
+                            execution_log_id = %execution_log_id,
+                            error = %err,
+                            "Background OnCallPolicyRunMessage.refresh failed"
+                        );
+                    }
+                    let mut guard = state.lock();
+                    if guard.rerun.remove(&key) {
+                        continue;
+                    }
+                    guard.in_flight.remove(&key);
+                    break;
+                }
+            });
+        } else {
+            let mut guard = self.state.lock();
+            guard.in_flight.remove(&key);
+        }
+    }
+}
+
 impl std::fmt::Debug for OnCallWorkspaceMessaging {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnCallWorkspaceMessaging")
-            .field("slack_api_base_url", &self.config.slack_api_base_url)
+            .field("refresher", &self.refresher)
             .finish_non_exhaustive()
     }
 }
@@ -681,10 +773,8 @@ impl OnCallWorkspaceMessaging {
     /// and delegates unported non-on-call workspace operations to `NotPortedWorkspaceMessaging`.
     pub fn new(pool: PgPool, config: RunMessageConfig) -> Self {
         Self {
-            pool,
-            config,
+            refresher: RunMessageRefresher::new(pool, config),
             fallback: Arc::new(NotPortedWorkspaceMessaging),
-            state: Arc::new(Mutex::new(CoalesceState::default())),
         }
     }
 
@@ -695,10 +785,8 @@ impl OnCallWorkspaceMessaging {
         fallback: Arc<dyn WorkspaceMessaging>,
     ) -> Self {
         Self {
-            pool,
-            config,
+            refresher: RunMessageRefresher::new(pool, config),
             fallback,
-            state: Arc::new(Mutex::new(CoalesceState::default())),
         }
     }
 
@@ -707,7 +795,7 @@ impl OnCallWorkspaceMessaging {
         &self,
         execution_log_id: Uuid,
     ) -> Result<RunMessageRefreshReport, DomainError> {
-        refresh_on_call_policy_run_message_now(&self.pool, execution_log_id, &self.config).await
+        self.refresher.refresh_now(execution_log_id).await
     }
 }
 
@@ -745,8 +833,27 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
         self.fallback.post_message(message).await
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.fallback.post_held_messages(record).await
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         self.fallback.post_messages_together(messages).await;
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.fallback.connected_workspaces(project_id).await
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.fallback
+            .account_in_workspace(project_id, user_id, workspace_type)
+            .await
     }
 
     async fn invite_users(
@@ -777,45 +884,8 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
     }
 
     fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
-        let Ok(run_uuid) = Uuid::parse_str(execution_log_id.trim()) else {
-            return;
-        };
-        let key = run_uuid.to_string();
-        {
-            let mut guard = self.state.lock();
-            if guard.in_flight.contains(&key) {
-                guard.rerun.insert(key);
-                return;
-            }
-            guard.in_flight.insert(key.clone());
-        }
-
-        let pool = self.pool.clone();
-        let config = self.config.clone();
-        let state = Arc::clone(&self.state);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                loop {
-                    if let Err(err) =
-                        refresh_on_call_policy_run_message_now(&pool, run_uuid, &config).await
-                    {
-                        tracing::warn!(
-                            execution_log_id = %run_uuid,
-                            error = %err,
-                            "Background OnCallPolicyRunMessage.refresh failed"
-                        );
-                    }
-                    let mut guard = state.lock();
-                    if guard.rerun.remove(&key) {
-                        continue;
-                    }
-                    guard.in_flight.remove(&key);
-                    break;
-                }
-            });
-        } else {
-            let mut guard = self.state.lock();
-            guard.in_flight.remove(&key);
+        if let Ok(run_uuid) = Uuid::parse_str(execution_log_id.trim()) {
+            self.refresher.refresh(run_uuid);
         }
     }
 

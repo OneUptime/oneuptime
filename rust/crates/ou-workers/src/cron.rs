@@ -10,6 +10,7 @@ use chrono::{
     Utc,
 };
 use ou_cache::CacheBackend;
+use ou_runtime::app_metrics::cron as cron_metrics;
 use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -966,6 +967,90 @@ pub enum HandlerError {
     /// General job failure.
     #[error("job failed: {0}")]
     Failed(String),
+    /// A one-off job whose turn has not come, as what it must come after is still being
+    /// done: its queue runs it again after `wait`, and the run is not one of its attempts.
+    /// A scheduled job has no turn to wait for: its run fails.
+    #[error("job waits for its turn: {reason}")]
+    NotItsTurn {
+        /// How long until it looks again.
+        wait: Duration,
+        /// What it waits for.
+        reason: String,
+    },
+    /// A failure for an error that had causes of its own
+    /// ([`HandlerError::caused_by`]): what the failed job keeps in place of
+    /// the stack trace Node kept of a JavaScript error.
+    #[error("job failed: {message}")]
+    Caused {
+        /// What the job failed with, as [`HandlerError::Failed`] says it.
+        message: String,
+        /// The errors that caused it, outermost first, each in its own words.
+        causes: Vec<String>,
+    },
+}
+
+/// The most causes a [`HandlerError::Caused`] keeps.
+const MAX_CAUSES: usize = 16;
+
+impl HandlerError {
+    /// A failure for `err`, keeping the errors that caused it (its
+    /// `source()`s): [`HandlerError::Caused`], or [`HandlerError::Failed`]
+    /// where it has no cause its own words do not already say.
+    pub fn caused_by(err: &(dyn std::error::Error + 'static)) -> Self {
+        Self::failed_because(err.to_string(), err)
+    }
+
+    /// A failure said in `message`, caused by `err`: `err` and the errors
+    /// that caused it are kept, but for those `message` or a cause before
+    /// already says; [`HandlerError::Failed`] where none is left.
+    pub fn failed_because(
+        message: impl Into<String>,
+        err: &(dyn std::error::Error + 'static),
+    ) -> Self {
+        let message = message.into();
+        let mut said = message.clone();
+        let mut causes = Vec::new();
+        let mut next = Some(err);
+        while let Some(cause) = next {
+            if causes.len() == MAX_CAUSES {
+                break;
+            }
+            let words = cause.to_string();
+            let words = words.trim();
+            if !words.is_empty() && !said.contains(words) {
+                said.push('\n');
+                said.push_str(words);
+                causes.push(words.to_string());
+            }
+            next = cause.source();
+        }
+        if causes.is_empty() {
+            Self::Failed(message)
+        } else {
+            Self::Caused { message, causes }
+        }
+    }
+
+    /// What the job failed with, without the words saying how
+    /// (Node's `error.message`).
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Timeout(message)
+            | Self::Failed(message)
+            | Self::NotItsTurn {
+                reason: message, ..
+            }
+            | Self::Caused { message, .. } => message,
+        }
+    }
+
+    /// The errors that caused it, outermost first; none where it kept none.
+    pub fn causes(&self) -> &[String] {
+        match self {
+            Self::Caused { causes, .. } => causes,
+            Self::Timeout(_) | Self::Failed(_) | Self::NotItsTurn { .. } => &[],
+        }
+    }
 }
 
 /// Asynchronous handler trait stored inside [`JobDictionary`].
@@ -1301,9 +1386,20 @@ impl BasicCronEntry {
         }
 
         loop {
-            if let Err(err) = self.task.tick().await {
-                tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
-            }
+            let started = Instant::now();
+            let outcome = match self.task.tick().await {
+                Ok(()) => cron_metrics::Outcome::Success,
+                Err(err) => {
+                    tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
+                    cron_metrics::Outcome::Error
+                }
+            };
+            cron_metrics::record_run(
+                &self.job_name,
+                cron_metrics::Runner::Timer,
+                outcome,
+                started.elapsed(),
+            );
             if !self.run_again_requested.swap(false, Ordering::SeqCst) {
                 break;
             }
@@ -1510,7 +1606,7 @@ impl ServerAlertsCheckStore for InMemoryServerAlertsCheckStore {
 
 /// Valkey key where Node's `OwnCheckRuns` keeps when `ServerAlerts:TellMasterAdmins`
 /// last succeeded (`GlobalCache.formatKey("own-check-last-run", "server-alerts")`).
-pub const OWN_CHECK_SERVER_ALERTS_KEY: &str = "own-check-last-run-server-alerts";
+pub const OWN_CHECK_SERVER_ALERTS_KEY: &str = ou_admin::own_work::SERVER_ALERTS_RUN_KEY;
 
 /// How long an `OwnCheckRuns` record is kept (7 days, `OWN_CHECK_RUN_TTL_IN_SECONDS`).
 pub const OWN_CHECK_RUN_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);

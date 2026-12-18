@@ -784,7 +784,7 @@ pub fn owned_records_condition(
 /// A permission the caller holds globally - `Public` and `CurrentUser`, which every caller holds,
 /// among them - grants as a row over the whole project does, as Node reads the rows of the
 /// caller's global permissions.
-fn owned_only_team_ids(
+pub fn owned_only_team_ids(
     table: &PgTableDescriptor,
     props: &InteractionProps,
     op: DatabaseRequestType,
@@ -817,9 +817,35 @@ fn owned_only_team_ids(
     Some(team_ids)
 }
 
+/// Whether every row of the caller's that grants `op` on `table` is scoped to Owned, whether
+/// the scope narrows the model's records or not (Node's
+/// `OwnedScopePermission.isGrantedOnlyAsOwned`): a custom role is given to teams of every owner,
+/// so a grant limited to the teams someone owns may not change one. False for the server itself,
+/// a master admin, a caller with no row granting it, and one whose rows reach the whole project.
+pub fn is_granted_only_as_owned(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return false;
+    }
+    let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+    let accepted = RbacEngine::table_permissions(table, op);
+    let wildcard = operational_wildcard_for(table, op);
+    let rows = held.matching_allow_rows(accepted, wildcard);
+    let usable_wildcard = wildcard.filter(|wildcard| !held.blocked.contains(*wildcard));
+    let reaches_project = accepted
+        .iter()
+        .copied()
+        .chain(usable_wildcard)
+        .any(|permission| held.allowed_project_wide.contains(permission));
+    !rows.is_empty() && !reaches_project && rows.iter().all(|row| row.is_owned_scoped())
+}
+
 /// What a refusal calls the records `model` takes its owners from: its first parent's plural name
 /// (Node's `CreateScopePermission.getOwnedParentPluralName`).
-fn parents_plural_name(model: &OwnedThrough) -> &'static str {
+pub(crate) fn parents_plural_name(model: &OwnedThrough) -> &'static str {
     model
         .parents
         .first()
@@ -1008,7 +1034,7 @@ impl PgService {
     /// `owned_parent_ids` - a parent they are to own once the create it comes with is saved - or,
     /// where the model keeps them for the project, the project itself. No parent at all is let
     /// through only where records of no parent belong to the project.
-    async fn is_owned_parent(
+    pub(crate) async fn is_owned_parent(
         &self,
         model: &OwnedThrough,
         parent_id: Option<String>,

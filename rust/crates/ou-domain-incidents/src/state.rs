@@ -3,6 +3,10 @@
 //! Phase 5 Wave 3 (Incidents, Alerts, Episodes, Postmortems) and Wave 4
 //! (On-Call Duty Policies, Schedules, Escalations, Mobile Contract).
 
+use crate::call_transcripts::CallTranscripts;
+use crate::draft_prompts::template_of;
+pub use crate::draft_prompts::NoteAudience;
+use crate::readiness::ReadinessFacts;
 use crate::schedule_math::{
     HolidayDates, LayerConfig, RestrictionTimes, ScheduleLayersState, UserOverrideRecord,
 };
@@ -15,7 +19,7 @@ use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::service::{AuditEmitter, AuditEvent};
-use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
+use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1692,7 +1696,7 @@ pub struct UserReadinessProfile {
     pub last_setup_reminder_sent_at: Option<DateTime<Utc>>,
 }
 
-/// Project-level flags that shape On-Call Readiness answers (`Project`).
+/// What of a project, and of the server, On-Call Readiness answers turn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectReadinessSettings {
@@ -1702,6 +1706,15 @@ pub struct ProjectReadinessSettings {
     /// Whether the project asks on-call responders for a verified phone method
     /// (`Project.requirePhoneMethodForOnCall`).
     pub require_phone_method_for_on_call: bool,
+    /// Whether the project sends SMS (`Project.enableSmsNotifications`), calls, WhatsApp and
+    /// Telegram messages: a method on a channel that is off reaches nobody.
+    pub enable_sms_notifications: bool,
+    pub enable_call_notifications: bool,
+    pub enable_whatsapp_notifications: bool,
+    pub enable_telegram_notifications: bool,
+    /// Whether push notifications are off for the whole server
+    /// (`GlobalConfig.disablePushNotifications`).
+    pub is_push_turned_off_on_server: bool,
 }
 
 impl Default for ProjectReadinessSettings {
@@ -1709,6 +1722,11 @@ impl Default for ProjectReadinessSettings {
         Self {
             is_fallback_enabled: true,
             require_phone_method_for_on_call: false,
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_telegram_notifications: true,
+            is_push_turned_off_on_server: false,
         }
     }
 }
@@ -1866,33 +1884,78 @@ pub struct CallSummaryOutput {
     pub suggested_root_cause: Option<String>,
 }
 
+/// What "Generate with AI" drafts, and of which kind of record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftKind {
+    /// An incident's postmortem (`IncidentAPI.generatePostmortemFromAI`).
+    IncidentPostmortem,
+    /// An incident's public or internal note (`IncidentAPI.generateNoteFromAI`).
+    IncidentNote(NoteAudience),
+    /// An incident episode's postmortem (`IncidentEpisodeAPI.generatePostmortemFromAI`).
+    EpisodePostmortem,
+    /// An alert's internal note (`AlertAPI.generateNoteFromAI`): alerts have no public notes.
+    AlertNote,
+    /// A scheduled maintenance event's public or internal note
+    /// (`ScheduledMaintenanceAPI.generateNoteFromAI`).
+    ScheduledMaintenanceNote(NoteAudience),
+}
+
+impl DraftKind {
+    /// Whether the draft is a postmortem, not a note.
+    pub fn is_postmortem(self) -> bool {
+        matches!(self, Self::IncidentPostmortem | Self::EpisodePostmortem)
+    }
+
+    /// The note's audience as the Dashboard names it ("public", "internal"); `None` for a
+    /// postmortem.
+    pub fn note_type(self) -> Option<&'static str> {
+        match self {
+            Self::IncidentNote(audience) | Self::ScheduledMaintenanceNote(audience) => {
+                Some(audience.as_str())
+            }
+            Self::AlertNote => Some(NoteAudience::Internal.as_str()),
+            Self::IncidentPostmortem | Self::EpisodePostmortem => None,
+        }
+    }
+}
+
+/// A draft "Generate with AI" asks for: of which record, in which project, for whom. The
+/// route has found the record and checked that the caller may have it drafted; the provider
+/// reads what the draft is written from, the record's notes as `reader` may read them.
+#[derive(Debug, Clone)]
+pub struct DraftRequest {
+    /// The record's project.
+    pub project_id: String,
+    /// What is drafted.
+    pub kind: DraftKind,
+    /// The record's ID.
+    pub record_id: String,
+    /// The record's title.
+    pub record_title: String,
+    /// The template to fill in, as the Dashboard sent it.
+    pub template: Option<String>,
+    /// Who the draft is for: the caller, or OneUptime for a draft nobody asked for.
+    pub reader: InteractionProps,
+    /// The LLM provider a postmortem rule picks; the project's own without one.
+    pub llm_provider_id: Option<Uuid>,
+}
+
 /// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
 #[async_trait]
 pub trait AiDraftProvider: Send + Sync + fmt::Debug {
-    /// Generates a postmortem markdown draft.
-    async fn generate_postmortem(
-        &self,
-        project_id: &str,
-        subject_title: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError>;
-
-    /// Generates a public or internal note draft.
-    async fn generate_note(
-        &self,
-        project_id: &str,
-        subject_title: &str,
-        note_type: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError>;
+    /// Drafts a postmortem or a note (Markdown) of a record from what is recorded on it: the
+    /// record, its state timeline, its notes and the rest Node's context builders read.
+    async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError>;
 
     /// Summarizes a video call transcript into structured cited `CallSummary` v1 JSON,
-    /// optionally suggesting a root cause only when supported by transcript citations.
+    /// optionally suggesting a root cause only when supported by transcript citations; for
+    /// `user_id`, when a person asked.
     async fn summarize_call_transcript(
         &self,
         project_id: &str,
         call_id: &str,
         transcript: &str,
+        user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError>;
 
     /// Starts an AI code task (`PullRequest` or `Test`) for a postmortem action item.
@@ -1914,27 +1977,21 @@ pub struct ReferenceAiDraftProvider;
 
 #[async_trait]
 impl AiDraftProvider for ReferenceAiDraftProvider {
-    async fn generate_postmortem(
-        &self,
-        _project_id: &str,
-        subject_title: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        let tmpl = template.unwrap_or("Standard Postmortem");
-        Ok(format!(
-            "# Postmortem: {subject_title}\n\nTemplate: {tmpl}\n\n## Summary\nAutomated draft generated for {subject_title}."
-        ))
-    }
-
-    async fn generate_note(
-        &self,
-        _project_id: &str,
-        subject_title: &str,
-        note_type: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        let tmpl = template.unwrap_or("Default");
-        Ok(format!("AI {note_type} note ({tmpl}) for {subject_title}."))
+    async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError> {
+        let title = &request.record_title;
+        let template = template_of(request.template.as_deref());
+        match request.kind.note_type() {
+            None => {
+                let tmpl = template.unwrap_or("Standard Postmortem");
+                Ok(format!(
+                    "# Postmortem: {title}\n\nTemplate: {tmpl}\n\n## Summary\nAutomated draft generated for {title}."
+                ))
+            }
+            Some(note_type) => {
+                let tmpl = template.unwrap_or("Default");
+                Ok(format!("AI {note_type} note ({tmpl}) for {title}."))
+            }
+        }
     }
 
     async fn summarize_call_transcript(
@@ -1942,6 +1999,7 @@ impl AiDraftProvider for ReferenceAiDraftProvider {
         _project_id: &str,
         call_id: &str,
         transcript: &str,
+        _user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError> {
         crate::live_ai::reference_call_summary(call_id, transcript)
     }
@@ -1974,22 +2032,7 @@ pub struct UnconfiguredAiDraftProvider;
 
 #[async_trait]
 impl AiDraftProvider for UnconfiguredAiDraftProvider {
-    async fn generate_postmortem(
-        &self,
-        _project_id: &str,
-        _subject_title: &str,
-        _template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
-    }
-
-    async fn generate_note(
-        &self,
-        _project_id: &str,
-        _subject_title: &str,
-        _note_type: &str,
-        _template: Option<&str>,
-    ) -> Result<String, DomainError> {
+    async fn generate_draft(&self, _request: &DraftRequest) -> Result<String, DomainError> {
         Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
     }
 
@@ -1998,6 +2041,7 @@ impl AiDraftProvider for UnconfiguredAiDraftProvider {
         _project_id: &str,
         _call_id: &str,
         _transcript: &str,
+        _user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError> {
         Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
     }
@@ -3500,7 +3544,32 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// Upserts a user readiness profile.
     async fn upsert_user_readiness(&self, profile: UserReadinessProfile)
         -> Result<(), DomainError>;
-    /// Reads project-level readiness flags (`isFallbackEnabled`, `requirePhoneMethodForOnCall`).
+    /// What the readiness of `user_ids` is worked out from, in the project or not: one that is
+    /// no account is left out.
+    async fn readiness_facts(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<Vec<ReadinessFacts>, DomainError> {
+        let mut facts = Vec::with_capacity(user_ids.len());
+        for user_id in user_ids {
+            if let Some(profile) = self.get_user_readiness(project_id, user_id).await? {
+                let undelivered = profile
+                    .methods
+                    .iter()
+                    .filter(|method| method.is_undelivered)
+                    .map(|method| (method.method_id.clone(), Vec::new()))
+                    .collect();
+                facts.push(ReadinessFacts {
+                    profile,
+                    undelivered,
+                    ..ReadinessFacts::default()
+                });
+            }
+        }
+        Ok(facts)
+    }
+    /// What of the project and the server readiness turns on.
     async fn get_project_readiness_settings(
         &self,
         _project_id: &str,
@@ -4947,6 +5016,16 @@ pub struct IncidentsDomainState {
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
     /// Setup Health's settings, its findings kept a minute and its computations under way.
     pub setup_health: crate::setup_health::SetupHealthHub,
+    /// The database service the app's own writes go through (`set_record_service`): what a
+    /// record's page asks of the checks a write runs (`record_access`) is asked of it.
+    record_service: RwLock<Option<Arc<PgService>>>,
+    /// The work on incidents' calls' transcripts (`set_call_transcripts`).
+    call_transcripts: RwLock<Option<CallTranscripts>>,
+    /// What tells a save of a schedule's layers at once, as the workers' jobs tell a change:
+    /// set by the server ([`Self::set_schedule_change_teller`]). Without it, a save is held
+    /// for `OnCallDutySchedule:TellLayerChanges`.
+    schedule_change_teller:
+        RwLock<Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>>,
 }
 
 impl fmt::Debug for IncidentsDomainState {
@@ -5084,6 +5163,9 @@ impl IncidentsDomainState {
             is_billing_enabled: RwLock::new(false),
             extra_metadata: RwLock::new(BTreeMap::new()),
             setup_health: crate::setup_health::SetupHealthHub::default(),
+            record_service: RwLock::new(None),
+            call_transcripts: RwLock::new(None),
+            schedule_change_teller: RwLock::new(None),
         })
     }
 
@@ -5235,6 +5317,46 @@ impl IncidentsDomainState {
     /// Where this server is reached, when it is set.
     pub fn public_base_url(&self) -> Option<String> {
         self.public_base_url.read().clone()
+    }
+
+    /// Asks what a record's page offers (`record_access`) of `service`, the database service the
+    /// app's own writes go through - with its plan and edition checks - so the answer is worked
+    /// out by the checks those writes run. Until it is set, the question is answered as not
+    /// available.
+    pub fn set_record_service(&self, service: Arc<PgService>) {
+        *self.record_service.write() = Some(service);
+    }
+
+    /// The database service set with [`Self::set_record_service`], if any.
+    pub fn record_service(&self) -> Option<Arc<PgService>> {
+        self.record_service.read().clone()
+    }
+
+    /// Sets what the routes of a call's transcript work on it with
+    /// ([`crate::call_transcripts::CallTranscripts`]).
+    pub fn set_call_transcripts(&self, transcripts: CallTranscripts) {
+        *self.call_transcripts.write() = Some(transcripts);
+    }
+
+    /// The work on calls' transcripts set with [`Self::set_call_transcripts`], if any.
+    pub fn call_transcripts(&self) -> Option<CallTranscripts> {
+        self.call_transcripts.read().clone()
+    }
+
+    /// Tells a save of a schedule's layers at once through `teller`: who is on call, its
+    /// people, its shift version and its reminders (`ScheduleLayersSave`, step 6).
+    pub fn set_schedule_change_teller(
+        &self,
+        teller: impl Into<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>,
+    ) {
+        *self.schedule_change_teller.write() = Some(teller.into());
+    }
+
+    /// What tells a save of a schedule's layers at once, when the server gave one.
+    pub fn schedule_change_teller(
+        &self,
+    ) -> Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>> {
+        self.schedule_change_teller.read().clone()
     }
 
     /// Wires the live server-wide [`ServerProducts`] reader (backed by

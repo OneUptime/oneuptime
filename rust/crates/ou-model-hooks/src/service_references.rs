@@ -597,7 +597,7 @@ fn target_of(table: &PgTableDescriptor, property: &str) -> Result<&'static str, 
         })
 }
 
-fn table_named(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub(crate) fn table_named(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     find_table(name)
         .ok_or_else(|| DbError::Database(format!("{name} is not a table OneUptime has.")))
 }
@@ -1088,7 +1088,7 @@ fn slo_ids(values: &[Value]) -> Vec<String> {
 
 /// `SloRecordReferenceValidator.validateServiceLevelObjectivesBelongToProject`: every SLO the
 /// values name is one of the project's, read pinned to it, so another project's is never read.
-async fn check_slos(
+pub(crate) async fn check_slos(
     service: &PgService,
     project: Option<&str>,
     subject: &str,

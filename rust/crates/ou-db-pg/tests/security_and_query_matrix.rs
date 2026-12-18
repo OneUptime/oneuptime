@@ -7,7 +7,7 @@ use ou_db_pg::{
     ColumnWithholdingPlan, DatabaseRequestType, DbError, HeldPermissions, InMemoryPgExecutor,
     InteractionProps, NoopPgHooks, ParamBinder, PermissionScope, PgDriverErrorInfo, PgHooks, PgRow,
     PgService, PgServiceConfig, PlanType, PostgresErrorTranslator, PubSubRealtimeEmitter,
-    RbacEngine, ReadReplicaDecision, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch, Slug,
+    RbacEngine, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch, Slug,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 use ou_schema_ir::PgTableDescriptor;
@@ -501,11 +501,12 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
     let rr = ReadReplicaRouter::new(true);
     let writer = InteractionProps::for_user(U1, Some(P1));
     let other_reader = InteractionProps::for_user(U2, Some(P1));
-    rr.mark_write(&writer, "IncidentFeed");
-    assert_eq!(
-        rr.decide(&other_reader, "IncidentFeed", Some(0)),
-        ReadReplicaDecision::PrimaryRecentWrite
+    rr.mark_write(&writer, "IncidentFeed", &[]).await;
+    assert!(
+        !rr.may_read_from_replica(&other_reader, "IncidentFeed")
+            .await
     );
+    assert!(rr.may_read_from_replica(&other_reader, "AlertFeed").await);
 
     // 4. PubSubRealtimeEmitter Debug & global channel
     let rt = PubSubRealtimeEmitter::new(Arc::new(LocalCacheBackend::new(16)));
@@ -1342,10 +1343,13 @@ fn rbac_column_level_create_and_update_blocks_and_missing_permissions(
     let repo = find_table("CodeRepository").ok_or("CodeRepository")?;
     let member = tenant_user(U1, P1, vec![UserPermission::allow("CodeMember")]);
     let create_secret = json!({ "name": "repo", "secretToken": "tok" });
-    assert!(matches!(
-        rbac.check_create_permission(repo, create_secret.as_object().ok_or("o")?, &member, vec![]),
-        Err(DbError::NotAuthorized(_))
-    ));
+    let refused =
+        rbac.check_create_permission(repo, create_secret.as_object().ok_or("o")?, &member, vec![]);
+    let words = "User is not allowed to create on secretToken column of Code Repository. You need one of these permissions: ";
+    assert!(
+        matches!(&refused, Err(DbError::BadData(said)) if said.starts_with(words)),
+        "{refused:?}"
+    );
 
     // Column-level table-wide block WITH team name on create
     let blocked_with_team = tenant_user(
@@ -1961,7 +1965,8 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         Err(DbError::BadData(_))
     ));
 
-    // Hashed column on table WITHOUT passwordSalt (StatusPage.masterPassword -> legacy_hash_bare!) & empty string skipped
+    // A hashed column is hashed with its own salt column (StatusPage.masterPassword ->
+    // masterPasswordSalt, Node's hashSaltColumn), never bare; an empty string is skipped
     let sp = service
         .create(
             status_page,
@@ -1975,7 +1980,10 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         .await?;
     let sp_stored_pw = sp.record["masterPassword"].as_str().ok_or("pw")?;
     assert_ne!(sp_stored_pw, "s3cr3t-password");
-    assert!(!sp_stored_pw.starts_with("scrypt$"));
+    assert!(sp_stored_pw.starts_with("scrypt$"), "{sp_stored_pw}");
+    assert!(sp.record["masterPasswordSalt"]
+        .as_str()
+        .is_some_and(|salt| !salt.is_empty()));
 
     // Plaintext (non-U2FsdGVkX1) stored in encrypted column passes through decrypt_row unchanged
     let plain_secret_id = Uuid::new_v4();
@@ -3518,29 +3526,21 @@ fn service_postgres_error_translator_never_echoes_conflicting_values(
     Ok(())
 }
 
-#[test]
-fn service_read_replica_router_respects_lag_and_ryw_window(
+#[tokio::test]
+async fn service_read_replica_router_keeps_the_writers_reads_on_the_primary_for_its_window(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let router = ReadReplicaRouter::new(true);
+    let router = ReadReplicaRouter::new(true).with_window(std::time::Duration::from_millis(200));
     let mut props = InteractionProps::for_user(U1, Some(P1));
     props.use_read_replica = true;
 
-    // Healthy lag (200ms) routes to replica
-    assert_eq!(
-        router.decide(&props, "Incident", Some(200)),
-        ReadReplicaDecision::Replica
-    );
-    // Excessive lag (>1000ms) falls back to primary
-    assert_eq!(
-        router.decide(&props, "Incident", Some(1500)),
-        ReadReplicaDecision::PrimaryReplicaBehind
-    );
-    // After marking a write, 5000ms read-your-writes window pins caller to primary
-    router.mark_write(&props, "Incident");
-    assert_eq!(
-        router.decide(&props, "Incident", Some(0)),
-        ReadReplicaDecision::PrimaryRecentWrite
-    );
+    // No write in the window: the replica may serve the read.
+    assert!(router.may_read_from_replica(&props, "Incident").await);
+    // After the caller's write, its reads are the primary's for the window, in any table.
+    router.mark_write(&props, "Incident", &[]).await;
+    assert!(!router.may_read_from_replica(&props, "Incident").await);
+    assert!(!router.may_read_from_replica(&props, "Monitor").await);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(router.may_read_from_replica(&props, "Incident").await);
     Ok(())
 }
 

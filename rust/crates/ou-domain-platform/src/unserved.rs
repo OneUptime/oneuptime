@@ -406,7 +406,7 @@ fn is_granted_any(
 
 /// `HeldPermissionsUtil.holdsAnyOf`: granted one of `accepted` (or the
 /// wildcard), and blocked from none of them.
-fn holds_any_of(
+pub(crate) fn holds_any_of(
     props: &InteractionProps,
     accepted: &[&str],
     wildcard: Option<&str>,
@@ -417,6 +417,11 @@ fn holds_any_of(
         .iter()
         .any(|&permission| is_blocked(&held, permission, across_project))
         && is_granted_any(&held, accepted, wildcard, across_project)
+}
+
+/// `CallerPermission.holdsAnyOf` of `accepted`, for a route that answers what its caller may do.
+pub(crate) fn caller_holds_any(props: &InteractionProps, accepted: &[&str]) -> bool {
+    holds_any_of(props, accepted, None, false)
 }
 
 impl Holding {

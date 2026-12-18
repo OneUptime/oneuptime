@@ -31,6 +31,7 @@ flowchart TB
 - Un monitor Server / VM nel vostro progetto.
 - Il permesso di modificare i monitor. La chiave segreta, e i comandi di configurazione che la contengono, vengono mostrati solo a chi può modificare i monitor.
 - Accesso root (Linux, macOS) o da amministratore (Windows) sul server. L'agente si installa come servizio di sistema.
+- Linux with systemd, macOS or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - HTTPS in uscita dal server verso il vostro URL di OneUptime, direttamente o tramite un proxy HTTP.
 
 ## Collegare l'agente
@@ -151,6 +152,12 @@ Eseguite `sudo oneuptime-infrastructure-agent status` (senza `sudo` su Windows):
 :::
 
 ## Riferimento dell'agente
+
+### Supported systems
+
+The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64: as a systemd service on Linux, a launchd job on macOS and a Windows service on Windows. On any other system, the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+No agent is built for FreeBSD or OpenBSD, and on Linux without systemd, such as Alpine Linux or Termux, the agent cannot install itself as a service. A server there can keep the agent of 18.7.0, which goes on reporting to OneUptime but gets none of the fixes that come after it: see [Upgrading](/docs/installation/upgrading).
 
 ### Comandi
 

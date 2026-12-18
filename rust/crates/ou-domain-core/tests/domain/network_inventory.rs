@@ -523,7 +523,7 @@ fn every_route() -> Vec<Route> {
         ),
         post_route(
             "/api/network-traffic/unlink-appliance",
-            json!({ "applianceId": "Q2XX-0001" }),
+            json!({ "networkDeviceId": DEVICE_CORE }),
             true,
         ),
         post_route(
@@ -743,10 +743,18 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
     ("iot-device", "Invalid Fleet ID"),
 ];
 
-/// Whether a route reads its record and inventory from Postgres alone, so a
-/// store without it finds no such record (tested in `infra_inventory_pg`).
+/// Whether a route reads its records from Postgres alone, so a store without
+/// it finds no such record, or nothing to count (tested in `infra_inventory_pg`
+/// and `app_platforms_pg`). As Node's, such a route answers a record the caller
+/// may not read as one that is not there.
 fn reads_postgres_inventory(uri: &str) -> bool {
     uri.starts_with("/api/kubernetes-resource/")
+        || uri == "/api/cloud-resource/app-platforms-summary"
+        || uri.starts_with("/api/proxmox-resource/remove-node/")
+        || (uri.starts_with("/api/host/")
+            && (uri.ends_with("/try-collector-config-again")
+                || uri.ends_with("/retry-probe-collection")))
+        || uri.starts_with("/api/cloud-connection/app-service-site/")
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
                 && uri.starts_with(&format!("/api/{prefix}/inventory-summary/"))
@@ -927,13 +935,14 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "/api/network-device-discovery-scan/x/run",
             "Invalid scanId.",
         ),
+        // As Node's `readIdParam` words it for an import.
         (
             "/api/network-device-discovery-import/import/x/stop",
-            "Invalid importId.",
+            "This import was not found.",
         ),
         (
             "/api/network-device-discovery-import/import/x/retry",
-            "Invalid importId.",
+            "This import was not found.",
         ),
         (
             "/api/network-controller-connection/x/read-now",
@@ -943,12 +952,16 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "/api/network-controller-connection/x/add-devices",
             "Invalid connectionId.",
         ),
-        ("/api/network-site-assignment-rule/x/run", "Invalid ruleId."),
+        // As Node's `NetworkRuleRun.readRuleId` words it for every network rule.
+        (
+            "/api/network-site-assignment-rule/x/run",
+            "Invalid Rule ID.",
+        ),
         (
             "/api/network-device-auto-import-rule/x/run",
-            "Invalid ruleId.",
+            "Invalid Rule ID.",
         ),
-        ("/api/network-device-label-rule/x/run", "Invalid ruleId."),
+        ("/api/network-device-label-rule/x/run", "Invalid Rule ID."),
         ("/api/host/x/cloud-machine", "Invalid host ID."),
         ("/api/host/x/try-collector-config-again", "Invalid host ID."),
         ("/api/host/x/retry-probe-collection", "Invalid host ID."),
@@ -1035,11 +1048,11 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
     for (uri, message) in [
         (
             "/api/network-device-discovery-import/import/x",
-            "Invalid importId.",
+            "This import was not found.",
         ),
         (
             "/api/network-device-discovery-import/scan/x/latest",
-            "Invalid scanId.",
+            "This discovery scan was not found.",
         ),
         (
             "/api/host-log-session/x/lines",
@@ -1840,113 +1853,68 @@ async fn device_names(fx: &Fixture, project: &str) -> Res<Vec<String>> {
     Ok(names)
 }
 
-/// A preview shows `{ hasRules, items }` (redacting `ruleId`/`ruleName` when
-/// the caller lacks `NetworkDeviceNamingRule` Read) and `plan` shows each
-/// device's name before and after the template without renaming anything.
+/// The naming routes read the rules, scans, discovered devices and devices
+/// from PostgreSQL, as Node's `NetworkDeviceNamingAPI` does (their answers are
+/// pinned in `network_inventory_pg_ch`). A store without it holds no naming
+/// rule: the previews and the plan say so in the shapes the Dashboard reads,
+/// and an apply renames nothing.
 #[tokio::test]
-async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
+async fn a_store_without_postgres_holds_no_naming_rule() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for route in ["preview-scan", "preview-discovered-devices"] {
+    for (route, body) in [
+        (
+            "preview-scan",
+            json!({ "scanId": SCAN, "ipAddresses": ["10.0.0.1"] }),
+        ),
+        (
+            "preview-discovered-devices",
+            json!({ "endpointIds": [SPOTTED_PRINTER] }),
+        ),
+    ] {
         let reply = fx
             .post(&format!("/api/network-device-naming/{route}"))
             .by_member()
-            .json(json!({ "template": "acme-{hostname}" }))
+            .json(body)
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json["hasRules"], true);
-        let items = by("key", &reply.json["items"]);
-        assert_eq!(items.len(), 3);
-        assert_eq!(items[0]["discoveredName"], "core-sw-1");
-        assert_eq!(items[0]["name"], "acme-core-sw-1");
-        assert_eq!(items[0]["outcome"], "Named");
-        assert_eq!(items[0]["ruleName"], "Naming Rule");
-
-        // A caller who can read discovery scans / discovered devices but NOT
-        // naming rules gets proposed names with `ruleId` and `ruleName` redacted (`#13942`).
-        let perm = if route == "preview-scan" {
-            "ReadNetworkDeviceDiscoveryScan"
-        } else {
-            "ReadNetworkEndpoint"
-        };
-        fx.make_member(&[perm]);
-        let redacted_reply = fx
-            .post(&format!("/api/network-device-naming/{route}"))
-            .by_member()
-            .json(json!({ "template": "acme-{hostname}" }))
-            .send()
-            .await?;
-        redacted_reply.assert_ok();
-        let redacted_items = by("key", &redacted_reply.json["items"]);
-        assert_eq!(redacted_items[0]["name"], "acme-core-sw-1");
-        assert!(redacted_items[0].get("ruleId").is_none());
-        assert!(redacted_items[0].get("ruleName").is_none());
-        fx.make_member(&["ProjectMember"]);
-
-        let plain = fx
-            .post(&format!("/api/network-device-naming/{route}"))
-            .by_member()
-            .send()
-            .await?;
-        plain.assert_ok();
-        assert_eq!(plain.json["hasRules"], false);
-        let plain_items = by("key", &plain.json["items"]);
-        assert_eq!(plain_items[0]["name"], "core-sw-1");
-        assert_eq!(plain_items[0]["outcome"], "NoMatchingRule");
+        assert_eq!(
+            reply.json,
+            json!({ "hasRules": false, "items": [] }),
+            "{route}"
+        );
     }
 
     let plan = fx
         .post("/api/network-device-naming/plan")
         .by_member()
-        .json(json!({ "template": "acme-{hostname}" }))
+        .json(json!({ "deviceIds": [DEVICE_CORE] }))
         .send()
         .await?;
     plan.assert_ok();
-    assert_eq!(plan.json["hasRules"], true);
-    assert_eq!(plan.json["devicesChecked"], 3);
-    assert_eq!(plan.json["followingCount"], 0);
-    assert_eq!(plan.json["isTruncated"], false);
-    let plan_items = by("deviceId", &plan.json["items"]);
-    assert_eq!(plan_items[0]["deviceId"], DEVICE_CORE);
-    assert_eq!(plan_items[0]["currentName"], "core-sw-1");
-    assert_eq!(plan_items[0]["proposedName"], "acme-core-sw-1");
-    assert_eq!(plan_items[0]["outcome"], "Named");
+    assert_eq!(
+        plan.json,
+        json!({
+            "hasRules": false,
+            "devicesChecked": 0,
+            "items": [],
+            "followingCount": 0,
+            "isTruncated": false,
+        })
+    );
 
-    let plain_plan = fx
-        .post("/api/network-device-naming/plan")
-        .by_member()
+    fx.post("/api/network-device-naming/apply")
+        .by_owner()
+        .json(json!({ "renames": [
+            { "deviceId": DEVICE_CORE, "fromName": "core-sw-1", "toName": "acme-core-sw-1" }
+        ] }))
         .send()
-        .await?;
-    plain_plan.assert_ok();
-    assert_eq!(plain_plan.json["hasRules"], false);
+        .await?
+        .assert_ok();
     assert_eq!(
         device_names(&fx, PROJECT).await?,
         ["ap-lobby", "core-sw-1", "edge-rtr-1"]
-    );
-    Ok(())
-}
-
-/// Applying a template renames every device of the project, and only of it.
-#[tokio::test]
-async fn applying_a_naming_template_renames_the_projects_devices() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    let reply = fx
-        .post("/api/network-device-naming/apply")
-        .by_owner()
-        .json(json!({ "template": "{hostname}.acme.lan" }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json, json!({ "renamed": 3, "skipped": 0 }));
-    assert_eq!(
-        device_names(&fx, PROJECT).await?,
-        [
-            "ap-lobby.acme.lan",
-            "core-sw-1.acme.lan",
-            "edge-rtr-1.acme.lan"
-        ]
     );
     assert_eq!(device_names(&fx, OTHER_PROJECT).await?, ["other-sw"]);
     Ok(())
@@ -2240,20 +2208,41 @@ async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> T
     Ok(())
 }
 
-/// Adding a controller connection's devices enforces controller & device-create
-/// permissions and creates devices when supplied (`#14429`).
+/// Adding a connection's devices is asked as Node asks it: only who may operate the
+/// controllers and create network devices may ask, the ask is checked, and it needs the
+/// database, where it is recorded and its job queued (the job adds the devices).
 #[tokio::test]
-async fn adding_a_connections_devices_enforces_permissions_and_adds_devices() -> TestResult {
+async fn adding_a_connections_devices_is_asked_by_who_may_and_needs_the_database() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
-    let body = json!({
-        "productTypes": ["switch"],
-        "devices": [{ "name": "meraki-sw-1", "serial": "Q2XX-1111", "lanIp": "10.10.0.1" }],
-    });
-    let ok = fx.post(&uri).by_owner().json(body.clone()).send().await?;
-    ok.assert_ok();
-    assert_eq!(ok.json["devicesAdded"], 1);
-    assert_eq!(fx.store.list_network_devices(PROJECT).await?.len(), 1);
+    let body = json!({ "productTypes": ["switch"] });
+    fx.post(&uri)
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Pick at least one kind of Meraki device to add.",
+        );
+    fx.post(&uri)
+        .by_owner()
+        .json(json!({ "productTypes": ["sensor"] }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Pick the kinds of device from the list: switch, wireless, appliance, cellularGateway, wirelessController, campusGateway or camera.",
+        );
+    fx.post(&uri)
+        .by_owner()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Adding a Meraki organization's devices needs the database.",
+        );
     fx.post(&uri)
         .by_member()
         .json(body.clone())
@@ -2589,14 +2578,16 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
     Ok(())
 }
 
-/// A host's cloud machine is the cloud resource it is, if any; a host of
-/// another project is not found.
+/// A host's cloud machine is the cloud resource it is, if any, under the key
+/// the Dashboard reads (`CloudHostMachineJSON`; Postgres links them as Node
+/// did, `cloud_host_links`); a host of another project is none of the
+/// caller's, so it has none, as Node's `vmOfHost` answered.
 #[tokio::test]
 async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
     for (id, machine) in [
-        (HOST_WEB, json!({ "_id": VM, "cloudResourceId": VM })),
+        (HOST_WEB, json!({ "cloudResourceId": VM })),
         (HOST_DB, Value::Null),
     ] {
         let reply = fx
@@ -2607,11 +2598,13 @@ async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "machine": machine }));
     }
-    fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
+    let reply = fx
+        .post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
         .by_owner()
         .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Host not found.");
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "machine": null }));
     Ok(())
 }
 
@@ -2632,7 +2625,8 @@ async fn a_hosts_collection_is_not_said_tried_again_without_its_row() -> TestRes
     Ok(())
 }
 
-/// The host a cloud resource is: the project's host naming it, or none.
+/// The host a cloud resource is: the project's host naming it, under the keys
+/// the Dashboard reads (`CloudVmHostJSON`), or none.
 #[tokio::test]
 async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     let fx = Fixture::new()?;
@@ -2649,9 +2643,9 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     assert_eq!(
         reply.json,
         json!({ "host": {
-            "id": HOST_WEB,
-            "hostname": "web-1",
-            "cloudResourceId": VM,
+            "hostId": HOST_WEB,
+            "name": "web-1",
+            "hostIdentifier": "web-1",
         } })
     );
     let none = fx
@@ -3243,31 +3237,31 @@ async fn a_proxmox_node_is_not_said_removed_without_its_cluster() -> TestResult 
 // Cloud resources and connections
 // ---------------------------------------------------------------------------
 
+/// App Platforms' strip and an App Service app's activity are read from
+/// Postgres (`app_platforms_pg`): a store without it never answers them
+/// empty, and the role setup offers an access key on a server that reaches no
+/// cloud.
 #[tokio::test]
-async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
+async fn the_cloud_views_say_what_a_store_without_postgres_cannot_read() -> TestResult {
     let fx = Fixture::new()?;
-    let platforms = fx
-        .post("/api/cloud-resource/app-platforms-summary")
+    fx.post("/api/cloud-resource/app-platforms-summary")
         .by_member()
         .send()
-        .await?;
-    platforms.assert_ok();
-    assert_eq!(
-        platforms.json,
-        json!({ "projectId": PROJECT, "platforms": [] })
-    );
-    let activity = fx
-        .get(&format!(
-            "/api/cloud-connection/app-service-site/{}/activity",
-            VM.to_uppercase()
-        ))
-        .by_member()
-        .send()
-        .await?;
-    activity.assert_ok();
-    assert_eq!(
-        activity.json,
-        json!({ "projectId": PROJECT, "cloudResourceId": VM, "instances": [], "deployments": [] })
+        .await?
+        .assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "App Platforms' environments, apps and instances are kept in the database, which this server is not connected to.",
+        );
+    fx.get(&format!(
+        "/api/cloud-connection/app-service-site/{}/activity",
+        VM.to_uppercase()
+    ))
+    .by_member()
+    .send()
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "This cloud resource was not found in the project.",
     );
     let role = fx
         .get("/api/cloud-connection/aws-role-setup")
@@ -3925,6 +3919,88 @@ async fn a_route_that_acts_as_a_person_refuses_every_project_key() -> TestResult
                 NO_ACCESS,
             );
         }
+    }
+    Ok(())
+}
+
+/// Every route asks what its caller may do to what it reads or changes: a member whose teams may
+/// read status pages and nothing else is refused by each of them.
+#[tokio::test]
+async fn every_route_asks_what_its_caller_may_do() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    fx.make_member(&["ReadProjectStatusPage"]);
+    let mut answered = Vec::new();
+    for route in every_route()
+        .into_iter()
+        .filter(|route| !reads_postgres_inventory(&route.uri))
+    {
+        let reply = route.call(&fx).by_member().send().await?;
+        if reply.status != StatusCode::UNPROCESSABLE_ENTITY {
+            answered.push(format!("{} {}: {}", route.uri, reply.status, reply.json));
+        }
+    }
+    assert!(answered.is_empty(), "{answered:#?}");
+    Ok(())
+}
+
+/// Running a network rule over every device takes what it does to them: a Viewer, and a member
+/// who may change devices and not the rules, may not run one.
+#[tokio::test]
+async fn running_a_network_rule_takes_changing_the_rules_and_the_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for (rule, kind, may_change_the_rules) in [
+        (
+            "network-site-assignment-rule",
+            "site assignment rules",
+            "EditNetworkSiteAssignmentRule",
+        ),
+        (
+            "network-device-label-rule",
+            "network device label rules",
+            "EditNetworkDeviceLabelRule",
+        ),
+        (
+            "network-device-auto-import-rule",
+            "auto-import rules",
+            "EditNetworkDeviceAutoImportRule",
+        ),
+    ] {
+        let uri = format!("/api/{rule}/{RULE}/run");
+        let run = || {
+            fx.post(&uri)
+                .by_member()
+                .json(json!({ "dryRun": true }))
+                .send()
+        };
+        for permissions in [
+            &["Viewer"][..],
+            &["EditNetworkDevice", "CreateNetworkDevice"],
+        ] {
+            fx.make_member(permissions);
+            let reply = run().await?;
+            let refusal = reply.json["message"].as_str().unwrap_or_default();
+            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            assert!(
+                refusal.starts_with(&format!("You do not have permission to run {kind}.")),
+                "{refusal}"
+            );
+        }
+        fx.make_member(&[may_change_the_rules]);
+        let reply = run().await?;
+        let refusal = reply.json["message"].as_str().unwrap_or_default();
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert!(
+            refusal.contains(&format!("in this project, which running {kind} does.")),
+            "{refusal}"
+        );
+        fx.make_member(&[
+            may_change_the_rules,
+            "EditNetworkDevice",
+            "CreateNetworkDevice",
+        ]);
+        run().await?.assert_ok();
     }
     Ok(())
 }

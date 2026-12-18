@@ -366,6 +366,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         service_name: Some("checkout-api".to_string()),
         service_language: Some("TypeScript".to_string()),
         service_repository_url: Some("https://github.com/acme/checkout".to_string()),
+        ..CodeFixExceptionDetails::default()
     });
     store.seed_code_repository(CodeFixRepositoryRecord {
         id: repo_id.clone(),
@@ -464,6 +465,28 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["count"]["value"], json!(0));
 
+    // 3b. A run nobody has claimed is no worker's: a worker of its project is handed nothing of
+    //     it - neither its exception nor its repository's token - before it claims it.
+    for (route, extra) in [
+        ("/api/ai-agent-data/get-exception-details", json!({})),
+        (
+            "/api/ai-agent-data/get-repository-token",
+            json!({ "codeRepositoryId": repo_id }),
+        ),
+        ("/api/ai-agent-data/get-code-repositories", json!({})),
+    ] {
+        let mut request = json!({
+            "aiAgentId": project_runner_id,
+            "aiAgentKey": project_runner_key,
+            "taskId": task_id,
+        });
+        if let (Some(request), Some(extra)) = (request.as_object_mut(), extra.as_object()) {
+            request.extend(extra.clone());
+        }
+        let (st, body) = post_json(&app, route, request).await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{route}: {body}");
+    }
+
     // 4. Global Runner claims the pending task.
     let (st, body) = post_json(
         &app,
@@ -540,6 +563,39 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["repositories"][0]["buildCommand"], Value::Null);
     assert_eq!(body["repositories"][0]["testCommand"], Value::Null);
 
+    // The token is the GitHub App installation's, minted for the one repository and doing
+    // no more than the run needs: a Runner that has OneUptime open its pull request pushes
+    // its branch and nothing more - never the token stored on the repository.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": task_id,
+            "codeRepositoryId": repo_id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["token"], json!("installation-token-4242"));
+    assert_eq!(body["serverOpensPullRequest"], json!(true));
+    assert_eq!(
+        body["repositoryUrl"],
+        json!("https://github.com/acme/checkout.git")
+    );
+    let minted = github
+        .seen()
+        .into_iter()
+        .rfind(|seen| seen.path == "/app/installations/4242/access_tokens")
+        .ok_or("GitHub was asked for a token")?;
+    assert_eq!(minted.body["repositories"], json!(["checkout"]));
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "write", "metadata": "read"})
+    );
+    // An older Runner opens its pull request with the token itself, as it always did.
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-repository-token",
@@ -551,9 +607,17 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["token"], json!("ghs_live_repo_token_xyz"));
-    assert_eq!(body["serverOpensPullRequest"], json!(true));
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["serverOpensPullRequest"], json!(false));
+    let minted = github
+        .seen()
+        .into_iter()
+        .rfind(|seen| seen.path == "/app/installations/4242/access_tokens")
+        .ok_or("GitHub was asked for a token")?;
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "write", "pull_requests": "write", "metadata": "read"})
+    );
 
     let (st, body) = post_json(
         &app,
@@ -634,6 +698,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["content"], json!("Applied fix in handler.rs"));
+    // The default provider's model, gpt-4o-mini: its window.
+    assert_eq!(body["contextWindowTokens"], json!(128_000));
     assert_eq!(body["toolCalls"][0]["name"], json!("read_file"));
     assert_eq!(body["message"]["role"], json!("assistant"));
     assert_eq!(llm.seen_tools.lock()[0], vec!["read_file".to_string()]);
@@ -674,6 +740,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert!(github.writes().is_empty(), "{:?}", github.writes());
 
     // open-pull-request opens only from the branch the run pushed.
+    let asked_before = github.seen().len();
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/open-pull-request",
@@ -694,7 +761,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         body["message"],
         json!("OneUptime opens a pull request only from the branch this task pushed, whose name ends with the first eight characters of the task's id, into another branch.")
     );
-    assert!(github.seen().is_empty(), "{:?}", github.seen());
+    assert_eq!(github.seen().len(), asked_before, "{:?}", github.seen());
 
     // From the run's branch, it is opened on GitHub, as the App, with a token for the
     // repository alone, and what GitHub answered is what is recorded and answered.
@@ -724,7 +791,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["hostPullRequestId"], json!(9_000_000_041_i64));
     assert_eq!(body["title"], json!("Fix checkout null dereference"));
     assert_eq!(body["isNew"], json!(true));
-    let seen = github.seen();
+    // What opening it asked GitHub, after the tokens the Runner was handed before.
+    let seen = github.seen().split_off(asked_before);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0].path, "/app/installations/4242/access_tokens");
     assert_eq!(
@@ -792,7 +860,11 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(again["pullRequestUrl"], json!(pr_url));
     assert_eq!(again["pullRequestId"], body["pullRequestId"]);
     assert_eq!(again["isNew"], json!(false));
-    assert_eq!(github.seen().len(), 2);
+    assert_eq!(
+        github.seen().len(),
+        asked_before + 2,
+        "GitHub is not asked again"
+    );
     assert_eq!(store.recorded_pull_requests().len(), 1);
 
     // update-task-status accepts InProgress (keeps run Running) then Completed.
@@ -839,25 +911,27 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Verify a Project Runner DOES receive repository setup/build/test commands!
+    // Verify a Project Runner DOES receive repository setup/build/test commands - of the run it
+    // claimed.
     let task2_id = Uuid::new_v4().to_string();
     store
         .create_code_fix_task(CodeFixTaskRecord {
             id: task2_id.clone(),
             project_id: project_id.clone(),
-            task_type: "CodeRequest".to_string(),
+            task_type: "FixException".to_string(),
             status: "Queued".to_string(),
-            source_id: None,
+            source_id: Some(exc_id.clone()),
             pull_request_url: None,
         })
         .await?;
-    let (st, _) = post_json(
+    let (st, body) = post_json(
         &app,
         "/api/ai-agent-task/get-pending-task",
         json!({ "aiAgentId": project_runner_id, "aiAgentKey": project_runner_key }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["task"]["id"], json!(task2_id), "{body}");
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-code-repositories",
@@ -892,6 +966,189 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }))
     );
     assert!(event_types.contains(&"RunCompleted"), "{event_types:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_a_minified_exception_reaches_the_runner_as_its_source_maps_name_its_lines() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let enc_secret = "unit-test-encryption-secret-source-maps";
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'Source maps', $2, true, 10000)"#,
+    )
+    .bind(project_id)
+    .bind(format!("source-maps-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceLanguage")
+           VALUES ($1, 1, $2, 'storefront', $3, 'TypeScript')"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("svc-{service_id}"))
+    .execute(&pool)
+    .await?;
+    // Node's fixture map (`SourceMapResolver.test.ts`) for the release the exception was last
+    // seen in.
+    let source = [
+        "export function greet(user) {",
+        "  const name = user.name;",
+        "  return `Hello, ${name}!`;",
+        "}",
+        "",
+        "export function onSelect(item) {",
+        "  return greet(item.owner);",
+        "}",
+    ]
+    .join("\n");
+    let map = json!({
+        "version": 3,
+        "names": ["greet", "name", "onSelect"],
+        "sources": ["webpack://my-app/./src/greet.ts"],
+        "sourcesContent": [source],
+        "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+    })
+    .to_string();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES ($1, 1, $2, $3, '2.0.0', 'assets/main.abc123.js', $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(service_id)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(&pool)
+    .await?;
+    let exc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "stackTrace", "exceptionType", "lastSeenInRelease")
+           VALUES ($1, 1, $2, $3, 'owner is undefined', $4, 'TypeError', '2.0.0')"#,
+    )
+    .bind(exc_id)
+    .bind(project_id)
+    .bind(service_id)
+    .bind("TypeError: owner is undefined\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)")
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "source-maps-runner-key-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, enc_secret))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'storefront', $3, 'GitHub', 'acme', 'storefront', 'main', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(format!("repo-{runner_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+
+    let store =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(enc_secret, None));
+    let task_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        task_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Queued",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.triggered_by_telemetry_exception_id = Some(exc_id.to_string());
+    store.create_run(run).await?;
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        Arc::new(RecordingLlm::default()),
+        store.clone(),
+    ));
+    let app = build_app_pipelines_router(state);
+    let agent = json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key });
+    let (st, _) = post_json(&app, "/api/ai-agent/alive", agent.clone()).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = post_json(&app, "/api/ai-agent-task/get-pending-task", agent).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["id"], json!(task_id.to_string()));
+
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": task_id }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let exception = &body["exception"];
+    // The trace as the release's source map names its line.
+    assert_eq!(
+        exception["stackTrace"],
+        json!("TypeError: owner is undefined\n    at onSelect (src/greet.ts:6:17)")
+    );
+    let frame = &exception["resolvedFrames"][0];
+    assert_eq!(frame["resolved"], json!(true));
+    assert_eq!(
+        frame["fileName"],
+        json!("https://app.example.com/assets/main.abc123.js")
+    );
+    assert_eq!(frame["originalFileName"], json!("src/greet.ts"));
+    assert_eq!(frame["originalLineNumber"], json!(6));
+    assert_eq!(frame["originalColumnNumber"], json!(17));
+    assert_eq!(frame["originalFunctionName"], json!("onSelect"));
+    assert_eq!(frame["sourceCodeSnippet"]["highlightLine"], json!(6));
+    assert_eq!(
+        exception["resolvedFrames"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let source = exception["sourceCodeContext"].as_str().unwrap_or_default();
+    assert!(
+        source.starts_with("src/greet.ts:6 (onSelect)\n"),
+        "{source}"
+    );
+    assert!(
+        source.contains("> 6 | export function onSelect(item) {"),
+        "{source}"
+    );
+    assert_eq!(exception["service"]["name"], json!("storefront"));
+
+    // A release with no maps: as it was reported, with nothing beside it.
+    sqlx::query(
+        r#"UPDATE "TelemetryException" SET "lastSeenInRelease" = '2.0.1' WHERE "_id" = $1"#,
+    )
+    .bind(exc_id)
+    .execute(&pool)
+    .await?;
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": task_id }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["exception"]["stackTrace"],
+        json!("TypeError: owner is undefined\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)")
+    );
+    assert!(body["exception"].get("resolvedFrames").is_none(), "{body}");
+    assert!(
+        body["exception"].get("sourceCodeContext").is_none(),
+        "{body}"
+    );
     Ok(())
 }
 
@@ -948,18 +1205,36 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     .execute(&pool)
     .await?;
 
-    let k8s_runner_id = Uuid::new_v4();
-    let k8s_runner_key = "k8s-agent-ingestion-key-0123456789abcdef";
-    sqlx::query(
-        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "hostInfo")
-           VALUES ($1, 1, $2, 'oneuptime-k8s-ai-agent:prod', $3, $4, false, true, true, '{"agentPosture":"observe"}'::jsonb)"#,
-    )
-    .bind(k8s_runner_id)
-    .bind(project_id)
-    .bind(format!("k8s-runner-{k8s_runner_id}"))
-    .bind(k8s_runner_key)
-    .execute(&pool)
-    .await?;
+    // The Kubernetes agent chart's Runner, told by the name it registers with, and one that
+    // was given another name, told by the posture it reports. Each has a key of its own.
+    let mut k8s_runners = Vec::new();
+    for (name, host_info, k8s_runner_key) in [
+        (
+            "kubernetes-agent/prod",
+            json!({}),
+            "k8s-agent-ingestion-key-0123456789abcdef",
+        ),
+        (
+            "prod-cluster",
+            json!({ "kubernetes": { "inCluster": true, "clusterIdentifier": "prod" } }),
+            "k8s-agent-ingestion-key-fedcba9876543210",
+        ),
+    ] {
+        let k8s_runner_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "hostInfo")
+               VALUES ($1, 1, $2, $3, $4, $5, false, true, true, $6)"#,
+        )
+        .bind(k8s_runner_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("k8s-runner-{k8s_runner_id}"))
+        .bind(k8s_runner_key)
+        .bind(host_info)
+        .execute(&pool)
+        .await?;
+        k8s_runners.push((k8s_runner_id, k8s_runner_key));
+    }
 
     let repo_id = Uuid::new_v4();
     let repo_token_enc = encrypt("ghp_pg_encrypted_repo_token", enc_secret);
@@ -1003,13 +1278,15 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     let app = build_app_pipelines_router(state);
 
     // 1. Kubernetes-agent Runner MUST be rejected even with a matching key!
-    let (st, _) = post_json(
-        &app,
-        "/api/ai-agent/alive",
-        json!({ "aiAgentId": k8s_runner_id, "aiAgentKey": k8s_runner_key }),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    for (k8s_runner_id, k8s_runner_key) in k8s_runners {
+        let (st, _) = post_json(
+            &app,
+            "/api/ai-agent/alive",
+            json!({ "aiAgentId": k8s_runner_id, "aiAgentKey": k8s_runner_key }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
 
     // 2. Project Runner with encrypted key authenticates, heartbeats Runner table, counts & claims task!
     let (st, _) = post_json(
@@ -1070,8 +1347,11 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["token"], json!("ghp_pg_encrypted_repo_token"));
+    assert_eq!(st, StatusCode::OK, "{body}");
+    // The installation's token for the repository, minted from the GitHub App the project
+    // is bound to - never the token stored on the repository.
+    assert_eq!(body["token"], json!("installation-token-4242"));
+    assert_ne!(body["token"], json!("ghp_pg_encrypted_repo_token"));
 
     // 4. A Runner's pull request is opened on GitHub through the project's installation, and
     //    what GitHub answered is recorded - without the Runner in the AIAgent foreign key.
@@ -1509,6 +1789,8 @@ async fn no_pull_request_is_made_up_where_this_server_cannot_open_one() -> TestR
         "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub."
     );
     assert!(store.recorded_pull_requests().is_empty());
+    // Nor does it hand out a token stored on the repository: a GitHub repository's token
+    // is minted from the GitHub App, or there is none.
     let mut tokened = bound.clone();
     tokened.id = Uuid::new_v4().to_string();
     tokened.secret_token = Some("ghp_stored_token".to_string());
@@ -1521,11 +1803,115 @@ async fn no_pull_request_is_made_up_where_this_server_cannot_open_one() -> TestR
             "aiAgentKey": bare_key,
             "taskId": run_id,
             "codeRepositoryId": tokened.id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
         }),
     )
     .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(
+        refused(&reply),
+        "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub."
+    );
+    assert!(!reply.to_string().contains("ghp_stored_token"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_github_token_is_minted_only_for_a_bound_installation_and_as_narrow_as_the_run(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let ask = |run_id: &str, repository_id: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": run_id,
+            "codeRepositoryId": repository_id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        })
+    };
+    let message = |reply: &Value| reply["message"].as_str().unwrap_or_default().to_string();
+
+    // No installation on the repository, or one its project is not bound to: no token.
+    let uninstalled = repository(&project_id, "GitHub", None);
+    store.seed_code_repository(uninstalled.clone());
+    let run_id = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&run_id, &uninstalled.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message(&reply),
+        "No GitHub App installation ID found for this repository"
+    );
+    let unbound = repository(&project_id, "GitHub", Some("9999"));
+    store.seed_code_repository(unbound.clone());
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&run_id, &unbound.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message(&reply),
+        "This repository's GitHub App installation is not connected to its project. Please reconnect the GitHub App from Project Settings."
+    );
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+
+    // A review reads: its token cannot push, and OneUptime opens nothing for it. It is
+    // handed one even where fix pull requests are paused: it adds none to review.
+    let mut paused = repository(&project_id, "GitHub", Some("4242"));
+    paused.max_open_fix_pull_requests = Some(0);
+    store.seed_code_repository(paused.clone());
+    let review = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestReview",
+        None,
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&review, &paused.id),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["token"], json!("installation-token-4242"));
     assert_eq!(reply["serverOpensPullRequest"], json!(false));
+    let minted = github.seen().pop().ok_or("GitHub was asked for a token")?;
+    assert_eq!(minted.path, "/app/installations/4242/access_tokens");
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "read", "metadata": "read"})
+    );
+    assert_eq!(minted.body["repositories"], json!(["web"]));
+
+    // A fix that would open another pull request is stopped there.
+    let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let asked_before = github.seen().len();
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&fix, &paused.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message(&reply),
+        "Automated fix pull requests are paused for repository 'acme/web'."
+    );
+    assert_eq!(github.seen().len(), asked_before);
     Ok(())
 }
 
@@ -1860,7 +2246,8 @@ async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repa
     assert_eq!(reply["ciRepair"], Value::Null);
     assert_eq!(reply["triggeredByLogin"], Value::Null);
 
-    // A CI repair of a GitLab merge request is refused, not answered as no pull request.
+    // A CI repair of a GitLab merge request whose connection cannot be reached is refused, not
+    // answered as no pull request.
     let gitlab_repair = running_run(
         &store,
         &project_id,
@@ -1881,7 +2268,7 @@ async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repa
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         reply["message"],
-        json!("This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.")
+        json!("The repository connection for this task is no longer reachable.")
     );
 
     // A server with no GitHub App says so.
@@ -2056,6 +2443,8 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
     .await?;
     assert_eq!(st, StatusCode::OK, "{reply}");
     assert_eq!(reply["toolCalls"][0]["name"], json!("read_file"));
+    // The model's window, for the worker to size its conversation to: gpt-4o-mini's.
+    assert_eq!(reply["contextWindowTokens"], json!(128_000));
     let limits = &reply["limits"];
     assert_eq!(limits["maxModelCalls"], json!(2));
     assert_eq!(limits["maxToolCalls"], Value::Null);
@@ -2087,7 +2476,6 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
             "maxToolCalls": 12,
         })
     );
-    assert_eq!(reply["contextWindowTokens"], Value::Null);
     let logged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog" WHERE "aiRunId" = $1"#)
         .bind(run_id)
         .fetch_one(&pool)
@@ -2168,5 +2556,421 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
         json!("This run has reached its time limit of 30 minutes, so it may make no more calls. Change it in Project Settings → AI → AI Features → More settings → Limits per run.")
     );
     assert_eq!(model.seen_tools.lock().len(), 3);
+    Ok(())
+}
+
+/// A coding agent's run whose rule picked an LLM provider that is gone: its first call says, as
+/// a step of its task, which provider it uses instead - the project's own, as a coding agent's
+/// calls find one - and every call uses that one.
+#[tokio::test]
+async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_rules() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "unit-test-encryption-secret-provider-choice";
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'Provider choice', $2, true, 10000)"#,
+    )
+    .bind(project_id)
+    .bind(format!("provider-choice-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let provider = |name: &'static str, project: Option<Uuid>, is_global: bool| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isGlobalLlm", "isDefault")
+                   VALUES ($1, 1, $2, $3, $4, 'OpenAI', 'gpt-4o-mini', $5, false)"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(format!("provider-{id}"))
+            .bind(is_global)
+            .execute(&pool)
+            .await
+            .map(|_| id)
+        }
+    };
+    provider("Global model", None, true).await?;
+    let own = provider("Team Anthropic", Some(project_id), false).await?;
+    let picked = provider("Rule's provider", Some(project_id), false).await?;
+    sqlx::query(r#"UPDATE "LlmProvider" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(picked)
+        .execute(&pool)
+        .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "provider-choice-runner-key-0123456789ab";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, secret))
+    .execute(&pool)
+    .await?;
+    // A project's Runner works for the repositories that pick it.
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', $4)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("repo-{repository_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+    let pipelines =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(secret, None));
+    let run_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        run_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Running",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.ai_agent_id = Some(runner_id.to_string());
+    run.started_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+    run.llm_provider_id = Some(picked.to_string());
+    pipelines.create_run(run).await?;
+
+    let crud = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            hooks: ou_db_pg::PgHookRegistry::new(),
+            ..ou_db_pg::PgServiceConfig::default()
+        },
+    ));
+    let ai_store = Arc::new(ou_ai::store::pg::PgAiStore::new(pool.clone(), crud));
+    let usage = ou_ai::usage::AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let ai_billing = ou_ai::billing::AiBilling::new(
+        ai_store.clone(),
+        ou_ai::billing::RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let model = Arc::new(RecordingLlm::default());
+    let service = Arc::new(AiService::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        usage,
+        ai_billing.clone(),
+        model.clone(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        model.clone(),
+        pipelines.clone(),
+    )
+    .with_project_llm(service)
+    .with_log_store(ai_store.clone())
+    .with_llm_provider_store(ai_store.clone())
+    .with_live_billing(ai_billing, ai_store.clone());
+    let app = build_app_pipelines_router(Arc::new(state));
+
+    for _ in 0..2 {
+        let (st, reply) = post_json(
+            &app,
+            "/api/ai-agent-data/llm-completion",
+            completion_request(runner_id, runner_key, run_id),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{reply}");
+    }
+    // Said once, on the first call.
+    let said: Vec<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "resultSummary" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'ProgressLog'"#,
+    )
+    .bind(run_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        said,
+        vec![Some(json!({
+            "message": "Using Team Anthropic, the project's default LLM provider, because the rule's provider is no longer available",
+            "severity": "Warning",
+            "llmProvider": {
+                "source": "ProjectDefault",
+                "providerName": "Team Anthropic",
+                "fallbackReason": "Unavailable"
+            }
+        }))]
+    );
+    // Both calls on the project's own provider, as a coding agent's calls find one.
+    let used: Vec<Option<Uuid>> =
+        sqlx::query_scalar(r#"SELECT "llmProviderId" FROM "LlmLog" WHERE "aiRunId" = $1"#)
+            .bind(run_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(used, vec![Some(own), Some(own)]);
+    Ok(())
+}
+
+/// A model whose every call fails, with the next of these.
+#[derive(Debug)]
+struct FailingLlm {
+    failures: Mutex<std::collections::VecDeque<LlmError>>,
+}
+
+#[async_trait]
+impl LlmCompletionBackend for FailingLlm {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(self
+            .failures
+            .lock()
+            .pop_front()
+            .unwrap_or_else(|| LlmError::Transport("no failure left".to_string())))
+    }
+}
+
+/// A coding agent's model call that fails is refused in the failure's words, which also name the
+/// kind of failure they tell: the Runner waits out an overloaded provider, cuts a conversation
+/// too long for the model's window, and gives up at once on a key the provider refuses, by it
+/// (Node's Runner read the words itself, with `AIRunRetryPolicy`).
+#[tokio::test]
+async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestResult {
+    let provider_failure = |status: u16, message: &str| LlmError::ProviderHttp {
+        status,
+        message: message.to_string(),
+        provider_message: String::new(),
+        hint: None,
+    };
+    let llm = Arc::new(FailingLlm {
+        failures: Mutex::new(
+            [
+                provider_failure(
+                    400,
+                    "OpenAI API error: This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.",
+                ),
+                provider_failure(529, "Anthropic API error: Overloaded"),
+                provider_failure(401, "OpenAI API error: Incorrect API key provided: sk-...abcd"),
+                LlmError::Transport(
+                    "The LLM provider could not be reached: connection refused".to_string(),
+                ),
+            ]
+            .into(),
+        ),
+    });
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let project_id = Uuid::new_v4().to_string();
+    billing.upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
+    let runner_id = Uuid::new_v4().to_string();
+    let runner_key = "failing-model-runner-key-dddddddddddd";
+    store.register_runner(AiAgentRecord {
+        id: runner_id.clone(),
+        project_id: None,
+        is_global_ai_agent: true,
+        source: CodeFixAgentSource::Runner,
+        key: runner_key.to_string(),
+    });
+    let task_id = Uuid::new_v4().to_string();
+    store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: task_id.clone(),
+            project_id: project_id.clone(),
+            task_type: "FixException".to_string(),
+            status: "Queued".to_string(),
+            source_id: None,
+            pull_request_url: None,
+        })
+        .await?;
+    let app = build_app_pipelines_router(Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        llm,
+        store,
+    )));
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-task/get-pending-task",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "supportedTaskTypes": ["FixException"] }),
+    )
+    .await?;
+    assert_eq!(
+        (st, body["task"]["id"].clone()),
+        (StatusCode::OK, json!(task_id))
+    );
+
+    let call = |task: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": task,
+            "messages": [{ "role": "user", "content": "Fix it." }],
+        })
+    };
+    for (status, words, kind) in [
+        (
+            StatusCode::BAD_REQUEST,
+            "maximum context length is 128000 tokens",
+            "ContextWindow",
+        ),
+        (StatusCode::BAD_REQUEST, "Overloaded", "ProviderUnavailable"),
+        (
+            StatusCode::BAD_REQUEST,
+            "Incorrect API key provided",
+            "ProviderRejected",
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not be reached",
+            "ProviderUnavailable",
+        ),
+    ] {
+        let (st, body) =
+            post_json(&app, "/api/ai-agent-data/llm-completion", call(&task_id)).await?;
+        assert_eq!(st, status, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(words)),
+            "{body}"
+        );
+        assert_eq!(body["failureKind"], json!(kind), "{body}");
+    }
+    // A refusal whose words tell no kind says so: the Runner reads its status.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        call(&Uuid::new_v4().to_string()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["failureKind"], json!("Other"), "{body}");
+    Ok(())
+}
+
+/// A request of the code-fix protocol to `uri`, from the client at `address` (the address the
+/// one trusted proxy wrote): its status, `Retry-After` and body.
+async fn post_from(
+    app: &axum::Router,
+    address: &str,
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, Option<u64>, Value), Box<dyn std::error::Error>> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", address)
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, retry_after, parsed))
+}
+
+/// Node's `WrongComponentKeyLimit` on the code-fix protocol (`CodeFixAgentAuth.authenticate`,
+/// and `AIAgentAPI`'s heartbeat): one address may present ten different wrong keys for one AI
+/// agent or Runner in a quarter of an hour; the eleventh is refused 429 with `Retry-After`, and
+/// so is every request that address sends for it until the window ends, on every route, its
+/// right key too. The same wrong key sent again is one key, and an id nothing has is never
+/// counted.
+#[tokio::test]
+async fn too_many_different_wrong_keys_for_an_agent_are_refused_on_the_code_fix_routes(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, None);
+    let agent_id = Uuid::new_v4().to_string();
+    let agent_key = "project-ai-agent-key-0123456789abcdef";
+    store.register_ai_agent(AiAgentRecord {
+        id: agent_id.clone(),
+        project_id: Some(project_id.clone()),
+        is_global_ai_agent: false,
+        source: CodeFixAgentSource::AIAgent,
+        key: agent_key.to_string(),
+    });
+    let alive = "/api/ai-agent/alive";
+    let wrong = (
+        StatusCode::UNAUTHORIZED,
+        json!("Invalid aiAgentId or aiAgentKey."),
+    );
+    let pair = |id: &str, key: &str| json!({ "aiAgentId": id, "aiAgentKey": key });
+
+    // An id nothing has can let nothing in, so nothing is counted for it.
+    let nobody = Uuid::new_v4().to_string();
+    for n in 0..15 {
+        let (status, _, body) = post_from(
+            &app,
+            "203.0.113.80",
+            alive,
+            pair(&nobody, &format!("guess-{n}")),
+        )
+        .await?;
+        assert_eq!((status, body["message"].clone()), wrong);
+    }
+
+    for (id, key) in [
+        (runner_id.as_str(), runner_key),
+        (agent_id.as_str(), agent_key),
+    ] {
+        // A worker that still holds its old key sends that one key: a wrong key, never more.
+        for _ in 0..12 {
+            let (status, _, body) =
+                post_from(&app, "203.0.113.80", alive, pair(id, "an-old-key")).await?;
+            assert_eq!((status, body["message"].clone()), wrong);
+        }
+        // Nine more different wrong keys make ten, still answered as wrong keys.
+        for n in 0..9 {
+            let (status, _, body) =
+                post_from(&app, "203.0.113.80", alive, pair(id, &format!("guess-{n}"))).await?;
+            assert_eq!((status, body["message"].clone()), wrong, "{id}: guess {n}");
+        }
+        // The eleventh is refused, and so is the right key, on every route, until the window
+        // ends.
+        for (uri, presented) in [
+            (alive, "guess-9"),
+            (alive, key),
+            ("/api/ai-agent-task/get-pending-task-count", key),
+        ] {
+            let (status, retry_after, body) =
+                post_from(&app, "203.0.113.80", uri, pair(id, presented)).await?;
+            assert_eq!(
+                (status, body["message"].clone()),
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!(ou_security::WRONG_AGENT_KEYS_MESSAGE)
+                ),
+                "{id}: {uri}"
+            );
+            assert!(retry_after.is_some_and(|seconds| (1..=15 * 60).contains(&seconds)));
+        }
+        // Another address with the right key goes on.
+        let (status, _, _) = post_from(&app, "198.51.100.80", alive, pair(id, key)).await?;
+        assert_eq!(status, StatusCode::OK, "{id}");
+    }
     Ok(())
 }

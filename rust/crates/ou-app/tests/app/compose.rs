@@ -2,19 +2,20 @@
 //! feature sets, at Node's paths, behind Node's middleware.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
-use axum::http::Method;
-use ou_app::features::{runtime_info, Routes};
+use axum::http::{Method, StatusCode};
+use ou_app::features::{runtime_info, MasterAdmins, Routes};
 use ou_app::frontend::page::{Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::keys::token_signing_key;
 use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::message_limits::MessageKind;
 use ou_auth::store::{IdentityStore, UserRecord};
+use ou_base_api::InMemoryAuthResolver;
 use ou_config::EnvSource;
-use ou_domain_platform::security_data::DATA_PRODUCT_BADGE_NOT_SERVED;
 use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
 use ou_frontend_host::testing::rows;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
@@ -24,8 +25,8 @@ use ou_wire::HEADER_MULTI_TENANT;
 use serde_json::{json, Value};
 
 use crate::support::{
-    compose, config, get, identity_store, image, mounted, post_json, request, send, write, Answer,
-    Services, TestResult, LIMIT, PLACEHOLDER,
+    compose, config, get, identity_store, image, master_admin_cookie, mounted, post_json, request,
+    send, unreachable_pool, write, Answer, Services, TestResult, LIMIT, PLACEHOLDER,
 };
 
 const CLUSTER: &str = concat!("compose-test-", "cluster-key");
@@ -69,20 +70,26 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
     Ok(found)
 }
 
+/// What the machine the tests run on can have to fix, which a test cannot
+/// set: the ClickHouse every test shares has less room than the limit, or
+/// the tests running now hold nearly every connection of the PostgreSQL
+/// they share.
+const OF_THE_SHARED_MACHINE: [&str; 2] = ["clickhouse-disk", "postgres-connections"];
+
 /// `/status/health` answers "ok": OneUptime Health finds nothing to fix.
-/// The one thing a test cannot set is the machine it runs on: when the
-/// ClickHouse every test shares has less room than the limit
-/// (`clickhouse-disk`), the server is "degraded", as any server is, and that
-/// is the answer checked; anything else to fix fails, named.
+/// Where all it finds is the machine's ([`OF_THE_SHARED_MACHINE`]), the
+/// server is "degraded", as any server is, and that is the answer checked;
+/// anything else to fix fails, named.
 async fn assert_health_ok(router: &axum::Router, host: &str, health: &Answer) -> TestResult {
     if health.status == 200 {
         assert_eq!(health.json()?, json!({"status": "ok"}));
         return Ok(());
     }
     let found = fixes_found(router, host).await?;
-    if found == ["clickhouse-disk"] {
+    let is_of_the_machine = |id: &String| OF_THE_SHARED_MACHINE.contains(&id.as_str());
+    if !found.is_empty() && found.iter().all(is_of_the_machine) {
         eprintln!(
-            "This machine's ClickHouse disk is nearly full: /status/health is \"degraded\", as it is on any server."
+            "This machine's datastores are nearly full ({found:?}): /status/health is \"degraded\", as it is on any server."
         );
         assert_eq!(health.status, 503);
         assert_eq!(health.json()?, json!({"status": "degraded"}));
@@ -93,6 +100,23 @@ async fn assert_health_ok(router: &axum::Router, host: &str, health: &Answer) ->
         health.status, health.body
     )
     .into())
+}
+
+/// This process recorded, lately, that OneUptime is receiving data.
+async fn receiving_is_recorded(pool: &sqlx::PgPool) -> TestResult {
+    const LATELY_SQL: &str = r#"SELECT COUNT(*) FROM "InstanceReceivingPeriod"
+        WHERE "lastReceivingAt" >= now() - interval '2 minutes'"#;
+    for _ in 0..100 {
+        if sqlx::query_scalar::<_, i64>(LATELY_SQL)
+            .fetch_one(pool)
+            .await?
+            > 0
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("no process recorded that OneUptime is receiving data".into())
 }
 
 #[test]
@@ -144,6 +168,21 @@ fn names(list: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Sets up the server's email in `GlobalConfig`, as an admin does. A server whose email is known
+/// not to be set up refuses a password reset before it counts it (Node's
+/// `ServerSendingStatus.isEmailKnownNotSetUp`), so the limits on resets are asked of one that can
+/// send. No account has an address the tests reset, so nothing is sent.
+async fn set_up_server_email(pool: &sqlx::PgPool) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP',
+             "smtpHost" = 'smtp.test.local', "smtpPort" = 587,
+             "smtpFromEmail" = 'alerts@example.com', "smtpFromName" = 'OneUptime'"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let Some(services) = Services::start().await? else {
@@ -193,7 +232,20 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     })
     .await?;
 
-    let info = get(router, "/api/runtime-info", &[]).await?.json()?;
+    // What the server runs is told to master admins only, as the Admin Dashboard's health is:
+    // nobody signed in is refused.
+    let unsigned = get(router, "/api/runtime-info", &[]).await?;
+    assert_eq!(
+        (unsigned.status, unsigned.json()?["error"].clone()),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!("Unauthorized: Access token is required.")
+        )
+    );
+    let admin = master_admin_cookie(&pool, &env).await?;
+    let info = get(router, "/api/runtime-info", &[("cookie", admin.as_str())])
+        .await?
+        .json()?;
     assert_eq!(info["role"], "all");
     assert_eq!(info["routesMounted"], true);
     let mounted_names = names(&info, "mounted");
@@ -397,9 +449,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     );
 
     // The platform's routes are Node's, under /api, on Node's tables: a form
-    // that is not there is not found, and a route this server does not
-    // serve yet refuses, saying so, as Node's badge answers what it cannot
-    // draw.
+    // that is not there is not found, and so is a data product's badge that
+    // no product's token opens (a wrong token is answered alike).
     let share_key = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
     let form = get(
         router,
@@ -414,8 +465,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         &own,
     )
     .await?;
-    assert_eq!(badge.status, 500, "{}", badge.body);
-    assert_eq!(badge.body, DATA_PRODUCT_BADGE_NOT_SERVED);
+    assert_eq!(badge.status, 404, "{}", badge.body);
+    assert_eq!(badge.body, "Not Found");
     // Security blocklist feed routes are now served directly (unauthenticated -> 401).
     let rotate = post_json(
         router,
@@ -533,6 +584,15 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert_eq!(
         refused.json()?,
         json!({ "message": NOT_A_MASTER_ADMIN_MESSAGE })
+    );
+    // So is what the server runs.
+    let not_told = get(router, "/api/runtime-info", &signed_in).await?;
+    assert_eq!(
+        (not_told.status, not_told.json()?["error"].clone()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!("Unauthorized: Only master admins can perform this action.")
+        )
     );
     assert_eq!(get(router, "/admin/users", &own).await?.status, 200);
 
@@ -655,6 +715,9 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     // The jobs that run as the server starts may be queued already.
     let queue = get(router, "/worker/metrics/queue-size", &[]).await?;
     assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);
+    // It records that it receives data, from when its routes are mounted: the
+    // time no process did is held against nobody's monitor.
+    receiving_is_recorded(&pool).await?;
     // /status/health runs live PgInstallationHealthFindings rather than returning unknown.
     let health = get(router, "/status/health", &[]).await?;
     assert_health_ok(router, "oneuptime.example.com", &health).await?;
@@ -833,7 +896,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert_ne!(identity.status, 404);
     // The emails a caller names the address of are counted in Valkey, to the
     // limits the environment sets: here one password reset an hour for an
-    // address no other run names.
+    // address no other run names, on a server whose email is set up.
+    set_up_server_email(&pool).await?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let address = format!(
         "reset-{}-{}@example.com",
@@ -1006,8 +1070,12 @@ async fn the_routes_wait_for_the_installation_s_key() -> TestResult {
         .await
         .is_none());
     let router = &server.router;
-    let info = get(router, "/api/runtime-info", &[]).await?.json()?;
-    assert_eq!(info["routesMounted"], false);
+    // Nobody can be told to be a master admin before the key is kept.
+    let info = get(router, "/api/runtime-info", &[]).await?;
+    assert_eq!(
+        (info.status.as_u16(), info.header("retry-after")),
+        (503, "5")
+    );
     let ready = get(router, "/status/ready", &[]).await?;
     assert_eq!(ready.status, 503);
     let page = get(router, "/accounts", &[]).await?;
@@ -1025,15 +1093,54 @@ async fn routes_not_mounted_yet_answer_503() -> TestResult {
         (early.status.as_u16(), early.header("retry-after")),
         (503, "5")
     );
+    let info_router = runtime_info(routes.clone(), &config(&env)?);
+    // Until the boot made the resolver that signs master admins in, nobody is told.
+    let early_info = get(&info_router, "/api/runtime-info", &[]).await?;
+    assert_eq!(
+        (early_info.status.as_u16(), early_info.header("retry-after")),
+        (503, "5")
+    );
+    // Then a master admin is told that nothing is mounted yet, and only a master admin.
+    let people = Arc::new(InMemoryAuthResolver::new("runtime-info-secret"));
+    routes.answer_master_admins(MasterAdmins::new(people.clone(), unreachable_pool()?));
+    let token = |is_master_admin: bool| {
+        people.sign_user_jwt(&ou_base_api::UserSessionClaims {
+            user_id: "8a3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f".into(),
+            session_id: None,
+            is_master_admin,
+            exp: None,
+        })
+    };
+    let admin = format!("Bearer {}", token(true)?);
     let info = get(
-        &runtime_info(routes, &config(&env)?),
+        &info_router,
         "/api/runtime-info",
-        &[],
+        &[("authorization", admin.as_str())],
     )
     .await?
     .json()?;
     assert_eq!(info["routesMounted"], false);
     assert_eq!(info["mounted"], json!([]));
+    let member = format!("Bearer {}", token(false)?);
+    let refused = get(
+        &info_router,
+        "/api/runtime-info",
+        &[("authorization", member.as_str())],
+    )
+    .await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    let unsigned = get(&info_router, "/api/runtime-info", &[]).await?;
+    assert_eq!(
+        unsigned.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        unsigned.body
+    );
     Ok(())
 }
 
@@ -1284,9 +1391,12 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     })
     .await?;
 
-    // Inspect /api/runtime-info: ZERO core routers unmounted, no unported core job but those the
-    // not-ported register says are not run, all 6 consumers worked.
-    let info = get(router, "/api/runtime-info", &[]).await?.json()?;
+    // Inspect /api/runtime-info, as a master admin: ZERO core routers unmounted, no unported
+    // core job but those the not-ported register says are not run, all 6 consumers worked.
+    let admin = master_admin_cookie(&pool, &env).await?;
+    let info = get(router, "/api/runtime-info", &[("cookie", admin.as_str())])
+        .await?
+        .json()?;
     assert_eq!(info["role"], "all");
     assert_eq!(info["routesMounted"], true);
     let not_mounted_entries = info["notMounted"]
@@ -1511,12 +1621,28 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
         400
     );
 
-    // In-process LocalCacheBackend enforces Identity rate limits without Valkey.
+    // In-process LocalCacheBackend enforces Identity rate limits without Valkey, on a server
+    // whose email is set up.
+    set_up_server_email(&pool).await?;
     let reset = json!({ "data": { "email": "single-node-reset@example.com" } });
     let first = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
     assert_eq!(first.status, 200, "{}", first.body);
     let second = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
     assert_eq!(second.status, 429, "{}", second.body);
+    // A body larger than the route takes is refused before any route sees it.
+    let too_large = send(
+        router,
+        request(
+            Method::POST,
+            "/api/identity/forgot-password",
+            &[
+                ("content-type", "application/json"),
+                ("content-length", "1000000000000"),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(too_large.status, 413, "{}", too_large.body);
 
     // `/metrics` exposes both runtime Prometheus metrics and telemetry WAL metrics (#14434).
     let metrics = get(router, "/metrics", &own).await?;
@@ -1524,6 +1650,32 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert!(
         metrics.body.contains("oneuptime_telemetry_wal_"),
         "expected WAL metrics on /metrics: {}",
+        metrics.body
+    );
+
+    // Each request is counted once in the HTTP metrics of the Monitor OneUptime page, under
+    // the route the mounted routers matched, never as unmatched (#14608); the refused body
+    // under no route, as Node counted it ahead of its body limits.
+    let counted = |route: &str, code: &str, class: &str| {
+        ou_runtime::app_metrics::http::SERVER_REQUEST_COUNT.sum_of(&[
+            ("http.request.method", "POST"),
+            ("http.route", route),
+            ("http.response.status_code", code),
+            ("status_class", class),
+        ])
+    };
+    assert_eq!(counted("/api/identity/forgot-password", "200", "2xx"), 1.0);
+    assert_eq!(counted("/api/identity/forgot-password", "429", "4xx"), 1.0);
+    let unmatched = ou_runtime::app_metrics::http::UNMATCHED_ROUTE;
+    assert_eq!(counted(unmatched, "200", "2xx"), 0.0);
+    assert_eq!(counted(unmatched, "413", "4xx"), 1.0);
+    assert!(
+        metrics.body.contains(
+            "http_server_request_count_total{http_request_method=\"POST\",\
+             http_response_status_code=\"200\",http_route=\"/api/identity/forgot-password\",\
+             status_class=\"2xx\"} 1\n"
+        ),
+        "expected the HTTP metrics on /metrics: {}",
         metrics.body
     );
 

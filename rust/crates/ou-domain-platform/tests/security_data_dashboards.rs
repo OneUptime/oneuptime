@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{Duration, Utc};
-use common::{api_key_headers, send, send_json, user_headers, TestResult};
+use common::{api_key_headers, member_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::security_data::{
     hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
     BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
@@ -954,7 +954,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         format!("/api/dashboard/metadata/{pub_dash_id}"),
         format!("/api/dashboard/view-config/{pub_dash_id}"),
         format!("/api/dashboard/metric-types/{pub_dash_id}"),
-        format!("/api/dashboard/resource-list/{pub_dash_id}/monitor"),
     ] {
         assert_eq!(
             send(&router, Method::POST, &uri, &[], None).await?.status,
@@ -1062,20 +1061,8 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             &json!({ "password": "dash-pass" })
         )
         .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/dashboard/master-password/{pub_dash_id}"),
-            &[],
-            &json!({ "password": "nope" })
-        )
-        .await?
-        .status,
-        StatusCode::UNAUTHORIZED
+        .json()?["message"],
+        "Master password has not been configured for this dashboard."
     );
     assert_eq!(
         send(
@@ -1631,7 +1618,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     // Empty endpoint causes test_connection error -> returns 200 { ok: false }
     assert_eq!(
@@ -1721,7 +1708,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
 
     // Dashboard & VideoCall edge branches
@@ -1771,7 +1758,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         send(
@@ -1782,8 +1769,8 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
             None
         )
         .await?
-        .status,
-        StatusCode::NOT_FOUND
+        .json()?["message"],
+        "This dashboard is not available."
     );
     assert_eq!(
         send_json(
@@ -1815,36 +1802,38 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
             Method::POST,
             &format!("/api/dashboard/promql-query/{dash_priv_id}"),
             &auth,
-            &json!({})
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/dashboard/promql-query/{dash_priv_id}"),
-            &auth,
             &json!({ "widgetId": "missing" })
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        send_json(
+    let shared = dashboard(&project_id, "");
+    let shared_id = shared.id.clone();
+    store.seed_dashboard(shared);
+    for (body, status) in [
+        (json!({}), StatusCode::BAD_REQUEST),
+        (json!({ "widgetId": "missing" }), StatusCode::NOT_FOUND),
+    ] {
+        let uri = format!("/api/dashboard/promql-query/{shared_id}");
+        let answer = send_json(&router, Method::POST, &uri, &[], &body).await?;
+        assert_eq!(answer.status, status, "{body}");
+    }
+    for (id, status) in [
+        (&dash_priv_id, StatusCode::NOT_FOUND),
+        (&shared_id, StatusCode::BAD_REQUEST),
+    ] {
+        let uri = format!("/api/dashboard/master-password/{id}");
+        let answer = send_json(
             &router,
             Method::POST,
-            &format!("/api/dashboard/master-password/{dash_priv_id}"),
+            &uri,
             &auth,
-            &json!({ "password": "x" })
+            &json!({ "password": "x" }),
         )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+        .await?;
+        assert_eq!(answer.status, status, "{id}");
+    }
     assert_eq!(
         send(&router, Method::GET, "/llms.txt", &[], None)
             .await?
@@ -2761,20 +2750,25 @@ async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
         "Unsupported dashboard resource type: not_a_resource"
     );
 
-    // Supported resource type returns `{ data, count, items }`.
-    let good_type = send(
-        &router,
-        Method::POST,
-        &format!("/api/dashboard/resource-list/{dash_id}/monitor"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(good_type.status, StatusCode::OK);
-    let good_json = good_type.json()?;
-    assert!(good_json["data"].is_array());
-    assert!(good_json["items"].is_array());
-    assert!(good_json["count"].is_number());
+    // A list the dashboard draws no widget for is not part of it, and says nothing of the
+    // project.
+    for resource_type in ["monitor", "incident", "host"] {
+        let answer = send(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/resource-list/{dash_id}/{resource_type}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{resource_type}");
+        let answer = answer.json()?;
+        assert_eq!(
+            answer["message"],
+            "This resource is not part of this dashboard."
+        );
+        assert!(answer.get("data").is_none() && answer.get("count").is_none());
+    }
 
     // home-overview returns ONLY requested keys across parts, totals, and signals.
     let overview = send_json(
@@ -2971,5 +2965,329 @@ async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() 
     assert_eq!(rotated_resp.status, StatusCode::OK);
     assert_eq!(rotated_resp.text()?, "203.0.113.9\n");
 
+    Ok(())
+}
+
+/// A security case, what OneUptime AI did on it, a playbook run and a blocklist feed's secret
+/// answer only roles that may read or work them (Node's `SecurityCaseAPI`,
+/// `SecurityPlaybookRunAPI` and `SecurityBlocklistFeedService`): a member who may only work status
+/// pages is refused each, with Node's words, and changes nothing; a Security Admin is let through.
+#[tokio::test]
+async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_them() -> TestResult {
+    let (state, _) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let case_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let secret = "a-feed-secret-every-firewall-reads-today";
+    let secret_hash = hash_blocklist_secret(secret, &state.config.encryption_secret);
+    state
+        .store
+        .upsert_security_case(SecurityCaseRecord {
+            id: case_id.clone(),
+            project_id: project_id.clone(),
+            title: "Payroll export by a departing admin".to_string(),
+            severity: "High".to_string(),
+            status: "Open".to_string(),
+            declared_incident_id: None,
+            ai_triage_status: "Idle".to_string(),
+            ai_response_status: "Idle".to_string(),
+            ai_response_actions: BTreeMap::new(),
+            evidence_files: BTreeMap::new(),
+            attached_events: vec![json!({ "user": "jane.doe", "address": "203.0.113.7" })],
+        })
+        .await?;
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Edge Firewalls".to_string(),
+            secret_hash: Some(secret_hash.clone()),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: vec![],
+            entries: vec![],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+    state
+        .store
+        .upsert_playbook_run(SecurityPlaybookRunRecord {
+            id: run_id.clone(),
+            project_id: project_id.clone(),
+            security_case_id: Some(case_id.clone()),
+            playbook_name: "Contain Compromise".to_string(),
+            status: PlaybookRunStatus::WaitingForApproval,
+            triggered_by_user_id: "starter".to_string(),
+            current_step_index: 0,
+            step_results: vec![],
+            version: 1,
+        })
+        .await?;
+    let router = common::router(Arc::clone(&state));
+    let pages_only = member_headers("pages-only", &project_id, "StatusPageAdmin");
+
+    let triage_refused =
+        "Reading a case's AI triage takes a Security role, or Project Owner or Project Admin.";
+    let working_refused =
+        "Asking OneUptime AI to work a case takes a role that can work security cases.";
+    let block_refused =
+        "Blocking an address from a case takes a role that can run playbooks and block addresses.";
+    let secret_refused =
+        "Changing a blocklist feed's secret takes a role that can edit blocklist feeds.";
+    for (uri, body, refusal) in [
+        (
+            format!("/api/security-case/{case_id}/ai-triage"),
+            None,
+            triage_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-triage/evidence"),
+            None,
+            triage_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-triage/start"),
+            None,
+            "Asking OneUptime AI to triage a case takes a role that can work security cases.",
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response"),
+            None,
+            "Reading what OneUptime AI did on a case takes a Security role, or Project Owner or Project Admin.",
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/start"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/take-over"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/page-now"),
+            None,
+            "Alerting people about a case OneUptime AI is on takes a role that can work security cases.",
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/actions/act-1/approve"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/actions/act-1/decline"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-playbook-run/{run_id}/approval"),
+            None,
+            "Reading a playbook step's approval takes a role that can read security cases.",
+        ),
+        (
+            format!("/api/security-playbook-run/{run_id}/undo"),
+            Some(json!({ "stepId": "step-1", "value": "203.0.113.7" })),
+            "Undoing a containment step takes a role that can run playbooks.",
+        ),
+        (
+            "/api/security-playbook-run/block-address".to_string(),
+            Some(json!({ "address": "203.0.113.7", "securityCaseId": case_id })),
+            block_refused,
+        ),
+        (
+            "/api/security-playbook-run/block-campaign".to_string(),
+            Some(json!({ "addresses": ["203.0.113.7"], "securityCaseId": case_id })),
+            block_refused,
+        ),
+        (
+            format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+            None,
+            secret_refused,
+        ),
+        (
+            format!("/api/security-blocklist-feed/{feed_id}/revoke-secret"),
+            None,
+            secret_refused,
+        ),
+    ] {
+        let answered = match &body {
+            Some(body) => send_json(&router, Method::POST, &uri, &pages_only, body).await?,
+            None => send(&router, Method::POST, &uri, &pages_only, None).await?,
+        };
+        assert_eq!(answered.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        let answer = answered.json()?;
+        assert_eq!(answer["message"], json!(refusal), "{uri}");
+        assert!(answer.get("events").is_none(), "{uri}: {answer}");
+    }
+    // Nothing they asked for was done: the feed keeps its secret, the case its AI state.
+    let feed = state
+        .store
+        .get_blocklist_feed(&feed_id)
+        .await?
+        .ok_or("the feed")?;
+    assert_eq!(feed.secret_hash.as_deref(), Some(secret_hash.as_str()));
+    let case = state
+        .store
+        .get_security_case(&project_id, &case_id)
+        .await?
+        .ok_or("the case")?;
+    assert_eq!(case.ai_response_status, "Idle");
+
+    // A project API key changes no feed's secret either: that takes a person.
+    let key = api_key_headers(&project_id);
+    let by_key = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &key,
+        None,
+    )
+    .await?;
+    assert_eq!(by_key.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A Security Admin reads the case's evidence and rotates the feed's secret.
+    let security_admin = member_headers("security-admin", &project_id, "SecurityAdmin");
+    let evidence = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-case/{case_id}/ai-triage/evidence"),
+        &security_admin,
+        None,
+    )
+    .await?;
+    assert_eq!(evidence.status, StatusCode::OK);
+    assert_eq!(evidence.json()?["events"][0]["user"], json!("jane.doe"));
+    let rotated = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &security_admin,
+        None,
+    )
+    .await?;
+    assert_eq!(rotated.status, StatusCode::OK);
+    let new_secret = rotated.json()?["secret"]
+        .as_str()
+        .ok_or("a new secret")?
+        .to_string();
+    assert_ne!(new_secret, secret);
+    let feed = state
+        .store
+        .get_blocklist_feed(&feed_id)
+        .await?
+        .ok_or("the feed")?;
+    assert_eq!(
+        feed.secret_hash,
+        Some(hash_blocklist_secret(
+            &new_secret,
+            &state.config.encryption_secret
+        ))
+    );
+    Ok(())
+}
+
+/// A firewall fetches one feed at most 60 times a minute from its address, and one address
+/// fetches at most 600 times a minute across feeds, as Node's SecurityBlocklistFeedRateLimit
+/// counted: past either, the fetch is refused with 429, Retry-After and Node's words before the
+/// feed is read, while another address is still served.
+#[tokio::test]
+async fn a_blocklist_feed_is_fetched_only_so_often_from_one_address() -> TestResult {
+    let (state, _) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let secret = "rate-limited-firewall-feed-secret-value";
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id,
+            name: "Edge".to_string(),
+            secret_hash: Some(hash_blocklist_secret(
+                secret,
+                &state.config.encryption_secret,
+            )),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: vec![BlocklistFeedEntry {
+                address: "203.0.113.7".to_string(),
+                is_ipv6: false,
+                comment: None,
+                active: true,
+            }],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+    let router = common::router(Arc::clone(&state));
+    let feed = format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt");
+    let words = "This feed was fetched too often from your address. Fetch it at most once a minute; the firewall keeps the list it has until then.";
+
+    for _ in 0..60 {
+        let served = send(
+            &router,
+            Method::GET,
+            &feed,
+            &[("x-forwarded-for", "192.0.2.10")],
+            None,
+        )
+        .await?;
+        assert_eq!(served.status, StatusCode::OK);
+    }
+    let refused = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(refused
+        .header("retry-after")
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .is_some_and(|seconds| (1..=60).contains(&seconds)));
+    assert_eq!(refused.json()?["message"], json!(words));
+    let other_address = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("x-forwarded-for", "192.0.2.11")],
+        None,
+    )
+    .await?;
+    assert_eq!(other_address.status, StatusCode::OK);
+
+    // Stepping through feed ids buys an address no fresh allowance: 600 fetches a minute in all.
+    for _ in 0..600 {
+        let unknown = format!("/api/blocklist-feed/{}/blocklist.txt", Uuid::new_v4());
+        let answered = send(
+            &router,
+            Method::GET,
+            &unknown,
+            &[("x-forwarded-for", "192.0.2.12")],
+            None,
+        )
+        .await?;
+        assert_ne!(answered.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let stepped = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("x-forwarded-for", "192.0.2.12")],
+        None,
+    )
+    .await?;
+    assert_eq!(stepped.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(stepped.json()?["message"], json!(words));
     Ok(())
 }

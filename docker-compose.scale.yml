@@ -21,7 +21,7 @@
 # Scripts/Install/ScaleTiers.js says why):
 #   - --profile worker:
 #       Set DISABLE_QUEUE_WORKERS=true so `app` serves only API/UI/ingest while
-#       `worker` (WORKER_REPLICAS, default 2) processes all BullMQ queues.
+#       `worker` (WORKER_REPLICAS, default 2) works all the job queues.
 #   - --profile critical-worker:
 #       Set WORKER_QUEUES=-critical so `app` and `worker` leave on-call
 #       paging, the probes' results, the telemetry monitors' evaluations and
@@ -141,10 +141,12 @@ services:
   # Valkey service so queue workers share state.
   app:
     environment:
+      # The capacity plan reads that this server runs the overlay (#15298).
+      ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
       VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
       REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
 
-  # Dedicated BullMQ worker tier (opt-in: --profile worker).
+  # Dedicated worker tier (opt-in: --profile worker).
   # Runs the same oneuptime/app image with queue consumers enabled, no ingress
   # traffic, and schema migrations disabled (app applies migrations once).
   worker:
@@ -162,11 +164,6 @@ services:
       # workers have to finish their jobs as it stops (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${WORKER_PORT:-3002}
-      # Its own heap ceiling, in MB, rather than the app's
-      # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
-      # Empty: three quarters of a container limit, or 8096 MB. npm start
-      # sizes an empty one to the server, each replica counted (#12918).
-      NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, or LOG_LEVEL - never the app's APP_LOG_LEVEL,
       # which it would take from the app it extends (#12835).
       LOG_LEVEL: ${WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
@@ -208,8 +205,6 @@ services:
       # workers have to finish their jobs as it stops, as the worker's (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${CRITICAL_WORKER_PORT:-3002}
-      # Its own heap ceiling, in MB, as the worker's above.
-      NODE_MAX_HEAP_MB: ${CRITICAL_WORKER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, as the worker's above (#12835).
       LOG_LEVEL: ${CRITICAL_WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The critical queues' consumers alone, whatever config.env's
@@ -250,8 +245,6 @@ services:
       # write the batches it holds as it stops (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
-      # Its own heap ceiling, in MB, as the worker's above.
-      NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, as the worker's above (#12835).
       LOG_LEVEL: ${TELEMETRY_WRITER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The Telemetry feature set alone, which mounts the insert endpoint;
@@ -275,8 +268,8 @@ services:
 
   # PgBouncer transaction connection pooler (opt-in: --profile pgbouncer).
   # Mirrors HelmChart/Public/oneuptime/templates/pgbouncer.yaml (pinned to the
-  # same edoburu/pgbouncer image, query_wait_timeout < DATABASE_QUERY_TIMEOUT_MS,
-  # and ignore_startup_parameters for node-postgres). Internal network only.
+  # same edoburu/pgbouncer image, the same query_wait_timeout, and
+  # ignore_startup_parameters for the app's `options`). Internal network only.
   pgbouncer:
     profiles:
       - pgbouncer

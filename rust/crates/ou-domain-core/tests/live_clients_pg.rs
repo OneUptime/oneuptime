@@ -603,11 +603,11 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
 
 /// Verifies Wave 3 live PG wiring in `ou-domain-core`:
 /// - `LiveCloudConnectionClient::run_ai_access_test` checks live `KubernetesAiAgent` / `ResourceAiAgent` status honestly
-/// - `/api/kubernetes-cluster/ai-access/{status,test,logs,insights}` reads real agent posture, `RunnerJob`/`AIRun`, and `AutoRemediationSuggestion`
+/// - `/api/kubernetes-cluster/ai-access/{status,test,logs,insights}` reads real agent posture, `RunnerJob`/`AIRun`, and `AutoRemediationSuggestion`:
+///   the logs and insights as statuses and dates only, as Node's did, and no finding of the project's in a scope's insights
 /// - `/api/resource-ai-access/{agent-key,organization-keys}` mints & persists `ouca_<account>_<64hex>` SHA-256 hashes in `CloudAccount.aiAgentKeys`
-/// - `/api/custom-notification-channel/page/{id}/acknowledge?token=<jwt>` authenticates via signed token and updates `UserOnCallLogTimeline` + `UserOnCallLog`
 #[tokio::test]
-async fn wave3_ai_agents_ouca_keys_and_custom_page_actions_on_postgres() -> TestResult {
+async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
 
     let project_id = Uuid::new_v4();
@@ -619,8 +619,6 @@ async fn wave3_ai_agents_ouca_keys_and_custom_page_actions_on_postgres() -> Test
     let ai_run_id = Uuid::new_v4();
     let runner_job_id = Uuid::new_v4();
     let suggestion_id = Uuid::new_v4();
-    let on_call_log_id = Uuid::new_v4();
-    let timeline_id = Uuid::new_v4();
     let enc_secret = "wave3-test-encryption-secret-32b";
 
     sqlx::query(
@@ -819,7 +817,21 @@ async fn wave3_ai_agents_ouca_keys_and_custom_page_actions_on_postgres() -> Test
         logs_json["investigations"].as_array().map(Vec::len),
         Some(1)
     );
-    assert_eq!(logs_json["investigations"][0]["output"], "OOMKilled");
+    let investigation = &logs_json["investigations"][0];
+    assert_eq!(investigation["_id"], runner_job_id.to_string());
+    assert_eq!(investigation["aiRunId"], ai_run_id.to_string());
+    assert_eq!(investigation["runType"], "Investigation");
+    assert_eq!(investigation["status"], "Completed");
+    assert_eq!(investigation["exitCode"], 0);
+    // Statuses and dates only, as Node's AI Logs: never the command, its output, the run's
+    // title or its TL;DR.
+    for key in ["script", "output", "errorMessage", "title", "analysisTldr"] {
+        assert!(investigation.get(key).is_none(), "{key} in {investigation}");
+    }
+    assert!(
+        !logs_json.to_string().contains("OOMKilled"),
+        "logs={logs_json}"
+    );
 
     let (st, insights_json) = send_json(
         &app,
@@ -832,7 +844,38 @@ async fn wave3_ai_agents_ouca_keys_and_custom_page_actions_on_postgres() -> Test
     .await?;
     assert_eq!(st, StatusCode::OK, "insights={insights_json}");
     assert_eq!(insights_json["insights"].as_array().map(Vec::len), Some(1));
-    assert_eq!(insights_json["insights"][0]["title"], "OOM rule");
+    let fix = &insights_json["insights"][0];
+    assert_eq!(fix["_id"], suggestion_id.to_string());
+    assert_eq!(fix["title"], "OOM rule");
+    assert_eq!(fix["status"], "Pending");
+    assert_eq!(fix["insightType"], "MemoryIncrease");
+    // A fix's status and dates, never its rationale (Node's AiActivityInsightsReader.readFixes).
+    assert!(fix.get("summary").is_none(), "fix={fix}");
+    assert!(
+        !insights_json.to_string().contains("512Mi"),
+        "insights={insights_json}"
+    );
+
+    // A scope with no fix of its own lists none: not the project's latest findings.
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" ("_id", "projectId", "fingerprint", "title", "detailMarkdown", "triageSummaryMarkdown", "insightType", "severity", "status", "occurrenceCount", "firstSeenAt", "lastSeenAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'fp-checkout-latency', 'Latency drift on checkout', 'p99 rose 3x', 'Checkout p99 tripled', 'LatencyRegression', 'High', 'Open', 4, now(), now(), 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (st, resource_insights) = send_json(
+        &app,
+        Method::POST,
+        "/api/resource-ai-access/insights",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "resourceType": "AwsAccount", "resourceId": cloud_acct_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "resource insights={resource_insights}");
+    assert_eq!(resource_insights["insights"], json!([]));
 
     // 3. Mint & persist `ouca_<account>_<64hex>` key into CloudAccount.aiAgentKeys.
     let (st, key_json) = send_json(
@@ -859,110 +902,6 @@ async fn wave3_ai_agents_ouca_keys_and_custom_page_actions_on_postgres() -> Test
             .await?;
     let stored_keys = stored_keys.ok_or("aiAgentKeys was not persisted")?;
     assert_eq!(stored_keys["pending"].as_array().map(Vec::len), Some(1));
-
-    // 4. Signed `?token=` page action acknowledges UserOnCallLogTimeline + UserOnCallLog.
-    let policy_id = Uuid::new_v4();
-    let exec_log_id = Uuid::new_v4();
-    let exec_log_timeline_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version")
-           VALUES ($1, $2, 'Primary', 'primary', 1)"#,
-    )
-    .bind(policy_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "version")
-           VALUES ($1, $2, $3, 'Executing', 'Executing', 'Incident Created', 1)"#,
-    )
-    .bind(exec_log_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "status", "statusMessage", "userNotificationEventType", "isNextInRotation", "version")
-           VALUES ($1, $2, $3, $4, 'Executing', 'Executing', 'Incident Created', false, 1)"#,
-    )
-    .bind(exec_log_timeline_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(exec_log_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "status", "statusMessage", "userNotificationEventType", "version")
-           VALUES ($1, $2, $3, $4, $5, $6, 'Executing', 'Executing', 'Incident Created', 1)"#,
-    )
-    .bind(on_call_log_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(exec_log_id)
-    .bind(exec_log_timeline_id)
-    .bind(owner_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationLogId", "userId", "status", "statusMessage", "isAcknowledged", "userNotificationEventType", "version")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'Sent', 'Sent', false, 'Incident Created', 1)"#,
-    )
-    .bind(timeline_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(exec_log_id)
-    .bind(exec_log_timeline_id)
-    .bind(on_call_log_id)
-    .bind(owner_id)
-    .execute(&pool)
-    .await?;
-
-    let now_secs = chrono::Utc::now().timestamp();
-    let page_token = ou_crypto::sign_hs256_jwt(
-        &json!({
-            "purpose": "on-call-page",
-            "notification": timeline_id.to_string(),
-            "iat": now_secs,
-            "exp": now_secs + 3600,
-        }),
-        enc_secret,
-    )?;
-
-    // Wrong token must be refused with 401.
-    let bad_req = Request::builder()
-        .method(Method::POST)
-        .uri(format!(
-            "/api/custom-notification-channel/page/{timeline_id}/acknowledge?token=invalid.jwt.tok"
-        ))
-        .body(Body::empty())?;
-    let bad_resp = app.clone().oneshot(bad_req).await?;
-    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
-
-    // Valid signed token authenticates without cookies/headers and acknowledges both rows.
-    let ok_req = Request::builder()
-        .method(Method::POST)
-        .uri(format!(
-            "/api/custom-notification-channel/page/{timeline_id}/acknowledge?token={page_token}"
-        ))
-        .body(Body::empty())?;
-    let ok_resp = app.clone().oneshot(ok_req).await?;
-    assert_eq!(ok_resp.status(), StatusCode::OK);
-
-    let (tl_ack, tl_status): (bool, String) = sqlx::query_as(
-        r#"SELECT "isAcknowledged", "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
-    )
-    .bind(timeline_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(tl_ack);
-    assert_eq!(tl_status, "Acknowledged");
-
-    let log_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLog" WHERE "_id" = $1"#)
-            .bind(on_call_log_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(log_status, "Acknowledged");
 
     Ok(())
 }

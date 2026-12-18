@@ -1,0 +1,372 @@
+//! Closing a case closes its alerts where they came from (`SecurityCaseSourceAlerts.test.ts`): the
+//! case's job queues one job per connection that closes alerts, a connection's job closes its
+//! alerts in Google SecOps with the case's verdict, note and link and says so on the case's
+//! timeline, and closing the case is what queues it.
+
+use crate::support::{secops_key, server, text, Server, TestResult, SECOPS_INSTANCE, SECOPS_TOKEN};
+use async_trait::async_trait;
+use ou_domain_platform::security_connections::source_alerts::{
+    case_closed_job, SECURITY_CASE_SOURCE_ALERTS_JOB,
+};
+use ou_domain_platform::security_connections::SecurityConnections;
+use ou_jobs::PgJobQueue;
+use ou_security_connectors::alert_closing::Pause;
+use ou_security_connectors::testing::{answer, json_of, path_of, FakeApi};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+const FEED: &str = r#"SELECT to_jsonb(f) FROM "SecurityCaseFeed" f
+                      WHERE "feedInfoInMarkdown" LIKE '%Google SecOps%' ORDER BY "createdAt""#;
+
+/// Waits none of the pauses it is asked for.
+struct NoPause;
+
+#[async_trait]
+impl Pause for NoPause {
+    async fn pause(&self, _delay: Duration) {}
+}
+
+/// A Chronicle whose alert updates answer `status`, noting each update's body.
+fn chronicle(status: u16, updates: Arc<Mutex<Vec<Value>>>) -> Arc<FakeApi> {
+    FakeApi::new(move |request, _| {
+        if request.url == GOOGLE_TOKEN_URI {
+            return Ok(answer(
+                200,
+                &json!({ "access_token": SECOPS_TOKEN, "expires_in": 3599 }),
+            ));
+        }
+        if path_of(request).ends_with("/legacy:legacyUpdateAlert") {
+            updates.lock().push(json_of(request));
+            let body = if status == 200 {
+                json!({})
+            } else {
+                json!({ "error": { "code": status, "message": "quota", "status": "RESOURCE_EXHAUSTED" } })
+            };
+            return Ok(answer(status, &body));
+        }
+        Ok(answer(404, &json!({})))
+    })
+}
+
+struct Case {
+    id: Uuid,
+    connection: Uuid,
+    closed_status: Uuid,
+    open_status: Uuid,
+}
+
+/// A closed case of two Google SecOps alerts, through a connection that closes alerts, and of a
+/// detection rule's finding.
+async fn closed_case(server: &Server, closes: bool) -> TestResult<Case> {
+    let connection = server
+        .connect(
+            "google-secops",
+            json!({
+                "region": "us",
+                "instanceResourceName": SECOPS_INSTANCE,
+                "closeAlertsWhenCaseCloses": closes,
+            }),
+            json!({ "serviceAccountJson": secops_key()? }),
+        )
+        .await?;
+    let project = server.project;
+    let closed_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCaseStatus" ("_id", "projectId", "name", "slug", "color", "order",
+               "isNewStatus", "isClosedStatus", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Closed', $3, '#22c55e', 5, false, true, 1, 'System', now(), now())"#,
+    )
+    .bind(closed_status)
+    .bind(project)
+    .bind(format!("closed-{}", project.simple()))
+    .execute(&server.pool)
+    .await?;
+    let open_status: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityCaseStatus" WHERE "projectId" = $1 AND "isNewStatus" = true"#,
+    )
+    .bind(project)
+    .fetch_one(&server.pool)
+    .await?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase" ("_id", "projectId", "title", "source", "securityCaseStatusId",
+               "securityCasePriorityId", "verdict", "closingNote", "caseNumberWithPrefix",
+               "version", "createdByActorType", "createdAt", "updatedAt")
+           SELECT $1, $2, 'Phished credentials', 'Connected Product', $3, priority."_id",
+                  'True Positive', 'Account reset.', 'CASE-42', 1, 'System', NOW(), NOW()
+           FROM "SecurityCasePriority" priority WHERE priority."projectId" = $2"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(closed_status)
+    .execute(&server.pool)
+    .await?;
+    for (uid, from) in [
+        ("de_1111", Some(connection)),
+        ("de_2222", Some(connection)),
+        ("rule-finding", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityDetection" ("_id", "projectId", "securityCaseId", "title",
+                   "severity", "source", "securityEventConnectionId", "eventUid", "fingerprint",
+                   "eventCount", "fireCount", "firstSeenAt", "lastSeenAt", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'Suspicious sign-in', 'High', $4, $5, $6, $6, 1, 1, NOW(),
+                       NOW(), 1, 'System', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(id)
+        .bind(if from.is_some() {
+            "Connected Product"
+        } else {
+            "Detection Rule"
+        })
+        .bind(from)
+        .bind(uid)
+        .execute(&server.pool)
+        .await?;
+    }
+    Ok(Case {
+        id,
+        connection,
+        closed_status,
+        open_status,
+    })
+}
+
+fn connections(server: &Server, api: &Arc<FakeApi>) -> SecurityConnections {
+    SecurityConnections::new(server.deps.clone()).with_transport(api.clone())
+}
+
+fn case_job(server: &Server, case: &Case) -> Value {
+    json!({ "kind": "case", "projectId": server.project.to_string(), "securityCaseId": case.id.to_string() })
+}
+
+fn connection_job(server: &Server, case: &Case) -> Value {
+    json!({
+        "kind": "connection",
+        "projectId": server.project.to_string(),
+        "securityCaseId": case.id.to_string(),
+        "connectionId": case.connection.to_string(),
+    })
+}
+
+/// The jobs of this job's name queued, as their data and tries.
+async fn queued(server: &Server) -> TestResult<Vec<Value>> {
+    server
+        .rows(&format!(
+            r#"SELECT jsonb_build_array("payload"->'data', "max_attempts") FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = '{SECURITY_CASE_SOURCE_ALERTS_JOB}' ORDER BY "id""#
+        ))
+        .await
+}
+
+#[tokio::test]
+async fn the_cases_job_queues_one_job_per_connection_that_closes_alerts() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    let case = closed_case(&server, true).await?;
+    let api = chronicle(200, Arc::default());
+    connections(&server, &api)
+        .close_source_alerts_pausing(&case_job(&server, &case), true, &NoPause)
+        .await?;
+    let jobs = queued(&server).await?;
+    assert_eq!(jobs, [json!([connection_job(&server, &case), 5])]);
+    // Nothing is asked of Google SecOps yet.
+    assert!(api.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connection_with_the_option_off_closes_nothing() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    let case = closed_case(&server, false).await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let api = chronicle(200, Arc::clone(&updates));
+    let runs = connections(&server, &api);
+    runs.close_source_alerts_pausing(&case_job(&server, &case), true, &NoPause)
+        .await?;
+    runs.close_source_alerts_pausing(&connection_job(&server, &case), true, &NoPause)
+        .await?;
+    assert!(queued(&server).await?.is_empty());
+    assert!(updates.lock().is_empty());
+    assert!(server.rows(FEED).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connections_job_closes_its_alerts_with_the_cases_verdict_note_and_link_and_says_so_once(
+) -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let api = chronicle(200, Arc::clone(&updates));
+    connections(&server, &api)
+        .close_source_alerts_pausing(&connection_job(&server, &case), false, &NoPause)
+        .await?;
+    let updates = updates.lock().clone();
+    let mut ids: Vec<&str> = updates
+        .iter()
+        .map(|update| text(update, "alertId"))
+        .collect();
+    ids.sort_unstable();
+    // Only the connection's alerts, each once: not the detection rule's finding.
+    assert_eq!(ids, ["de_1111", "de_2222"]);
+    let feedback = &updates[0]["feedback"];
+    assert_eq!(
+        (
+            text(feedback, "status"),
+            text(feedback, "reason"),
+            text(feedback, "verdict")
+        ),
+        ("CLOSED", "REASON_MALICIOUS", "TRUE_POSITIVE")
+    );
+    let comment = text(feedback, "comment");
+    assert!(
+        comment.starts_with("Closed in OneUptime with CASE-42 as True Positive. Account reset."),
+        "{comment}"
+    );
+    assert!(
+        comment.ends_with(&format!(
+            "/{}/security-events/cases/{}",
+            server.project, case.id
+        )),
+        "{comment}"
+    );
+
+    let feed = server.rows(FEED).await?;
+    let [entry] = feed.as_slice() else {
+        return Err(format!("{} timeline entries", feed.len()).into());
+    };
+    assert_eq!(
+        text(entry, "feedInfoInMarkdown"),
+        "Closed 2 alerts in **Google SecOps** through the connection **Production**."
+    );
+    assert_eq!(text(entry, "securityCaseFeedEventType"), "ResponseAction");
+    assert_eq!(text(entry, "displayColor"), "#22c55e");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failure_that_may_pass_is_handed_back_to_the_queue_and_written_on_the_last_try(
+) -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    let api = chronicle(429, Arc::default());
+    let runs = connections(&server, &api);
+    let failed = runs
+        .close_source_alerts_pausing(&connection_job(&server, &case), false, &NoPause)
+        .await;
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|failure| failure.contains("HTTP 429")),
+        "{failed:?}"
+    );
+    // Nothing is said yet: the queue tries again.
+    assert!(server.rows(FEED).await?.is_empty());
+
+    runs.close_source_alerts_pausing(&connection_job(&server, &case), true, &NoPause)
+        .await?;
+    let feed = server.rows(FEED).await?;
+    let [entry] = feed.as_slice() else {
+        return Err(format!("{} timeline entries", feed.len()).into());
+    };
+    let said = text(entry, "feedInfoInMarkdown");
+    assert!(
+        said.starts_with("Could not close the case's alerts in **Google SecOps** through the connection **Production**: Google SecOps is rate limiting this service account (HTTP 429)."),
+        "{said}"
+    );
+    assert_eq!(text(entry, "displayColor"), "#ef4444");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_case_reopened_before_its_jobs_run_closes_nothing() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    let case = closed_case(&server, true).await?;
+    sqlx::query(r#"UPDATE "SecurityCase" SET "securityCaseStatusId" = $2 WHERE "_id" = $1"#)
+        .bind(case.id)
+        .bind(case.open_status)
+        .execute(&server.pool)
+        .await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let api = chronicle(200, Arc::clone(&updates));
+    let runs = connections(&server, &api);
+    runs.close_source_alerts_pausing(&case_job(&server, &case), true, &NoPause)
+        .await?;
+    runs.close_source_alerts_pausing(&connection_job(&server, &case), true, &NoPause)
+        .await?;
+    assert!(queued(&server).await?.is_empty());
+    assert!(updates.lock().is_empty());
+    assert!(server.rows(FEED).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn bad_ids_in_the_job_are_nothing_to_do() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let api = chronicle(200, Arc::default());
+    let runs = connections(&server, &api);
+    for data in [
+        json!({}),
+        json!({ "kind": "case", "projectId": "nope", "securityCaseId": Uuid::new_v4().to_string() }),
+        json!({ "kind": "connection", "projectId": server.project.to_string(), "securityCaseId": Uuid::new_v4().to_string() }),
+    ] {
+        assert!(runs
+            .close_source_alerts_pausing(&data, true, &NoPause)
+            .await
+            .is_ok());
+    }
+    assert!(api.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn closing_a_case_queues_the_closing_of_its_alerts_and_any_other_change_does_not(
+) -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    // Open again, through the case's own hooks, then closed through them.
+    let update = |status: Uuid| {
+        let service = Arc::clone(&server.deps.service);
+        let case_id = case.id;
+        async move {
+            let table =
+                ou_db_pg::metadata::find_table("SecurityCase").ok_or("no SecurityCase table")?;
+            let mut data = serde_json::Map::new();
+            data.insert("securityCaseStatusId".into(), json!(status.to_string()));
+            service
+                .update_one_by_id(
+                    table,
+                    case_id,
+                    data,
+                    None,
+                    &ou_db_pg::InteractionProps::root(),
+                )
+                .await?;
+            TestResult::Ok(())
+        }
+    };
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    update(case.open_status).await?;
+    assert!(queued(&server).await?.is_empty());
+    update(case.closed_status).await?;
+    let jobs = queued(&server).await?;
+    assert_eq!(jobs, [json!([case_job(&server, &case), 3])]);
+    assert_eq!(
+        case_closed_job(&server.project.to_string(), &case.id.to_string()).max_attempts,
+        3
+    );
+    // Closed again: nothing more.
+    update(case.closed_status).await?;
+    assert_eq!(queued(&server).await?.len(), 1);
+    Ok(())
+}

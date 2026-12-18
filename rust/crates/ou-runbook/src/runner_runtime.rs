@@ -6,12 +6,14 @@
 
 use crate::code_agent::{
     is_same_server_redirect, without_runner_own_environment, CodeAgentRunOutcome,
-    CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent, RunnerSandboxConfig,
-    RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec,
-    RUNNER_SANDBOX_HOST_INFO_KEY,
+    CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent, RecordPullRequestRequest,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry,
+    TaskHandlerSpec, RUNNER_SANDBOX_HOST_INFO_KEY,
 };
 use crate::code_fix_log::{CodeFixTaskLog, CodeFixTaskLogger};
 use crate::code_fix_task::{execute_code_fix_task, CodeFixTaskFinish, CodeFixTaskRun};
+use crate::code_task_outcome::CodeTaskOutcomeReport;
+use crate::git_host_guard::GitHostGuard;
 use crate::governance::{
     build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
@@ -41,7 +43,7 @@ use ou_http_kit::{
     TrustRoots,
 };
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
-use ou_sandbox::{SandboxOptions, SandboxRunner};
+use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
 use reqwest::header::{
@@ -306,6 +308,18 @@ pub struct RunnerConfig {
     /// `SERVICE_NAME`, defaulting to `"oneuptime-runner"`).
     #[serde(default = "default_otlp_service_name")]
     pub otlp_service_name: String,
+    /// GitHub's API, which revokes the repository tokens a code fix was handed when it
+    /// ends. Not a setting: tests name their own.
+    #[serde(skip, default = "default_github_api_url")]
+    pub github_api_url: String,
+    /// Whether a repository on a Git server may be a directory of this machine
+    /// (`file://`). Not a setting: for tests, whose Git server is one.
+    #[serde(skip)]
+    pub allows_local_repositories: bool,
+}
+
+fn default_github_api_url() -> String {
+    "https://api.github.com".to_string()
 }
 
 fn default_runner_version() -> String {
@@ -576,6 +590,8 @@ impl RunnerConfig {
             otlp_headers,
             disable_telemetry,
             otlp_service_name,
+            github_api_url: default_github_api_url(),
+            allows_local_repositories: false,
         })
     }
 
@@ -2233,23 +2249,119 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         timeout: Duration,
     ) -> RunnerJobResult {
         let options = self.options(args, is_global_runner, timeout);
-        let result = SandboxRunner::new().run_code(script, options).await;
-        let mut lines = result.log_messages;
-        if result.has_return_value {
-            lines.push(match &result.return_value {
-                Value::String(text) => format!("Return: {text}"),
-                other => format!(
-                    "Return: {}",
-                    serde_json::to_string_pretty(other).unwrap_or_default()
-                ),
-            });
+        javascript_step_outcome(SandboxRunner::new().run_code(script, options).await)
+    }
+}
+
+/// A JavaScript step's report from what its script did (`getJavaScriptStepOutcome`): its
+/// `console.log` lines and, when it returned a value, null included, "Return: " and the value
+/// (text as it is, anything else as indented JSON), cut to `MAX_BASH_OUTPUT_BYTES`; what it threw
+/// as the error, the output kept.
+pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
+    let mut lines = result.log_messages;
+    if result.has_return_value {
+        lines.push(match &result.return_value {
+            Value::String(text) => format!("Return: {text}"),
+            other => format!(
+                "Return: {}",
+                serde_json::to_string_pretty(other).unwrap_or_default()
+            ),
+        });
+    }
+    let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
+    RunnerJobResult {
+        success: result.script_error.is_none(),
+        output,
+        exit_code: None,
+        error_message: result.script_error,
+    }
+}
+
+/// The certificates this process trusts, which a step's HTTPS requests trust where nothing
+/// else is said.
+pub fn process_trust_roots() -> TrustRoots {
+    TrustRoots::of_process()
+}
+
+/// This process's environment, as Node's `process.env` reads it.
+pub fn process_environment() -> BTreeMap<String, String> {
+    lossy_environment(std::env::vars_os().collect())
+}
+
+/// A global Runner could not start the step's own process (`STEP_NO_PRIVILEGE_MESSAGE`'s kin):
+/// the step is not run in the Runner's own process instead.
+pub const GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE: &str = "This global Runner could not start the JavaScript step in a process of its own, so the step was not run.";
+
+/// The JavaScript steps of a Runner of either kind (`RunbookExecutor`'s choice): a project's own
+/// Runner runs them in its own process, its project's own as its Bash steps are; a global Runner
+/// runs each in a process of its own ([`crate::js_step_process`]), and never in its own process.
+#[derive(Debug, Clone)]
+pub struct RunnerJsStepEvaluator {
+    local: DefaultJsStepEvaluator,
+    #[cfg(unix)]
+    own_process: Option<crate::js_step_process::ProcessJsStepEvaluator>,
+}
+
+impl RunnerJsStepEvaluator {
+    /// The evaluator of a Runner whose scripts' HTTPS requests trust `trust_roots`: a global
+    /// Runner's steps each in a process of this binary's one-step mode.
+    pub fn new(trust_roots: TrustRoots) -> Self {
+        Self {
+            #[cfg(unix)]
+            own_process: crate::js_step_process::StepProcessCommand::of_this_binary()
+                .ok()
+                .map(|command| {
+                    crate::js_step_process::ProcessJsStepEvaluator::new(
+                        command,
+                        trust_roots.clone(),
+                    )
+                }),
+            local: DefaultJsStepEvaluator::new(trust_roots),
         }
-        let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
+    }
+
+    /// The same, a global Runner's steps each in a process `command` starts.
+    #[cfg(unix)]
+    pub fn with_step_process(
+        trust_roots: TrustRoots,
+        command: crate::js_step_process::StepProcessCommand,
+    ) -> Self {
+        Self {
+            own_process: Some(crate::js_step_process::ProcessJsStepEvaluator::new(
+                command,
+                trust_roots.clone(),
+            )),
+            local: DefaultJsStepEvaluator::new(trust_roots),
+        }
+    }
+}
+
+#[async_trait]
+impl JsStepEvaluator for RunnerJsStepEvaluator {
+    async fn evaluate(
+        &self,
+        script: &str,
+        args: &Value,
+        is_global_runner: bool,
+        timeout: Duration,
+    ) -> RunnerJobResult {
+        if !is_global_runner {
+            return self
+                .local
+                .evaluate(script, args, is_global_runner, timeout)
+                .await;
+        }
+        #[cfg(unix)]
+        if let Some(own_process) = &self.own_process {
+            return own_process
+                .evaluate(script, args, is_global_runner, timeout)
+                .await;
+        }
         RunnerJobResult {
-            success: result.script_error.is_none(),
-            output,
+            success: false,
+            output: String::new(),
             exit_code: None,
-            error_message: result.script_error,
+            error_message: Some(GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE.to_string()),
         }
     }
 }
@@ -2620,7 +2732,7 @@ impl RunnerStepExecutor {
             tracing::warn!("{warning}");
         }
         Self {
-            js_evaluator: Arc::new(DefaultJsStepEvaluator::new(trust_roots.clone())),
+            js_evaluator: Arc::new(RunnerJsStepEvaluator::new(trust_roots.clone())),
             trust_roots,
             standing: Arc::new(RunnerStanding::new(&config)),
             ssh_transport: Arc::new(SystemSshTransport {
@@ -3866,11 +3978,20 @@ async fn report_code_fix_final_status(
     status: &str,
     status_message: Option<&str>,
     pull_request_urls: &[String],
+    unrecorded_pull_requests: &[RecordPullRequestRequest],
+    outcome: Option<&CodeTaskOutcomeReport>,
 ) -> String {
     let mut rejected_with_400 = false;
     for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
         match client
-            .update_task_status_report(task_id, status, status_message, pull_request_urls)
+            .update_task_status_report(
+                task_id,
+                status,
+                status_message,
+                pull_request_urls,
+                unrecorded_pull_requests,
+                outcome,
+            )
             .await
         {
             Ok(_) => return status.to_string(),
@@ -3888,7 +4009,7 @@ async fn report_code_fix_final_status(
     if status == "NoFixFound" && rejected_with_400 {
         for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
             if client
-                .update_task_status_report(task_id, "Completed", status_message, &[])
+                .update_task_status_report(task_id, "Completed", status_message, &[], &[], None)
                 .await
                 .is_ok()
             {
@@ -3991,7 +4112,7 @@ pub async fn poll_code_fix_work_once(
         }
     };
 
-    let (status, message, urls, run_outcome, error_message) = match result {
+    let (status, message, urls, unrecorded, outcome, run_outcome, error_message) = match result {
         Ok(finish) => {
             if finish.status == "Completed" {
                 log.info(format!("Task completed: {}", finish.message));
@@ -4002,6 +4123,8 @@ pub async fn poll_code_fix_work_once(
                 finish.status,
                 finish.message,
                 finish.pull_request_urls,
+                finish.unrecorded_pull_requests,
+                finish.outcome,
                 finish.run_outcome,
                 None,
             )
@@ -4009,15 +4132,31 @@ pub async fn poll_code_fix_work_once(
         Err(reason) => {
             let reason = redactor.redact(&reason, &[]);
             log.error(format!("Task failed: {reason}"));
-            ("Error", reason.clone(), Vec::new(), None, Some(reason))
+            (
+                "Error",
+                reason.clone(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                Some(reason),
+            )
         }
     };
     // Every line reaches the task's page before the status that ends it.
     logger.finish().await;
 
     let status_message = (!message.is_empty()).then_some(message.as_str());
-    let reported =
-        report_code_fix_final_status(client, &task_id, status, status_message, &urls).await;
+    let reported = report_code_fix_final_status(
+        client,
+        &task_id,
+        status,
+        status_message,
+        &urls,
+        &unrecorded,
+        outcome.as_ref(),
+    )
+    .await;
     Ok(Some(CodeFixPollOutcome {
         task_id,
         task_type,
@@ -4065,10 +4204,40 @@ async fn run_code_fix_task(
         redactor,
         workspace_dir: &workspace_dir,
         temp_dir: &config.temp_dir,
+        git_hosts: GitHostGuard::new(standing.is_global_runner())
+            .with_local_repositories(config.allows_local_repositories),
+        unrecorded_pull_requests: parking_lot::Mutex::new(Vec::new()),
+        github_tokens: parking_lot::Mutex::new(Vec::new()),
     };
     let result = execute_code_fix_task(&run).await;
+    revoke_github_tokens(
+        client,
+        &config.github_api_url,
+        run.github_tokens.into_inner(),
+    )
+    .await;
     log.info("Cleaning up workspace...");
     result
+}
+
+/// THE GITHUB TOKENS A CODE-FIX RUN WAS HANDED END WITH THE RUN (Node's
+/// `RepositoryTokenRevocation`): GitHub keeps a repository's token good for an hour, and for
+/// the rest of it the token would still push to the repository from wherever it was read. A
+/// token GitHub could not be asked about runs out on its own, and the attempt is logged -
+/// never the token. A repository on another Git server is reached with its connection's own
+/// token, which is never revoked here.
+async fn revoke_github_tokens(client: &CodeFixBackendClient, api_url: &str, tokens: Vec<String>) {
+    for token in tokens {
+        match client.revoke_github_token(api_url, &token).await {
+            Ok(204) => {}
+            Ok(status) => tracing::warn!(
+                "GitHub did not revoke a repository token this run was handed (HTTP {status}); it ends on its own within the hour it was minted for."
+            ),
+            Err(error) => tracing::warn!(
+                "Could not ask GitHub to revoke a repository token this run was handed ({error}); it ends on its own within the hour it was minted for."
+            ),
+        }
+    }
 }
 
 /// Production Runner runtime orchestrating all 3 concurrent loops (`Heartbeat`,

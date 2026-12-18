@@ -16,11 +16,12 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
+    RunnerJobOrigin, RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
     DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -1110,6 +1111,522 @@ async fn pg_runbook_store_encrypts_and_decrypts_webhook_secret_key() -> TestResu
     Ok(())
 }
 
+/// An agent registers only with a project-wide server ingestion key (`TelemetryIngest`): a
+/// browser key, which stands in public web pages, a mobile key and a key pinned to one service are
+/// refused in Node's words, on each of the three registration routes, and register nothing.
+#[tokio::test]
+async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Key Types', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("key-types-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let server = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook-key-types:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = server.router();
+    let mut keys = Vec::new();
+    for (key_type, pinned) in [
+        ("Browser", None),
+        ("Mobile", None),
+        ("Server", Some("checkout-api")),
+        ("Server", None),
+    ] {
+        let key = format!("tik-{}", Uuid::new_v4().simple());
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey"
+                 ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
+                  "secretKeyHash", "isEnabled", "keyType", "pinnedServiceName")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, TRUE, $6, $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(format!("{key_type} key"))
+        .bind(&key)
+        .bind(sha256_hex(&key))
+        .bind(key_type)
+        .bind(pinned)
+        .execute(&pool)
+        .await?;
+        keys.push(key);
+    }
+    let routes = [
+        (
+            "/kubernetes-ai-agent-ingest/register",
+            json!({ "clusterName": "key-types-prod" }),
+            "Kubernetes AI agent registration",
+            "a Kubernetes cluster",
+        ),
+        (
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": "Host", "resourceIdentifier": "key-types-01.internal" }),
+            "infrastructure AI agent registration",
+            "your infrastructure",
+        ),
+        (
+            "/host-ai-agent-ingest/register",
+            json!({ "hostName": "key-types-host" }),
+            "infrastructure AI agent registration",
+            "your infrastructure",
+        ),
+    ];
+    for (route, body, surface, reach) in &routes {
+        let refusals = [
+            format!("A browser ingestion key cannot be used for {surface}. Use a server ingestion key."),
+            format!("A mobile ingestion key cannot be used for {surface}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."),
+            format!("This telemetry ingestion key is pinned to a single service, so it cannot be used for {surface}: that grants access to {reach}, not to one service's telemetry."),
+        ];
+        for (key, refusal) in keys.iter().zip(refusals.iter()) {
+            let (status, answer) = send_json(
+                &router,
+                Method::POST,
+                route,
+                &[("x-oneuptime-token", key.as_str())],
+                body.clone(),
+            )
+            .await?;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route}: {answer}"
+            );
+            let message = answer["message"].as_str().unwrap_or_default();
+            assert!(message.starts_with(refusal.as_str()), "{route}: {message}");
+        }
+    }
+    for table in ["KubernetesAiAgent", "ResourceAiAgent"] {
+        let registered: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(registered, 0, "{table}: a refused key registers nothing");
+    }
+    // The project's unpinned server key registers each agent.
+    for (route, body, _, _) in &routes {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            route,
+            &[("x-oneuptime-token", keys[3].as_str())],
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+    Ok(())
+}
+
+/// A project and a server ingestion key of it, `limit` requests a minute set on the key or none:
+/// the project's id and the key.
+async fn project_with_key(
+    pool: &sqlx::PgPool,
+    limit: Option<i32>,
+) -> Result<(Uuid, String), Box<dyn std::error::Error>> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Agent Caps', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("agent-caps-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+    let key = format!("tik-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
+              "secretKeyHash", "isEnabled", "keyType", "requestsPerMinuteLimit")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Collectors', $3, $4, TRUE, 'Server', $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(&key)
+    .bind(sha256_hex(&key))
+    .bind(limit)
+    .execute(pool)
+    .await?;
+    Ok((project_id, key))
+}
+
+/// `count` Kubernetes AI agents of the project, each of a cluster of its own, made `age` ago.
+async fn seed_kubernetes_ai_agents(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    count: i32,
+    age: ChronoDuration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tag = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        r#"WITH clusters AS (
+             INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "clusterIdentifier", "slug")
+             SELECT gen_random_uuid(), 1, $1, 'seeded-' || $3 || '-' || n, 'seeded-' || $3 || '-' || n,
+                    'seeded-' || $3 || '-' || n
+             FROM generate_series(1, $2) AS n
+             RETURNING "_id"
+           )
+           INSERT INTO "KubernetesAiAgent" ("_id", "createdAt", "updatedAt", "version", "projectId", "kubernetesClusterId", "connectionStatus")
+           SELECT gen_random_uuid(), $4, $4, 1, $1, "_id", 'disconnected' FROM clusters"#,
+    )
+    .bind(project_id)
+    .bind(count)
+    .bind(&tag)
+    .bind(Utc::now() - age)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn live_agents(
+    pool: &sqlx::PgPool,
+    table: &str,
+    project_id: Uuid,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A registration is held to what an ingestion key may create (`TelemetryIngest`,
+/// `assertAgentMayBeCreated`, `assertLegacyRunnerIsNotOnline`): a key makes only its requests a
+/// minute to the registration routes - 429 past them, and nothing is made; a project holds at
+/// most 250 Kubernetes AI agents and 250 resource AI agents and gets at most 30 new ones an hour -
+/// 403 `agent_cap_reached` in Node's words, and nothing is made - its resource agents silent for
+/// seven days making room first; and a cluster's AI agent waits while the cluster's previous
+/// in-cluster Runner is online - 403 `legacy_runner_online`, to retry in 20 seconds.
+#[tokio::test]
+async fn agent_registrations_are_held_to_what_an_ingestion_key_may_create() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let server = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook-agent-caps:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = server.router();
+    let register = |key: String, route: &'static str, body: Value| {
+        let router = router.clone();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(route)
+                .header("content-type", "application/json")
+                .header("x-oneuptime-token", key)
+                .body(Body::from(body.to_string()))?;
+            let resp = router.oneshot(req).await?;
+            let status = resp.status();
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .map(ToString::to_string);
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<_, Box<dyn std::error::Error>>((status, answer, retry_after))
+        }
+    };
+    let cluster = |name: &str| json!({ "clusterName": name });
+    const K8S: &str = "/kubernetes-ai-agent-ingest/register";
+    const RESOURCE: &str = "/resource-ai-agent-ingest/register";
+
+    // A key that may make two requests a minute makes two registrations, and no third.
+    let (limited, key) = project_with_key(&pool, Some(2)).await?;
+    for name in ["rate-1", "rate-2"] {
+        let (status, answer, _) = register(key.clone(), K8S, cluster(name)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let (status, answer, retry_after) = register(key.clone(), K8S, cluster("rate-3")).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(
+        answer["message"],
+        "Too many telemetry requests for this ingestion key. Please retry later."
+    );
+    assert!(retry_after.is_some_and(|secs| secs
+        .parse::<u64>()
+        .is_ok_and(|secs| (1..=60).contains(&secs))));
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", limited).await?, 2);
+
+    // Thirty Kubernetes AI agents made this hour: the thirty-first waits for a later hour.
+    let (capped, key) = project_with_key(&pool, None).await?;
+    seed_kubernetes_ai_agents(&pool, capped, 30, ChronoDuration::minutes(5)).await?;
+    let (status, answer, _) = register(key.clone(), K8S, cluster("new-cluster")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "agent_cap_reached");
+    assert_eq!(
+        answer["message"],
+        "30 Kubernetes AI agents connected to this project in the last hour, which is its limit (30). The agent connects on a later retry."
+    );
+    // Made earlier, they count toward the 250 a project holds.
+    sqlx::query(r#"UPDATE "KubernetesAiAgent" SET "createdAt" = NOW() - INTERVAL '2 hours' WHERE "projectId" = $1"#)
+        .bind(capped)
+        .execute(&pool)
+        .await?;
+    seed_kubernetes_ai_agents(&pool, capped, 220, ChronoDuration::hours(3)).await?;
+    let (status, answer, _) = register(key.clone(), K8S, cluster("new-cluster")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "agent_cap_reached");
+    assert_eq!(
+        answer["message"],
+        "This project already has 250 Kubernetes AI agents, which is its limit (250). Delete the clusters you no longer use under Kubernetes; the agent then connects on its next retry."
+    );
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", capped).await?, 250);
+
+    // 250 resource AI agents heard from lately: no room. Ten silent for eight days make room.
+    sqlx::query(
+        r#"INSERT INTO "ResourceAiAgent" ("_id", "createdAt", "updatedAt", "version", "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt")
+           SELECT gen_random_uuid(), NOW() - INTERVAL '2 hours', NOW(), 1, $1, 'Host', gen_random_uuid(), 'seeded-' || n, 'connected', NOW()
+           FROM generate_series(1, 250) AS n"#,
+    )
+    .bind(capped)
+    .execute(&pool)
+    .await?;
+    let host = json!({ "resourceType": "Host", "resourceIdentifier": "new-host.internal" });
+    let (status, answer, _) = register(key.clone(), RESOURCE, host.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "agent_cap_reached");
+    assert_eq!(
+        answer["message"],
+        "This project already has 250 resource AI agents, which is its limit (250). An agent not heard from in 7 days makes room for a new one; to make room now, delete the resources you no longer use in OneUptime. The agent connects on its next retry."
+    );
+    assert_eq!(live_agents(&pool, "ResourceAiAgent", capped).await?, 250);
+    sqlx::query(
+        r#"UPDATE "ResourceAiAgent" SET "lastAliveAt" = NOW() - INTERVAL '8 days'
+           WHERE "_id" IN (SELECT "_id" FROM "ResourceAiAgent" WHERE "projectId" = $1 ORDER BY "resourceIdentifier" LIMIT 10)"#,
+    )
+    .bind(capped)
+    .execute(&pool)
+    .await?;
+    let (status, answer, _) = register(key.clone(), RESOURCE, host).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(live_agents(&pool, "ResourceAiAgent", capped).await?, 241);
+    let silent_left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ResourceAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "lastAliveAt" < NOW() - INTERVAL '7 days'"#,
+    )
+    .bind(capped)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(silent_left, 0);
+
+    // A cluster whose previous in-cluster Runner is online: its AI agent waits for it.
+    let (legacy, key) = project_with_key(&pool, None).await?;
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "key", "lastAlive", "connectionStatus")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'kubernetes-agent/legacy-prod', $3, 'k-legacy', NOW(), 'connected')"#,
+    )
+    .bind(runner_id)
+    .bind(legacy)
+    .bind(format!("legacy-{}", runner_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "clusterIdentifier", "slug", "aiAccessRunnerId")
+           VALUES (gen_random_uuid(), 1, $1, 'legacy-prod', 'legacy-prod', $2, $3)"#,
+    )
+    .bind(legacy)
+    .bind(format!("legacy-prod-{}", runner_id.simple()))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+    let (status, answer, retry_after) = register(key.clone(), K8S, cluster("legacy-prod")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["reason"], "legacy_runner_online");
+    assert_eq!(answer["retryAfterSeconds"], 20);
+    assert_eq!(retry_after.as_deref(), Some("20"));
+    assert_eq!(
+        answer["message"],
+        "The previous in-cluster Runner of cluster \"legacy-prod\" is still online. This is normal for a few seconds during a helm upgrade, and the agent retries on its own. If it lasts, remove the old ai-runner pod."
+    );
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", legacy).await?, 0);
+    // Signed off on its helm upgrade, it leaves the cluster to the agent.
+    sqlx::query(r#"UPDATE "Runner" SET "connectionStatus" = 'disconnected' WHERE "_id" = $1"#)
+        .bind(runner_id)
+        .execute(&pool)
+        .await?;
+    let (status, answer, _) = register(key, K8S, cluster("legacy-prod")).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(live_agents(&pool, "KubernetesAiAgent", legacy).await?, 1);
+    Ok(())
+}
+
+/// A step that picks another project's Runner is refused at dispatch, and a Runner of one project
+/// never claims a job of another: a project's steps run only on its own Runners or a global one.
+#[tokio::test]
+async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for name in ["Runner Owner", "Other Project"] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug) VALUES (1, $1, $2) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("own-runner-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (owner, other) = (projects[0], projects[1]);
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Owner Runner', $3, 'k-owner', FALSE, TRUE)"#,
+    )
+    .bind(runner_id)
+    .bind(owner)
+    .bind(format!("owner-{}", runner_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Dispatch: the other project's step that picks this Runner is refused.
+    let refused = store
+        .resolve_step_runner(other, RunbookStepType::Bash, Some(runner_id))
+        .await?;
+    assert!(
+        matches!(&refused, StepRunnerResolution::Refused(msg) if msg.contains("picked a Runner that is not one of this project's Runners")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store
+            .resolve_step_runner(owner, RunbookStepType::Bash, Some(runner_id))
+            .await?,
+        StepRunnerResolution::Custom(runner_id)
+    );
+
+    // Claim: a job of the other project aimed at this Runner is never handed to it.
+    let job = |job_id: Uuid, project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "targetAgentId",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, 'Runbook', 's1', 'Bash', 'Pending', 'id', '{}'::jsonb, 30000, $4)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(runner_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await
+        }
+    };
+    job(Uuid::new_v4(), other).await?;
+    let claim = || {
+        store.claim_next_runner_job(
+            runner_id,
+            Some(owner),
+            false,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::Bash],
+            None,
+            Utc::now(),
+        )
+    };
+    assert!(
+        claim().await?.is_none(),
+        "another project's job is not claimed"
+    );
+    let own_job = Uuid::new_v4();
+    job(own_job, owner).await?;
+    assert_eq!(claim().await?.map(|claimed| claimed.job_id), Some(own_job));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cluster_a_runner_names_first_is_added_once_and_told_on_its_feed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
+    )
+    .bind(format!("clusters-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let id = store
+        .ensure_kubernetes_cluster(project_id, "prod-eu")
+        .await?;
+    assert_eq!(
+        store
+            .ensure_kubernetes_cluster(project_id, "prod-eu")
+            .await?,
+        id
+    );
+    let clusters: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(clusters, 1);
+    // Its feed says how it came, once, as Node's `KubernetesClusterService` wrote it when an
+    // agent's registration made one.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "kubernetesClusterFeedEventType", "feedInfoInMarkdown" FROM "KubernetesClusterFeed" WHERE "kubernetesClusterId" = $1"#,
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "KubernetesClusterCreated"
+                && line.starts_with("🤖 [Kubernetes Cluster prod-eu](")
+                && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
+    Ok(())
+}
+
+/// A cluster a runner names first takes its project's label and owner rules as it is made, as
+/// `KubernetesClusterService.onCreateSuccess` applied them (#14664).
+#[tokio::test]
+async fn a_cluster_a_runner_names_first_takes_its_projects_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
+    )
+    .bind(format!("clusters-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let rules = rules_for_every_new(&pool, &project_id.to_string(), "KubernetesCluster").await?;
+
+    let id = store
+        .ensure_kubernetes_cluster(project_id, "prod-eu")
+        .await?;
+
+    assert_eq!(
+        ruled(&pool, "KubernetesCluster", &id.to_string()).await?,
+        took(&rules)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_default(
 ) -> TestResult {
@@ -1475,9 +1992,9 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
     .execute(&pool)
     .await?;
 
-    // Data Observability is not ported (#14516): the agent that asks for its databases' work,
-    // or reports what it read, is told so, and no database is claimed or marked collected -
-    // the Dashboard shows it waiting, not attempted.
+    // On a server built without Data Observability, the agent that asks for its databases'
+    // work, or reports what it read, is told so, and no database is claimed or marked
+    // collected - the Dashboard shows it waiting, not attempted.
     let refusal =
         json!({ "message": DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, "code": "api_missing" });
     let (st_work, work_resp) = send_json(
@@ -1525,5 +2042,288 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
             .await?;
     assert_eq!(assets, 0);
 
+    Ok(())
+}
+
+/// A Runner deleted in the Dashboard is turned away at once, also by a server that read it before
+/// and kept it: its key signs in no more, as Node's read of the Runner's row on every request did
+/// (`RunnerAuthorization`).
+#[tokio::test]
+async fn pg_a_deleted_runner_is_turned_away_by_a_server_that_read_it_before() -> TestResult {
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(_err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Deleted runners', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("deleted-runners-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone())
+            .with_encryption_secrets("deleted-runners-encryption-secret", None),
+    );
+    let (runner_id, runner_key) = (Uuid::new_v4(), "deleted-runner-secret-key-1");
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: runner_id,
+            project_id: Some(project_id),
+            key: runner_key.to_string(),
+            is_global_runner: false,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: true,
+                can_run_code_fix_tasks: false,
+                can_run_ai_commands: false,
+            },
+            version: None,
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Disconnected,
+            last_alive: None,
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+    let state = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runner:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = state.router();
+    let heartbeat = json!({
+        "agentId": runner_id,
+        "agentKey": runner_key,
+        "agentVersion": "18.7.0",
+        "hostInfo": { "os": "linux" },
+    });
+
+    // This server reads the Runner, and keeps it, as it signs in.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/heartbeat",
+        &[],
+        heartbeat.clone(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Deleted in the Dashboard: the same key is turned away by this server too.
+    sqlx::query(r#"DELETE FROM "Runner" WHERE "_id" = $1"#)
+        .bind(runner_id)
+        .execute(&pool)
+        .await?;
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/heartbeat",
+        &[],
+        heartbeat,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Invalid agentId or agentKey"));
+    Ok(())
+}
+
+/// A runbook deleted in the Dashboard is started by nothing any more, also by a server that read
+/// it before and kept it: its webhook answers as one that never was, as Node's read of the row
+/// did (`RunbookWebhookAPI`).
+#[tokio::test]
+async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> TestResult {
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(_err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Deleted runbooks', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("deleted-runbooks-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    // A started run is queued, as the server queues it.
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone())
+            .with_encryption_secrets("deleted-runbooks-encryption-secret", None),
+    );
+    let (runbook_id, webhook_secret) = (Uuid::new_v4(), generate_webhook_secret_key());
+    store
+        .upsert_runbook(&Runbook {
+            id: runbook_id,
+            project_id,
+            name: "Restart API".to_string(),
+            is_enabled: true,
+            is_webhook_enabled: true,
+            webhook_secret_key: Some(webhook_secret.clone()),
+            steps: vec![RunbookStep {
+                id: "look".to_string(),
+                name: "Look at it".to_string(),
+                step_type: RunbookStepType::Manual,
+                script: String::new(),
+                payload: json!({}),
+                runner_id: None,
+                resource_ai_agent_id: None,
+                cluster_identifier: None,
+                resource_identifier: None,
+                external_mcp_server_id: None,
+                secret_variable_names: Vec::new(),
+                claim_timeout_ms: None,
+                timeout_in_ms: 30_000,
+                continue_on_error: false,
+                order: None,
+                require_approval_before_running: false,
+                require_approval: false,
+            }],
+            next_scheduled_run_at: None,
+            schedule_interval_secs: None,
+        })
+        .await?;
+    let state = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = state.router();
+    let webhook = format!("/runbook/webhook/{runbook_id}/{webhook_secret}");
+
+    // This server reads the runbook, and keeps it, as its webhook starts it.
+    let (status, body) = send_json(&router, Method::POST, &webhook, &[], json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Deleted in the Dashboard: the row is gone.
+    sqlx::query(r#"DELETE FROM "Runbook" WHERE "_id" = $1"#)
+        .bind(runbook_id)
+        .execute(&pool)
+        .await?;
+    let (status, body) = send_json(&router, Method::POST, &webhook, &[], json!({})).await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::NOT_FOUND,
+            json!({ "message": "No runbook webhook answers at this URL." })
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_takes_jobs_only_of_projects_that_use_them_and_three_of_each_at_once(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for (name, uses_global_runners) in [("Uses Global Runners", true), ("Turned Them Off", false)] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners") VALUES (1, $1, $2, $3) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("global-claim-{}", Uuid::new_v4().simple()))
+        .bind(uses_global_runners)
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (uses, turned_off) = (projects[0], projects[1]);
+    let global_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, 'Global Runner', $2, 'k-global-claim', TRUE, TRUE)"#,
+    )
+    .bind(global_id)
+    .bind(format!("global-claim-{}", global_id.simple()))
+    .execute(&pool)
+    .await?;
+    let job = |project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let job_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "runsOnGlobalRunner",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, TRUE, 'Runbook', 's1', 'JavaScript', 'Pending', 'return 1;', '{}'::jsonb, 30000, $3)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(job_id)
+        }
+    };
+    let claim = || {
+        store.claim_next_runner_job(
+            global_id,
+            None,
+            true,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::JavaScript],
+            None,
+            Utc::now(),
+        )
+    };
+
+    // A step of a project that turned global Runners off is never handed to one, also when it
+    // was made before.
+    let waiting = job(turned_off).await?;
+    assert!(claim().await?.is_none());
+
+    // A project that uses them has at most three of its steps on global Runners at once.
+    for _ in 0..5 {
+        job(uses).await?;
+    }
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        taken.push(claim().await?.ok_or("a step to take")?.job_id);
+    }
+    assert!(
+        claim().await?.is_none(),
+        "a fourth step of one project waits"
+    );
+    sqlx::query(r#"UPDATE "RunnerJob" SET "status" = 'Completed' WHERE "_id" = $1"#)
+        .bind(taken[0])
+        .execute(&pool)
+        .await?;
+    assert!(claim().await?.is_some(), "a step that ended makes room");
+
+    let (status,): (String,) =
+        sqlx::query_as(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(waiting)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Pending");
     Ok(())
 }

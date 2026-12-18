@@ -1,5 +1,6 @@
 //! What the OneUptime GitHub App writes in an issue or pull request's conversation (Node's
-//! `GitHubConversation` writes): a comment posted or edited, and a reaction.
+//! `GitHubConversation` writes): a comment posted or edited, and a reaction - and what it
+//! reads to answer a command: the pull request, and what its author may do in the repository.
 //!
 //! A write GitHub does not take fails with what GitHub answered - its status, what it
 //! said, and when it asked to be asked again ([`GitHubRefusal`]) - so the caller can tell a
@@ -7,8 +8,11 @@
 
 use serde_json::{json, Value};
 
-use super::conversation::ConversationRepository;
-use super::{encode, GitHubApp, GITHUB_API_VERSION};
+use super::conversation::{
+    read_pull_request, read_pull_request_file, ConversationRepository, PullRequestDetails,
+    PullRequestFile, RepositoryPermission, FILES_PER_PAGE,
+};
+use super::{encode, GitHubApp, ReviewComment, GITHUB_API_VERSION};
 
 /// The permissions of the token a conversation is written with (Node's conversation
 /// token, less the contents it never reads here): GitHub routes a pull request's
@@ -314,6 +318,62 @@ impl ConversationWriter<'_> {
         Ok(answered.body)
     }
 
+    /// What GitHub answered for `path` of the repository, or what it said when it refused.
+    async fn read(&self, path: &str, doing: &str) -> Result<Value, ReplyError> {
+        let http = self
+            .app
+            .http()
+            .map_err(|error| ReplyError::Failed(error.to_string()))?;
+        let answered = self
+            .app
+            .send_reading_limits(
+                http.get(format!("{}{path}", self.repository_url))
+                    .bearer_auth(&self.token),
+                doing,
+            )
+            .await?;
+        if !answered.is_success() {
+            return Err(answered.refusal());
+        }
+        Ok(answered.body)
+    }
+
+    /// The pull request `number` (`getPullRequestDetails`).
+    pub async fn pull_request(&self, number: i64) -> Result<PullRequestDetails, ReplyError> {
+        let pull_request = self
+            .read(
+                &format!("/pulls/{number}"),
+                &format!("OneUptime asked GitHub for pull request #{number}, and"),
+            )
+            .await?;
+        Ok(read_pull_request(&pull_request, number))
+    }
+
+    /// What `login` may do in the repository (`getUserRepositoryPermission`): the question
+    /// every command is authorized by, as anyone with a GitHub account can comment. GitHub
+    /// not answering it is none: a command denied for that is a bad minute, one run for it
+    /// a breach.
+    pub async fn user_permission(&self, login: &str) -> RepositoryPermission {
+        let answered = self
+            .read(
+                &format!("/collaborators/{}/permission", encode(login)),
+                "OneUptime asked GitHub what a person may do in the repository, and",
+            )
+            .await;
+        match answered {
+            Ok(answer) => RepositoryPermission::read(&answer),
+            Err(error) => {
+                // 404 is GitHub's answer for "not a collaborator": no error worth a warning.
+                if !matches!(&error, ReplyError::Refused(refusal) if refusal.status == 404) {
+                    tracing::warn!(
+                        "Could not read the GitHub repository permission for {login}: {error}"
+                    );
+                }
+                RepositoryPermission::None
+            }
+        }
+    }
+
     /// Posts `body` as a comment on the issue or pull request `number` (`createIssueComment`)
     /// and answers the comment's id.
     pub async fn create_issue_comment(&self, number: i64, body: &str) -> Result<i64, ReplyError> {
@@ -388,6 +448,178 @@ impl ConversationWriter<'_> {
                 false
             }
         }
+    }
+}
+
+/// A comment the App wrote, as GitHub answered it (`GitHubIssueComment`): its id and its page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenComment {
+    pub comment_id: i64,
+    pub html_url: String,
+}
+
+/// A comment as GitHub answered one it wrote; an answer naming no comment is none.
+fn read_written_comment(comment: &Value) -> Result<WrittenComment, ReplyError> {
+    let comment_id = comment
+        .get("id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| {
+            ReplyError::Failed("GitHub did not say which comment it wrote.".to_string())
+        })?;
+    Ok(WrittenComment {
+        comment_id,
+        html_url: comment
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// Whether anyone on the internet can read a repository, as GitHub answers it
+/// (`readIsPublic`): `visibility` says public, private or internal; older answers carry only
+/// `private`. None when it says neither.
+pub fn read_is_public(repository: &Value) -> Option<bool> {
+    match repository
+        .get("visibility")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase()
+        .as_str()
+    {
+        "public" => Some(true),
+        "private" | "internal" => Some(false),
+        _ => repository
+            .get("private")
+            .and_then(Value::as_bool)
+            .map(|is_private| !is_private),
+    }
+}
+
+impl ConversationWriter<'_> {
+    /// Posts `body` as a comment on the issue or pull request `number` (`createIssueComment`),
+    /// answering the comment with its page.
+    pub async fn post_comment(
+        &self,
+        number: i64,
+        body: &str,
+    ) -> Result<WrittenComment, ReplyError> {
+        let comment = self
+            .write(
+                reqwest::Method::POST,
+                &format!("/issues/{number}/comments"),
+                &json!({ "body": body }),
+                "OneUptime asked GitHub to post a comment, and",
+            )
+            .await?;
+        read_written_comment(&comment)
+    }
+
+    /// Replaces the text of the App's own comment `comment_id` (`updateIssueComment`),
+    /// answering it with its page.
+    pub async fn edit_comment(
+        &self,
+        comment_id: i64,
+        body: &str,
+    ) -> Result<WrittenComment, ReplyError> {
+        let comment = self
+            .write(
+                reqwest::Method::PATCH,
+                &format!("/issues/comments/{comment_id}"),
+                &json!({ "body": body }),
+                "OneUptime asked GitHub to edit its comment, and",
+            )
+            .await?;
+        read_written_comment(&comment)
+    }
+
+    /// The first `max_files` files the pull request `number` changes (`listPullRequestFiles`).
+    pub async fn pull_request_files(
+        &self,
+        number: i64,
+        max_files: usize,
+    ) -> Result<Vec<PullRequestFile>, ReplyError> {
+        let mut files: Vec<PullRequestFile> = Vec::new();
+        let mut page = 1;
+        while files.len() < max_files {
+            let answered = self
+                .read(
+                    &format!("/pulls/{number}/files?per_page={FILES_PER_PAGE}&page={page}"),
+                    &format!("OneUptime asked GitHub for the files of pull request #{number}, and"),
+                )
+                .await?;
+            let page_files = answered.as_array().cloned().unwrap_or_default();
+            files.extend(page_files.iter().map(read_pull_request_file));
+            if page_files.len() < FILES_PER_PAGE {
+                break;
+            }
+            page += 1;
+        }
+        files.truncate(max_files);
+        Ok(files)
+    }
+
+    /// Whether anyone on the internet can read the repository (`isRepositoryPublic`): none
+    /// when GitHub could not say, which a caller deciding what to post reads as public.
+    pub async fn is_repository_public(&self) -> Option<bool> {
+        match self
+            .read(
+                "",
+                "OneUptime asked GitHub whether the repository is public, and",
+            )
+            .await
+        {
+            Ok(repository) => read_is_public(&repository),
+            Err(error) => {
+                tracing::debug!("Could not read whether a GitHub repository is public: {error}");
+                None
+            }
+        }
+    }
+
+    /// A review whose comments are all it is for (`createPullRequestReview` with
+    /// `isOnlyItsComments`): each comment on its line of the pull request `number` at
+    /// `commit_sha`, a comment only. It is never posted without them: GitHub refusing one
+    /// (422) refuses the review. Answers where it is read.
+    pub async fn create_review_of_lines(
+        &self,
+        number: i64,
+        commit_sha: &str,
+        body: &str,
+        comments: &[ReviewComment],
+    ) -> Result<String, ReplyError> {
+        let mut review = json!({
+            "body": body,
+            "event": "COMMENT",
+            "comments": comments
+                .iter()
+                .map(|comment| json!({
+                    "path": comment.path,
+                    "line": comment.line,
+                    "side": "RIGHT",
+                    "body": comment.body,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        if !commit_sha.is_empty() {
+            if let Some(fields) = review.as_object_mut() {
+                fields.insert("commit_id".to_string(), json!(commit_sha));
+            }
+        }
+        let answer = self
+            .write(
+                reqwest::Method::POST,
+                &format!("/pulls/{number}/reviews"),
+                &review,
+                "OneUptime asked GitHub to post the suggested changes, and",
+            )
+            .await?;
+        Ok(answer
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
     }
 }
 

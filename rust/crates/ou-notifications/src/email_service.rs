@@ -8,11 +8,16 @@
 //! `MailService.sendMail` refuses it (`BlockedProjectNotifications`); the Mail API's
 //! route sends what it is posted, as Node's does.
 //!
+//! Each email is counted for OneUptime Health > Delivery as Node's `measureDispatch`
+//! counted it (`ou_delivery_ledger`): sent once the mail service took it, failed with
+//! the mail server's reply code or the HTTP status its API answered, and not sent for
+//! a blocked project; on the project's own mail server when the caller handed one.
+//!
 //! What Node also does and this does not yet: count the outcome per server and
-//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), measure the dispatch
-//! (`NotificationDeliveryMetrics`), carry a status page's logo inside the email
-//! (`statusPageLogoReader`, `getCarriedProductLogo`), and sign in to Amazon SES with
-//! an IAM role. Each is a store or service of its own still to port.
+//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), carry a status page's
+//! logo inside the email (`statusPageLogoReader`, `getCarriedProductLogo`), and sign
+//! in to Amazon SES with an IAM role. Each is a store or service of its own still to
+//! port.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -24,6 +29,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
 use ou_db_pg::DbError;
+use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
 };
@@ -35,6 +41,7 @@ use tokio::sync::Semaphore;
 
 use crate::aws_sts::AwsStsClient;
 use crate::blocked_projects::{refusal, BlockedProjectCache};
+use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
     EmailError, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport, SmtpAuth,
     SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode,
@@ -87,6 +94,10 @@ pub struct PooledSmtpTransport {
 impl MailTransport for PooledSmtpTransport {
     fn provider_name(&self) -> &'static str {
         self.inner.provider_name()
+    }
+
+    async fn check_credentials(&self) -> Option<CredentialsCheckOutcome> {
+        self.inner.check_credentials().await
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
@@ -172,8 +183,8 @@ pub const AMAZON_SES_IAM_ROLE_REGION_MESSAGE: &str =
 pub const AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE: &str =
     "Amazon SES needs a Role ARN and a Region to sign in with an IAM role.";
 
-/// What an Amazon SES config that signs in with an IAM role is refused with here: Rust
-/// cannot assume a role yet.
+/// What an Amazon SES config that signs in with a project's IAM role is refused with when the
+/// server has no AWS credentials of its own to assume the role with.
 pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str =
     "Amazon SES cannot sign in with an IAM role on this server yet. Sign in with an access key instead.";
 
@@ -353,9 +364,13 @@ impl ProviderMailTransports {
         )
     }
 
-    /// The HTTP client the API providers use, waiting `timeout` when one is given.
+    /// The HTTP client the API providers use, waiting `timeout` when one is
+    /// given: either way on this transport's per-config gates.
     fn api_for(&self, timeout: Option<Duration>) -> HttpMailApi {
-        timeout.map_or_else(|| self.api.clone(), HttpMailApi::new)
+        timeout.map_or_else(
+            || self.api.clone(),
+            |timeout| self.api.with_timeout(timeout),
+        )
     }
 
     /// The addresses a project's SMTP server may be reached at, or `None` for the
@@ -501,12 +516,15 @@ impl ProviderMailTransports {
             if region.is_empty() {
                 return refused(AMAZON_SES_IAM_ROLE_REGION_MESSAGE);
             }
+            // The chain's words say what is missing and where to give it.
             let creds = self
                 .aws_sts
                 .resolve_server_credentials(&region)
                 .await
-                .map_err(|_| {
-                    EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
+                .map_err(|problem| {
+                    EmailSendError::BadData(format!(
+                        "Amazon SES could not sign in with this server's IAM role. {problem}"
+                    ))
                 })?;
             return Ok(AmazonSesTransport {
                 region,
@@ -530,7 +548,7 @@ impl ProviderMailTransports {
                 .assume_role(&role_arn, Some(&external_id), &region)
                 .await
                 .map_err(|err| {
-                    if err.contains("No AWS credentials") {
+                    if err.starts_with(crate::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE) {
                         EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
                     } else {
                         EmailSendError::BadData(err)
@@ -816,6 +834,42 @@ impl MailService {
         }
     }
 
+    /// The server's own email settings, read as a send reads them: the `GLOBAL_EMAIL_`
+    /// variables once `GLOBAL_EMAIL_SERVER_TYPE` is set, else the saved ones.
+    pub async fn read_server_email_settings(
+        &self,
+    ) -> Result<ServerEmailSettingsRead, EmailSendError> {
+        let saved = if self.environment.is_set {
+            None
+        } else {
+            self.store.saved_server_email_settings().await?
+        };
+        Ok(ServerEmailSettingsRead::new(&self.environment, saved))
+    }
+
+    /// The server's email, checked through what it is sent with (`checkEmail`): the Email
+    /// Server Type picked - SendGrid, Amazon SES, Mailgun, Postmark or Resend - and Custom
+    /// SMTP when none is, over SMTP or through Microsoft Graph. Nothing is sent. `None` when
+    /// there is nothing to ask; settings a send would refuse could not be checked, and say
+    /// why, as the send would.
+    pub async fn check_server_credentials(
+        &self,
+        read: &ServerEmailSettingsRead,
+    ) -> Option<CredentialsCheckOutcome> {
+        let options = EmailSendOptions {
+            timeout: Some(SERVER_CREDENTIALS_CHECK_TIMEOUT),
+            ..EmailSendOptions::default()
+        };
+        match self.sender(read, email_server_type(read), &options).await {
+            Ok(sender) => sender.transport.check_credentials().await,
+            Err(EmailSendError::BadData(words)) => Some(CredentialsCheckOutcome::unchecked(words)),
+            Err(err) => {
+                tracing::warn!("Could not check the credentials of this server's email: {err}");
+                None
+            }
+        }
+    }
+
     /// Sends `email` for whoever sends one in this process, as Node's
     /// `MailService.sendMail` hands it to the Mail API: refused first for a project a
     /// master admin blocked, the page's timeline told why
@@ -835,6 +889,13 @@ impl MailService {
         )
         .await
         {
+            // Never reaches the sender that counts the rest (`getRefusal`'s `deliveryChannel`).
+            ou_delivery_ledger::count_not_sent(
+                DeliveryChannel::Email,
+                DeliveryConfig::Server,
+                options.about.user_on_call_log_timeline_id.is_some(),
+                None,
+            );
             return Err(EmailSendError::ProjectBlocked(reason));
         }
         self.deliver(email, options).await
@@ -847,6 +908,31 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        // How it went, for OneUptime Health > Delivery (`measureDispatch`): a mail server
+        // the caller handed over is a project's own.
+        let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Email)
+            .on_call_page(options.about.user_on_call_log_timeline_id.is_some())
+            .for_project(options.project_id.as_deref())
+            .on_settings(if options.email_server.is_some() {
+                DeliveryConfig::Project
+            } else {
+                DeliveryConfig::Server
+            });
+        let delivered = self.deliver_measured(email, options, &mut dispatch).await;
+        if let Err(error) = &delivered {
+            dispatch.set_failure_reason(email_failure_reason(error));
+        }
+        dispatch.end_as_sent(delivered.is_ok());
+        delivered
+    }
+
+    /// [`Self::deliver`], telling `dispatch` once the mail service took the email.
+    async fn deliver_measured(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         if !is_valid_email_address(&email.to_email) {
             return Err(EmailSendError::BadData(format!(
@@ -873,7 +959,13 @@ impl MailService {
         let timeline = options.about.user_on_call_log_timeline_id.as_deref();
         let started_at = Instant::now();
         let attempt = self
-            .attempt(email, options, &mut email_log, &mut server_log_subject)
+            .attempt(
+                email,
+                options,
+                &mut email_log,
+                &mut server_log_subject,
+                dispatch,
+            )
             .await;
         let Err(error) = attempt else {
             self.metrics.record(true, started_at.elapsed());
@@ -1006,6 +1098,7 @@ impl MailService {
         options: &EmailSendOptions,
         email_log: &mut Option<EmailLogRow>,
         server_log_subject: &mut String,
+        dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         let saved = if self.environment.is_set {
             None
@@ -1043,6 +1136,8 @@ impl MailService {
                 &render_settings,
             )
             .await?;
+        // The mail service took it: sent, whatever fails after (`markSucceeded`).
+        dispatch.mark_sent();
         let status_message = sent_status_message(images_refused.as_deref());
         self.record_in_server_email_log(email, options, server_log_subject, true, &status_message)
             .await;
@@ -1245,6 +1340,23 @@ impl MailService {
                 .await
                 .ok();
         }
+    }
+}
+
+/// Why an email failed, as OneUptime Health > Delivery counts it
+/// (`NotificationDeliveryReason.fromError`): the mail server's reply code, or the HTTP
+/// status the mail service's API answered. `None` when it says neither.
+pub fn email_failure_reason(error: &EmailSendError) -> Option<String> {
+    match error {
+        EmailSendError::Mail(EmailError::Smtp {
+            response_code: Some(code),
+            ..
+        }) => reason::of(reason::ReasonSource::Smtp, &code.to_string()),
+        EmailSendError::Mail(EmailError::Provider {
+            status_code: Some(status),
+            ..
+        }) => reason::of_http_status(*status),
+        _ => None,
     }
 }
 

@@ -8,9 +8,10 @@
 //! key also has a short TTL, so a test that fails half-way leaves nothing behind.
 
 use fred::prelude::{Builder, ClientLike, Config, KeysInterface, PubsubInterface};
+use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend,
-    ValkeyCacheBackend, ValkeyTls, INCREMENT_WITH_EXPIRY_LUA,
+    ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls, INCREMENT_WITH_EXPIRY_LUA,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -572,6 +573,50 @@ async fn increment_with_expiry_sets_ttl_once_and_never_extends_window() -> TestR
     Ok(())
 }
 
+/// Node's `GlobalCache.incrementIfBelow` script: counts to its limit, refuses past it
+/// without adding, and sets the window once, on the first increment.
+#[tokio::test]
+async fn increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing")
+            .await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let client = valkey.client();
+    let key = scratch.name("order-budget");
+    let window = Duration::from_secs(1_800);
+
+    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, Some(1));
+    let ttl: i64 = client.ttl(&key).await?;
+    assert!((1_795..=1_800).contains(&ttl), "{ttl}");
+
+    // A later increment leaves the window where the first one set it.
+    let _: i64 = client.expire(&key, 600, None).await?;
+    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, Some(2));
+    let ttl_after: i64 = client.ttl(&key).await?;
+    assert!(ttl_after > 0 && ttl_after <= 600, "{ttl_after}");
+
+    // At the limit: refused, nothing added.
+    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, None);
+    assert_eq!(valkey.get(&key).await?.as_deref(), Some("2"));
+    // The same counter under a higher limit counts on.
+    assert_eq!(valkey.increment_if_below(&key, 3, window).await?, Some(3));
+
+    // A value that is no count is refused.
+    let non_int = scratch.name("not-a-count");
+    valkey.set(&non_int, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey
+        .increment_if_below(&non_int, 5, window)
+        .await
+        .is_err());
+
+    valkey.delete(&key).await?;
+    valkey.delete(&non_int).await?;
+    Ok(())
+}
+
 /// Verifies `ValkeyCacheBackend::increment_by_with_expiry` executes a single atomic
 /// `EVAL` with `INCREMENT_WITH_EXPIRY_LUA`, without requiring an external Valkey.
 #[tokio::test]
@@ -750,6 +795,72 @@ async fn a_hash_is_read_whole_and_the_server_says_its_release() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_hash_field_counts_up_with_the_hash_s_expiry() -> TestResult {
+    let Some(scratch) = Scratch::connect("a_hash_field_counts_up_with_the_hash_s_expiry").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let key = scratch.name("notification-delivery-minutes");
+
+    assert_eq!(
+        valkey
+            .hash_increment_with_expiry(&key, "a", 1, KEY_TTL)
+            .await?,
+        1
+    );
+    assert_eq!(
+        valkey
+            .hash_increment_with_expiry(&key, "a", 2, KEY_TTL)
+            .await?,
+        3
+    );
+    assert_eq!(
+        valkey
+            .hash_increment_with_expiry(&key, "b", 1, KEY_TTL)
+            .await?,
+        1
+    );
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(entries.get("a").map(String::as_str), Some("3"));
+    assert_eq!(entries.get("b").map(String::as_str), Some("1"));
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!(ttl > 0 && ttl <= KEY_TTL.as_secs() as i64, "{ttl}");
+    valkey.delete(&key).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_keeps_its_newest_items_first_with_its_expiry() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("a_list_keeps_its_newest_items_first_with_its_expiry").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let key = scratch.name("process-registry-boots");
+
+    assert!(valkey.list_range(&key, 0, -1).await?.is_empty());
+    for item in ["1", "2", "3", "4"] {
+        valkey.list_push_front_kept(&key, item, 3, KEY_TTL).await?;
+    }
+    // The newest first, at most three.
+    assert_eq!(valkey.list_range(&key, 0, -1).await?, vec!["4", "3", "2"]);
+    assert_eq!(valkey.list_range(&key, 0, 0).await?, vec!["4"]);
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!(ttl > 0 && ttl <= KEY_TTL.as_secs() as i64, "{ttl}");
+
+    // A key of another kind is no list.
+    let text = scratch.name("text");
+    valkey.set(&text, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey.list_range(&text, 0, -1).await.is_err());
+
+    valkey.delete(&key).await?;
+    valkey.delete(&text).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out() -> TestResult {
     let Some(scratch) =
         Scratch::connect("a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out").await?
@@ -786,5 +897,93 @@ async fn a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out() -> TestResul
     let ttl: i64 = valkey.client().ttl(&key).await?;
     assert!((0..=1).contains(&ttl), "{ttl}");
     valkey.delete(&key).await?;
+    Ok(())
+}
+
+#[test]
+fn valkey_timeouts_are_read_with_node_names_and_the_valkey_one_wins() {
+    let read = |pairs: &[(&str, &str)]| {
+        let mut warnings = Vec::new();
+        let env = ou_config::EnvSource::from_pairs(pairs.iter().copied());
+        (
+            ValkeyTimeouts::from_env(&env, &mut warnings),
+            warnings.len(),
+        )
+    };
+    // Unset: fred's own 10 s to connect, and no limit on a command, as before.
+    assert_eq!(read(&[]), (ValkeyTimeouts::default(), 0));
+    assert_eq!(ValkeyTimeouts::default().connect, Duration::from_secs(10));
+    assert_eq!(ValkeyTimeouts::default().command, None);
+    let set = read(&[
+        ("VALKEY_CONNECT_TIMEOUT_MS", "2500"),
+        ("VALKEY_COMMAND_TIMEOUT_MS", "750"),
+    ]);
+    assert_eq!(
+        set,
+        (
+            ValkeyTimeouts {
+                connect: Duration::from_millis(2500),
+                command: Some(Duration::from_millis(750)),
+            },
+            0
+        )
+    );
+    // Node's REDIS_ names, while the VALKEY_ ones are unset.
+    let redis = read(&[
+        ("REDIS_CONNECT_TIMEOUT_MS", "1500"),
+        ("REDIS_COMMAND_TIMEOUT_MS", "500"),
+        ("VALKEY_COMMAND_TIMEOUT_MS", "900"),
+    ])
+    .0;
+    assert_eq!(redis.connect, Duration::from_millis(1500));
+    assert_eq!(redis.command, Some(Duration::from_millis(900)));
+    // 0 is no limit on a command; a connect timeout must be 1 or more.
+    let zero = read(&[
+        ("VALKEY_CONNECT_TIMEOUT_MS", "0"),
+        ("VALKEY_COMMAND_TIMEOUT_MS", "0"),
+    ]);
+    assert_eq!(zero, (ValkeyTimeouts::default(), 1));
+}
+
+#[tokio::test]
+async fn a_command_that_outlasts_valkey_command_timeout_ms_fails() -> TestResult {
+    let Some(url) = valkey_url("a_command_that_outlasts_valkey_command_timeout_ms_fails")? else {
+        return Ok(());
+    };
+    let key = format!("ou-cache-test:{}:command-timeout", Uuid::new_v4());
+    let timeouts = ValkeyTimeouts {
+        command: Some(Duration::from_millis(300)),
+        ..ValkeyTimeouts::default()
+    };
+    let limited = ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), timeouts).await?;
+    // BLPOP on a list nobody fills blocks for two seconds, or until the command times out.
+    let started = std::time::Instant::now();
+    let blpop = || CustomCommand::new_static("BLPOP", ClusterHash::FirstKey, true);
+    let blocked: Result<Option<(String, String)>, _> = limited
+        .client()
+        .custom(blpop(), vec![key.clone(), "2".to_string()])
+        .await;
+    assert!(blocked.is_err(), "{blocked:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    // Without one, the same command waits out the second it asks for.
+    let unlimited =
+        ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), ValkeyTimeouts::default())
+            .await?;
+    let waited: Option<(String, String)> = unlimited
+        .client()
+        .custom(blpop(), vec![key.clone(), "1".to_string()])
+        .await?;
+    assert_eq!(waited, None);
+    // The subscriber is never held to it: it keeps hearing what is published.
+    let channel = format!("{key}:channel");
+    let mut heard = limited.subscribe(&channel).await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    unlimited.publish(&channel, "after".to_string()).await?;
+    let message = timeout(Duration::from_secs(5), heard.recv()).await?;
+    assert_eq!(message.as_deref(), Some("after"));
     Ok(())
 }

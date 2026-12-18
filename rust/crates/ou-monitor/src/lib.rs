@@ -21,7 +21,10 @@
 //!   (`IncomingRequestSignature`) and [`server_process_watch`]
 //!   (`ServerProcessWatch`).
 
+pub use ou_monitor_text::{json, record_text};
+
 pub mod active_hours;
+pub mod check_secret_values;
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod criteria_types;
@@ -32,6 +35,7 @@ pub mod evidence_redaction;
 pub mod grouping;
 pub mod heartbeat_state;
 pub mod history;
+pub mod incoming_email_sweep;
 pub mod incoming_jobs;
 pub mod incoming_request;
 pub mod incoming_secrets;
@@ -39,7 +43,6 @@ pub mod incoming_signature;
 pub mod infra_scoping;
 pub mod ingest_jobs;
 pub mod js_expression;
-pub mod json;
 pub mod lock_renewal;
 pub mod metric_eval;
 pub mod metric_formula;
@@ -50,13 +53,16 @@ pub mod network_device_hydration;
 pub mod network_device_stale;
 pub mod network_device_walk;
 pub mod probe_agreement;
+pub mod probe_behind;
 pub mod probe_extras;
 pub mod probe_flow_syslog;
+pub mod probe_refusal_alarm;
 pub mod probe_secrets;
 pub mod probe_step_gate;
 pub mod probe_store;
+pub mod probe_syslog_message;
 pub mod receiving_coverage;
-pub mod record_text;
+pub mod receiving_heartbeat;
 pub mod records;
 pub mod retry_hints;
 pub mod schedule;
@@ -66,5 +72,6 @@ pub mod snmp_tables;
 pub mod snmp_transceivers;
 pub mod snmp_trap_routing;
 pub mod subscription_confirmation;
+pub mod syslog_device_matcher;
 pub mod telemetry_monitor;
 pub mod url_in_text;

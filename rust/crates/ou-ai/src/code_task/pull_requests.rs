@@ -1,13 +1,19 @@
 //! `GET /ai-agent-task-pull-request/outcome-stats` (`AIAgentTaskPullRequestService
 //! .getOutcomeStats`): how the pull requests AI opened fared - merged or closed, green in CI,
 //! and what production showed after each check - counting only those the caller may read.
+//!
+//! And `POST /ai-agent-task-pull-request/revert-pull-request` and `/retry-regressed-fix`, which
+//! revert a merged fix production showed made things worse, or fix it again: this server does
+//! not check fixes in production yet, so past Node's checks they say so (#14464).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DbError, InteractionProps, ParamBinder, SqlParam};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -17,7 +23,88 @@ use super::access::table;
 use super::filter::{carried_records_sql, readable_runs_sql};
 use super::present::PRODUCTION_CHECKS;
 use super::reads::fetch;
-use super::{answer, caller, CodeTaskApiState};
+use super::{
+    answer, body_of, caller, is_uuid, next_err, CodeTaskApiState, AUTHENTICATION_REQUIRED_MESSAGE,
+};
+
+/// What reverting a merged fix production showed did not work, or fixing it again, is answered
+/// with while this server does not check fixes in production (#14464).
+pub const FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE: &str =
+    "Reverting or retrying a fix that did not work in production is not served by this OneUptime server yet.";
+
+/// `CommonAPI.assertAuthenticatedUser`'s refusal of a caller who is not a person.
+const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
+
+/// `CommonAPI.assertTenantScoped`'s refusal of a request with no project.
+const TENANT_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
+
+/// `AIAgentTaskPullRequestAPI.readPullRequestId`'s refusal.
+const PULL_REQUEST_ID_REQUIRED_MESSAGE: &str = "A valid pullRequestId is required.";
+
+/// `POST /ai-agent-task-pull-request/revert-pull-request` (`GitRevertPullRequest
+/// .createRevertPullRequest`).
+pub(crate) async fn revert_pull_request(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    fix_follow_up(&state, headers, &raw).await
+}
+
+/// `POST /ai-agent-task-pull-request/retry-regressed-fix` (`FixRegressionFollowUp
+/// .triggerManualRound2Fix`).
+pub(crate) async fn retry_regressed_fix(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    fix_follow_up(&state, headers, &raw).await
+}
+
+/// A follow-up of a merged fix, past Node's checks - a person, while Code is on, in a project,
+/// naming a pull request - refused: this server does not check fixes in production yet.
+async fn fix_follow_up(state: &CodeTaskApiState, headers: HeaderMap, raw: &Bytes) -> Response {
+    let body = body_of(raw);
+    let props = match caller(state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result: Result<Value, DbError> = (|| {
+        if props.is_anonymous() {
+            return Err(DbError::NotAuthenticated(
+                AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+        if props.user_id.is_none() {
+            return Err(DbError::NotAuthorized(NOT_A_USER_MESSAGE.to_string()));
+        }
+        if props.normalized_tenant_id().is_none() {
+            return Err(DbError::BadData(TENANT_REQUIRED_MESSAGE.to_string()));
+        }
+        let names_pull_request = body
+            .get("pullRequestId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(is_uuid);
+        if !names_pull_request {
+            return Err(DbError::BadData(
+                PULL_REQUEST_ID_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+        Err(DbError::BadData(
+            FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE.to_string(),
+        ))
+    })();
+    answer(result, &props)
+}
 
 /// The production statuses a check decides (`DECIDED_STATUSES`), in the order counted.
 const DECIDED_STATUSES: [&str; 3] = ["Verified", "Regressed", "Unverifiable"];
@@ -45,7 +132,11 @@ pub(crate) async fn outcome_stats(
     answer(result, &props)
 }
 
-async fn stats(state: &CodeTaskApiState, props: &InteractionProps) -> Result<Value, DbError> {
+/// The figures of `getOutcomeStats` for the caller's project, as the caller may read them.
+pub(crate) async fn stats(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+) -> Result<Value, DbError> {
     let project_id = props
         .normalized_tenant_id()
         .and_then(|tenant| Uuid::parse_str(&tenant).ok())

@@ -16,10 +16,12 @@ use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan,
-    ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
+    ResolvedApiKey, SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{DbError, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_mcp::*;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -116,6 +118,17 @@ impl AuthResolver for Sessions {
             .check_project_sso(user_id, project_id, headers)
             .await
     }
+    async fn sso_shown(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoShown, DbError> {
+        if self.sso_fails.load(Ordering::SeqCst) {
+            return Err(DbError::Database("the SSO lookup failed".to_string()));
+        }
+        self.inner.sso_shown(user_id, project_id, headers).await
+    }
     async fn get_user_global_permissions(
         &self,
         user_id: &str,
@@ -153,11 +166,12 @@ impl LiveAccessChecker for Standing {
         &self,
         user_id: &str,
         project_id: &str,
+        sso: Option<&SsoEvidence>,
     ) -> Result<Option<LiveUserAccess>, String> {
         if self.fails.load(Ordering::SeqCst) {
             return Err("the database could not be reached".to_string());
         }
-        self.inner.check_live_access(user_id, project_id).await
+        self.inner.check_live_access(user_id, project_id, sso).await
     }
 }
 
@@ -196,7 +210,7 @@ fn member() -> LiveUserAccess {
         project_active: true,
         has_authorize_mcp_permission: true,
         sso_fresh: true,
-        permissions: vec!["ProjectOwner".to_string()],
+        permissions: vec![UserPermission::allow("ProjectOwner")],
     }
 }
 

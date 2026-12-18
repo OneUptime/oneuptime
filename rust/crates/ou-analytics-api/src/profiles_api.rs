@@ -18,7 +18,7 @@
 
 use crate::caller::RequestCaller;
 use crate::pprof::{hydrate_profile_sample_rows, parse_frame};
-use crate::scope::TelemetryServiceFilter;
+use crate::scope::{TelemetryReadScope, TelemetryServiceFilter};
 use crate::telemetry_api::{
     authorize_guarded_read, extract_opt_string_vec, json_to_u64, validate_attribute_key,
 };
@@ -32,9 +32,10 @@ use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, rows_with_attribute, ChParamType,
     ParamOptions, QuerySettings, Statement,
 };
+use ou_telemetry::profile_frames::{frame_origin, FrameOrigin};
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Maximum distinct stacktrace groups fetched per profile aggregation query.
@@ -377,37 +378,50 @@ async fn fetch_hydrated_stack_groups(
     Ok((groups, window_total, window_sample_count, truncated))
 }
 
+/// The functions of the stacks, each with the time in its own code, in it and all it calls, and
+/// in its own-code time (`buildFunctionList`): one entry for a function of a file, whatever
+/// lines it was seen at, with the line it was first seen at.
 fn aggregate_functions(groups: &[HydratedStackGroup]) -> Vec<FunctionAggregate> {
-    let mut by_key: HashMap<(String, String, i64), FunctionAggregate> = HashMap::new();
-    for grp in groups {
-        let len = grp.frames_root_first.len();
-        let mut seen_in_stack: HashSet<(String, String, i64)> = HashSet::new();
-        for (idx, (func, file, line, ftype)) in grp.frames_root_first.iter().enumerate() {
-            let key = (func.clone(), file.clone(), *line);
-            let is_leaf = idx + 1 == len;
-            let entry = by_key
-                .entry(key.clone())
-                .or_insert_with(|| FunctionAggregate {
-                    function_name: func.clone(),
-                    file_name: file.clone(),
-                    line_number: *line,
-                    frame_type: ftype.clone(),
-                    self_value: 0,
-                    total_value: 0,
-                    sample_count: 0,
-                    own_value: 0,
+    let mut order: HashMap<(String, String), usize> = HashMap::new();
+    let mut functions: Vec<FunctionAggregate> = Vec::new();
+    for group in groups {
+        let mut seen_in_stack: HashSet<usize> = HashSet::new();
+        // A stack's own-code time goes to the own function nearest its leaf.
+        let mut is_own_code_counted = false;
+        for (depth, (function, file, line, frame_type)) in
+            group.frames_root_first.iter().rev().enumerate()
+        {
+            let at = *order
+                .entry((function.clone(), file.clone()))
+                .or_insert_with(|| {
+                    functions.push(FunctionAggregate {
+                        function_name: function.clone(),
+                        file_name: file.clone(),
+                        line_number: *line,
+                        frame_type: frame_type.clone(),
+                        self_value: 0,
+                        total_value: 0,
+                        sample_count: 0,
+                        own_value: 0,
+                    });
+                    functions.len() - 1
                 });
-            if seen_in_stack.insert(key) {
-                entry.total_value = entry.total_value.saturating_add(grp.total_value);
-                entry.sample_count = entry.sample_count.saturating_add(grp.sample_count);
+            let entry = &mut functions[at];
+            if !is_own_code_counted && frame_origin(file, function, frame_type) == FrameOrigin::Own
+            {
+                entry.own_value = entry.own_value.saturating_add(group.total_value);
+                is_own_code_counted = true;
             }
-            if is_leaf {
-                entry.self_value = entry.self_value.saturating_add(grp.total_value);
-                entry.own_value = entry.own_value.saturating_add(grp.total_value);
+            if seen_in_stack.insert(at) {
+                entry.total_value = entry.total_value.saturating_add(group.total_value);
+                entry.sample_count = entry.sample_count.saturating_add(group.sample_count);
+            }
+            if depth == 0 {
+                entry.self_value = entry.self_value.saturating_add(group.total_value);
             }
         }
     }
-    by_key.into_values().collect()
+    functions
 }
 
 fn sort_functions(funcs: &mut [FunctionAggregate], sort_by: &str) {
@@ -530,7 +544,23 @@ pub async fn profiles_function_list(
         "Invalid Project ID",
     )
     .await?;
-    let safe = copy_safe_json_value(&raw_body);
+    let list = function_list_of(&st, &project_id, &scope, &raw_body, FUNCTION_LIST_LIMIT).await?;
+    Ok((StatusCode::OK, Json(list)).into_response())
+}
+
+/// The most functions `POST /telemetry/profiles/function-list` answers with.
+const FUNCTION_LIST_LIMIT: u64 = 500;
+
+/// What `POST /telemetry/profiles/function-list` answers for a caller held to the profiles' read
+/// scope in `project_id`, with at most `max_limit` functions.
+pub(crate) async fn function_list_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    scope: &TelemetryReadScope,
+    raw_body: &Value,
+    max_limit: u64,
+) -> Result<Value, AnalyticsApiError> {
+    let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let profile_id = opt_non_empty_str(&body, "profileId");
@@ -550,12 +580,12 @@ pub async fn profiles_function_list(
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(100)
-        .clamp(1, 500) as usize;
+        .clamp(1, max_limit.max(1)) as usize;
 
     let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-        &st,
+        st,
         &SampleQueryFilter {
-            project_id: &project_id,
+            project_id,
             service_filter: &service_filter,
             profile_id: profile_id.as_deref(),
             trace_id: trace_id.as_deref(),
@@ -571,16 +601,12 @@ pub async fn profiles_function_list(
     sort_functions(&mut funcs, sort_by);
     funcs.truncate(limit);
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "functions": funcs.iter().map(function_agg_to_json).collect::<Vec<_>>(),
-            "windowTotal": window_total,
-            "windowSampleCount": window_sample_count,
-            "truncated": truncated,
-        })),
-    )
-        .into_response())
+    Ok(json!({
+        "functions": funcs.iter().map(function_agg_to_json).collect::<Vec<_>>(),
+        "windowTotal": window_total,
+        "windowSampleCount": window_sample_count,
+        "truncated": truncated,
+    }))
 }
 
 /// `POST /telemetry/profiles/service-hot-spots`
@@ -815,7 +841,19 @@ pub async fn profiles_function_focus(
         "Invalid Project ID",
     )
     .await?;
-    let safe = copy_safe_json_value(&raw_body);
+    let focus = function_focus_of(&st, &project_id, &scope, &raw_body).await?;
+    Ok((StatusCode::OK, Json(focus)).into_response())
+}
+
+/// What `POST /telemetry/profiles/function-focus` answers for a caller held to the profiles'
+/// read scope in `project_id`.
+pub(crate) async fn function_focus_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    scope: &TelemetryReadScope,
+    raw_body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let target_fn = opt_non_empty_str(&body, "functionName").unwrap_or_default();
@@ -837,9 +875,9 @@ pub async fn profiles_function_focus(
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 
     let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-        &st,
+        st,
         &SampleQueryFilter {
-            project_id: &project_id,
+            project_id,
             service_filter: &service_filter,
             profile_id: profile_id.as_deref(),
             trace_id: trace_id.as_deref(),
@@ -891,23 +929,19 @@ pub async fn profiles_function_focus(
         callees.insert_stack(callee_chain, grp.total_value);
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "functionName": target_fn,
-            "fileName": resolved_file,
-            "lineNumber": resolved_line,
-            "totalValue": total_value,
-            "selfValue": self_value,
-            "sampleCount": sample_count,
-            "windowTotal": window_total,
-            "windowSampleCount": window_sample_count,
-            "callers": callers.to_json(),
-            "callees": callees.to_json(),
-            "truncated": truncated,
-        })),
-    )
-        .into_response())
+    Ok(json!({
+        "functionName": target_fn,
+        "fileName": resolved_file,
+        "lineNumber": resolved_line,
+        "totalValue": total_value,
+        "selfValue": self_value,
+        "sampleCount": sample_count,
+        "windowTotal": window_total,
+        "windowSampleCount": window_sample_count,
+        "callers": callers.to_json(),
+        "callees": callees.to_json(),
+        "truncated": truncated,
+    }))
 }
 
 /// `POST /telemetry/profiles/breakdown`
@@ -1098,30 +1132,18 @@ pub async fn profiles_function_comparison(
     )
     .await?;
 
-    let before_map: HashMap<(String, String, i64), FunctionAggregate> =
-        aggregate_functions(&before_groups)
-            .into_iter()
-            .map(|f| {
-                (
-                    (f.function_name.clone(), f.file_name.clone(), f.line_number),
-                    f,
-                )
-            })
-            .collect();
-    let after_map: HashMap<(String, String, i64), FunctionAggregate> =
-        aggregate_functions(&after_groups)
-            .into_iter()
-            .map(|f| {
-                (
-                    (f.function_name.clone(), f.file_name.clone(), f.line_number),
-                    f,
-                )
-            })
-            .collect();
-
-    let mut all_keys: HashSet<(String, String, i64)> = HashSet::new();
-    all_keys.extend(before_map.keys().cloned());
-    all_keys.extend(after_map.keys().cloned());
+    // A function is the same one in both windows by its name and file: its lines move with every
+    // deploy, which is what the two are compared across.
+    let by_function =
+        |groups: &[HydratedStackGroup]| -> BTreeMap<(String, String), FunctionAggregate> {
+            aggregate_functions(groups)
+                .into_iter()
+                .map(|f| ((f.function_name.clone(), f.file_name.clone()), f))
+                .collect()
+        };
+    let before_map = by_function(&before_groups);
+    let after_map = by_function(&after_groups);
+    let all_keys: BTreeSet<&(String, String)> = before_map.keys().chain(after_map.keys()).collect();
 
     let share = |val: u64, total: u64| -> f64 {
         if total == 0 {
@@ -1133,9 +1155,10 @@ pub async fn profiles_function_comparison(
 
     let mut changes: Vec<(f64, Value)> = Vec::with_capacity(all_keys.len());
     for key in all_keys {
-        let b = before_map.get(&key);
-        let a = after_map.get(&key);
+        let b = before_map.get(key);
+        let a = after_map.get(key);
         let frame_type = a.or(b).map(|f| f.frame_type.as_str()).unwrap_or("");
+        let line_number = a.or(b).map_or(0, |f| f.line_number);
 
         let b_self = b.map_or(0, |f| f.self_value);
         let b_tot = b.map_or(0, |f| f.total_value);
@@ -1174,7 +1197,7 @@ pub async fn profiles_function_comparison(
             json!({
                 "functionName": key.0,
                 "fileName": key.1,
-                "lineNumber": key.2,
+                "lineNumber": line_number,
                 "frameType": frame_type,
                 "before": {
                     "selfValue": b_self,
@@ -1233,7 +1256,19 @@ pub async fn profiles_profile_types(
 ) -> Result<Response, AnalyticsApiError> {
     let (project_id, scope) =
         authorize_guarded_read(&h, Some(&raw_body), "ProfileItemV3", "Invalid Project ID").await?;
-    let safe = copy_safe_json_value(&raw_body);
+    let types = profile_types_of(&st, &project_id, &scope, &raw_body).await?;
+    Ok((StatusCode::OK, Json(types)).into_response())
+}
+
+/// What `POST /telemetry/profiles/profile-types` answers for a caller held to the profiles' read
+/// scope in `project_id`.
+pub(crate) async fn profile_types_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    scope: &TelemetryReadScope,
+    raw_body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let now = Utc::now();
@@ -1289,7 +1324,7 @@ pub async fn profiles_profile_types(
         })
         .collect();
 
-    Ok((StatusCode::OK, Json(json!({ "profileTypes": types }))).into_response())
+    Ok(json!({ "profileTypes": types }))
 }
 
 /// `POST /telemetry/profiles/monitor-preview`

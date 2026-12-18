@@ -27,10 +27,14 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
+ou-security-rules.workspace = true
 ou-telemetry.workspace = true
+ou-tz.workspace = true
+ou-network-events.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
@@ -43,11 +47,15 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The worker runtime's metrics router is served beside the ingest's.

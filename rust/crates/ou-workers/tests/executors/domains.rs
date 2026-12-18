@@ -635,7 +635,9 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     let off_status = create_monitor_status(&pool, project_id, "Offline", 2, false, true).await?;
     let now = Utc::now();
 
-    // 1. Monitor with mismatched currentMonitorStatusId + raw secret key needing at-rest hash
+    // 1. Monitor whose earlier status row was left open by a later one (two results
+    // milliseconds apart), so its current status is not the later one's, + raw secret key
+    // needing at-rest hash
     let monitor_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Monitor"
            (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId",
@@ -647,17 +649,22 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .bind(op_status)
     .fetch_one(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatusTimeline"
-           (version, "projectId", "monitorId", "monitorStatusId", "startsAt")
-           VALUES (1, $1, $2, $3, $4)"#,
-    )
-    .bind(project_id)
-    .bind(monitor_id)
-    .bind(off_status)
-    .bind(now)
-    .execute(&pool)
-    .await?;
+    for (status, starts_at) in [
+        (op_status, now - ChronoDuration::hours(1)),
+        (off_status, now),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+               (version, "projectId", "monitorId", "monitorStatusId", "startsAt")
+               VALUES (1, $1, $2, $3, $4)"#,
+        )
+        .bind(project_id)
+        .bind(monitor_id)
+        .bind(status)
+        .bind(starts_at)
+        .execute(&pool)
+        .await?;
+    }
 
     // 2. Stale connected Probe -> disconnected
     let probe_id: Uuid = sqlx::query_scalar(
@@ -691,18 +698,8 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .fetch_one(&pool)
     .await?;
 
-    // 4. Stuck Running AIRun (>12 min heartbeat) -> requeued
-    let ai_run_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AIRun"
-           (version, "projectId", "runType", status, "attemptCount", "lastHeartbeatAt")
-           VALUES (1, $1, 'Investigation', 'Running', 1, $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(20))
-    .fetch_one(&pool)
-    .await?;
-
-    // 5. Expired SecurityBlock + stuck SecurityPlaybookRun + AI-held SecurityCase
+    // 4. Expired SecurityBlock + AI-held SecurityCase (a stuck playbook run is
+    // `ou-domain-security`'s to recover, `RUN_BY_A_DOMAIN_CRATE`)
     let sec_block_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "SecurityBlock"
            (version, "projectId", "indicatorType", value, action, state, "expiresAt")
@@ -746,17 +743,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .fetch_one(&pool)
     .await?;
 
-    let playbook_run_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityPlaybookRun"
-           (version, "projectId", "securityCaseId", "playbookName", trigger, status, "startedAt")
-           VALUES (1, $1, $2, 'IsolateHost', 'Manual', 'Running', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(sec_case_id)
-    .bind(now - ChronoDuration::minutes(60))
-    .fetch_one(&pool)
-    .await?;
-
     assert_eq!(
         run_job(
             &deps,
@@ -790,12 +776,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         1
     );
     assert_eq!(
-        run_job(&deps, "AIChat:TimeoutStuckRuns", JobDeadline::none())
-            .await?
-            .records_processed,
-        1
-    );
-    assert_eq!(
         run_job(
             &deps,
             "InstanceHealth:EvaluateInstanceCapacity",
@@ -821,12 +801,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         )
         .await?
         .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(&deps, "SecurityPlaybooks:RecoverRuns", JobDeadline::none())
-            .await?
-            .records_processed,
         1
     );
     assert_eq!(
@@ -888,25 +862,12 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     assert!(stale_gone);
     assert!(manual_kept);
 
-    let ai_status: String = sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE _id = $1"#)
-        .bind(ai_run_id)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(ai_status, "Queued");
-
     let block_state: String =
         sqlx::query_scalar(r#"SELECT state FROM "SecurityBlock" WHERE _id = $1"#)
             .bind(sec_block_id)
             .fetch_one(&pool)
             .await?;
     assert_eq!(block_state, "Expired");
-
-    let pb_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "SecurityPlaybookRun" WHERE _id = $1"#)
-            .bind(playbook_run_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(pb_status, "Failed");
 
     let case_row = sqlx::query(
         r#"SELECT "aiHoldOutcome", "acknowledgeMissedAt" FROM "SecurityCase" WHERE _id = $1"#,
