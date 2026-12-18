@@ -3,8 +3,10 @@
 //!
 //! - [`regex`] compiles a JavaScript regular expression's source as fancy-regex reads it: `\s` is
 //!   JavaScript's white space (U+FEFF but not U+0085), `\d`, `\w` and `\b` are ASCII, `.` stops
-//!   at every line terminator (`\r`, U+2028 and U+2029 too), and a `[`, `&` or `~` inside a class
-//!   is a character, as in JavaScript, not the start of a nested class or a set operation.
+//!   at every line terminator (`\r`, U+2028 and U+2029 too), a `[`, `&` or `~` inside a class
+//!   is a character, as in JavaScript, not the start of a nested class or a set operation, and
+//!   the `i` flag folds ASCII letters only: without the `u` flag JavaScript never matches `s` to
+//!   `ſ` (U+017F) or `k` to the Kelvin sign (U+212A), which Unicode case folding does.
 //! - [`trim`], [`trim_end`] and [`is_space`] are `String.prototype.trim`'s white space.
 //! - [`replace_all`] is `String.prototype.replace` with a global expression and a function.
 
@@ -60,18 +62,62 @@ pub(crate) fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The source of a JavaScript regular expression, rewritten for fancy-regex (see the module).
-pub(crate) fn translate(source: &str) -> String {
+/// An ASCII letter and its other case, as JavaScript's `i` flag without `u` matches it.
+fn both_cases(c: char) -> Option<String> {
+    c.is_ascii_alphabetic()
+        .then(|| format!("{}{}", c.to_ascii_lowercase(), c.to_ascii_uppercase()))
+}
+
+/// The other case of the ASCII letters in the class range `low-high`, as ranges.
+fn other_case_ranges(low: char, high: char) -> String {
+    let mut out = String::new();
+    for (from, to, shift_up) in [('a', 'z', true), ('A', 'Z', false)] {
+        let (start, end) = (low.max(from), high.min(to));
+        if start <= end {
+            let (start, end) = if shift_up {
+                (start.to_ascii_uppercase(), end.to_ascii_uppercase())
+            } else {
+                (start.to_ascii_lowercase(), end.to_ascii_lowercase())
+            };
+            out.push(start);
+            out.push('-');
+            out.push(end);
+        }
+    }
+    out
+}
+
+/// The source of a JavaScript regular expression, rewritten for fancy-regex (see the module),
+/// with the `i` flag's ASCII case folding written out when `case_insensitive`:
+/// every letter outside a class becomes a class of its two cases, and a class gains the other
+/// case of each letter and letter range it holds (a negated one excludes both).
+pub(crate) fn translate_with(source: &str, case_insensitive: bool) -> String {
     let mut out = String::with_capacity(source.len() + 16);
     let mut index = 0;
     let mut in_class = false;
     let mut class_start = false;
+    // Inside a class: the other cases to add before it closes, the last single literal (which a
+    // `-` may make the start of a range), and whether a `-` follows it.
+    let mut class_extra = String::new();
+    let mut last_literal: Option<char> = None;
+    let mut range_dash = false;
     while let Some(c) = source.get(index..).and_then(|rest| rest.chars().next()) {
         let rest = source.get(index..).unwrap_or_default();
         if !in_class && rest.starts_with(r"[\s\S]") {
             out.push_str("(?s:.)");
             index += r"[\s\S]".len();
             continue;
+        }
+        // A named group's name is no text to fold.
+        if !in_class && rest.starts_with("(?<") {
+            if let Some(name_start) = rest.get(3..).and_then(|name| name.chars().next()) {
+                if name_start.is_ascii_alphabetic() {
+                    let name_end = rest.find('>').map_or(rest.len(), |end| end + 1);
+                    out.push_str(rest.get(..name_end).unwrap_or_default());
+                    index += name_end;
+                    continue;
+                }
+            }
         }
         index += c.len_utf8();
         if c == '\\' {
@@ -103,12 +149,21 @@ pub(crate) fn translate(source: &str) -> String {
                     index += hex.len();
                     out.push_str(&format!(r"\x{{{hex}}}"));
                 }
+                (_, 'x') => {
+                    let hex = source.get(index..index + 2).unwrap_or_default();
+                    index += hex.len();
+                    out.push_str(&format!(r"\x{{{hex}}}"));
+                }
                 (_, other) => {
                     out.push('\\');
                     out.push(other);
                 }
             }
             class_start = false;
+            if let Some(single) = last_literal.take() {
+                class_extra.push_str(&both_cases(single).unwrap_or_default());
+            }
+            range_dash = false;
             continue;
         }
         if in_class {
@@ -116,13 +171,52 @@ pub(crate) fn translate(source: &str) -> String {
             match c {
                 ']' if !class_start => {
                     in_class = false;
+                    if let Some(single) = last_literal.take() {
+                        class_extra.push_str(&both_cases(single).unwrap_or_default());
+                    }
+                    out.push_str(&class_extra);
+                    class_extra.clear();
+                    range_dash = false;
                     out.push(']');
                 }
                 '[' | '&' | '~' => {
                     out.push('\\');
                     out.push(c);
                 }
+                '-' if case_insensitive => {
+                    let next = source.get(index..).and_then(|rest| rest.chars().next());
+                    if last_literal.is_some() && !range_dash && next.is_some_and(|n| n != ']') {
+                        // A range: its end comes next.
+                        out.push('-');
+                        range_dash = true;
+                    } else {
+                        // A dash of its own, written so that no case added after it joins it.
+                        out.push_str(r"\-");
+                        if let Some(single) = last_literal.take() {
+                            class_extra.push_str(&both_cases(single).unwrap_or_default());
+                        }
+                        range_dash = false;
+                    }
+                    class_start = false;
+                    continue;
+                }
                 _ => out.push(c),
+            }
+            if in_class && case_insensitive && !keeps_start {
+                match (range_dash, last_literal.take()) {
+                    (true, Some(low)) => {
+                        class_extra.push_str(&other_case_ranges(low, c));
+                        range_dash = false;
+                    }
+                    (_, single) => {
+                        // A literal: its cases are added once it is known not to start a range.
+                        if let Some(single) = single {
+                            class_extra.push_str(&both_cases(single).unwrap_or_default());
+                        }
+                        last_literal = Some(c);
+                        range_dash = false;
+                    }
+                }
             }
             class_start = keeps_start;
             continue;
@@ -131,10 +225,19 @@ pub(crate) fn translate(source: &str) -> String {
             '[' => {
                 in_class = true;
                 class_start = true;
+                last_literal = None;
+                range_dash = false;
                 out.push('[');
             }
             '.' => out.push_str(r"[^\n\r\x{2028}\x{2029}]"),
-            _ => out.push(c),
+            _ => match both_cases(c).filter(|_| case_insensitive) {
+                Some(cases) => {
+                    out.push('[');
+                    out.push_str(&cases);
+                    out.push(']');
+                }
+                None => out.push(c),
+            },
         }
     }
     out
@@ -144,13 +247,10 @@ pub(crate) fn translate(source: &str) -> String {
 /// fancy-regex cannot read it (a test holds every rule to compiling).
 pub(crate) fn regex(source: &str, flags: &str) -> Option<Regex> {
     let mut pattern = String::new();
-    if flags.contains('i') {
-        pattern.push_str("(?i)");
-    }
     if flags.contains('m') {
         pattern.push_str("(?m)");
     }
-    pattern.push_str(&translate(source));
+    pattern.push_str(&translate_with(source, flags.contains('i')));
     RegexBuilder::new(&pattern)
         .backtrack_limit(50_000_000)
         .build()
@@ -236,15 +336,41 @@ mod tests {
 
     #[test]
     fn javascript_classes_read_as_javascript_reads_them() {
-        assert_eq!(translate(r"[\s,]"), format!("[{SPACE_MEMBERS},]"));
-        assert_eq!(translate(r"a\/b"), "a/b");
-        assert_eq!(translate(r#"[^\s"'#:{}[\],]"#).matches(r"\[").count(), 1);
-        assert_eq!(translate(r"[;&|]"), r"[;\&|]");
-        assert_eq!(translate(r"[\s\S]*?"), "(?s:.)*?");
+        assert_eq!(translate_with(r"[\s,]", false), format!("[{SPACE_MEMBERS},]"));
+        assert_eq!(translate_with(r"a\/b", false), "a/b");
+        assert_eq!(translate_with(r#"[^\s"'#:{}[\],]"#, false).matches(r"\[").count(), 1);
+        assert_eq!(translate_with(r"[;&|]", false), r"[;\&|]");
+        assert_eq!(translate_with(r"[\s\S]*?", false), "(?s:.)*?");
         let dot = regex(r"^a.b$", "");
         assert!(!test(&dot, "a\rb"));
         assert!(test(&dot, "a b"));
         assert!(trim("\u{FEFF} x \u{2028}") == "x");
         assert_eq!(trim("\u{85}x"), "\u{85}x");
+    }
+
+    #[test]
+    fn the_i_flag_folds_ascii_letters_only_as_javascript_does() {
+        assert_eq!(translate_with("ab", true), "[aA][bB]");
+        assert_eq!(translate_with("[a-z_]", true), "[a-z_A-Z]");
+        assert_eq!(translate_with("[^c-x0-9]", true), "[^c-x0-9C-X]");
+        // A dash of its own stays one, whatever is added after it.
+        assert_eq!(translate_with("[-x]", true), r"[\-xxX]");
+        assert_eq!(translate_with("[x-]", true), r"[x\-xX]");
+        assert_eq!(translate_with("[a-cx]", true), "[a-cxA-CxX]");
+        assert_eq!(translate_with("[-_./]", true), r"[\-_./]");
+        assert_eq!(translate_with(r"\s\x41", true), format!("[{SPACE_MEMBERS}]\\x{{41}}"));
+        assert_eq!(translate_with("(?<key>k)", true), "(?<key>[kK])");
+        let secret = regex("secret", "i");
+        for text in ["secret", "SECRET", "SeCrEt"] {
+            assert!(test(&secret, text), "{text}");
+        }
+        // JavaScript's `/secret/i` never matches a long s, nor `/k/i` the Kelvin sign.
+        assert!(!test(&secret, "\u{17F}ecret"));
+        assert!(!test(&regex("key", "i"), "\u{212A}ey"));
+        // ...and so a key a negative look-ahead must see the end of is read as JavaScript reads it.
+        let pass = regex("dbpass(?![a-z])", "i");
+        assert!(test(&pass, "dbpass\u{17F}"));
+        assert!(!test(&pass, "dbpassword"));
+        assert!(!test(&pass, "DBPASSWORD"));
     }
 }

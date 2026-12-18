@@ -1,9 +1,10 @@
 //! The redactors read long, hostile output in time in line with its length, as Node's
-//! KubectlOutputKeyLinesLinearTime and JsonWebTokenRedactionLinearTime tests hold the TypeScript
-//! to: each worst case is timed at a quarter of its length and at its whole length, and the
-//! whole may take no more than about four times as long (a quadratic reading would take
-//! sixteen).
+//! KubectlOutputKeyLinesLinearTime, JsonWebTokenRedactionLinearTime and DatabaseOutputLinearTime
+//! tests hold the TypeScript to: each worst case is timed at a quarter of its length and at its
+//! whole length, and the whole may take no more than about four times as long (a quadratic
+//! reading would take sixteen).
 
+use ou_command_redaction::database::redact_database_output;
 use ou_command_redaction::{redact_kubectl_output, redact_resource_command_output};
 use ou_resource_policy::AiResourceType;
 use std::time::{Duration, Instant};
@@ -60,8 +61,10 @@ fn worst_cases(length: usize) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The fastest of three runs (Node's `fastestRun`): a run the machine's load slowed down is not
+/// the one judged.
 fn fastest(run: impl Fn()) -> Duration {
-    (0..2)
+    (0..3)
         .map(|_| {
             let started = Instant::now();
             run();
@@ -153,5 +156,58 @@ fn tokens_are_still_found_exactly() {
             redact_kubectl_output(&text).text,
             "Authorization header [redacted-jwt] sent"
         );
+    }
+}
+
+/// What a database prints that the credential rules read the same white space of again and again
+/// (Node's DatabaseOutputLinearTime): a password phrase's separator, the spaces and tabs before
+/// an AUTH, and the white space after AUTH's arguments.
+fn database_worst_cases(length: usize) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a password phrase, then line breaks",
+            format!("PASSWORD={}N", repeat("\n", length)),
+        ),
+        (
+            "a password phrase, then spaces",
+            format!("PASSWORD ={}N", repeat(" ", length)),
+        ),
+        ("a run of tabs", format!("{}'", repeat("\t", length))),
+        ("tabs and spaces", format!("{}'", repeat("\t ", length))),
+        (
+            "AUTH, then a word and white space",
+            format!("auth x{}y", repeat(" ", length)),
+        ),
+        (
+            "AUTH after tabs, then white space",
+            format!("\tAUTH x{}", repeat(" \t", length)),
+        ),
+    ]
+}
+
+#[test]
+fn database_output_is_read_in_time_in_line_with_its_length() {
+    let quarter = database_worst_cases(LENGTH / 4);
+    let whole = database_worst_cases(LENGTH);
+    for ((label, small), (_, large)) in quarter.iter().zip(whole.iter()) {
+        // The db program's hook alone, and the whole of a resource command's redaction: the hook,
+        // then the generic rules.
+        for through_resource in [false, true] {
+            let redact = |text: &str| {
+                if through_resource {
+                    redact_resource_command_output(AiResourceType::DatabaseServer, "db", text);
+                } else {
+                    redact_database_output(AiResourceType::DatabaseServer, "db", text);
+                }
+            };
+            let small_time = fastest(|| redact(small));
+            let large_time = fastest(|| redact(large));
+            let allowed = small_time.max(Duration::from_millis(20)) * 8;
+            assert!(
+                large_time <= allowed,
+                "db ({}), {label}: {small_time:?} at a quarter of the length, {large_time:?} at all of it",
+                if through_resource { "resource" } else { "hook" }
+            );
+        }
     }
 }

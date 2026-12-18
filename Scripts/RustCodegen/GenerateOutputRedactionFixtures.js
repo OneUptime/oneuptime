@@ -28,8 +28,14 @@ const FIXTURES_DIR = path.join(
   REPO_ROOT,
   "rust/crates/ou-command-redaction/tests/fixtures",
 );
-const REDACTION_DIR = path.join(REPO_ROOT, "packages/Common/Utils/AiRemediation");
-const TESTS_DIR = path.join(REPO_ROOT, "packages/Common/Tests/Utils/AiRemediation");
+const REDACTION_DIR = path.join(
+  REPO_ROOT,
+  "packages/Common/Utils/AiRemediation",
+);
+const TESTS_DIR = path.join(
+  REPO_ROOT,
+  "packages/Common/Tests/Utils/AiRemediation",
+);
 
 // Inputs longer than this are the linear-time tests' own; the Rust tests time those.
 const MAX_INPUT_CHARS = 20000;
@@ -141,7 +147,9 @@ Module.prototype.require = function (request) {
 
 // ---- The redactors, with every call recorded ------------------------------
 
-const KubectlModule = require(path.join(REDACTION_DIR, "KubectlOutputRedactor.ts"));
+const KubectlModule = require(
+  path.join(REDACTION_DIR, "KubectlOutputRedactor.ts"),
+);
 const KubectlOutputRedactor = KubectlModule.default;
 const ResourceModule = require(
   path.join(REDACTION_DIR, "Resource/ResourceOutputRedactor.ts"),
@@ -272,7 +280,9 @@ async function runTests() {
     try {
       require(file);
     } catch (err) {
-      process.stderr.write(`${path.relative(REPO_ROOT, file)}: ${err.message}\n`);
+      process.stderr.write(
+        `${path.relative(REPO_ROOT, file)}: ${err.message}\n`,
+      );
       continue;
     }
     for (const fn of tests) {
@@ -297,18 +307,65 @@ async function runTests() {
  */
 function syntheticGenericTexts() {
   const keys = [
-    "password", "DB_PASSWORD", "db-pass", "RABBITMQ_DEFAULT_PASS", "bypass",
-    "compass", "MAX_PASSES", "ssl-passthrough", "pass-through", "requirepass",
-    "dbpass", "LDAP_BIND_PW", "DB_CREDS", "creds", "api_key", "apikey", "key",
-    "tls.key", "KEY_ID", "private-key-file", "secretName", "secretKeyRef",
-    "token", "tokens", "auth", "authorization-mode", "cookie", "session_key",
-    "webhook_url", "dsn", "salt", "otp", "ca.crt", "server.pem", "timeout",
-    "user", "monkey", "keyboard", "--db-password", "-password", "image",
+    "password",
+    "DB_PASSWORD",
+    "db-pass",
+    "RABBITMQ_DEFAULT_PASS",
+    "bypass",
+    "compass",
+    "MAX_PASSES",
+    "ssl-passthrough",
+    "pass-through",
+    "requirepass",
+    "dbpass",
+    "LDAP_BIND_PW",
+    "DB_CREDS",
+    "creds",
+    "api_key",
+    "apikey",
+    "key",
+    "tls.key",
+    "KEY_ID",
+    "private-key-file",
+    "secretName",
+    "secretKeyRef",
+    "token",
+    "tokens",
+    "auth",
+    "authorization-mode",
+    "cookie",
+    "session_key",
+    "webhook_url",
+    "dsn",
+    "salt",
+    "otp",
+    "ca.crt",
+    "server.pem",
+    "timeout",
+    "user",
+    "monkey",
+    "keyboard",
+    "--db-password",
+    "-password",
+    "image",
   ];
   const values = [
-    "hunter2", "\"hunter2\"", "'hunter2'", "\"\"", "<none>", "null", "~",
-    "cGFzc3dvcmQ=", "dGVzdA", "abc123XYZ", "[redacted]", "<set to the key 'p' in secret 's'>",
-    "postgres://app:hunter2@db:5432/app", "true", "8080", "1s",
+    "hunter2",
+    '"hunter2"',
+    "'hunter2'",
+    '""',
+    "<none>",
+    "null",
+    "~",
+    "cGFzc3dvcmQ=",
+    "dGVzdA",
+    "abc123XYZ",
+    "[redacted]",
+    "<set to the key 'p' in secret 's'>",
+    "postgres://app:hunter2@db:5432/app",
+    "true",
+    "8080",
+    "1s",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
   ];
   const texts = [];
@@ -333,22 +390,22 @@ function syntheticGenericTexts() {
     "mysql -u root -p S3cret",
     "ssh -p 2222 host",
     "redis-cli -a S3cret ping; ls -a",
-    "sh -c \"mysqladmin -pS3cret status\"",
+    'sh -c "mysqladmin -pS3cret status"',
     "/usr/bin/mongosh -p S3cret",
     "kind: ConfigMap\ndata:\n  password: hunter2\n  color: blue",
     "kind: Secret\ndata:\n  color: Ymx1ZQ==",
     "data:\n  anything: x",
     "items:\n- kind: Secret\n  data:\n    a: b\n- kind: ConfigMap\n  data:\n    a: b",
     "Data\n====\npassword:\n----\nhunter2\nmore\n\nuser:\n----\nbob\n\nBinaryData\n====",
-    "metadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: |\n      {\"a\":1}\n  name: x",
+    'metadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: |\n      {"a":1}\n  name: x',
     "tls.key: |\n  -----BEGIN PRIVATE KEY-----\n  MIIE\n  -----END PRIVATE KEY-----\nnext: 1",
     "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n",
-    "{\"data\":{\"a\":\"b\"},\"kind\":\"Secret\"}",
-    "{\\\"data\\\":{\\\"a\\\":1}}",
-    "{\"name\":\"DB_PASSWORD\",\"value\":\"x\"}",
-    "{\"value\":\"x\",\"name\":\"API_TOKEN\"}",
+    '{"data":{"a":"b"},"kind":"Secret"}',
+    '{\\"data\\":{\\"a\\":1}}',
+    '{"name":"DB_PASSWORD","value":"x"}',
+    '{"value":"x","name":"API_TOKEN"}',
     "map[password:cGFzc3dvcmQ= user:bob]",
-    "msg=\"login\\npassword: x\\nuser: bob\"",
+    'msg="login\\npassword: x\\nuser: bob"',
     "image: registry.example.com/auth:1.2.3",
     "vault.hashicorp.com/agent-inject-token: abc123",
     "AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA==",
@@ -359,33 +416,78 @@ function syntheticGenericTexts() {
     "x eyJabcdefghijk.abcdefghijk.abcde y",
     "aeyJabcdefghijk.abcdefghijk.abcde",
     "https://user@host/ and ftp://a:b@c and HTTP://U:P@H",
-    "\"secrets:list\": allowed",
+    '"secrets:list": allowed',
     "'postgres://app:hunter2@db': enabled",
     "line one\r\npassword: x\rnext",
+    // A Basic token is one only where it ends: no token character after its padding.
+    "sent Basic dXNlcjpwYXNzd29yZA==abc to the proxy",
+    "sent Basic dXNlcjpwYXNzd29yZA=x to the proxy",
+    "sent Basic dXNlcjpwYXNzd29yZA==== to the proxy",
+    "sent Basic dXNlcjpwYXNzd29yZA== to the proxy",
+    // The i flag without u folds ASCII letters only: a long s is no s, the Kelvin sign no k.
+    "dbpass\u017f: hunter2",
+    "\u017fecret: hunter2",
+    "api_\u212aey: hunter2",
+    "pa\u017f\u017fword=hunter2",
   ];
   // Every tool with a short password flag, every exempt value, base64 at its edges.
   const tools = [
-    ["mysql", "p"], ["mysqladmin", "p"], ["mysqldump", "p"], ["mysqlcheck", "p"],
-    ["mysqlimport", "p"], ["mysqlshow", "p"], ["mysqlpump", "p"], ["mysqlsh", "p"],
-    ["mariadb", "p"], ["mariadb-admin", "p"], ["mariadb-dump", "p"],
-    ["mariadb-check", "p"], ["mariadb-import", "p"], ["mongo", "p"], ["mongosh", "p"],
-    ["mongodump", "p"], ["mongorestore", "p"], ["mongoexport", "p"],
-    ["mongoimport", "p"], ["mongostat", "p"], ["mongotop", "p"], ["sshpass", "p"],
-    ["redis-cli", "a"], ["keydb-cli", "a"], ["valkey-cli", "a"], ["psql", "p"],
+    ["mysql", "p"],
+    ["mysqladmin", "p"],
+    ["mysqldump", "p"],
+    ["mysqlcheck", "p"],
+    ["mysqlimport", "p"],
+    ["mysqlshow", "p"],
+    ["mysqlpump", "p"],
+    ["mysqlsh", "p"],
+    ["mariadb", "p"],
+    ["mariadb-admin", "p"],
+    ["mariadb-dump", "p"],
+    ["mariadb-check", "p"],
+    ["mariadb-import", "p"],
+    ["mongo", "p"],
+    ["mongosh", "p"],
+    ["mongodump", "p"],
+    ["mongorestore", "p"],
+    ["mongoexport", "p"],
+    ["mongoimport", "p"],
+    ["mongostat", "p"],
+    ["mongotop", "p"],
+    ["sshpass", "p"],
+    ["redis-cli", "a"],
+    ["keydb-cli", "a"],
+    ["valkey-cli", "a"],
+    ["psql", "p"],
   ];
   for (const [tool, letter] of tools) {
     for (const other of ["p", "a"]) {
       shapes.push(`${tool} -${other}S3cret x`);
       shapes.push(`${tool} -${other} S3cret`);
-      shapes.push(`command:\n- ${tool}\n- -${other}S3cret\n- -${other}\n- S3cret`);
+      shapes.push(
+        `command:\n- ${tool}\n- -${other}S3cret\n- -${other}\n- S3cret`,
+      );
       shapes.push(`["${tool}","-${other}","S3cret"]`);
     }
     shapes.push(`${letter}`);
   }
   for (const exempt of [
-    "", "\"\"", "''", "null", "~", "{}", "[]", "{", "[", "<none>", "<nil>",
-    "<unset>", "<invalid>", "<empty>", "<set to the key 'a' in secret 'b'>",
-    "[redacted]", "\"[redacted-jwt]\"",
+    "",
+    '""',
+    "''",
+    "null",
+    "~",
+    "{}",
+    "[]",
+    "{",
+    "[",
+    "<none>",
+    "<nil>",
+    "<unset>",
+    "<invalid>",
+    "<empty>",
+    "<set to the key 'a' in secret 'b'>",
+    "[redacted]",
+    '"[redacted-jwt]"',
   ]) {
     shapes.push(`password: ${exempt}`);
     shapes.push(`password=${exempt}`);
@@ -413,9 +515,9 @@ function syntheticResourceTexts() {
     cases.push({ resourceType, program, text });
   };
   for (const text of [
-    "[{\"Config\":{\"Env\":[\"A=1\",\"B=\",\"C\",\"=x\",\"D=a=b\"]}}]",
-    "\"{\\\"Env\\\": [\\\"A=1\\\", \\\"B=\\\\\\\"q\\\"]}\"",
-    "\"Env\":[\"A=1\"",
+    '[{"Config":{"Env":["A=1","B=","C","=x","D=a=b"]}}]',
+    '"{\\"Env\\": [\\"A=1\\", \\"B=\\\\\\"q\\"]}"',
+    '"Env":["A=1"',
     "ContainerSpec:\n Image: x\n Env:\t\tA=1 B=two words C=\n  more=lines\n Dir: /x",
     " Env:  A=1 B=2",
     "ID: x\nContainerSpec:\r\n Env: A=1\r\n Init: false\r",
@@ -425,44 +527,50 @@ function syntheticResourceTexts() {
   for (const text of [
     "[client.admin]\n\tkey = AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA==\n",
     "key: [redacted]\nkey: x",
-    "{\"entity\":\"client.x\",\"key\":\"AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA==\"}",
-    "{\"val\":\"secret\",\"value\":\"\"}",
-    "audit: config-key set mgr/dashboard/pw {\\\"val\\\": \\\"pw1\\\"}",
+    '{"entity":"client.x","key":"AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA=="}',
+    '{"val":"secret","value":""}',
+    'audit: config-key set mgr/dashboard/pw {\\"val\\": \\"pw1\\"}',
     "  cluster:\n    id:     3f1b6c44-1234-4abc-9def-0123456789ab\n    health: HEALTH_OK\n\n  services:\n    mon: 3 daemons\n\n  data:\n    pools:   2 pools, 33 pgs\n    objects: 10 objects\n    usage:   1 GiB used\n    pgs:     33 active+clean\n",
     "  cluster:\n    id:     3f1b6c44-1234-4abc-9def-0123456789ab\n  services:\n  data:\n    secret: x\n",
   ]) {
     add("CephCluster", "ceph", text);
   }
   for (const text of [
-    "[{\"key\":\"guestinfo.userdata\",\"value\":\"I2Nsb3Vk\"},{\"key\":\"tools.version\",\"value\":\"12\"}]",
-    "{\"value\":{\"_typeName\":\"string\",\"_value\":\"x\"},\"key\":\"guestinfo.metadata\"}",
-    "{Key: \"guestinfo.ovfEnv\", Value: \"<xml/>\"}",
+    '[{"key":"guestinfo.userdata","value":"I2Nsb3Vk"},{"key":"tools.version","value":"12"}]',
+    '{"value":{"_typeName":"string","_value":"x"},"key":"guestinfo.metadata"}',
+    '{Key: "guestinfo.ovfEnv", Value: "<xml/>"}',
     "guestinfo.userdata:  I2Nsb3VkLWNvbmZpZw==\nGuestInfo.Other = x\nguestinfo.empty:",
-    "{\"sessionId\":\"52f1\",\"ticket\":\"\",\"cloneTicket\":\"cst-1\"}",
+    '{"sessionId":"52f1","ticket":"","cloneTicket":"cst-1"}',
   ]) {
     add("VMwareVCenter", "govc", text);
   }
   for (const text of [
-    "{\"cipassword\":\"pw\",\"password\":\"\",\"keyring\":\"[redacted]\"}",
-    "\"{\\\"encryption-key\\\":\\\"k1\\\"}\"",
-    "[{\"key\":\"cipassword\",\"value\":\"pw\",\"pending\":\"pw2\"},{\"key\":\"name\",\"value\":\"vm\"}]",
+    '{"cipassword":"pw","password":"","keyring":"[redacted]"}',
+    '"{\\"encryption-key\\":\\"k1\\"}"',
+    '[{"key":"cipassword","value":"pw","pending":"pw2"},{"key":"name","value":"vm"}]',
     "cipassword: pw\n- password = x\nkeyring k\nname vm",
     "│ cipassword │ pw │\n│ name │ vm │\n| api_token | t | u |",
   ]) {
     add("ProxmoxCluster", "pvesh", text);
   }
   for (const [program, text] of [
-    ["ps", "root 1 java -Dapp.db.password=x --token abc --user bob:pw -u 1000:1000 PASSWORD=y"],
+    [
+      "ps",
+      "root 1 java -Dapp.db.password=x --token abc --user bob:pw -u 1000:1000 PASSWORD=y",
+    ],
     ["top", "  101 postgres  postgres: --password=  x"],
     ["systemctl", "  └─42 /usr/bin/app --api-key k1 --port 80"],
-    ["journalctl", "{\"MESSAGE\":\"started app --password x\",\"_PID\":\"42\",\"10\":\"a\"}"],
+    [
+      "journalctl",
+      '{"MESSAGE":"started app --password x","_PID":"42","10":"a"}',
+    ],
     ["journalctl", "Dec 18 app[1]: login --token abc"],
-    ["journalctl", "{\"MESSAGE\":\"nothing here\"}"],
+    ["journalctl", '{"MESSAGE":"nothing here"}'],
   ]) {
     add("Host", program, text);
   }
   for (const text of [
-    "{\"user_data\": \"I2Nsb3VkLWNvbmZpZw==\", \"adminPass\": null, \"direct_url\": \"rbd://x\"}",
+    '{"user_data": "I2Nsb3VkLWNvbmZpZw==", "adminPass": null, "direct_url": "rbd://x"}',
     "| user_data | I2Nsb3Vk |\n| provider_auth | CHAP u p |",
     "admin_pass=pw1 next\nuserdata: 1234",
     "token gAAAAABk" + "x".repeat(60) + " end",
@@ -470,7 +578,7 @@ function syntheticResourceTexts() {
     add("OpenStackCloud", "openstack", text);
   }
   for (const text of [
-    "{\n  \"xenStoreData\": {\n    \"vm-data/user-data\": \"I2Nsb3Vk\"\n  },\n  \"cloud-config\": {\n    \"a\": 1\n  },\n  \"xo:sdn-controller:psk\": \"k\"\n}",
+    '{\n  "xenStoreData": {\n    "vm-data/user-data": "I2Nsb3Vk"\n  },\n  "cloud-config": {\n    "a": 1\n  },\n  "xo:sdn-controller:psk": "k"\n}',
     "https://abcdefghijklmnopqrstuvwxyzABCDEFG0123456789@xo.example.net/",
     "token Abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG end",
   ]) {

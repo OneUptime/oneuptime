@@ -636,7 +636,9 @@ fn mask_authorization_tokens(text: &str, scheme: &str) -> (String, usize) {
                 continue;
             }
             let padding = run_end(text, run, |c| c == '=');
-            if padding - run > 2 {
+            // `={0,2}(?![A-Za-z0-9+/=])`: at most two `=`, and no token character after them
+            // (giving one back leaves a `=` or a token character next, so nothing matches).
+            if padding - run > 2 || char_at(text, padding).is_some_and(is_base64_char) {
                 continue;
             }
             padding
