@@ -30,7 +30,7 @@ use super::telemetry_ai_fix::{
 use crate::code_task::access::Repository;
 use crate::code_task::context::{ContextBuilder, ContextInput, MAX_NOTE_LENGTH};
 use crate::code_task::readiness::ExceptionTrace;
-use crate::code_task::{start_task, CodeTaskApiState, StartedTask};
+use crate::code_task::{start_task, CodeTaskApiState, StartedTask, TurnLinks};
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::insight_scan::exception_text::slice_utf16;
 use crate::telemetry_ai::lanes::TelemetryAiLane;
@@ -331,6 +331,7 @@ pub(crate) async fn create_fix_task(
             ai_insight_id: Some(finding.id),
             holds_to: &[],
             base_branch: None,
+            links: TurnLinks::default(),
         },
     )
     .await?;

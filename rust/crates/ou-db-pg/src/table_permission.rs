@@ -372,6 +372,37 @@ pub fn relation_query_refusal(
     )
 }
 
+/// Refusal when a sort orders a list by a related column through a relation that the caller may not
+/// read (`ColumnRefusalMessage.getRelationSortRefusal`).
+pub fn relation_sort_refusal(
+    column: &str,
+    related_model_name: &str,
+    relation_column: &str,
+    permissions: &[&str],
+    why: Option<&str>,
+) -> String {
+    let reason = match why {
+        Some(why) => why.to_string(),
+        None => column_who_may("sort", permissions),
+    };
+    format!(
+        "You do not have permissions to sort on - {column} of {related_model_name} through {relation_column}. {reason}"
+    )
+}
+
+/// Refusal when a sort through more than one relation orders a list by a column the caller reads on
+/// some of the related records only (`ColumnRefusalMessage.getDeepRelationSortOutsideReachRefusal`).
+pub fn deep_relation_sort_outside_reach_refusal(
+    column: &str,
+    related_model_name: &str,
+    related_model_plural_name: &str,
+    relation_path: &str,
+) -> String {
+    format!(
+        "You do not have permissions to sort on - {column} of {related_model_name} through {relation_path}. Your access lets you read it only on some {related_model_plural_name}, and an order through more than one relation cannot be held to them."
+    )
+}
+
 /// Refuses a caller with neither a session nor an API key when the
 /// operation is not public (Node's `PublicPermission.checkIfUserIsLoggedIn`).
 /// No model declared here lists `Public`, so every one of them is refused.

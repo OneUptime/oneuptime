@@ -54,7 +54,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
     attach_permission_hash_headers, permission_snapshot_router, AuthResolver, BaseApiConfig,
-    BaseApiRouter, PgAuthResolver,
+    BaseApiRouter, NotificationMethodAddLimit, PgAuthResolver,
 };
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
@@ -110,7 +110,8 @@ use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
-    RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
+    RequestBodyLimit, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+    WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -937,6 +938,20 @@ async fn drain_handles(
         report.otlp_finished = all_finished;
         if all_finished {
             tracing::info!("graceful shutdown: OTLP telemetry WAL flusher and shedder stopped");
+        }
+    }
+
+    // The refusals of known keys counted since the last write
+    // (`TelemetryIngestRefusalRecorder.flushAll`).
+    if let Some(recorder) = ou_telemetry::key_refusals::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
         }
     }
 
@@ -1858,10 +1873,27 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ))),
         mount_prefix: prefix.to_string(),
     };
+    // Each add of an email address or a number, which sends its first code at once, counted
+    // in Valkey with the codes tried and asked for.
+    let method_adds = NotificationMethodAddLimit::new(
+        Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            VerificationCodeRateLimitConfig::from_env(context.env),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED),
+        not_served::refuse(
+            BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
+            prefix,
+            NOT_SERVED,
+        ),
+    );
+    builder.wired(
+        BASE_API_ROUTER,
+        vec![("limits_notification_method_adds", true)],
     );
     builder.mount(
         feature_set,
@@ -2727,6 +2759,14 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     if let Some(ai_outcomes) = builder.ai_outcomes.clone() {
         backend = backend.with_ai_outcomes(ai_outcomes);
     }
+    // trigger_workflow starts a run by hand as Run Workflow does, on the workflow tables and
+    // queue the workflow routes write.
+    backend =
+        backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
+            context.datastores,
+            context.database,
+            Arc::clone(&resolver),
+        )));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),

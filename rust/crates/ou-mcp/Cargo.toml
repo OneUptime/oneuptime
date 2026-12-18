@@ -66,5 +66,9 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents", features = ["testing"] }
 # trigger_runbook is tested against the runbook routes it starts a run through.
 ou-runbook.workspace = true
+# trigger_workflow is tested against the workflow service it starts a run through, and the
+# queue the run goes on.
+ou-jobs.workspace = true
+ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
 ou-testkit.workspace = true
 tower.workspace = true
