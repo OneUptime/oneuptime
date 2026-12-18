@@ -1,0 +1,48 @@
+[package]
+name = "ou-sip-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OneUptime's SIP voice gateway: on-call phone calls over your own SIP PBX, with offline speech"
+
+[lints]
+workspace = true
+
+[dependencies]
+# AES-128 in counter mode for SRTP (RFC 3711), built on the block cipher.
+aes.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+# The control API, served over HTTP/1.1 as Node's http module served it.
+hyper.workspace = true
+hyper-util.workspace = true
+md-5.workspace = true
+ou-config.workspace = true
+# What SIP over TLS and the callbacks trust: the web PKI's roots and the file
+# NODE_EXTRA_CA_CERTS names, as every Rust service trusts them.
+ou-http-kit.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# A certificate authority made as the TLS tests run (no key is committed), and
+# a test run again in a child with NODE_EXTRA_CA_CERTS set.
+ou-http-kit = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
