@@ -60,6 +60,9 @@ pub mod instance_changes;
 pub mod instance_health_log;
 pub mod master_admin_auth;
 pub mod migration_status;
+pub mod network_check;
+pub mod network_page;
+pub mod network_targets;
 pub mod own_work;
 pub mod postgres_health;
 pub mod probe_fleet;
@@ -144,7 +147,13 @@ pub struct AdminState {
     telemetry_ingestion_disabled: bool,
     host_checks: Arc<RwLock<HashMap<String, Value>>>,
     last_backup_run: Arc<RwLock<Option<Value>>>,
-    last_network_check: Arc<RwLock<Option<Value>>>,
+    /// What the last Network check found, kept for a day: in Valkey once one is
+    /// attached, and in this process.
+    network_check: network_check::NetworkCheckStore,
+    /// How the Network check reaches each host: the server's outbound proxies.
+    network_check_options: Arc<network_check::NetworkCheckOptions>,
+    /// The server's settings the Network check builds its targets from.
+    network_settings: Option<Arc<dyn network_targets::NetworkSettingsSource>>,
     app_version: Arc<str>,
     health_settings: HealthSettings,
     encryption: EncryptionSecrets,
@@ -206,6 +215,9 @@ pub struct HealthSettings {
     /// How the server was installed, as the Capacity plan reads it: what the
     /// Helm chart told the app, or how `npm start` ran it (#12915).
     pub plan_install: capacity_plan::PlanInstall,
+    /// `TRUSTED_PROXY_HOPS`: how many proxies in front of OneUptime it trusts
+    /// to say a visitor's address, which Network & domains shows.
+    pub trusted_proxy_hops: u32,
 }
 
 /// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
@@ -231,6 +243,7 @@ impl Default for HealthSettings {
             are_queue_workers_off: false,
             critical_worker_queues: Vec::new(),
             plan_install: capacity_plan::PlanInstall::default(),
+            trusted_proxy_hops: 1,
         }
     }
 }
@@ -281,6 +294,10 @@ impl HealthSettings {
             ),
             critical_worker_queues: capacity_plan::left_to_critical_workers(env),
             plan_install: capacity_plan::PlanInstall::from_env(env),
+            trusted_proxy_hops: u32::try_from(
+                ou_security::client_ip::ClientIpResolver::from_env(env).trusted_proxy_hops,
+            )
+            .unwrap_or(u32::MAX),
         }
     }
 }
@@ -434,7 +451,9 @@ impl AdminState {
             telemetry_ingestion_disabled: false,
             host_checks: Arc::new(RwLock::new(HashMap::new())),
             last_backup_run: Arc::new(RwLock::new(None)),
-            last_network_check: Arc::new(RwLock::new(None)),
+            network_check: network_check::NetworkCheckStore::new(None),
+            network_check_options: Arc::new(network_check::NetworkCheckOptions::default()),
+            network_settings: None,
             app_version: Arc::from(ou_config::BUILD_VERSION),
             health_settings: HealthSettings::default(),
             encryption: EncryptionSecrets::new(String::new(), None),
@@ -611,6 +630,7 @@ impl AdminState {
     /// Attaches a Valkey/cache backend for live health checks, raised log levels, and
     /// fleet probe-scheduling metrics.
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.network_check = self.network_check.with_cache(Arc::clone(&cache));
         self.cache = Some(cache);
         self
     }
@@ -728,12 +748,42 @@ impl AdminState {
         self.last_backup_run.read().clone()
     }
 
-    pub(crate) fn set_last_network_check(&self, report: Value) {
-        *self.last_network_check.write() = Some(report);
+    /// What the last Network check found, kept for a day.
+    pub fn network_check_store(&self) -> &network_check::NetworkCheckStore {
+        &self.network_check
     }
 
-    pub(crate) fn last_network_check(&self) -> Option<Value> {
-        self.last_network_check.read().clone()
+    /// How the Network check reaches each host.
+    pub fn network_check_options(&self) -> &Arc<network_check::NetworkCheckOptions> {
+        &self.network_check_options
+    }
+
+    /// The server's settings the Network check builds its targets from, if attached.
+    pub fn network_settings(&self) -> Option<&Arc<dyn network_targets::NetworkSettingsSource>> {
+        self.network_settings.as_ref()
+    }
+
+    /// Reaches each host the Network check asks about as `options` say: the
+    /// server's outbound proxies, read from its environment.
+    pub fn with_network_check_options(mut self, options: network_check::NetworkCheckOptions) -> Self {
+        self.network_check_options = Arc::new(options);
+        self
+    }
+
+    /// Reads the server's settings the Network check builds its targets from
+    /// (the Workers' reader of the server's sending settings).
+    pub fn with_network_settings(
+        mut self,
+        source: Arc<dyn network_targets::NetworkSettingsSource>,
+    ) -> Self {
+        self.network_settings = Some(source);
+        self
+    }
+
+    /// Keeps the last Network check under `key`: a test's own.
+    pub fn with_network_check_key(mut self, key: &str) -> Self {
+        self.network_check = self.network_check.with_key(key);
+        self
     }
 
     /// Returns the attached Valkey/cache backend, if any.

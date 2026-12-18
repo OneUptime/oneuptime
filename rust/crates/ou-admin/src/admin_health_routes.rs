@@ -39,6 +39,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
+use std::sync::Arc;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -1341,78 +1343,178 @@ pub(crate) async fn handle_get_visitor_addresses(State(state): State<AdminState>
 // 15. Network (`GET /api/admin/health/network` & `POST /api/admin/health/network`)
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
-    if let Some(cached) = state.last_network_check() {
-        return json_ok(cached);
-    }
-    json_ok(json!({
-        "checked": false,
-        "checkedAt": Utc::now().to_rfc3339(),
-        "result": Value::Null,
-        "findings": [],
-    }))
-}
+/// How long each of the page's reads may take (`NETWORK_PAGE_READ_TIMEOUT_MS`):
+/// one that takes longer is shown as not read, so the page answers within
+/// seconds whatever is slow.
+const NETWORK_PAGE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(crate) async fn handle_post_network(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let host = state.ingress.host.to_string();
-    let start = Instant::now();
-    let mut addresses = Vec::new();
-    let outcome;
-    let mut err_msg: Option<String> = None;
-
-    if host.is_empty() {
-        outcome = "skipped";
-    } else {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            tokio::net::lookup_host((host.as_str(), 443)),
-        )
-        .await
-        {
-            Ok(Ok(addrs)) => {
-                for addr in addrs.take(8) {
-                    addresses.push(addr.ip().to_string());
-                }
-                outcome = "ok";
-            }
-            Ok(Err(e)) => {
-                outcome = "dns-failed";
-                err_msg = Some(e.to_string());
-            }
-            Err(_) => {
-                outcome = "timed-out";
-                err_msg = Some("DNS lookup timed out".to_string());
-            }
+/// One of the page's reads, within [`NETWORK_PAGE_READ_TIMEOUT`] (`readWithin`):
+/// `None` when it fails or takes longer, said in the log.
+async fn read_within<T, E: std::fmt::Display>(
+    read: impl std::future::Future<Output = Result<T, E>>,
+    what: &str,
+) -> Option<T> {
+    match tokio::time::timeout(NETWORK_PAGE_READ_TIMEOUT, read).await {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(err)) => {
+            tracing::error!("Network & domains could not read {what}: {err}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                "Network & domains: {what} took over {} ms to read, and is shown as not read.",
+                NETWORK_PAGE_READ_TIMEOUT.as_millis()
+            );
+            None
         }
     }
-    let latency_ms = start.elapsed().as_millis() as u64;
+}
 
-    let payload = json!({
-        "checked": true,
-        "checkedAt": now,
-        "result": {
-            "checkedAt": now,
-            "resolvers": [],
-            "hosts": [{
-                "service": "host",
-                "host": host,
-                "port": 443,
-                "isTls": true,
-                "usesProxy": false,
-                "outcome": outcome,
-                "via": Value::Null,
-                "latencyMs": latency_ms,
-                "addresses": addresses,
-                "issuer": Value::Null,
-                "error": err_msg,
-            }],
+/// The page around what the Network check found (`readNetworkPage`): HOST's
+/// certificate, the visitor addresses and the custom domains, each within its
+/// time; none runs a check. The address check is not kept by this release
+/// (#14868 lists it), so Your address reads as not checked.
+async fn read_network_page(
+    state: &AdminState,
+    network: Option<crate::network_check::NetworkCheckResult>,
+) -> crate::network_page::NetworkPageAnswer {
+    use crate::network_page::{
+        build, read_custom_domain_certificate_counts, read_custom_domain_counts,
+        NetworkPageFacts, NetworkPageVisitors, VisitorAddress,
+    };
+    let now = Utc::now();
+    let settings = state.health_settings();
+    let tls = &settings.tls_certificates;
+    let pool = state.postgres_pool();
+    let cache = state.cache_backend().map(|cache| cache.as_ref());
+    let unread = || async { Err::<(), String>("PostgreSQL is not attached".to_string()) };
+    let (served, visitors, counts, certificates, issues) = tokio::join!(
+        read_within(
+            async { Ok::<_, String>(crate::tls_certificates::check_served_certificate(tls, now, false).await) },
+            "the certificate people get at HOST",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => crate::shared_visitor_addresses::read_shared_visitor_addresses(pool, now)
+                        .await
+                        .map(Some),
+                    None => Ok(None),
+                }
+            },
+            "the visitor addresses",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => read_custom_domain_counts(pool).await.map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Default::default()),
+                }
+            },
+            "the custom domains",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => read_custom_domain_certificate_counts(pool, cache, tls, now)
+                        .await
+                        .map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Default::default()),
+                }
+            },
+            "the custom domains' certificates",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => crate::tls_certificates::read_primary_host_tls_certificate_issues(
+                        pool, cache, tls, now,
+                    )
+                    .await
+                    .map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Vec::new()),
+                }
+            },
+            "HOST's certificate",
+        ),
+    );
+    let visitors = NetworkPageVisitors {
+        trusted_proxy_hops: settings.trusted_proxy_hops,
+        window_days: crate::shared_visitor_addresses::WINDOW_DAYS,
+        shared_addresses: visitors.flatten().map(|addresses| {
+            addresses
+                .into_iter()
+                .map(|entry| VisitorAddress {
+                    address: entry.address,
+                    people: entry.people,
+                })
+                .collect()
+        }),
+    };
+    let public_address = crate::tls_certificates::target_of(&tls.host, tls.is_https)
+        .map(|_| format!("{}://{}", if tls.is_https { "https" } else { "http" }, tls.host.trim().to_lowercase()));
+    build(
+        NetworkPageFacts {
+            install_kind: Some(settings.install_kind),
+            public_address,
+            address: None,
+            served_certificate: served.flatten(),
+            visitors: Some(visitors),
+            custom_domain_counts: counts,
+            custom_domain_certificates: certificates,
+            tls_certificate_issues: issues,
+            network,
         },
-        "findings": [],
-    });
+        now,
+    )
+}
 
-    state.set_last_network_check(payload.clone());
-    json_ok(payload)
+/// `{ result, page }`: what the Network check found, or null when none ran in
+/// the last day, and Network & domains built around it (`answerNetworkCheck`).
+async fn network_answer(
+    state: &AdminState,
+    result: Option<crate::network_check::NetworkCheckResult>,
+) -> Value {
+    let page = read_network_page(state, result.clone()).await;
+    json!({
+        "result": result,
+        "page": page,
+    })
+}
+
+/// `GET /api/admin/health/network`: what the last check found, kept for a day,
+/// never a new one - loading the Health page, the doctor and the support
+/// bundle only read.
+pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
+    let result = state.network_check_store().read(Utc::now()).await;
+    json_ok(network_answer(&state, result).await)
+}
+
+/// `POST /api/admin/health/network`: a Network check now, of the hosts this
+/// server's settings use, kept for a day (`runNetworkCheck`). A body asking for
+/// the address check too (`{ address: true }`) is answered with none: this
+/// release does not run it yet (#14868).
+pub(crate) async fn handle_post_network(State(state): State<AdminState>, headers: HeaderMap) -> Response {
+    let Some(source) = state.network_settings() else {
+        return server_error(
+            &headers,
+            "The Network check cannot read this server's settings in this process.",
+        );
+    };
+    let settings = match source.read().await {
+        Ok(settings) => settings,
+        Err(err) => {
+            tracing::error!("The Network check could not read this server's settings: {err}");
+            return server_error(&headers, "The Network check could not read this server's settings.");
+        }
+    };
+    let targets = crate::network_targets::build(&settings);
+    let options = Arc::clone(state.network_check_options());
+    let result = state
+        .network_check_store()
+        .run(async move { crate::network_check::run(targets, &options).await })
+        .await;
+    json_ok(network_answer(&state, Some(result)).await)
 }
 
 // ---------------------------------------------------------------------------
