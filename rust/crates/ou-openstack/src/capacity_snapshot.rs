@@ -224,7 +224,10 @@ pub struct CapacityFlavor {
 /// out from Nova's own answer and says so in its row (`placementResources`); the agent's
 /// exporter says only vCPUs, RAM and disk.
 pub fn read_capacity_flavor(row: &ResourceRow, instance_count: f64) -> CapacityFlavor {
-    let prefix = format!("{}/", non_empty(row.region_name.as_deref()).unwrap_or("default"));
+    let prefix = format!(
+        "{}/",
+        non_empty(row.region_name.as_deref()).unwrap_or("default")
+    );
     let external_id = row.external_id.as_deref().unwrap_or("");
     let id = external_id.strip_prefix(&prefix).unwrap_or(external_id);
     let resources = parse_resources_query(Some(row.text_fact("placementResources")));
@@ -359,9 +362,12 @@ pub fn capacity_flavor_row(
         .iter()
         .copied()
         .filter(|provider| {
-            resources.entries().into_iter().any(|(resource_class, amount)| {
-                *amount > 0.0 && provider.inventories.contains_key(resource_class)
-            })
+            resources
+                .entries()
+                .into_iter()
+                .any(|(resource_class, amount)| {
+                    *amount > 0.0 && provider.inventories.contains_key(resource_class)
+                })
         })
         .collect();
     let candidates: Vec<&CapacityHost> = hosts
@@ -403,8 +409,15 @@ pub fn capacity_flavor_row(
             && !fit.fits_on_an_empty_host
             && fits == 0.0,
         is_only_on_disabled_hosts: fits == 0.0 && fit.fits_on_disabled_hosts > 0.0,
-        limited_by: if fits > 0.0 { None } else { fit.limited_by.clone() },
-        by_zone: answer.map_or_else(|| record_value(&fit.by_zone), |answer| answer.by_zone.clone()),
+        limited_by: if fits > 0.0 {
+            None
+        } else {
+            fit.limited_by.clone()
+        },
+        by_zone: answer.map_or_else(
+            || record_value(&fit.by_zone),
+            |answer| answer.by_zone.clone(),
+        ),
         by_aggregate: answer.map_or_else(
             || record_value(&fit.by_aggregate),
             |answer| answer.by_aggregate.clone(),
@@ -688,6 +701,9 @@ pub struct CapacitySnapshot {
     pub bare_metal_classes: Vec<BareMetalCapacityRow>,
 }
 
+/// What a zone's hosts really use, for [`SnapshotInputs::overcommit_of`].
+pub type OvercommitOf<'a> = &'a dyn Fn(&[&CapacityHost]) -> Vec<OvercommitReading>;
+
 /// What [`build_capacity_snapshot`] works a snapshot out of.
 pub struct SnapshotInputs<'a> {
     /// The hypervisors.
@@ -707,7 +723,7 @@ pub struct SnapshotInputs<'a> {
     /// When those were checked.
     pub mismatches_checked_at: Option<String>,
     /// What a zone's hosts really use, where anything says.
-    pub overcommit_of: Option<&'a dyn Fn(&[&CapacityHost]) -> Vec<OvercommitReading>>,
+    pub overcommit_of: Option<OvercommitOf<'a>>,
     /// Now.
     pub now: DateTime<Utc>,
 }
@@ -828,7 +844,8 @@ pub fn build_capacity_snapshot(inputs: SnapshotInputs<'_>) -> CapacitySnapshot {
         .iter()
         .map(|flavor| {
             let region = region_key(flavor.region_name.as_deref());
-            let hosts: Vec<&CapacityHost> = hosts_by_region.get(region).cloned().unwrap_or_default();
+            let hosts: Vec<&CapacityHost> =
+                hosts_by_region.get(region).cloned().unwrap_or_default();
             let providers: Vec<&CapacityHost> = inputs
                 .bare_metal_providers
                 .iter()
@@ -949,7 +966,10 @@ pub fn carry_allocation_mismatches(
             )
         })
         .then_with(|| {
-            locale_compare_default(&first.mismatch.hypervisor_name, &second.mismatch.hypervisor_name)
+            locale_compare_default(
+                &first.mismatch.hypervisor_name,
+                &second.mismatch.hypervisor_name,
+            )
         })
     });
     rows.truncate(MISMATCH_LIMIT);
@@ -963,7 +983,11 @@ pub fn flavor_resources_by_key(flavors: &[CapacityFlavor]) -> HashMap<String, Js
         .iter()
         .map(|flavor| {
             (
-                format!("{}/{}", region_key(flavor.region_name.as_deref()), flavor.id),
+                format!(
+                    "{}/{}",
+                    region_key(flavor.region_name.as_deref()),
+                    flavor.id
+                ),
                 flavor.request.resources.clone(),
             )
         })
@@ -1013,7 +1037,10 @@ mod tests {
 
     #[test]
     fn a_placement_answer_is_trusted_for_six_hours() {
-        let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 0).single().unwrap_or_default();
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+            .single()
+            .unwrap_or_default();
         let answer = PlacementAnswer {
             asked_at: "2026-12-18T06:00:00.000Z".to_string(),
             fits: 3.0,

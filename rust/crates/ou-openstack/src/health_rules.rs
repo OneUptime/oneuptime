@@ -28,7 +28,10 @@ pub fn is_service_down(status: Option<&str>, admin_state: Option<&str>) -> bool 
 /// address (digits and dots, or anything with a colon) is left whole.
 pub fn short_host_name(host_name: Option<&str>) -> String {
     let name = ou_kubernetes::js_builtins::trim(host_name.unwrap_or(""));
-    let is_ipv4 = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.');
+    let is_ipv4 = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.');
     if is_ipv4 || name.contains(':') {
         return name.to_string();
     }
@@ -50,7 +53,10 @@ mod tests {
 
     #[test]
     fn a_host_is_named_as_nova_names_its_service() {
-        assert_eq!(short_host_name(Some("compute-01.example.internal")), "compute-01");
+        assert_eq!(
+            short_host_name(Some("compute-01.example.internal")),
+            "compute-01"
+        );
         assert_eq!(short_host_name(Some(" compute-01 ")), "compute-01");
         assert_eq!(short_host_name(Some("10.0.0.7")), "10.0.0.7");
         assert_eq!(short_host_name(Some("fe80::1")), "fe80::1");

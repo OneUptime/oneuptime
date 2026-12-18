@@ -289,11 +289,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     not_run(
-        "OpenStack:RefreshCapacity",
-        14440,
-        "Worked out the capacity snapshot the Capacity page reads by Placement's resource classes (each flavor's room, each zone's headroom and overcommit, and when zones and pools fill up), and wrote the capacity series the capacity alert templates read; the job here wrote a snapshot of its own shape (vcpu, memoryBytes and diskBytes in place of the resource classes, empty headroom and overcommit on each zone, flavors without their room) that the page cannot read, and no series or forecasts.",
-    ),
-    not_run(
         "OpenStack:RefreshUsage",
         14440,
         "Worked out usage and spend from the price list Node saved and alerted on budgets; the job here read other price keys, so spend was always zero.",

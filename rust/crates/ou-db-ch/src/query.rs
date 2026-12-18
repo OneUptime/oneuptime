@@ -39,8 +39,10 @@ pub const EXCEPTION_SCOPE_TIME_SLACK_MINUTES: i64 = 5;
 pub const EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: i64 = 7;
 /// Maximum groups allowed in `topK.count` (`LIMIT_PER_PROJECT`).
 pub const MAX_TOP_K_GROUPS: u32 = 10_000;
-/// Maximum attribute keys allowed in `groupByAttributeKeys`.
-pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 4;
+/// Maximum attribute keys allowed in `groupByAttributeKeys`: Node's `MetricService`
+/// (`MAX_GROUP_BY_ATTRIBUTE_KEYS`), the one reader that grouped by them. OpenStack's capacity
+/// history is grouped by five (`OpenStack:RefreshCapacity`).
+pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 10;
 
 const SORT_KEY_PAGE_BOUND_ALIAS: &str = "__sort_key_page_bound";
 const SORT_KEY_PAGE_VALUES_ALIAS: &str = "__sort_key_page_values";

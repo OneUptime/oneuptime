@@ -7,8 +7,8 @@
 //! bill and retention are the cloud's. Only what can be said is written: a forecast with not
 //! enough history has no series, and a flavor too large for every host has none.
 
-use crate::capacity::HOST_FAILURE_RESOURCE_CLASSES;
 use crate::capacity::HostFailureState;
+use crate::capacity::HOST_FAILURE_RESOURCE_CLASSES;
 use crate::capacity_snapshot::{
     is_flavor_offered, CapacityFlavorRow, CapacityPool, CapacityPoolKind, CapacitySnapshot,
     CapacityZone, ForecastScope, RESOURCE_IPV4, RESOURCE_STORAGE_BYTES,
@@ -142,7 +142,9 @@ pub fn series_rows(zones: &[CapacityZone], pools: &[CapacityPool]) -> Vec<Series
 /// nobody can ask for, not one too large for every host, and not one whose only room is on a
 /// host someone disabled.
 pub fn is_flavor_watched(flavor: &CapacityFlavorRow) -> bool {
-    is_flavor_offered(flavor) && !flavor.is_too_large_for_every_host && !flavor.is_only_on_disabled_hosts
+    is_flavor_offered(flavor)
+        && !flavor.is_too_large_for_every_host
+        && !flavor.is_only_on_disabled_hosts
 }
 
 /// `{ key, value: { stringValue } }`.
@@ -151,7 +153,12 @@ fn attribute(key: &str, value: &str) -> Value {
 }
 
 /// `dataPoint`: an empty label is no label, as the collector does.
-fn data_point(region_name: Option<&str>, labels: &[(&str, &str)], value: f64, now: DateTime<Utc>) -> Value {
+fn data_point(
+    region_name: Option<&str>,
+    labels: &[(&str, &str)],
+    value: f64,
+    now: DateTime<Utc>,
+) -> Value {
     let mut attributes: Vec<Value> = labels
         .iter()
         .filter(|(_, value)| !value.is_empty())
@@ -169,7 +176,12 @@ fn data_point(region_name: Option<&str>, labels: &[(&str, &str)], value: f64, no
 }
 
 /// The labels of something that fills up.
-fn scope_labels<'a>(scope: &'a str, name: &'a str, id: &'a str, resource_class: &'a str) -> [(&'static str, &'a str); 4] {
+fn scope_labels<'a>(
+    scope: &'a str,
+    name: &'a str,
+    id: &'a str,
+    resource_class: &'a str,
+) -> [(&'static str, &'a str); 4] {
     [
         (SCOPE_LABEL, scope),
         (NAME_LABEL, name),
@@ -239,7 +251,11 @@ pub fn capacity_resource_metrics(
             };
             data_point(
                 flavor.region_name.as_deref(),
-                &[("flavor_id", &flavor.id), ("flavor", &flavor.name), ("source", source)],
+                &[
+                    ("flavor_id", &flavor.id),
+                    ("flavor", &flavor.name),
+                    ("source", source),
+                ],
                 flavor.fits,
                 now,
             )
@@ -269,9 +285,7 @@ pub fn capacity_resource_metrics(
         }
     }
 
-    let gauge = |name: &str, description: &str, points: Vec<Value>| {
-        json!({ "name": name, "description": description, "gauge": { "dataPoints": points } })
-    };
+    let gauge = |name: &str, description: &str, points: Vec<Value>| json!({ "name": name, "description": description, "gauge": { "dataPoints": points } });
     let metrics: Vec<Value> = [
         (
             ALLOCATED_SERIES,
@@ -321,7 +335,13 @@ mod tests {
     #[test]
     fn a_key_is_the_json_of_its_parts() {
         assert_eq!(
-            series_key(Some("RegionOne"), Some("zone"), Some("nova"), None, Some("VCPU")),
+            series_key(
+                Some("RegionOne"),
+                Some("zone"),
+                Some("nova"),
+                None,
+                Some("VCPU")
+            ),
             r#"["RegionOne","zone","nova","","VCPU"]"#
         );
         assert_eq!(

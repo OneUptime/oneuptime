@@ -131,7 +131,7 @@ pub fn linear_growth_forecast(
     maximum_days: Option<f64>,
 ) -> Forecast {
     // `capacity <= 0` is false for NaN, which `growth_forecast_at_rate` refuses.
-    let Some(capacity) = capacity.filter(|capacity| !(*capacity <= 0.0)) else {
+    let Some(capacity) = capacity.filter(|capacity| capacity.is_nan() || *capacity > 0.0) else {
         return Forecast::NotEnoughHistory;
     };
     let samples = sort_growth_samples(samples);
@@ -254,7 +254,11 @@ mod tests {
     #[test]
     fn a_line_says_when_it_reaches_capacity() {
         // One a day, 48 hours of it, 10 left.
-        let samples: Vec<GrowthSample> = hourly(&(0..49).map(|hour| f64::from(hour) / 24.0).collect::<Vec<_>>());
+        let samples: Vec<GrowthSample> = hourly(
+            &(0..49)
+                .map(|hour| f64::from(hour) / 24.0)
+                .collect::<Vec<_>>(),
+        );
         let forecast = openstack_forecast(&samples, Some(12.0), Some(24.0));
         let days = match forecast {
             Forecast::Days { days } => Some(days),

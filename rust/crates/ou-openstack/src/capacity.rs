@@ -77,7 +77,9 @@ pub(crate) fn js_min(a: f64, b: f64) -> f64 {
 
 /// `value || 0` of a number: 0 for 0, -0 and NaN.
 pub(crate) fn or_zero(value: Option<f64>) -> f64 {
-    value.filter(|value| *value != 0.0 && !value.is_nan()).unwrap_or(0.0)
+    value
+        .filter(|value| *value != 0.0 && !value.is_nan())
+        .unwrap_or(0.0)
 }
 
 /// A JavaScript object of numbers, keyed by a name the cloud chose, written as
@@ -242,7 +244,8 @@ pub fn fit_on_host(inventories: &Inventories, resources: &JsRecord<f64>) -> FitO
     let mut limited_by: Option<String> = None;
     for (resource_class, amount) in resources.entries() {
         let amount = *amount;
-        if !(amount > 0.0) {
+        // `!(amount > 0)`: NaN too.
+        if amount.is_nan() || amount <= 0.0 {
             continue;
         }
         let count = match inventories.get(resource_class) {
@@ -346,7 +349,9 @@ pub fn flavor_request(size: &FlavorSize<'_>) -> FlavorRequest {
     resources.set(RESOURCE_MEMORY_MB, or_zero(size.ram_mib));
     resources.set(
         RESOURCE_DISK_GB,
-        or_zero(size.disk_gib) + or_zero(size.ephemeral_gib) + (or_zero(size.swap_mib) / 1024.0).ceil(),
+        or_zero(size.disk_gib)
+            + or_zero(size.ephemeral_gib)
+            + (or_zero(size.swap_mib) / 1024.0).ceil(),
     );
 
     if is_pinned && is_spec("hw:emulator_threads_policy", "isolate") {
@@ -827,7 +832,11 @@ pub fn capacity_rollup(
 /// `compareResourceClasses`: the classes every page knows first, then whatever else a cloud
 /// has, in order of name.
 pub fn compare_resource_classes(first: &str, second: &str) -> Ordering {
-    let rank = |class: &str| HOST_FAILURE_RESOURCE_CLASSES.iter().position(|known| *known == class);
+    let rank = |class: &str| {
+        HOST_FAILURE_RESOURCE_CLASSES
+            .iter()
+            .position(|known| *known == class)
+    };
     match (rank(first), rank(second)) {
         (Some(a), Some(b)) => a.cmp(&b),
         (Some(_), None) => Ordering::Less,
@@ -957,7 +966,11 @@ pub fn host_failure_headroom(hosts: &[&CapacityHost]) -> HostFailureHeadroom {
         result.state = HostFailureState::HostDisabled;
         return result;
     }
-    result.state = if result.resources.iter().any(|resource| resource.short_by > 0.0) {
+    result.state = if result
+        .resources
+        .iter()
+        .any(|resource| resource.short_by > 0.0)
+    {
         HostFailureState::CannotLoseAHost
     } else {
         HostFailureState::CanLoseAHost
@@ -1027,56 +1040,56 @@ pub fn overcommit(
         .collect();
     let mut readings = Vec::new();
 
-    let mut read = |resource_class: &str,
-                    line_percent: f64,
-                    real_of: fn(&HostRealUsage) -> Option<f64>| {
-        let mut hosts_with_reading = 0_usize;
-        let mut real_sum = 0.0;
-        let mut busiest = 0.0;
-        let mut used = 0.0;
-        let mut physical = 0.0;
-        let mut capacity = 0.0;
-        let mut host_count = 0_usize;
-        for host in &running {
-            let Some(inventory) = host.inventories.get(resource_class) else {
-                continue;
-            };
-            host_count += 1;
-            let real = real_usage_by_host
-                .get(&short_host_name(Some(&host.name)))
-                .and_then(real_of);
-            let Some(real) = real.filter(|real| real.is_finite()) else {
-                continue;
-            };
-            hosts_with_reading += 1;
-            real_sum += real;
-            busiest = js_max(busiest, real);
-            used += inventory.used;
-            physical += js_max(0.0, inventory.total - inventory.reserved);
-            capacity += inventory_capacity(inventory);
-        }
+    let mut read =
+        |resource_class: &str, line_percent: f64, real_of: fn(&HostRealUsage) -> Option<f64>| {
+            let mut hosts_with_reading = 0_usize;
+            let mut real_sum = 0.0;
+            let mut busiest = 0.0;
+            let mut used = 0.0;
+            let mut physical = 0.0;
+            let mut capacity = 0.0;
+            let mut host_count = 0_usize;
+            for host in &running {
+                let Some(inventory) = host.inventories.get(resource_class) else {
+                    continue;
+                };
+                host_count += 1;
+                let real = real_usage_by_host
+                    .get(&short_host_name(Some(&host.name)))
+                    .and_then(real_of);
+                let Some(real) = real.filter(|real| real.is_finite()) else {
+                    continue;
+                };
+                hosts_with_reading += 1;
+                real_sum += real;
+                busiest = js_max(busiest, real);
+                used += inventory.used;
+                physical += js_max(0.0, inventory.total - inventory.reserved);
+                capacity += inventory_capacity(inventory);
+            }
 
-        let too_few = (hosts_with_reading as f64) < (host_count as f64) * OVERCOMMIT_MINIMUM_HOST_SHARE;
-        if hosts_with_reading == 0 || too_few {
-            return;
-        }
+            let too_few =
+                (hosts_with_reading as f64) < (host_count as f64) * OVERCOMMIT_MINIMUM_HOST_SHARE;
+            if hosts_with_reading == 0 || too_few {
+                return;
+            }
 
-        let real_percent = real_sum / hosts_with_reading as f64;
-        let allocated_ratio = (physical > 0.0).then(|| used / physical);
-        readings.push(OvercommitReading {
-            resource_class: resource_class.to_string(),
-            allocation_ratio: (physical > 0.0).then(|| capacity / physical),
-            allocated_ratio,
-            real_percent,
-            busiest_percent: busiest,
-            hosts_with_reading,
-            host_count,
-            ratio_at_line: allocated_ratio
-                .filter(|ratio| *ratio > 0.0 && real_percent > 0.0)
-                .map(|ratio| (ratio * line_percent) / real_percent),
-            line_percent,
-        });
-    };
+            let real_percent = real_sum / hosts_with_reading as f64;
+            let allocated_ratio = (physical > 0.0).then(|| used / physical);
+            readings.push(OvercommitReading {
+                resource_class: resource_class.to_string(),
+                allocation_ratio: (physical > 0.0).then(|| capacity / physical),
+                allocated_ratio,
+                real_percent,
+                busiest_percent: busiest,
+                hosts_with_reading,
+                host_count,
+                ratio_at_line: allocated_ratio
+                    .filter(|ratio| *ratio > 0.0 && real_percent > 0.0)
+                    .map(|ratio| (ratio * line_percent) / real_percent),
+                line_percent,
+            });
+        };
 
     read(RESOURCE_VCPU, cpu_line_percent, |usage| usage.cpu_percent);
     read(RESOURCE_MEMORY_MB, memory_line_percent, |usage| {
@@ -1145,7 +1158,11 @@ pub fn allocation_mismatches(
     flavor_resources: &HashMap<String, JsRecord<f64>>,
 ) -> Vec<HostAllocationMismatch> {
     let host_key = |region_name: Option<&str>, name: &str| {
-        format!("{}/{}", region_name.unwrap_or(""), short_host_name(Some(name)))
+        format!(
+            "{}/{}",
+            region_name.unwrap_or(""),
+            short_host_name(Some(name))
+        )
     };
     let mut expected: HashMap<String, ExpectedOnHost> = HashMap::new();
     for row in instances {
@@ -1162,11 +1179,14 @@ pub fn allocation_mismatches(
             .as_deref()
             .filter(|id| !id.is_empty())
             .and_then(|id| {
-                flavor_resources.get(&format!("{}/{id}", row.region_name.as_deref().unwrap_or("")))
+                flavor_resources.get(&format!(
+                    "{}/{id}",
+                    row.region_name.as_deref().unwrap_or("")
+                ))
             });
         totals.count += row.count;
         match flavor {
-            Some(flavor) if !(row.moving_count > 0.0) => {
+            Some(flavor) if row.moving_count.is_nan() || row.moving_count <= 0.0 => {
                 totals.vcpu += record_or_zero(flavor, RESOURCE_VCPU) * row.count
                     + record_or_zero(flavor, RESOURCE_PCPU) * row.count;
                 totals.memory_mb += record_or_zero(flavor, RESOURCE_MEMORY_MB) * row.count;
@@ -1187,9 +1207,9 @@ pub fn allocation_mismatches(
         if totals.is_some_and(|totals| !totals.can_judge) {
             continue;
         }
-        let used = |inventory: Option<&Inventory>| or_zero(inventory.map(|inventory| inventory.used));
-        let vcpu_excess =
-            used(vcpu) + used(pcpu) - or_zero(totals.map(|totals| totals.vcpu));
+        let used =
+            |inventory: Option<&Inventory>| or_zero(inventory.map(|inventory| inventory.used));
+        let vcpu_excess = used(vcpu) + used(pcpu) - or_zero(totals.map(|totals| totals.vcpu));
         let memory_mb_excess = used(memory) - or_zero(totals.map(|totals| totals.memory_mb));
         if vcpu_excess != 0.0 || memory_mb_excess != 0.0 {
             mismatches.push(HostAllocationMismatch {
@@ -1256,7 +1276,10 @@ mod tests {
     fn the_lowest_count_of_the_classes_asked_for_is_the_answer() {
         let inventories: Inventories = [
             (RESOURCE_VCPU.to_string(), inventory(16.0, 0.0, 1.0, 4.0)),
-            (RESOURCE_MEMORY_MB.to_string(), inventory(8192.0, 0.0, 1.0, 0.0)),
+            (
+                RESOURCE_MEMORY_MB.to_string(),
+                inventory(8192.0, 0.0, 1.0, 0.0),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1291,7 +1314,11 @@ mod tests {
         });
         assert_eq!(
             request.resources.entries(),
-            vec![(RESOURCE_PCPU, &5.0), (RESOURCE_MEMORY_MB, &8192.0), ("VGPU", &1.0)]
+            vec![
+                (RESOURCE_PCPU, &5.0),
+                (RESOURCE_MEMORY_MB, &8192.0),
+                ("VGPU", &1.0)
+            ]
         );
         assert_eq!(request.required_traits, vec!["CUSTOM_FAST"]);
         assert_eq!(request.forbidden_traits, vec!["HW_X"]);
@@ -1324,8 +1351,16 @@ mod tests {
 
     #[test]
     fn a_zone_that_cannot_lose_its_largest_host_says_so() {
-        let a = host("a", HostState::Up, &[(RESOURCE_VCPU, inventory(10.0, 0.0, 1.0, 8.0))]);
-        let b = host("b", HostState::Up, &[(RESOURCE_VCPU, inventory(4.0, 0.0, 1.0, 2.0))]);
+        let a = host(
+            "a",
+            HostState::Up,
+            &[(RESOURCE_VCPU, inventory(10.0, 0.0, 1.0, 8.0))],
+        );
+        let b = host(
+            "b",
+            HostState::Up,
+            &[(RESOURCE_VCPU, inventory(4.0, 0.0, 1.0, 2.0))],
+        );
         let headroom = host_failure_headroom(&[&a, &b]);
         assert_eq!(headroom.state, HostFailureState::CannotLoseAHost);
         assert_eq!(headroom.resources.first().map(|r| r.short_by), Some(6.0));

@@ -539,7 +539,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// its network jobs roll sites up, add a Meraki organization's devices, import and age out
 /// what discovery found and provision alert policies' monitors through the services' hooks,
 /// its network controller and device management connections' reads store what Meraki and the
-/// device management services list,
+/// device management services list, its OpenStack capacity job works out each reporting cloud's
+/// capacity snapshot and series (`ou_domain_core::infra_jobs::openstack_capacity`),
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
@@ -619,6 +620,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
     "NetworkSite:RecomputeDueRollups",
     "NetworkSite:RecomputeStaleRollups",
+    "OpenStack:RefreshCapacity",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
     "Rum:ProcessSessionErasureRequests",

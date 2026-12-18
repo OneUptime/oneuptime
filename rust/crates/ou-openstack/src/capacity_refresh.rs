@@ -7,7 +7,9 @@
 //! ([`crate::capacity_snapshot::FORECAST_EVERY_MINUTES`]). Each part that can't be read leaves
 //! what was last known, so a slow metric store doesn't cost a page its flavors.
 
-use crate::capacity::{overcommit, CapacityHost, HostRealUsage, InstancesOnHost, OvercommitReading};
+use crate::capacity::{
+    overcommit, CapacityHost, HostRealUsage, InstancesOnHost, OvercommitReading,
+};
 use crate::capacity_series::series_rows;
 use crate::capacity_snapshot::{
     build_capacity_snapshot, current_mismatches, read_capacity_external_network,
@@ -100,14 +102,16 @@ impl PreviousSnapshot {
         };
         let region_and = |row: &Value, name: &str| -> Option<String> {
             let part = row.get(name)?.as_str()?;
-            let region = row
-                .get("regionName")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let region = row.get("regionName").and_then(Value::as_str).unwrap_or("");
             Some(format!("{region}/{part}"))
         };
         let mut flavor_instance_counts = HashMap::new();
-        for flavor in value.get("flavors").and_then(Value::as_array).into_iter().flatten() {
+        for flavor in value
+            .get("flavors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(key) = region_and(flavor, "id") {
                 let count = flavor
                     .get("instanceCount")
@@ -117,7 +121,12 @@ impl PreviousSnapshot {
             }
         }
         let mut zone_overcommit = HashMap::new();
-        for zone in value.get("zones").and_then(Value::as_array).into_iter().flatten() {
+        for zone in value
+            .get("zones")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(key) = region_and(zone, "name") {
                 zone_overcommit.insert(key, rows_of(zone, "overcommit"));
             }
@@ -131,6 +140,51 @@ impl PreviousSnapshot {
             forecasts: rows_of(value, "forecasts"),
         }
     }
+}
+
+/// One host's peak of one metric over the day, as the metric store answered a read grouped by
+/// the host's name (`hostname`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostPeak {
+    /// The host, as the metric names it.
+    pub host: Option<String>,
+    /// Its peak.
+    pub value: f64,
+}
+
+/// What `readRealUsage` makes of its two reads: each host's CPU and memory peaks, by its short
+/// name, the last of a short name winning.
+pub fn real_usage_from_peaks(
+    cpu: &[HostPeak],
+    memory: &[HostPeak],
+) -> HashMap<String, HostRealUsage> {
+    let by_host = |peaks: &[HostPeak]| {
+        let mut values: Vec<(String, f64)> = Vec::new();
+        for peak in peaks {
+            let Some(host) = peak.host.as_deref() else {
+                continue;
+            };
+            if !peak.value.is_finite() {
+                continue;
+            }
+            let name = crate::health_rules::short_host_name(Some(host));
+            match values.iter_mut().find(|(known, _)| *known == name) {
+                Some(entry) => entry.1 = peak.value,
+                None => values.push((name, peak.value)),
+            }
+        }
+        values
+    };
+    let cpu = by_host(cpu);
+    let memory = by_host(memory);
+    let mut usage: HashMap<String, HostRealUsage> = HashMap::new();
+    for (host, value) in &cpu {
+        usage.entry(host.clone()).or_default().cpu_percent = Some(*value);
+    }
+    for (host, value) in &memory {
+        usage.entry(host.clone()).or_default().memory_percent = Some(*value);
+    }
+    usage
 }
 
 /// What a refresh read beyond the cloud's rows: each `None` when it was not due, or could not
@@ -186,7 +240,8 @@ pub fn refresh_snapshot(
                 flavor.region_name.as_deref().unwrap_or(""),
                 flavor.id
             );
-            flavor.instance_count = crate::capacity::or_zero(instances_of_flavor.get(&key).copied());
+            flavor.instance_count =
+                crate::capacity::or_zero(instances_of_flavor.get(&key).copied());
             flavor
         })
         .collect();
@@ -259,7 +314,10 @@ pub fn with_forecasts(
     history_by_key: &HashMap<String, Vec<GrowthSample>>,
     now: DateTime<Utc>,
 ) -> CapacitySnapshot {
-    let forecasts = capacity_forecasts(&series_rows(&snapshot.zones, &snapshot.pools), history_by_key);
+    let forecasts = capacity_forecasts(
+        &series_rows(&snapshot.zones, &snapshot.pools),
+        history_by_key,
+    );
     CapacitySnapshot {
         forecasts,
         forecasts_read_at: Some(iso(now)),
@@ -304,6 +362,9 @@ mod tests {
             previous.zone_overcommit.get("RegionOne/nova"),
             Some(&Vec::new())
         );
-        assert_eq!(PreviousSnapshot::from_value(Some(&json!([]))), PreviousSnapshot::default());
+        assert_eq!(
+            PreviousSnapshot::from_value(Some(&json!([]))),
+            PreviousSnapshot::default()
+        );
     }
 }
