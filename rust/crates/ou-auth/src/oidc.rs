@@ -363,6 +363,10 @@ pub struct OidcDiscoveryDocument {
     /// (`client_secret_basic`, `client_secret_post`, etc., `#14488` #7).
     #[serde(default)]
     pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    /// Where the provider ends its sessions (RP-Initiated Logout's `end_session_endpoint`), when
+    /// it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_session_endpoint: Option<String>,
 }
 
 /// Resolves the intersection of provider-advertised algorithms and `ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS`.
@@ -963,6 +967,8 @@ pub struct OidcCallbackOutcome {
     pub claims: Map<String, Value>,
     /// Optional `auth_time` (for Sign In Again verification).
     pub auth_time: Option<DateTime<Utc>>,
+    /// The provider's discovery's `end_session_endpoint`, when it named one (`OIDCUtil.getEndSessionEndpoint`).
+    pub end_session_endpoint: Option<String>,
 }
 
 /// The ID token is a credential, and its claims say more than a log needs: neither is printed.
@@ -1253,6 +1259,9 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .unwrap_or(discovery.issuer);
+    let end_session_endpoint = discovery
+        .end_session_endpoint
+        .filter(|endpoint| !endpoint.is_empty());
 
     Ok(OidcCallbackOutcome {
         email: email.to_ascii_lowercase(),
@@ -1262,6 +1271,7 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
         id_token,
         claims,
         auth_time,
+        end_session_endpoint,
     })
 }
 
@@ -2664,6 +2674,7 @@ mod tests {
                     userinfo_endpoint: Some("https://idp.example.com/userinfo".to_string()),
                     id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                     token_endpoint_auth_methods_supported: None,
+                    end_session_endpoint: None,
                 })?,
             },
         );
@@ -3050,6 +3061,7 @@ mod tests {
                     userinfo_endpoint: Some("https://idp.example.com/userinfo".to_string()),
                     id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                     token_endpoint_auth_methods_supported: None,
+                    end_session_endpoint: None,
                 })?,
             },
         );

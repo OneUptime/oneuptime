@@ -452,6 +452,7 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: Vec::new(),
+            sign_out_of_identity_provider: false,
         })
         .await?;
 
