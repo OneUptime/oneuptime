@@ -2042,6 +2042,9 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "http",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",
@@ -2059,6 +2062,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tower",
  "tracing",
 ]
 

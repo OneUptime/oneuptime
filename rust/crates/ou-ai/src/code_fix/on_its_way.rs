@@ -266,6 +266,23 @@ impl Problem {
         })
     }
 
+    /// An exception's fix, of these recipes (`ofException`).
+    pub fn of_exception(telemetry_exception_id: Uuid, task_types: &[CodeFixTaskType]) -> Self {
+        Self {
+            record: Record::Column("triggeredByTelemetryExceptionId", telemetry_exception_id),
+            task_types: task_types.to_vec(),
+        }
+    }
+
+    /// An AI insight's fix: a Code task about it, of any lane's recipe - a request in Code, or
+    /// an exception's own AI task (`ofInsight`).
+    pub fn of_insight(insight_id: Uuid) -> Self {
+        Self {
+            record: Record::Column("triggeredByAiInsightId", insight_id),
+            task_types: INSIGHT_FIX_TASK_TYPES.to_vec(),
+        }
+    }
+
     /// A performance fix of a trace (`ofTrace`).
     pub fn of_trace(trace_id: &str) -> Self {
         Self {
