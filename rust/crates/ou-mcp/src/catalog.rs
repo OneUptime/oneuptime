@@ -380,11 +380,9 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "get_pull_request_production_verdict",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
-    "query_feature_flag_impact",
     "find_code_for_exception",
     "search_code",
     "read_code_file",
-    "get_change_details",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",

@@ -51,6 +51,9 @@ import InstallationHealthUtil, {
   SERVED_CERTIFICATE_UNNAMED_ISSUER,
   TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
   TLS_REASON_LENGTH,
+  INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+  INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
+  INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -159,7 +162,12 @@ import {
   INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
   INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
 } from "../../../Types/InstallationHealth/ScheduledJobsHealth";
-import { VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS } from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+} from "../../../Types/InstallationHealth/TelemetryRefusals";
 import {
   INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
   INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
@@ -574,6 +582,23 @@ const catalogue: () => Record<string, unknown> = (): Record<
             },
           ),
         ),
+        // The address mismatch's fix on each install (opened_address.rs).
+        addressMismatchFix: INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+        // The live updates connections refused, by the reason behind most of them (realtime_connections.rs).
+        realtimeConnectionErrors: {
+          upgradeNotForwarded:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS
+              .upgradeNotForwarded.words,
+          upgradeNotForwardedFix:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS
+              .upgradeNotForwarded.fix,
+          unknownSession:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
+              .words,
+          unknownSessionFix:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
+              .fix,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -807,6 +832,21 @@ const catalogue: () => Record<string, unknown> = (): Record<
         monitors: INSTALLATION_HEALTH_MONITORS,
         // The probes App replicas refused their work (probe_work_refusals.rs).
         probes: INSTALLATION_HEALTH_PROBES,
+        // The telemetry OneUptime refuses (telemetry_refusals.rs): a project's batches waiting, of each signal.
+        ...Object.fromEntries(
+          Object.entries(TELEMETRY_REFUSED_BATCHES).map(
+            ([signal, words]: [string, { one: string; other: string }]): [
+              string,
+              { one: string; other: string },
+            ] => {
+              return [`telemetryRefusedBatches.${signal}`, words];
+            },
+          ),
+        ),
+        // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
+        liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+        telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
+        telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

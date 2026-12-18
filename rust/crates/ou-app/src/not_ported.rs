@@ -176,14 +176,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/record-of-processing",
             "POST /api/data-security/resource-compliance",
             "POST /api/data-security/resource-scope",
-            "POST /api/data-store-finding/:id/apply-to-similar",
             "POST /api/data-store-finding/:id/drop-metric",
             "POST /api/data-store-finding/:id/drop-metric-impact",
             "POST /api/data-store-finding/:id/occurrences",
             "POST /api/data-store-finding/:id/scrub",
             "POST /api/data-store-finding/:id/scrub-impact",
-            "POST /api/data-store-finding/:id/similar",
-            "POST /api/data-store/:id/declared",
             "POST /api/data-store/:id/draft-record",
             "POST /api/data-store/:id/impact-assessment",
             "POST /api/data-store/:id/impact-assessment/draft",
@@ -223,7 +220,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.",
+        answer: "Fix with AI on a finding of Metrics is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/telemetry-ai/fix",
         ],
@@ -343,13 +340,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-response/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Retrying a fix that did not work in production is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-agent-task-pull-request/retry-regressed-fix",
-        ],
-        issue: 14464,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
