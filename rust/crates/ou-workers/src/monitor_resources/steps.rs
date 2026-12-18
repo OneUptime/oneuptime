@@ -471,11 +471,11 @@ fn collect_database_refs(refs: &mut ResourceRefs, monitor_type: &str, step: &Val
         else {
             continue;
         };
-        let attributes = as_record(filter_data.get("attributes"))
-            .cloned()
-            .unwrap_or_default();
-        let metric_name = filter_data.get("metricName").and_then(Value::as_str);
-        refs.add_database_endpoints(database_endpoints(&attributes, metric_name));
+        // A filter of no attributes names no address, so no database.
+        if let Some(attributes) = as_record(filter_data.get("attributes")) {
+            let metric_name = filter_data.get("metricName").and_then(Value::as_str);
+            refs.add_database_endpoints(database_endpoints(attributes, metric_name));
+        }
     }
     if let Some(attributes) = as_record(
         step.get("traceMonitor")
