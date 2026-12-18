@@ -354,7 +354,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (19): the other six run in `ou-domain-platform`
+            // DataSecurity (17): the other eight run in `ou-domain-platform`
             "DataSecurity:AiEvaluateIssue"
             | "DataSecurity:AssessExposure"
             | "DataSecurity:DecideDataTypes"
@@ -368,9 +368,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "DataSecurity:ProposeTelemetryFixes"
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ReadDueConnections"
-            | "DataSecurity:ScanDueStores"
             | "DataSecurity:ScanProjectTelemetry"
-            | "DataSecurity:ScanStore"
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:SuggestFieldTypes"
             | "DataSecurity:TuneScans" => {
