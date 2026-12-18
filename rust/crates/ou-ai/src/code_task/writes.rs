@@ -787,6 +787,7 @@ pub(crate) async fn start_for(
             task_id: None,
             request: json!({ "message": message, "context": [] }),
             title: Some(&title),
+            ai_insight_id: None,
         })
         .await?;
     let full_name = ou_code_host::declared_code::repository_full_name(
