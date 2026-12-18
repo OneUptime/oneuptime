@@ -32,7 +32,9 @@ const MEMBERSHIP: &str = "66666666-6666-4666-8666-666666666666";
 
 /// The server over `exec`, counting adds as production does, where `MEMBER` signs in with a
 /// session and belongs to `PROJECT`.
-async fn server(exec: &Arc<InMemoryPgExecutor>) -> Result<(Router, String), Box<dyn std::error::Error>> {
+async fn server(
+    exec: &Arc<InMemoryPgExecutor>,
+) -> Result<(Router, String), Box<dyn std::error::Error>> {
     let resolver = InMemoryAuthResolver::new("method-adds-secret");
     resolver.add_project(ProjectAuthState {
         project_id: PROJECT.to_string(),
@@ -118,7 +120,8 @@ async fn add(
 }
 
 #[tokio::test]
-async fn a_sixth_number_of_one_kind_in_a_quarter_of_an_hour_is_refused_and_not_added() -> TestResult {
+async fn a_sixth_number_of_one_kind_in_a_quarter_of_an_hour_is_refused_and_not_added() -> TestResult
+{
     let exec = Arc::new(InMemoryPgExecutor::new());
     let membership = json!({
         "_id": MEMBERSHIP, "projectId": PROJECT, "userId": MEMBER, "hasAcceptedInvitation": true

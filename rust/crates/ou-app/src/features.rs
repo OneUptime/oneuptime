@@ -1815,7 +1815,10 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             NOT_SERVED,
         ),
     );
-    builder.wired(BASE_API_ROUTER, vec![("limits_notification_method_adds", true)]);
+    builder.wired(
+        BASE_API_ROUTER,
+        vec![("limits_notification_method_adds", true)],
+    );
     builder.mount(
         feature_set,
         PERMISSION_SNAPSHOT_ROUTER,

@@ -32,6 +32,14 @@ pub struct NotificationMethodAddLimit {
     client_ip: ClientIpResolver,
 }
 
+impl std::fmt::Debug for NotificationMethodAddLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NotificationMethodAddLimit")
+            .field("client_ip", &self.client_ip)
+            .finish_non_exhaustive()
+    }
+}
+
 impl NotificationMethodAddLimit {
     /// Counts in `limit`'s Add bucket, telling clients apart as `client_ip` does.
     pub fn new(limit: Arc<VerificationCodeRateLimit>, client_ip: ClientIpResolver) -> Self {
