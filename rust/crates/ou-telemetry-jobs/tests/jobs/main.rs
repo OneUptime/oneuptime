@@ -2,6 +2,7 @@
 //! jobs. Each pins what the Node code does, over Node's tables.
 
 mod common;
+mod database_cleanup;
 mod database_discovery;
 mod measurement_backfill;
 mod registry;

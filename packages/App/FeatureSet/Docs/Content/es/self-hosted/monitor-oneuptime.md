@@ -252,7 +252,7 @@ Los errores del trabajo están en los registros del servicio que lo ejecuta.
 
 ### OneUptimeQueueBacklogGrowing
 
-Más de 1000 trabajos esperan en una cola, y son más que hace 30 minutos: los workers los atienden más despacio de lo que llegan. Se dispara tras 15 minutos. This release does not record `queue.size` yet.
+Más de 1000 trabajos esperan en una cola, y son más que hace 30 minutos: los workers los atienden más despacio de lo que llegan. Se dispara tras 15 minutos.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -336,6 +336,8 @@ Cada atributo toma uno de unos pocos valores, como el nombre de una cola o el pa
 
 Una métrica aparece en cuanto OneUptime la registra por primera vez: la de una sonda, solo en las sondas, y la de un trabajo, cuando se ejecuta un trabajo.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### Solicitudes HTTP
 
 Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace a otro servidor. `http.route` es el patrón de la ruta, como `/api/monitor/:id`, o `unmatched` para una solicitud que ninguna ruta atendió: nunca la dirección en sí. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
@@ -352,7 +354,7 @@ Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace 
 
 ### Trabajos en segundo plano y colas
 
-Los trabajos que OneUptime encola en Valkey y ejecuta en segundo plano: la ingesta de telemetría, las notificaciones, los avisos de guardia, los resultados de los monitores y el resto. `messaging.destination.name` es la cola, y `messaging.operation.name`, el trabajo. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+Los trabajos que OneUptime encola en PostgreSQL y ejecuta en segundo plano: la ingesta de telemetría, las notificaciones, los avisos de guardia, los resultados de los monitores y el resto. `messaging.destination.name` es la cola, y `messaging.operation.name`, el trabajo. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ Los trabajos que OneUptime encola en Valkey y ejecuta en segundo plano: la inges
 | `worker.job.wait.duration` | Histograma | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Cuánto esperó cada trabajo en su cola antes de que un worker lo empezara |
 | `worker.job.retry.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Trabajos que se volvieron a empezar tras un intento fallido |
 | `worker.job.stalled.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Trabajos cuyo worker dejó de renovar su bloqueo antes de que terminaran |
-| `worker.error.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Errores del propio worker de una cola, como una conexión perdida con Valkey |
+| `worker.error.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Errores del propio worker de una cola, como una conexión perdida con PostgreSQL |
 | `queue.enqueue.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Trabajos añadidos a una cola, por `outcome`: `enqueued`, `deduplicated`, o `error` para uno que no se pudo añadir, como uno rechazado mientras el Valkey de las colas no está disponible |
 | `queue.size` | Indicador | `1` | `messaging.system`, `messaging.destination.name`, `state` | Trabajos en cada cola ahora, por `state`: `waiting`, `active`, `delayed`, `failed` y el resto |
 
@@ -427,6 +429,8 @@ Todos los procesos de OneUptime registran estas métricas. En el formato de Prom
 | `process.runtime.nodejs.uptime` | Indicador | `s` | — | Cuánto tiempo lleva en marcha el proceso |
 
 ### Comprobaciones de estado, registros y fallos
+
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |

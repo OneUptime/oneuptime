@@ -145,8 +145,6 @@ describe("the bundled global Runner in Docker Compose", () => {
         // Your own certificate authorities, as the app takes them, for its
         // JavaScript steps' requests and its code fixes (#12974).
         "NODE_EXTRA_CA_CERTS",
-        // Its heap's ceiling, which npm start sizes under 16 GB (#12131).
-        "NODE_MAX_HEAP_MB",
         "ONEUPTIME_RUNNER_CONCURRENCY",
         "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS",
         "ONEUPTIME_RUNNER_ID",

@@ -2424,7 +2424,7 @@ where
     }
 }
 
-async fn count_data_observability_attention(
+pub(crate) async fn count_data_observability_attention(
     service: &PgService,
     project_id: &str,
     props: &InteractionProps,

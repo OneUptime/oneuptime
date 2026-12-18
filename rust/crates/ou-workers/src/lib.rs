@@ -23,6 +23,7 @@ pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
+pub mod probe_behind;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
@@ -156,6 +157,7 @@ use ou_jobs::{
     retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobFailure, NackOutcome, PgJobQueue,
 };
 use ou_runtime::app_metrics::worker as worker_metrics;
+pub use ou_runtime::app_metrics::worker::QueueSizes;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -278,6 +280,12 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
 
     /// Returns waiting + delayed backlog count for `queue`, STRICTLY excluding active/running jobs.
     async fn backlog_size(&self, queue: QueueName) -> Result<u64, WorkerError>;
+
+    /// How many jobs each `ou_jobs.queue` partition holds now, by the states of the Monitor
+    /// OneUptime page's `queue.size`, as Node's `readQueueStats` counted a BullMQ queue's: a
+    /// scheduled job's next run queued ahead of its time is `scheduled`, not `delayed`. A
+    /// partition with no job in any of those states is left out.
+    async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError>;
 
     /// Purges failed/dead-lettered rows on startup UNLESS `queue.keeps_failed_jobs_on_startup()` is `true`
     /// (`AuditLogWrite` NEVER purges failed jobs on startup).
@@ -485,6 +493,48 @@ impl WorkerQueueBackend for PgQueueBackend {
         Ok(u64::try_from(count.max(0)).unwrap_or(0))
     }
 
+    async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError> {
+        // A scheduled run waiting for its due time is the scheduled job's next run, as BullMQ
+        // kept a repeatable job's; once due it waits for a worker like any job.
+        let rows = sqlx::query(
+            r#"SELECT "queue",
+                      COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" <= NOW()) AS "waiting",
+                      COUNT(*) FILTER (WHERE "status" = 'running') AS "active",
+                      COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" > NOW()
+                                       AND NOT COALESCE(starts_with("idempotency_key", 'repeat:'), FALSE)) AS "delayed",
+                      COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" > NOW()
+                                       AND COALESCE(starts_with("idempotency_key", 'repeat:'), FALSE)) AS "scheduled",
+                      COUNT(*) FILTER (WHERE "status" = 'dead_letter') AS "failed"
+               FROM "ou_jobs"
+               WHERE "status" IN ('queued', 'running', 'dead_letter')
+               GROUP BY "queue""#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| WorkerError::Queue(e.to_string()))?;
+        let count = |row: &sqlx::postgres::PgRow, state: &str| -> Result<u64, WorkerError> {
+            let count: i64 = row
+                .try_get(state)
+                .map_err(|e| WorkerError::Queue(e.to_string()))?;
+            Ok(u64::try_from(count).unwrap_or(0))
+        };
+        let mut sizes = BTreeMap::new();
+        for row in &rows {
+            let queue: String = row
+                .try_get("queue")
+                .map_err(|e| WorkerError::Queue(e.to_string()))?;
+            let of_queue = QueueSizes {
+                waiting: count(row, "waiting")?,
+                active: count(row, "active")?,
+                delayed: count(row, "delayed")?,
+                scheduled: count(row, "scheduled")?,
+                failed: count(row, "failed")?,
+            };
+            sizes.insert(queue, of_queue);
+        }
+        Ok(sizes)
+    }
+
     async fn purge_startup_failed_jobs(&self, queue: QueueName) -> Result<u64, WorkerError> {
         if queue.keeps_failed_jobs_on_startup() {
             return Ok(0);
@@ -619,7 +669,8 @@ impl InMemoryQueueBackend {
         }
     }
 
-    /// Simulates a queue error when querying `backlog_size` (for HTTP 500 testing).
+    /// Simulates a queue error when reading a queue's backlog (`backlog_size`, for HTTP 500
+    /// testing) or the queues' sizes (`queue_sizes`).
     pub fn set_fail_backlog_reads(&self, fail: bool) {
         self.fail_backlog_reads.store(fail, Ordering::SeqCst);
     }
@@ -897,6 +948,33 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             .filter(|j| !waits_for_its_due_time(j.idempotency_key.as_deref(), j.available_at, now))
             .count();
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn queue_sizes(&self) -> Result<BTreeMap<String, QueueSizes>, WorkerError> {
+        if self.fail_backlog_reads.load(Ordering::SeqCst) {
+            return Err(WorkerError::Queue(
+                "simulated backlog query failure".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        let mut sizes: BTreeMap<String, QueueSizes> = BTreeMap::new();
+        for job in self.jobs.lock().values() {
+            if job.status == InMemoryJobStatus::Completed {
+                continue;
+            }
+            let scheduled =
+                waits_for_its_due_time(job.idempotency_key.as_deref(), job.available_at, now);
+            let size = sizes.entry(job.queue.clone()).or_default();
+            match job.status {
+                InMemoryJobStatus::Queued if job.available_at <= now => size.waiting += 1,
+                InMemoryJobStatus::Queued if scheduled => size.scheduled += 1,
+                InMemoryJobStatus::Queued => size.delayed += 1,
+                InMemoryJobStatus::Running => size.active += 1,
+                InMemoryJobStatus::DeadLetter => size.failed += 1,
+                InMemoryJobStatus::Completed => {}
+            }
+        }
+        Ok(sizes)
     }
 
     async fn purge_startup_failed_jobs(&self, queue: QueueName) -> Result<u64, WorkerError> {
@@ -1550,6 +1628,43 @@ impl WorkerRuntime {
     /// Queue backend.
     pub fn queue_backend(&self) -> &Arc<dyn WorkerQueueBackend> {
         &self.queue_backend
+    }
+
+    /// Reads how many jobs each queue holds now, by state, for the Monitor OneUptime page's
+    /// `queue.size`, as Node's queue reported each of its queues (`readQueueStats`). Every
+    /// queue is reported, one with no job at zero. The jobs of a partition drained for a
+    /// queue ([`Self::also_work_raw_queue`]) are that queue's, as they were jobs of one BullMQ
+    /// queue in Node. When the read fails no queue's size is reported until one succeeds, as
+    /// Node observed nothing of a queue it could not read, rather than its last size.
+    pub async fn read_queue_sizes(&self) {
+        let read = match self.queue_backend.queue_sizes().await {
+            Ok(read) => read,
+            Err(err) => {
+                tracing::debug!("Failed to read queue stats: {err}");
+                worker_metrics::set_queue_sizes(BTreeMap::new());
+                return;
+            }
+        };
+        let parents: HashMap<&'static str, QueueName> = self
+            .named_queues
+            .lock()
+            .iter()
+            .map(|binding| (binding.raw_queue, binding.parent_queue))
+            .collect();
+        let mut sizes: BTreeMap<String, QueueSizes> = ALL_QUEUES
+            .iter()
+            .map(|queue| (queue.as_str().to_string(), QueueSizes::default()))
+            .collect();
+        for (partition, of_partition) in &read {
+            let queue = ALL_QUEUES
+                .into_iter()
+                .find(|queue| queue.as_str() == partition.as_str())
+                .or_else(|| parents.get(partition.as_str()).copied());
+            if let Some(size) = queue.and_then(|queue| sizes.get_mut(queue.as_str())) {
+                size.add(of_partition);
+            }
+        }
+        worker_metrics::set_queue_sizes(sizes);
     }
 
     /// Distributed cron lease store.

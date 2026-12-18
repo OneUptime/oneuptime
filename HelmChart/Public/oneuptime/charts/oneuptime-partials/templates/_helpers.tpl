@@ -1296,28 +1296,6 @@ the merged ExtraEnv: an extraEnv entry of the same name wins
 {{- end -}}
 
 {{/*
-Emit NODE_MAX_HEAP_MB when explicitly configured on a service or when 75% of
-the container's effective memory limit exceeds the image's default 8096 MB cap
-(e.g. 16-64 GiB pods).
-*/}}
-{{- define "oneuptime.env.nodeMaxHeapMb" -}}
-{{- $heapMb := int64 0 -}}
-{{- if and (not (kindIs "invalid" .NodeMaxHeapMb)) (gt (int64 .NodeMaxHeapMb) 0) -}}
-{{- $heapMb = int64 .NodeMaxHeapMb -}}
-{{- else if ((.Resources).limits).memory -}}
-{{- $bytes := include "oneuptime.memoryToBytes" .Resources.limits.memory | int64 -}}
-{{- $target := div (mul (div $bytes 1048576) 75) 100 -}}
-{{- if gt $target 8096 -}}
-{{- $heapMb = $target -}}
-{{- end -}}
-{{- end -}}
-{{- if gt $heapMb 0 }}
-- name: NODE_MAX_HEAP_MB
-  value: {{ $heapMb | quote }}
-{{- end -}}
-{{- end -}}
-
-{{/*
 ClickHouse tiered storage XML (`<storage_configuration>`) for S3, GCS, or Azure
 Blob Storage cold tiering. Shared by standalone ClickHouse (`clickhouse.tieredStorage`)
 and the Altinity ClickHouse operator (`clickhouseOperator.altinity.storage`).

@@ -32,13 +32,19 @@ pub fn build_query_string(params: &[(&str, String)]) -> String {
     params
         .iter()
         .filter(|(_, value)| !value.is_empty())
-        .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                encode_uri_component(key),
+                encode_uri_component(value)
+            )
+        })
         .collect::<Vec<_>>()
         .join("&")
 }
 
 /// JavaScript's `encodeURIComponent`.
-fn encode(text: &str) -> String {
+pub fn encode_uri_component(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {

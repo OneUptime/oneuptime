@@ -34,14 +34,16 @@
 use super::{
     failed, id_of, ms_of, optional_id, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR,
 };
+use crate::cloud_host_links::{
+    cloud_host_identity, cloud_vm_identity, ec2_instance_arn, link_cloud_hosts_to_vms,
+    linked_host_json, linked_vm_json, CloudHostProvider, CloudMachineCandidate,
+    CloudMachineIdentity, HostCloudCandidate, AZURE_VM_ID_PROPERTY, GCE_INSTANCE_ID_ATTRIBUTE,
+};
 use crate::cloud_parity::{
     build_azure_stream_state, normalize_cloud_provider, read_cloud_added_metrics,
     rotate_cloud_stream_key_hashes, to_stored_cloud_added_metrics, CloudAddedMetric,
     CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
     AZURE_ONLY_STREAMING_MESSAGE,
-};
-use crate::network_parity::{
-    host_matches_cloud_resource, CloudMachineCandidate, HostCloudCandidate,
 };
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
@@ -742,76 +744,163 @@ fn extract_matrix_cell(last_log: Option<&Value>) -> (Option<f64>, Option<bool>, 
     (best_rt, best_online, best_at)
 }
 
-async fn load_host_cloud_candidates(
+/// The columns a host is linked by (Node's `CloudHostLinks` `HOST_SELECT`).
+const HOST_LINK_COLUMNS: &str = r#""_id", COALESCE("name", "hostIdentifier", '')::text AS "name",
+       COALESCE("hostIdentifier", '')::text AS "hostIdentifier",
+       COALESCE("hostId", '')::text AS "hostId",
+       COALESCE("cloudProvider", '')::text AS "cloudProvider",
+       COALESCE("cloudAccountId", '')::text AS "cloudAccountId",
+       COALESCE("cloudRegion", '')::text AS "cloudRegion",
+       "kubernetesClusterId", COALESCE("isArchived", false) AS "isArchived""#;
+
+/// The columns a cloud VM is linked by (`VM_SELECT`).
+const VM_LINK_COLUMNS: &str = r#""_id", COALESCE("name", '')::text AS "name",
+       COALESCE("cloudProvider", '')::text AS "cloudProvider",
+       COALESCE("cloudAccountId", '')::text AS "cloudAccountId",
+       COALESCE("cloudRegion", '')::text AS "cloudRegion",
+       COALESCE("cloudResourceType", '')::text AS "cloudResourceType",
+       COALESCE("providerResourceId", '')::text AS "providerResourceId",
+       "telemetryAttributes", "cloudProperties", COALESCE("isArchived", false) AS "isArchived""#;
+
+/// The hosts claiming an instance ID one read returns at most (`HOSTS_PER_READ`).
+const HOSTS_PER_READ: i64 = 1000;
+
+/// The VMs with one cloud ID a read returns at most: enough to tell one from two
+/// (`CLAIMS_READ`).
+const CLAIMS_READ: i64 = 3;
+
+fn host_link_candidate(r: &PgRow) -> Result<HostCloudCandidate, sqlx::Error> {
+    Ok(HostCloudCandidate {
+        id: r.try_get::<Uuid, _>("_id")?.to_string(),
+        name: text(r, "name")?,
+        host_identifier: text(r, "hostIdentifier")?,
+        host_id: text(r, "hostId")?,
+        cloud_provider: text(r, "cloudProvider")?,
+        cloud_account_id: text(r, "cloudAccountId")?,
+        cloud_region: text(r, "cloudRegion")?,
+        kubernetes_cluster_id: uuid_text(r, "kubernetesClusterId")?,
+        is_archived: r.try_get("isArchived")?,
+    })
+}
+
+fn vm_link_candidate(r: &PgRow) -> Result<CloudMachineCandidate, sqlx::Error> {
+    Ok(CloudMachineCandidate {
+        id: r.try_get::<Uuid, _>("_id")?.to_string(),
+        name: text(r, "name")?,
+        cloud_provider: text(r, "cloudProvider")?,
+        cloud_account_id: text(r, "cloudAccountId")?,
+        cloud_region: text(r, "cloudRegion")?,
+        cloud_resource_type: text(r, "cloudResourceType")?,
+        provider_resource_id: text(r, "providerResourceId")?,
+        telemetry_attributes: r.try_get("telemetryAttributes")?,
+        cloud_properties: r.try_get("cloudProperties")?,
+        is_archived: r.try_get("isArchived")?,
+    })
+}
+
+/// A host of the project, as the link reads it.
+async fn load_host_link_candidate(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-) -> Result<Vec<HostCloudCandidate>, DomainError> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", COALESCE("name", "hostIdentifier", '')::text AS "name",
-                  COALESCE("hostIdentifier", '')::text AS "hostIdentifier",
-                  COALESCE("hostId", '')::text AS "hostId",
-                  COALESCE("cloudProvider", '')::text AS "cloudProvider",
-                  COALESCE("cloudAccountId", '')::text AS "cloudAccountId",
-                  COALESCE("cloudRegion", '')::text AS "cloudRegion",
-                  "kubernetesClusterId", COALESCE("isArchived", false) AS "isArchived"
-           FROM "Host"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
+    host_id: Uuid,
+) -> Result<Option<HostCloudCandidate>, DomainError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {HOST_LINK_COLUMNS} FROM "Host"
+           WHERE "projectId" = $1 AND "_id" = $2 AND "deletedAt" IS NULL"#
+    )))
     .bind(project_id)
+    .bind(host_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    row.as_ref()
+        .map(host_link_candidate)
+        .transpose()
+        .map_err(failed)
+}
+
+/// The project's hosts whose `host.id` is this instance ID, read as OneUptime
+/// (`readHostsByInstanceIds`).
+async fn load_hosts_claiming(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    instance_id: &str,
+) -> Result<Vec<HostCloudCandidate>, DomainError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {HOST_LINK_COLUMNS} FROM "Host"
+           WHERE "projectId" = $1 AND LOWER("hostId") = $2 AND "deletedAt" IS NULL
+           LIMIT $3"#
+    )))
+    .bind(project_id)
+    .bind(instance_id.trim().to_lowercase())
+    .bind(HOSTS_PER_READ)
     .fetch_all(pool)
     .await
     .map_err(failed)?;
     rows.iter()
-        .map(|r| -> Result<HostCloudCandidate, sqlx::Error> {
-            Ok(HostCloudCandidate {
-                id: r.try_get::<Uuid, _>("_id")?.to_string(),
-                name: text(r, "name")?,
-                host_identifier: text(r, "hostIdentifier")?,
-                host_id: text(r, "hostId")?,
-                cloud_provider: text(r, "cloudProvider")?,
-                cloud_account_id: text(r, "cloudAccountId")?,
-                cloud_region: text(r, "cloudRegion")?,
-                kubernetes_cluster_id: uuid_text(r, "kubernetesClusterId")?,
-                is_archived: r.try_get("isArchived")?,
-            })
-        })
+        .map(host_link_candidate)
         .collect::<Result<_, _>>()
         .map_err(failed)
 }
 
-async fn load_cloud_machine_candidates(
+/// A cloud resource of the project, as the link reads it.
+async fn load_vm_link_candidate(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-) -> Result<Vec<CloudMachineCandidate>, DomainError> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", COALESCE("name", '')::text AS "name",
-                  COALESCE("cloudProvider", '')::text AS "cloudProvider",
-                  COALESCE("cloudAccountId", '')::text AS "cloudAccountId",
-                  COALESCE("cloudRegion", '')::text AS "cloudRegion",
-                  COALESCE("cloudResourceType", '')::text AS "cloudResourceType",
-                  COALESCE("providerResourceId", '')::text AS "providerResourceId",
-                  "telemetryAttributes", "cloudProperties"
-           FROM "CloudResource"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false"#,
-    )
+    resource_id: Uuid,
+) -> Result<Option<CloudMachineCandidate>, DomainError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {VM_LINK_COLUMNS} FROM "CloudResource"
+           WHERE "projectId" = $1 AND "_id" = $2 AND "deletedAt" IS NULL"#
+    )))
     .bind(project_id)
+    .bind(resource_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    row.as_ref()
+        .map(vm_link_candidate)
+        .transpose()
+        .map_err(failed)
+}
+
+/// The VMs of the project that could be the machine with this identity, read as OneUptime by
+/// the ID their cloud gives them: an EC2 instance by its ARN, a Compute Engine instance by its
+/// numeric ID, an Azure VM by its vmId (`readVmsOfIdentity`).
+async fn load_vms_of_identity(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    identity: &CloudMachineIdentity,
+) -> Result<Vec<CloudMachineCandidate>, DomainError> {
+    let (condition, cloud_id) = match identity.provider {
+        CloudHostProvider::Aws => (
+            r#"LOWER("providerResourceId") = $3"#.to_string(),
+            ec2_instance_arn(identity),
+        ),
+        CloudHostProvider::Gcp => (
+            format!(r#""telemetryAttributes"->>'{GCE_INSTANCE_ID_ATTRIBUTE}' = $3"#),
+            identity.instance_id.clone(),
+        ),
+        CloudHostProvider::Azure => (
+            format!(r#"LOWER("cloudProperties"->>'{AZURE_VM_ID_PROPERTY}') = $3"#),
+            identity.instance_id.clone(),
+        ),
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {VM_LINK_COLUMNS} FROM "CloudResource"
+           WHERE "projectId" = $1 AND "cloudResourceType" = $2 AND {condition}
+             AND "deletedAt" IS NULL
+           LIMIT $4"#
+    )))
+    .bind(project_id)
+    .bind(identity.provider.vm_type())
+    .bind(cloud_id)
+    .bind(CLAIMS_READ)
     .fetch_all(pool)
     .await
     .map_err(failed)?;
     rows.iter()
-        .map(|r| -> Result<CloudMachineCandidate, sqlx::Error> {
-            Ok(CloudMachineCandidate {
-                id: r.try_get::<Uuid, _>("_id")?.to_string(),
-                name: text(r, "name")?,
-                cloud_provider: text(r, "cloudProvider")?,
-                cloud_account_id: text(r, "cloudAccountId")?,
-                cloud_region: text(r, "cloudRegion")?,
-                cloud_resource_type: text(r, "cloudResourceType")?,
-                provider_resource_id: text(r, "providerResourceId")?,
-                telemetry_attributes: r.try_get("telemetryAttributes")?,
-                cloud_properties: r.try_get("cloudProperties")?,
-            })
-        })
+        .map(vm_link_candidate)
         .collect::<Result<_, _>>()
         .map_err(failed)
 }
@@ -1134,36 +1223,21 @@ impl NetworkInventoryStore for PgCoreStore {
         let (Some(pid), Some(hid)) = (id_of(project_id), id_of(host_id)) else {
             return Ok(None);
         };
-        let hosts = load_host_cloud_candidates(self.pool(), pid).await?;
-        let Some(target) = hosts.iter().find(|h| h.id == hid.to_string()) else {
+        // As Node's `CloudHostLinks.vmOfHost`: the host's identity in its cloud, the VMs that
+        // could be it and the hosts that claim its instance ID, linked one to one.
+        let Some(host) = load_host_link_candidate(self.pool(), pid, hid).await? else {
             return Ok(None);
         };
-        let resources = load_cloud_machine_candidates(self.pool(), pid).await?;
-        let matching_crs: Vec<&CloudMachineCandidate> = resources
-            .iter()
-            .filter(|cr| host_matches_cloud_resource(target, cr))
-            .collect();
-        if matching_crs.len() != 1 {
+        let Some(identity) = cloud_host_identity(&host) else {
             return Ok(None);
-        }
-        let cr = matching_crs[0];
-        // Enforce 1-to-1 uniqueness: no other host may match this CloudResource.
-        let host_matches = hosts
+        };
+        let vms = load_vms_of_identity(self.pool(), pid, &identity).await?;
+        let claims = load_hosts_claiming(self.pool(), pid, &identity.instance_id).await?;
+        let links = link_cloud_hosts_to_vms(&claims, &vms);
+        Ok(vms
             .iter()
-            .filter(|h| host_matches_cloud_resource(h, cr))
-            .count();
-        if host_matches != 1 {
-            return Ok(None);
-        }
-        Ok(Some(json!({
-            "_id": cr.id,
-            "cloudResourceId": cr.id,
-            "name": cr.name,
-            "cloudProvider": cr.cloud_provider,
-            "cloudAccountId": cr.cloud_account_id,
-            "cloudRegion": cr.cloud_region,
-            "cloudResourceType": cr.cloud_resource_type,
-        })))
+            .find(|vm| links.get(&vm.id) == Some(&host.id))
+            .map(|vm| linked_vm_json(vm, &identity)))
     }
 
     async fn get_host_of_cloud_resource(
@@ -1174,34 +1248,20 @@ impl NetworkInventoryStore for PgCoreStore {
         let (Some(pid), Some(crid)) = (id_of(project_id), id_of(cloud_resource_id)) else {
             return Ok(None);
         };
-        let resources = load_cloud_machine_candidates(self.pool(), pid).await?;
-        let Some(target_cr) = resources.iter().find(|cr| cr.id == crid.to_string()) else {
+        // As Node's `CloudHostLinks.hostOfVm`: the VM's identity in its cloud and the hosts that
+        // claim its instance ID, linked one to one.
+        let Some(vm) = load_vm_link_candidate(self.pool(), pid, crid).await? else {
             return Ok(None);
         };
-        let hosts = load_host_cloud_candidates(self.pool(), pid).await?;
-        let matching_hosts: Vec<&HostCloudCandidate> = hosts
-            .iter()
-            .filter(|h| host_matches_cloud_resource(h, target_cr))
-            .collect();
-        if matching_hosts.len() != 1 {
+        let Some(identity) = cloud_vm_identity(&vm) else {
             return Ok(None);
-        }
-        let h = matching_hosts[0];
-        let cr_matches = resources
-            .iter()
-            .filter(|cr| host_matches_cloud_resource(h, cr))
-            .count();
-        if cr_matches != 1 {
-            return Ok(None);
-        }
-        Ok(Some(json!({
-            "_id": h.id,
-            "id": h.id,
-            "name": h.name,
-            "hostIdentifier": h.host_identifier,
-            "hostname": h.host_identifier,
-            "cloudResourceId": target_cr.id,
-        })))
+        };
+        let hosts = load_hosts_claiming(self.pool(), pid, &identity.instance_id).await?;
+        let links = link_cloud_hosts_to_vms(&hosts, std::slice::from_ref(&vm));
+        Ok(links
+            .get(&vm.id)
+            .and_then(|host_id| hosts.iter().find(|host| &host.id == host_id))
+            .map(linked_host_json))
     }
 
     async fn list_hosts_needing_attention(

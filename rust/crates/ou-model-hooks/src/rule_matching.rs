@@ -170,18 +170,25 @@ fn text_pattern(op: &str, value: &Value) -> Option<(String, bool)> {
         operator::DOES_NOT_CONTAIN => (literal, true),
         operator::STARTS_WITH => (format!("^{literal}"), false),
         operator::ENDS_WITH => (format!("{literal}$"), false),
-        operator::MATCHES_PATTERN | operator::DOES_NOT_MATCH_PATTERN => {
-            let pattern = if rule_patterns::is_valid_regex(&text) {
-                text
-            } else if rule_patterns::is_glob_pattern(&text) {
-                wildcard_as_regex(&text)
-            } else {
-                return None;
-            };
-            (pattern, op == operator::DOES_NOT_MATCH_PATTERN)
-        }
+        operator::MATCHES_PATTERN | operator::DOES_NOT_MATCH_PATTERN => (
+            legacy_pattern(&text)?,
+            op == operator::DOES_NOT_MATCH_PATTERN,
+        ),
         _ => (NEVER_MATCH_PATTERN.to_string(), false),
     })
+}
+
+/// `toLegacyPattern`: the regular expression a "matches pattern" condition's value is matched by -
+/// the value itself when it is a regular expression, a `*` wildcard as one of the whole value -
+/// or `None` for a value that is neither.
+pub fn legacy_pattern(value: &str) -> Option<String> {
+    if rule_patterns::is_valid_regex(value) {
+        Some(value.to_string())
+    } else if rule_patterns::is_glob_pattern(value) {
+        Some(wildcard_as_regex(value))
+    } else {
+        None
+    }
 }
 
 /// `toSafeLegacyGlobPattern`: a wildcard as a regular expression of the whole value, each `*` a

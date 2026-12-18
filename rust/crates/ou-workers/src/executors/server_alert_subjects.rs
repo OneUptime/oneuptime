@@ -20,8 +20,16 @@
 //!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
 //! - `customChannels`: a custom notification channel that is on stops
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
+//! - `microsoftTeamsApp`: the server's own Microsoft Teams app, which worked
+//!   with its settings, is refused by Microsoft Entra ID
+//!   (`WorkspaceAppAlerts`, read from `MicrosoftTeams:CheckApp`'s entry by
+//!   [`MicrosoftTeamsAppSettings::status_learned_here`]);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//! - `globalProbesBehind`: a reporting global probe falls behind on its
+//!   monitor checks or device polls (`GlobalProbesBehind`,
+//!   [`read_global_probes_behind`]), with an alarm in the server log while
+//!   one has been behind for minutes ([`global_probes_behind_alarm`]);
 //! - `globalProbesDisconnected`: a global probe stops reporting while
 //!   another still reports, each one named once
 //!   (`GlobalProbesDisconnectedUtil`, [`read_global_probes_disconnected`]);
@@ -43,9 +51,10 @@
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack and Microsoft Teams apps, the global probes
-//! behind, the App replicas refusing probe work, and backups (see
-//! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
+//! kept as it was: the Slack app, the App replicas refusing probe work, and
+//! backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`). Nor is
+//! the Teams app told of when the Bot Framework refuses its bot or the bot
+//! refuses what Teams sends it: nothing here notes those yet (#14707).
 
 use std::collections::BTreeMap;
 
@@ -53,6 +62,10 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
 use ou_notifications::twilio_errors::twilio_error_code_meaning;
+use ou_notifications::workspace_app_health::{
+    read_microsoft_teams_app_health, MicrosoftTeamsAppSettings, WorkspaceApp, WorkspaceAppProblem,
+    WorkspaceAppState, WorkspaceAppStatus,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -66,6 +79,7 @@ use crate::executors::server_sending_states::{
     read_extended_channel_states, ServerChannelState, ServerExtendedChannel,
     ServerExtendedChannelState, ServerSendingState, ServerSendingStates,
 };
+use crate::probe_behind::{read_global_probes_behind, GlobalProbeBehind, BEHIND_ON_DEVICE_POLLS};
 use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
 use ou_admin::global_probes_disconnected::{
@@ -88,7 +102,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 15] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 17] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -96,7 +110,9 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 15] = [
     ServerAlertSubject::WhatsApp,
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
+    ServerAlertSubject::MicrosoftTeamsApp,
     ServerAlertSubject::GlobalProbes,
+    ServerAlertSubject::GlobalProbesBehind,
     ServerAlertSubject::GlobalProbesDisconnected,
     ServerAlertSubject::GlobalRunners,
     ServerAlertSubject::BackgroundWork,
@@ -287,6 +303,166 @@ pub struct ClickhouseDiskSignal {
     pub percent: f64,
     /// Where it is critical.
     pub critical_percent: f64,
+}
+
+/// The global probes behind (`getBehindText`): one by what it is behind
+/// on, several by name, and the all-clear with how many do not report.
+fn global_probes_behind_text(
+    is_failing: bool,
+    server: &str,
+    probes: Option<GlobalProbesCount>,
+    behind: &[GlobalProbeBehind],
+) -> (String, String) {
+    if !is_failing {
+        let total = probes.map_or(0, |probes| probes.total);
+        let silent = (total - probes.map_or(0, |probes| probes.reporting)).max(0);
+        let body = if silent > 0 {
+            format!(
+                "Global probes of {server} keep up again: none that reports is behind. {silent} of {total} {} not report.",
+                if silent == 1 { "does" } else { "do" }
+            )
+        } else {
+            format!("Global probes of {server} keep up again: none is behind.")
+        };
+        return (format!("Global probes of {server} keep up again"), body);
+    }
+    // Each probe once, with what it is behind on, in the order read.
+    let mut by_probe: Vec<(Uuid, String, Vec<&str>)> = Vec::new();
+    for entry in behind {
+        match by_probe.iter_mut().find(|(id, _, _)| *id == entry.id) {
+            Some((_, _, work)) => work.push(entry.work),
+            None => {
+                let name = entry.name.trim();
+                let name = if name.is_empty() {
+                    "A global probe".to_string()
+                } else {
+                    name.to_string()
+                };
+                by_probe.push((entry.id, name, vec![entry.work]));
+            }
+        }
+    }
+    let [(_, name, work)] = by_probe.as_slice() else {
+        let names: Vec<&str> = by_probe.iter().map(|(_, name, _)| name.as_str()).collect();
+        return (
+            format!("{} global probes of {server} are behind", by_probe.len()),
+            format!(
+                "{} global probes of {server} are behind: {}. What they check is checked less often than set. {SERVER_ALERT_SEE_WHY}",
+                by_probe.len(),
+                names.join(", ")
+            ),
+        );
+    };
+    let on_devices = work.contains(&BEHIND_ON_DEVICE_POLLS);
+    let on_monitors = work.iter().any(|work| *work != BEHIND_ON_DEVICE_POLLS);
+    let what = match (on_monitors, on_devices) {
+        (true, true) => "its monitors and devices are checked less often than set",
+        (false, true) => "its network devices are polled less often than set",
+        _ => "its monitors are checked less often than set",
+    };
+    (
+        format!("Global probe {name} of {server} is behind"),
+        format!("Global probe {name} of {server} is behind: {what}. {SERVER_ALERT_SEE_WHY}"),
+    )
+}
+
+/// A global probe behind this long raises the alarm in the server log
+/// (`GLOBAL_PROBES_BEHIND_ALARM_AFTER_MS`): long past a probe that restarted
+/// and is catching up, and still within the first minutes of one handed
+/// nothing.
+pub const GLOBAL_PROBES_BEHIND_ALARM_AFTER: Duration = Duration::minutes(5);
+
+/// The alarm the server log says while a global probe has been behind for
+/// minutes, whatever master admins are told (`GlobalProbesBehind.getAlarmText`),
+/// without the `Probe alarm:` before it; none while none has been behind that
+/// long. `channels` are those its outage notification can go by now: none
+/// says so, and where to turn one on.
+pub fn global_probes_behind_alarm(
+    behind: &[GlobalProbeBehind],
+    channels: &[ServerAlertChannel],
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let entries: Vec<&GlobalProbeBehind> = behind
+        .iter()
+        .filter(|entry| now - entry.since >= GLOBAL_PROBES_BEHIND_ALARM_AFTER)
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let probes: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let name = entry.name.trim();
+            let name = if name.is_empty() {
+                entry.id.to_string()
+            } else {
+                name.to_string()
+            };
+            let work = if entry.work == BEHIND_ON_DEVICE_POLLS {
+                "network device polls"
+            } else {
+                "monitor checks"
+            };
+            let by = entry
+                .behind_by_ms
+                .filter(|by| *by > 0)
+                .map(|by| format!(", behind by {}", for_how_long(Duration::milliseconds(by))))
+                .unwrap_or_default();
+            format!("{name} on {work} since {}{by}", iso(entry.since))
+        })
+        .collect();
+    let told = if channels.is_empty() {
+        "No master admin is told: no Outage Notifications channel can carry it. Turn one on in the Admin Dashboard, under Settings > Emails.".to_string()
+    } else {
+        let words: Vec<&str> = channels
+            .iter()
+            .map(|channel| match channel {
+                ServerAlertChannel::Push => "push",
+                ServerAlertChannel::Sms => "SMS",
+                ServerAlertChannel::Email => "the Admin Notification Email",
+                ServerAlertChannel::Destinations => "the alert destinations",
+                ServerAlertChannel::MasterAdmins => "their own email when nothing else takes it",
+            })
+            .collect();
+        format!(
+            "Master admins are told by {} (Outage Notifications).",
+            words.join(", ")
+        )
+    };
+    let mut ids: Vec<Uuid> = entries.iter().map(|entry| entry.id).collect();
+    ids.sort();
+    ids.dedup();
+    let subject = if ids.len() == 1 {
+        "a global probe has been behind".to_string()
+    } else {
+        format!("{} global probes have been behind", ids.len())
+    };
+    Some(format!(
+        "{subject} for {} minutes or more: {}. Their checks wait more than a minute past their time, so they run less often than set, or not at all. OneUptime Health in the Admin Dashboard lists them, and /metrics/probe-scheduling shows how the App replicas hand out probe work. {told}",
+        GLOBAL_PROBES_BEHIND_ALARM_AFTER.num_minutes(),
+        probes.join("; ")
+    ))
+}
+
+/// Says the alarm in the server log as Node's `ProbeAlarmLog` does: an
+/// error line, found by `Probe alarm:` and the `oneuptime.probe.alarm`
+/// attribute, each time the job looks while it lasts. Never in the way of
+/// telling master admins.
+pub fn raise_global_probes_behind_alarm(
+    signals: &SubjectSignals,
+    settings: &ServerAlertSettings,
+    now: DateTime<Utc>,
+) {
+    let Some(behind) = signals.global_probes_behind.as_deref() else {
+        return;
+    };
+    let channels = settings.channels_for(ServerAlertSubject::GlobalProbesBehind, &signals.sending);
+    if let Some(text) = global_probes_behind_alarm(behind, &channels, now) {
+        tracing::error!(
+            oneuptime.probe.alarm = "global-probes-behind",
+            "Probe alarm: {text}"
+        );
+    }
 }
 
 /// The global probes a message names; the rest are counted (`PROBES_NAMED`).
@@ -605,12 +781,18 @@ pub struct SubjectSignals {
     /// The custom notification channels that are on; none when they were not
     /// read (`ServerAlertCustomChannelsSignal`).
     pub custom_channels: Option<Vec<CustomChannelFact>>,
+    /// The connected global probes behind, each kind of work an entry; none
+    /// when they were not read (`globalProbesBehind`).
+    pub global_probes_behind: Option<Vec<GlobalProbeBehind>>,
     /// The global probes, those stopped and those reporting; none when they
     /// were not read (`globalProbesDisconnected`).
     pub global_probes_disconnected: Option<GlobalProbesDisconnected>,
     /// The global Runners marked offline; none when they were not read, no
     /// global Runner ever heartbeated, or no Runner work runs on the server.
     pub global_runners: Option<GlobalRunnersOutage>,
+    /// Where the server's Microsoft Teams app stands, as far as this release
+    /// learns it; none when it was not read (`ServerAlertWorkspaceAppsSignal`).
+    pub microsoft_teams_app: Option<WorkspaceAppStatus>,
 }
 
 impl SubjectSignals {
@@ -626,8 +808,10 @@ impl SubjectSignals {
             clickhouse_disk: None,
             extended_channels: None,
             custom_channels: None,
+            global_probes_behind: None,
             global_probes_disconnected: None,
             global_runners: None,
+            microsoft_teams_app: None,
         }
     }
 }
@@ -1006,6 +1190,14 @@ pub async fn read_subject_signals(
             None
         }
     };
+    // The global probes behind (#9500).
+    let global_probes_behind = match read_global_probes_behind(pool).await {
+        Ok(behind) => Some(behind),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read which global probes are behind; master admins are told nothing of them this time.");
+            None
+        }
+    };
     // A global probe that stopped while another reports (#12953).
     let global_probes_disconnected = match read_global_probes_disconnected(pool, now).await {
         Ok(facts) => Some(facts),
@@ -1014,11 +1206,25 @@ pub async fn read_subject_signals(
             None
         }
     };
+    // `MicrosoftTeams:CheckApp`'s entry, as far as this release learns it
+    // (`WorkspaceAppHealthStatus.readStatuses`).
+    let microsoft_teams_app = match read_microsoft_teams_app_health(pool).await {
+        Ok(stored) => Some(
+            MicrosoftTeamsAppSettings::from_lookup(|name| env.get(name).map(str::to_string))
+                .status_learned_here(stored.as_ref()),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read where the Microsoft Teams app stands; master admins are told nothing of it this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
+        global_probes_behind,
         global_probes_disconnected,
         global_runners,
+        microsoft_teams_app,
         background_work: read_background_work(pool, now).await,
         valkey_pressure: read_valkey_pressure(valkey, env).await,
         clickhouse_backpressure: read_clickhouse_backpressure(valkey).await,
@@ -1127,12 +1333,24 @@ pub fn condition(
         ServerAlertSubject::CustomChannels => {
             custom_channels_condition(signals.custom_channels.as_deref()?)
         }
+        ServerAlertSubject::MicrosoftTeamsApp => {
+            workspace_app_is_failing(signals.microsoft_teams_app.as_ref()?).map(condition_of)
+        }
         ServerAlertSubject::GlobalProbes => {
             let probes = signals.global_probes?;
             if probes.total <= 0 {
                 return None;
             }
             Some(condition_of(probes.reporting <= 0))
+        }
+        ServerAlertSubject::GlobalProbesBehind => {
+            // No global probe, or none reporting: there is nothing behind to say.
+            let probes = signals.global_probes?;
+            if probes.total <= 0 || probes.reporting <= 0 {
+                return None;
+            }
+            let behind = signals.global_probes_behind.as_ref()?;
+            Some(condition_of(!behind.is_empty()))
         }
         ServerAlertSubject::GlobalProbesDisconnected => {
             let facts = signals.global_probes_disconnected.as_ref()?;
@@ -1462,6 +1680,18 @@ pub fn text(
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
         ),
+        ServerAlertSubject::MicrosoftTeamsApp => workspace_app_text(
+            WorkspaceApp::MicrosoftTeams,
+            is_failing,
+            server,
+            signals.microsoft_teams_app.as_ref(),
+        ),
+        ServerAlertSubject::GlobalProbesBehind => global_probes_behind_text(
+            is_failing,
+            server,
+            signals.global_probes,
+            signals.global_probes_behind.as_deref().unwrap_or_default(),
+        ),
         ServerAlertSubject::GlobalProbesDisconnected => global_probes_disconnected_text(
             is_failing,
             server,
@@ -1673,6 +1903,69 @@ fn custom_channels_text(
 
 /// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
 const CUSTOM_CHANNELS_NAMED: usize = 2;
+
+/// Failing, working, or nothing to say (`WorkspaceAppAlerts.isFailing`).
+/// An app not set up, not checked yet, set up in part, or failing without
+/// ever having worked with these settings is OneUptime Health's finding and
+/// Server Setup's line, said to whoever sets it up: not an outage.
+fn workspace_app_is_failing(status: &WorkspaceAppStatus) -> Option<bool> {
+    match status.state {
+        WorkspaceAppState::Working => Some(false),
+        WorkspaceAppState::Failing => {
+            (status.outage_failure().is_some() && status.last_worked_at.is_some()).then_some(true)
+        }
+        WorkspaceAppState::NotSetUp | WorkspaceAppState::Untested => None,
+    }
+}
+
+/// What a message says has gone wrong with an app, short enough for an SMS
+/// (`WorkspaceAppAlerts`' `PROBLEM_WORDS`): never a provider's answer or a
+/// setting's value, as the message also goes to a number and an address
+/// that are nobody's in particular.
+fn workspace_app_problem_words(problem: WorkspaceAppProblem) -> Option<&'static str> {
+    match problem {
+        WorkspaceAppProblem::SettingMissing => None,
+        WorkspaceAppProblem::SigningSecretRefused => {
+            Some("Slack's requests do not match its signing secret")
+        }
+        WorkspaceAppProblem::ClientCredentialsRefused => {
+            Some("Slack refuses its client ID or secret")
+        }
+        WorkspaceAppProblem::SecretExpired => Some("its client secret expired"),
+        WorkspaceAppProblem::SecretInvalid
+        | WorkspaceAppProblem::AppNotFound
+        | WorkspaceAppProblem::TenantNotFound
+        | WorkspaceAppProblem::AppDisabled
+        | WorkspaceAppProblem::SignInRefused => Some("Microsoft Entra ID refuses its sign-in"),
+        WorkspaceAppProblem::BotRefused => Some("the Bot Framework refuses its bot"),
+        WorkspaceAppProblem::BotAppIdMismatch => Some("Teams' messages are for another app ID"),
+        WorkspaceAppProblem::BotCloudMismatch => {
+            Some("Teams' messages come from another Azure cloud")
+        }
+    }
+}
+
+/// The server's own Slack or Microsoft Teams app (`WorkspaceAppAlerts.getText`):
+/// the app and what OneUptime Health found, a title and a sentence.
+fn workspace_app_text(
+    app: WorkspaceApp,
+    is_failing: bool,
+    server: &str,
+    status: Option<&WorkspaceAppStatus>,
+) -> (String, String) {
+    let app = format!("The {} app of {server}", app.title());
+    if !is_failing {
+        return (format!("{app} works again"), format!("{app} works again."));
+    }
+    let words = status
+        .and_then(WorkspaceAppStatus::outage_failure)
+        .and_then(|failure| workspace_app_problem_words(failure.problem));
+    let body = match words {
+        Some(words) => format!("{app} stopped working: {words}. {SERVER_ALERT_SEE_WHY}"),
+        None => format!("{app} stopped working. {SERVER_ALERT_SEE_WHY}"),
+    };
+    (format!("{app} stopped working"), body)
+}
 
 /// Valkey under pressure (`getValkeyPressureText`): why, in a few words,
 /// and what it risks. This release has one Valkey: never the queue Valkey.
@@ -2485,6 +2778,144 @@ mod tests {
         Ok(())
     }
 
+    fn teams_status(
+        state: WorkspaceAppState,
+        problems: &[WorkspaceAppProblem],
+        last_worked_at: Option<&str>,
+    ) -> WorkspaceAppStatus {
+        WorkspaceAppStatus {
+            app: WorkspaceApp::MicrosoftTeams,
+            state,
+            failures: problems
+                .iter()
+                .map(
+                    |problem| ou_notifications::workspace_app_health::WorkspaceAppFailure {
+                        problem: *problem,
+                        since: Some("2026-12-16T10:00:00.000Z".to_string()),
+                        code: Some("AADSTS7000222".to_string()),
+                        error: None,
+                        setting: None,
+                        app_id: None,
+                    },
+                )
+                .collect(),
+            last_worked_at: last_worked_at.map(str::to_string),
+            last_checked_at: None,
+            check_problem: None,
+        }
+    }
+
+    #[test]
+    fn the_teams_app_is_told_when_entra_refuses_it_after_it_worked() -> TestResult {
+        let worked = Some("2026-12-14T10:00:00.000Z");
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // Not read: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            None
+        );
+        // Not set up, not checked yet, set up in part, or never worked with
+        // these settings: OneUptime Health's to say, not an outage.
+        for status in [
+            teams_status(WorkspaceAppState::NotSetUp, &[], None),
+            teams_status(WorkspaceAppState::Untested, &[], worked),
+            teams_status(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SettingMissing],
+                worked,
+            ),
+            teams_status(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SecretExpired],
+                None,
+            ),
+        ] {
+            signals.microsoft_teams_app = Some(status);
+            assert_eq!(
+                condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+                None
+            );
+        }
+
+        signals.microsoft_teams_app = Some(teams_status(WorkspaceAppState::Working, &[], worked));
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::SecretExpired],
+            worked,
+        ));
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        // It fails at the first look: told once, by push and to the
+        // destinations, never as a channel only noted.
+        let plan = plan(&signals, &SubjectStates::new(), &self_hosted(), now);
+        let teams: Vec<&SubjectMessage> = plan
+            .messages
+            .iter()
+            .filter(|message| message.subject == ServerAlertSubject::MicrosoftTeamsApp)
+            .collect();
+        assert_eq!(teams.len(), 1, "{:?}", plan.messages);
+        assert_eq!(
+            text(teams[0], "status.example.com", &signals, now),
+            (
+                "The Microsoft Teams app of status.example.com stopped working".to_string(),
+                "The Microsoft Teams app of status.example.com stopped working: its client secret expired. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+
+        // Entra's other refusals, in one sentence; one with no words of its own, none.
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[
+                WorkspaceAppProblem::SettingMissing,
+                WorkspaceAppProblem::TenantNotFound,
+            ],
+            worked,
+        ));
+        assert_eq!(
+            text(teams[0], "s", &signals, now).1,
+            "The Microsoft Teams app of s stopped working: Microsoft Entra ID refuses its sign-in. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            workspace_app_text(WorkspaceApp::MicrosoftTeams, true, "s", None).1,
+            "The Microsoft Teams app of s stopped working. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            workspace_app_problem_words(WorkspaceAppProblem::BotRefused),
+            Some("the Bot Framework refuses its bot")
+        );
+        assert_eq!(
+            workspace_app_text(WorkspaceApp::Slack, true, "s", Some(&teams_status(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SigningSecretRefused],
+                worked,
+            )))
+            .1,
+            "The Slack app of s stopped working: Slack's requests do not match its signing secret. See OneUptime Health in the Admin Dashboard."
+        );
+
+        // And back.
+        let back = SubjectMessage {
+            condition: ServerAlertCondition::Working,
+            ..teams[0].clone()
+        };
+        assert_eq!(
+            text(&back, "s", &signals, now),
+            (
+                "The Microsoft Teams app of s works again".to_string(),
+                "The Microsoft Teams app of s works again.".to_string()
+            )
+        );
+        Ok(())
+    }
+
     #[test]
     fn clickhouse_backpressure_is_told_while_its_marker_is_there() {
         let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
@@ -2835,12 +3266,133 @@ mod tests {
         Ok(())
     }
 
+    fn behind(
+        id: u128,
+        name: &str,
+        work: &'static str,
+        minutes: i64,
+        by_minutes: Option<i64>,
+    ) -> Result<GlobalProbeBehind, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalProbeBehind {
+            id: Uuid::from_u128(id),
+            name: name.to_string(),
+            since: now - Duration::minutes(minutes),
+            work,
+            behind_by_ms: by_minutes.map(|minutes| minutes * 60 * 1000),
+        })
+    }
+
+    #[test]
+    fn a_global_probe_behind_is_told_by_what_it_is_behind_on() -> TestResult {
+        use crate::probe_behind::BEHIND_ON_MONITOR_CHECKS as CHECKS;
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.global_probes_behind = Some(Vec::new());
+        // No global probe, or none reporting: nothing behind to say.
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            None
+        );
+        signals.global_probes = Some(GlobalProbesCount {
+            total: 3,
+            reporting: 0,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            None
+        );
+        signals.global_probes = Some(GlobalProbesCount {
+            total: 3,
+            reporting: 2,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        let one = vec![
+            behind(1, "eu", CHECKS, 10, Some(5))?,
+            behind(1, "eu", BEHIND_ON_DEVICE_POLLS, 8, None)?,
+        ];
+        signals.global_probes_behind = Some(one.clone());
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            global_probes_behind_text(true, "s", signals.global_probes, &one),
+            (
+                "Global probe eu of s is behind".to_string(),
+                "Global probe eu of s is behind: its monitors and devices are checked less often than set. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        assert_eq!(
+            global_probes_behind_text(true, "s", None, &one[1..]).1,
+            "Global probe eu of s is behind: its network devices are polled less often than set. See OneUptime Health in the Admin Dashboard."
+        );
+        let two = vec![
+            behind(1, "eu", CHECKS, 10, None)?,
+            behind(2, " ", CHECKS, 10, None)?,
+        ];
+        assert_eq!(
+            global_probes_behind_text(true, "s", None, &two),
+            (
+                "2 global probes of s are behind".to_string(),
+                "2 global probes of s are behind: eu, A global probe. What they check is checked less often than set. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        assert_eq!(
+            global_probes_behind_text(false, "s", signals.global_probes, &[]).1,
+            "Global probes of s keep up again: none that reports is behind. 1 of 3 does not report."
+        );
+        assert_eq!(
+            global_probes_behind_text(
+                false,
+                "s",
+                Some(GlobalProbesCount {
+                    total: 2,
+                    reporting: 2
+                }),
+                &[]
+            )
+            .1,
+            "Global probes of s keep up again: none is behind."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_alarm_says_minutes_on_which_probes_are_behind_and_who_is_told() -> TestResult {
+        use crate::probe_behind::BEHIND_ON_MONITOR_CHECKS as CHECKS;
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        // Behind for less than five minutes: no alarm.
+        assert_eq!(
+            global_probes_behind_alarm(&[behind(1, "eu", CHECKS, 4, None)?], &[], now),
+            None
+        );
+        let entries = vec![
+            behind(1, "eu", CHECKS, 30, Some(660))?,
+            behind(1, "eu", BEHIND_ON_DEVICE_POLLS, 10, None)?,
+        ];
+        assert_eq!(
+            global_probes_behind_alarm(&entries, &[ServerAlertChannel::Push, ServerAlertChannel::MasterAdmins], now),
+            Some("a global probe has been behind for 5 minutes or more: eu on monitor checks since 2026-12-16T11:30:00.000Z, behind by 11 hours; eu on network device polls since 2026-12-16T11:50:00.000Z. Their checks wait more than a minute past their time, so they run less often than set, or not at all. OneUptime Health in the Admin Dashboard lists them, and /metrics/probe-scheduling shows how the App replicas hand out probe work. Master admins are told by push, their own email when nothing else takes it (Outage Notifications).".to_string())
+        );
+        let two = vec![
+            behind(1, "eu", CHECKS, 30, None)?,
+            behind(2, "us", CHECKS, 6, None)?,
+        ];
+        assert!(global_probes_behind_alarm(&two, &[], now).is_some_and(|text| text
+            .starts_with("2 global probes have been behind for 5 minutes or more: eu on monitor checks")
+            && text.ends_with("No master admin is told: no Outage Notifications channel can carry it. Turn one on in the Admin Dashboard, under Settings > Emails.")));
+        Ok(())
+    }
+
     #[test]
     fn the_state_reads_and_writes_as_node_keeps_it() {
         let stored = json!({
             "email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"},
             "sms": {"told": "nope"},
-            "globalProbesBehind": {"told": "failing", "toldAt": null},
+            "probeWorkRefused": {"told": "failing", "toldAt": null},
             "findings": {},
         });
         let state = read_subject_states(Some(&stored));

@@ -566,7 +566,7 @@ async fn each_budget_counts_its_scope_s_ai_calls_and_usage_metrics_as_ingestion_
     assert_eq!(result.records_processed, 3, "{}", result.summary);
     assert_eq!(
         result.summary,
-        "evaluated 3 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
+        "evaluated 3 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)"
     );
 
     // The support bot's calls (0.5 + 0.25), Claude Code's growth (4) and Codex's turns (0.75).
