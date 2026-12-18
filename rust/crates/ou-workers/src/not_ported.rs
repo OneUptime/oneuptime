@@ -429,16 +429,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Only adds fetched values, to every list, once a day; Node replaced the values of URL-sourced lists on their own schedule.",
     ),
     partial(
-        "ServerAlerts:Standby",
-        14998,
-        "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
-    ),
-    partial(
-        "ServerAlerts:TellMasterAdmins",
-        14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Slack or Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, App replicas handing probes their work, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of backups.",
-    ),
-    partial(
         "ThreatIntel:MatchThreatIntelIndicators",
         14511,
         "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
