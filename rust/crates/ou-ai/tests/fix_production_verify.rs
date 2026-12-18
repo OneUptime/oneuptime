@@ -2,8 +2,8 @@
 //! live PostgreSQL and ClickHouse, with a GitHub on this machine: a merged fix is watched from
 //! its merge, its deploy found among the recorded changes - by its own commit, or a later one
 //! GitHub says is ahead of it - and what it was for watched there. Each test checks what was
-//! written to the fix's row, its exception and its insight, what GitHub was asked, and what was
-//! announced - never a date the check stamped alone.
+//! written to the fix's row, its exception and its insight, the lessons its repository keeps,
+//! what GitHub was asked, and what was announced - never a date the check stamped alone.
 
 use std::sync::Arc;
 
@@ -19,8 +19,12 @@ use ou_ai::code_fix::fix_production::verifier::{FixProductionVerifier, VerifyRep
 use ou_ai::code_fix::fix_pull_request_read::{
     FixPullRequestRead, FixPullRequestReads, FixPullRequestRow, RunTaskTypes,
 };
+use ou_ai::code_fix::lessons::capture::LessonCapture;
+use ou_ai::code_fix::lessons::model::{LessonCategory, LessonSource};
+use ou_ai::code_fix::lessons::store::LessonStore;
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore};
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
+use ou_cache::LocalCacheBackend;
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -517,6 +521,19 @@ impl Harness {
         count: i64,
         errors: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        self.spans_lasting(name, at, count, errors, 20).await
+    }
+
+    /// `count` spans of the checkout service named `name`, a second apart from `at`, the first
+    /// `errors` of them failed, each lasting `milliseconds`.
+    async fn spans_lasting(
+        &self,
+        name: &str,
+        at: DateTime<Utc>,
+        count: i64,
+        errors: i64,
+        milliseconds: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let lines: String = (0..count)
             .map(|index| {
                 let start = at + Duration::seconds(index);
@@ -529,10 +546,10 @@ impl Harness {
                         "primaryEntityId": self.service_id.to_string(),
                         "primaryEntityType": "OpenTelemetry",
                         "startTime": precise(start),
-                        "endTime": precise(start + Duration::milliseconds(20)),
+                        "endTime": precise(start + Duration::milliseconds(milliseconds)),
                         "startTimeUnixNano": nanos,
-                        "endTimeUnixNano": nanos + 20_000_000,
-                        "durationUnixNano": 20_000_000,
+                        "endTimeUnixNano": nanos + milliseconds * 1_000_000,
+                        "durationUnixNano": milliseconds * 1_000_000,
                         "traceId": Uuid::new_v4().simple().to_string(),
                         "spanId": format!("{index:016x}"),
                         "statusCode": if index < errors { 2 } else { 1 },
@@ -610,9 +627,9 @@ async fn a_merged_fix_is_watched_from_its_merge_only_with_a_check_this_server_ru
         Some("AwaitingDeploy")
     );
 
-    // A regression test changes nothing production shows; a slow operation's fix is watched
-    // with a check this server does not run: neither is said to be watched.
-    for task_type in ["WriteRegressionTest", "FixPerformance", "CodeRequest"] {
+    // A regression test changes nothing production shows; an incident's fix is watched with a
+    // check this server does not run: neither is said to be watched.
+    for task_type in ["WriteRegressionTest", "FixFromIncident", "CodeRequest"] {
         let fix = h.open_fix(h.run(task_type, None, None).await?).await?;
         reads
             .record(&fix, merged(FIX_SHA), None, &mut task_types)
@@ -987,9 +1004,9 @@ async fn a_fix_watched_with_a_check_this_server_does_not_run_is_left_as_it_is() 
     };
     let fix_id = h
         .merged_fix(
-            Some(h.run("FixPerformance", None, None).await?),
+            Some(h.run("FixFromIncident", None, None).await?),
             Duration::days(20),
-            Some("Performance"),
+            Some("Recurrence"),
             Some(FIX_SHA),
         )
         .await?;
@@ -1166,5 +1183,280 @@ async fn a_verified_fix_whose_service_burns_an_slo_much_faster_is_regressed() ->
         "{summary}"
     );
     assert!(!h.exception_state(exception_id).await?.0);
+    Ok(())
+}
+
+/// A fix production showed made things worse teaches its repository not to repeat it - what was
+/// watched, what production showed and the version it shipped in, bound to the files OneUptime
+/// AI changed and their folder - and a fix of a private incident teaches nothing, failing closed
+/// (`captureFromProductionRegression`).
+#[tokio::test]
+async fn a_regressed_fix_teaches_its_repository_a_lesson_and_one_of_a_private_incident_none(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let exception_id = h.exception("fp-lesson").await?;
+    let run_id = h.run("FixException", Some(exception_id), None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "codeChanges" = $2 WHERE "_id" = $1"#)
+        .bind(run_id)
+        .bind(json!({ "files": [{
+            "path": "src/checkout/Card.ts",
+            "status": "Modified",
+            "additions": 3,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-card.charge()\n+card?.charge()",
+        }] }))
+        .execute(&h.pool)
+        .await?;
+    let fix_id = h
+        .merged_fix(Some(run_id), merged_ago, Some("Exception"), Some(FIX_SHA))
+        .await?;
+    // Before the merge: 21 occurrences in its week. A deploy with the fix an hour after the
+    // merge, and one occurrence a day later.
+    h.occurrences("fp-lesson", &spread(merged_at, 7, 21))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.occurrences("fp-lesson", &[deployed_at + Duration::days(1)])
+        .await?;
+
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let verifier = h.verifier().with_lessons(LessonCapture::new(
+        lessons.clone(),
+        h.pool.clone(),
+        Arc::clone(&h.service),
+    ));
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    assert_eq!(
+        h.fix_row(fix_id).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    let (project, repository) = (h.project_id.to_string(), h.repository_id.to_string());
+    let kept = lessons.list(&project, &repository, Utc::now()).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let lesson = &kept[0];
+    assert_eq!(lesson.source, LessonSource::ProductionRegression);
+    assert_eq!(lesson.category, LessonCategory::ErrorHandling);
+    assert_eq!(
+        lesson.summary,
+        "Avoid repeating regressed Exception fix: Fix the checkout"
+    );
+    assert_eq!(
+        lesson.guidance,
+        "A previously merged AI fix regressed in production (Exception). Production verdict: The exception happened once after version 2.3.2 shipped the fix, so the fix did not stop it.. Deployed version: 2.3.2. Regressed files: src/checkout/Card.ts. Verify root-cause fix and add regression coverage before modifying these files."
+    );
+    assert_eq!(
+        lesson.file_patterns,
+        vec![
+            "src/checkout/Card.ts".to_string(),
+            "src/checkout".to_string()
+        ]
+    );
+    assert_eq!(lesson.pull_request_number, Some(41));
+    assert_eq!(
+        lesson.pull_request_url.as_deref(),
+        Some("https://github.com/acme/api/pull/41")
+    );
+    // A regressed fix is decided: the next check reads it no more, and keeps nothing again.
+    let report = h.verify(&verifier).await?;
+    assert_eq!(report.due, 0, "{report:?}");
+    assert_eq!(
+        lessons.list(&project, &repository, Utc::now()).await.len(),
+        1
+    );
+
+    // The fix of a private incident regresses too: what it teaches could tell a reader of the
+    // repository what they may not read.
+    let (incident_id, state_id, severity_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false)"#,
+    )
+    .bind(state_id)
+    .bind(h.project_id)
+    .bind(format!("created-{state_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(h.project_id)
+    .bind(format!("sev1-{severity_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+           VALUES ($1, 1, $2, 'Checkout down', $3, $4, $5, true)"#,
+    )
+    .bind(incident_id)
+    .bind(h.project_id)
+    .bind(format!("checkout-down-{incident_id}"))
+    .bind(state_id)
+    .bind(severity_id)
+    .execute(&h.pool)
+    .await?;
+    let private_exception = h.exception("fp-private").await?;
+    let private_run = h.run("FixException", Some(private_exception), None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "carriedIncidentIds" = $2 WHERE "_id" = $1"#)
+        .bind(private_run)
+        .bind(json!([incident_id.to_string()]))
+        .execute(&h.pool)
+        .await?;
+    let private_fix = h
+        .merged_fix(
+            Some(private_run),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.occurrences("fp-private", &spread(merged_at, 7, 21))
+        .await?;
+    h.occurrences("fp-private", &[deployed_at + Duration::days(1)])
+        .await?;
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    assert_eq!(
+        h.fix_row(private_fix).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    assert_eq!(
+        lessons.list(&project, &repository, Utc::now()).await.len(),
+        1
+    );
+    Ok(())
+}
+
+/// A slow operation's fix, checked by its p99 (`PerformanceFixWatch`): the week before the merge
+/// is kept as its baseline, and once the deployed fix has run a day on enough spans, a p99 at
+/// least a fifth lower is verified and resolves the latency insight that asked for it, while
+/// one no lower is regressed - here a slow trace's fix, measured by the operation its finding
+/// slows in the service the trace came from.
+#[tokio::test]
+async fn a_slow_operations_fix_is_verified_when_its_p99_falls_by_a_fifth_and_regressed_when_not(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let insight_id = h
+        .insight(
+            "TraceLatencyRegression",
+            json!({ "latency": { "operationName": "GET /orders" } }),
+        )
+        .await?;
+    let faster = h
+        .merged_fix(
+            Some(h.run("FixPerformance", None, Some(insight_id)).await?),
+            merged_ago,
+            Some("Performance"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let trace_run = h.run("FixPerformance", None, None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1"#)
+        .bind(trace_run)
+        .bind(json!({
+            "serviceName": "checkout",
+            "performanceFindings": [{
+                "findingType": "NPlusOneQuery",
+                "parentSpanName": "POST /checkout",
+                "implicatedSpans": [{ "spanId": "s1", "name": "SELECT carts", "durationMs": 30 }],
+            }],
+        }))
+        .execute(&h.pool)
+        .await?;
+    let slower = h
+        .merged_fix(
+            Some(trace_run),
+            merged_ago,
+            Some("Performance"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    // The week before the merge: 150 spans of each operation. A deploy with the fix an hour
+    // after the merge, and 150 more of each a day later.
+    h.spans_lasting("GET /orders", merged_at - Duration::days(2), 150, 0, 2400)
+        .await?;
+    h.spans_lasting("POST /checkout", merged_at - Duration::days(2), 150, 0, 500)
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.spans_lasting("GET /orders", deployed_at + Duration::days(1), 150, 0, 300)
+        .await?;
+    h.spans_lasting(
+        "POST /checkout",
+        deployed_at + Duration::days(1),
+        150,
+        0,
+        600,
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(faster).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("The p99 of \"GET /orders\" fell from 2.4 s to 300 ms in the ")
+            && summary.ends_with(" since version 2.3.2 shipped the fix (150 spans)."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(
+        baseline["performance"]["serviceId"],
+        json!(h.service_id.to_string())
+    );
+    assert_eq!(baseline["performance"]["spanName"], json!("GET /orders"));
+    assert_eq!(
+        baseline["performance"]["insightId"],
+        json!(insight_id.to_string())
+    );
+    assert_eq!(baseline["performance"]["spanCount"], json!(150));
+    assert_eq!(baseline["performance"]["p99Ms"], json!(2400.0));
+    assert_eq!(h.insight_status(insight_id).await?, "Resolved");
+
+    let row = h.fix_row(slower).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("The p99 of \"POST /checkout\" is 600 ms in the ")
+            && summary.ends_with(
+                "(150 spans), against 500 ms in the 7 days before it merged, so the fix did not make it faster."
+            ),
+        "{summary}"
+    );
+    assert_eq!(
+        row.baseline.unwrap_or_default()["performance"]["spanName"],
+        json!("POST /checkout")
+    );
     Ok(())
 }

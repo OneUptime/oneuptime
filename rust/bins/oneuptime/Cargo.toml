@@ -18,6 +18,9 @@ doc = false
 [dependencies]
 axum.workspace = true
 clap.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util = { workspace = true, features = ["service"] }
 ou-app = { version = "18.8.0", path = "../../crates/ou-app" }
 ou-cache.workspace = true
 ou-codegen.workspace = true
@@ -36,9 +39,11 @@ ou-telemetry.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tower.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 http-body-util.workspace = true
 ou-crypto.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
@@ -46,5 +51,4 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
-tower.workspace = true
 url.workspace = true

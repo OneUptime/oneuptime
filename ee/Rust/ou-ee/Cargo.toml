@@ -34,6 +34,7 @@ ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-domain-core.workspace = true
+ou-domain-platform.workspace = true
 ou-frontend-host.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true

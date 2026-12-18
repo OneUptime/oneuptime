@@ -55,7 +55,7 @@ const CONTEXT_TYPES: [&str; 10] = [
 
 /// `CODE_TASK_LIMITS`.
 const MAX_CONTEXT_ITEMS: usize = 10;
-const MAX_NOTE_LENGTH: usize = 4000;
+pub(crate) const MAX_NOTE_LENGTH: usize = 4000;
 const MAX_LINK_LENGTH: usize = 2000;
 const MAX_LINK_TITLE_LENGTH: usize = 200;
 const MAX_PATH_LENGTH: usize = 500;

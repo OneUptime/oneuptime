@@ -8,6 +8,7 @@ pub mod archivable_usage;
 pub mod auth;
 mod js;
 pub mod markdown_files;
+pub mod method_adds;
 pub mod permission_snapshot;
 pub mod pg_auth;
 pub mod record_ownership;
@@ -28,6 +29,7 @@ pub use markdown_files::{
     PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
     MARKDOWN_FILES_MAX_TOTAL_SIZE_IN_BYTES, MARKDOWN_FILE_MAX_SIZE_IN_BYTES,
 };
+pub use method_adds::{NotificationMethodAddLimit, TABLES_WHOSE_ADDS_ARE_COUNTED};
 pub use permission_snapshot::{
     attach_permission_hash_headers, permission_snapshot_router, serialize_global_snapshot,
     serialize_project_snapshot, SerializedPermissionSnapshot, GLOBAL_PERMISSIONS_HASH_HEADER,
@@ -38,6 +40,6 @@ pub use pg_auth::{
     SubscriptionPlan, SystemClock, ACCESS_CHANGES_CHANNEL,
 };
 pub use router::{
-    render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, MarkdownFileEntry,
-    MarkdownFilesResolver, MountedRouteSummary, NoopMarkdownFilesResolver,
+    render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, CreateGate, CreateRefusal,
+    MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary, NoopMarkdownFilesResolver,
 };

@@ -16,6 +16,8 @@ use crate::inventory::openstack::notifications::{
 };
 use crate::otlp_codec::{AnyValue, KeyValue, LogItemV3};
 use crate::pipelines::log_severity_number_from_text;
+use crate::stack_trace_parser::{read_metrickit_diagnostic_name, LOG_EVENT_NAME_ATTRIBUTE};
+use crate::swift_demangle::js_trim;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1999,39 +2001,23 @@ fn parse_oslo_asctime(s: &str) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-/// Stamps `event.name` from `name` on Apple MetricKit diagnostic log records sent
-/// by `opentelemetry-swift` 2.3.0 (`stampMetricKitDiagnosticEventName`).
+/// Puts a MetricKit diagnostic's name on the record's `event.name` attribute when the record
+/// sets none: opentelemetry-swift 2.3.0 named it only in its `name` attribute, and 2.4.1 and
+/// later in the event name field too, so every version's diagnostics are found by one key
+/// (Node's `stampMetricKitDiagnosticEventName`). Only a name in the `metrickit.diagnostic.`
+/// namespace is read as an event's, since a `name` attribute can mean anything elsewhere.
+/// Returns whether it did.
 pub fn stamp_metrickit_diagnostic_event_name(attributes: &mut BTreeMap<String, String>) -> bool {
     if attributes
-        .get("event.name")
-        .is_some_and(|v| !v.trim().is_empty())
+        .get(LOG_EVENT_NAME_ATTRIBUTE)
+        .is_some_and(|v| !js_trim(v).is_empty())
     {
         return false;
     }
-    let Some(name) = attributes
-        .get("name")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(name) = read_metrickit_diagnostic_name(attributes).map(str::to_string) else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    let is_metrickit = lower.starts_with("metrickit.")
-        || lower.starts_with("mx.")
-        || matches!(
-            lower.as_str(),
-            "device.crash"
-                | "device.hang"
-                | "device.app.hang"
-                | "device.app.crash"
-                | "device.cpu_exception"
-                | "device.disk_write_exception"
-                | "device.app_launch"
-        );
-    if !is_metrickit {
-        return false;
-    }
-    attributes.insert("event.name".to_string(), name.to_string());
+    attributes.insert(LOG_EVENT_NAME_ATTRIBUTE.to_string(), name);
     true
 }
 

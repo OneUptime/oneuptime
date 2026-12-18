@@ -41,6 +41,9 @@ ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+# What a resource AI agent will make of a command, judged before it is queued (Node's
+# chokepoint): the same pure policy the agent enforces.
+ou-resource-policy.workspace = true
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true

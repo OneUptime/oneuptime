@@ -137,14 +137,44 @@ pub(crate) fn check_owner_only_columns(
             }
         }
     }
-    for name in sort.into_iter().flat_map(Map::keys) {
+    for (name, order) in sort.into_iter().flatten() {
         if is_owner_only_column(table.table_name, name) {
             return Err(DbError::NotAuthorized(format!(
                 "You do not have permissions to sort on - {name}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records."
             )));
         }
+        check_owner_only_relation_sort(table, name, order, name)?;
     }
     check_owner_only_filter(table, query)
+}
+
+/// A sort through the relation `field` of `table`, by a column of the related record a person
+/// reads only of their own records, is held as one of the listed records' own is (Node's
+/// `SortValidator.checkOwnerOnlySort` with its relation path): only a read restricted to the
+/// caller's own records orders by it.
+fn check_owner_only_relation_sort(
+    table: &PgTableDescriptor,
+    field: &str,
+    order: &Value,
+    path: &str,
+) -> Result<(), DbError> {
+    let (Some(related), Some(fields)) = (
+        find_relation(table, field).and_then(target_table_of),
+        order.as_object(),
+    ) else {
+        return Ok(());
+    };
+    for (related_field, related_order) in fields {
+        if is_owner_only_column(related.table_name, related_field) {
+            return Err(DbError::NotAuthorized(format!(
+                "You do not have permissions to sort on - {related_field} of {} through {path}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records.",
+                related.singular_name
+            )));
+        }
+        let deeper = format!("{path}.{related_field}");
+        check_owner_only_relation_sort(related, related_field, related_order, &deeper)?;
+    }
+    Ok(())
 }
 
 /// Refuses a filter on `table` by a person's own contact details: by name, among the fields of a

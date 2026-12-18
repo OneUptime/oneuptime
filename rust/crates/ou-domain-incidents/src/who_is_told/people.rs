@@ -239,6 +239,7 @@ pub async fn read_person_preview(
     pool: &PgPool,
     page: PageOf,
     allow_unverified: bool,
+    custom_channels_are_active: bool,
     undelivered: &HashSet<String>,
 ) -> Result<PersonPreview, DomainError> {
     let PageOf {
@@ -328,7 +329,8 @@ pub async fn read_person_preview(
             webhook: flag(row, "hasWebhook"),
             call: flag(row, "hasCall")
                 .then(|| (flag(row, "callVerified"), flag(row, "callByAdmin"))),
-            custom_channel: flag(row, "hasCustomChannel")
+            // A rule's custom channel reaches nobody while custom channels are not active.
+            custom_channel: (flag(row, "hasCustomChannel") && custom_channels_are_active)
                 .then(|| flag(row, "customChannelEnabled")),
             push: flag(row, "hasPush").then(|| flag(row, "pushVerified")),
         })
@@ -418,13 +420,15 @@ async fn first_method(
 /// this server pages those, or else a webhook. It asks nothing of the person's membership or of
 /// the project's fallback switch: its caller does.
 ///
-/// A custom channel is read as this server's pages read it (`LiveNotificationDispatcher`):
-/// without the Enterprise edition's check, which #15174 adds to them.
+/// A custom channel is read as this server's pages read it (`LiveNotificationDispatcher`): the
+/// ones paging everyone, only while custom channels are active (Node's
+/// `CustomNotificationChannelService.getChannelsPagingEveryone`, #15174).
 async fn read_fallback_picks(
     pool: &PgPool,
     project: Uuid,
     user: Uuid,
     allow_unverified: bool,
+    custom_channels_are_active: bool,
 ) -> Result<Vec<FallbackPick>, DomainError> {
     let verified = r#"AND "isVerified" = true"#;
     let mut chosen: Vec<FallbackPick> = Vec::new();
@@ -481,8 +485,10 @@ async fn read_fallback_picks(
     let paging_everyone: Vec<String> = sqlx::query_scalar::<_, String>(
         r#"SELECT "_id"::text FROM "CustomNotificationChannel"
            WHERE "isEnabled" = true AND "pageEveryoneByDefault" = true AND "deletedAt" IS NULL
+             AND $1
            ORDER BY "createdAt" ASC, "_id" ASC"#,
     )
+    .bind(custom_channels_are_active)
     .fetch_all(pool)
     .await
     .unwrap_or_else(|error| {
@@ -594,9 +600,17 @@ pub async fn read_fallback_channels(
     project: Uuid,
     user: Uuid,
     allow_unverified: bool,
+    custom_channels_are_active: bool,
     undelivered: &HashSet<String>,
 ) -> Result<FallbackChannels, DomainError> {
-    let picks = read_fallback_picks(pool, project, user, allow_unverified).await?;
+    let picks = read_fallback_picks(
+        pool,
+        project,
+        user,
+        allow_unverified,
+        custom_channels_are_active,
+    )
+    .await?;
     Ok(fallback_channels_of(&picks, undelivered))
 }
 
