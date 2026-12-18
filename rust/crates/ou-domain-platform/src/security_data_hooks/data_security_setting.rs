@@ -7,12 +7,10 @@
 
 use super::common::{id_of, now, select, table, SecurityDataHookDeps};
 use super::data_rows::{any_of, root};
+use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use ou_monitor::probe_extras::ProbePendingWorkHints;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 /// A scan limit's range, and its name on the settings page (`DataSecurityLimitRange`).
@@ -74,9 +72,6 @@ pub const DATA_SECURITY_LIMITS: [DataSecurityLimitRange; 7] = [
     },
 ];
 
-/// The probe work a store's content scan comes due for (`ProbePendingWorkFeature.DataSecurity`).
-pub const DATA_SECURITY_PROBE_FEATURE: &str = "dataSecurity";
-
 /// `checkLimits`: each limit the write sets is a whole number in its range.
 pub fn check_limits(data: &PgRow) -> Result<(), DbError> {
     for range in &DATA_SECURITY_LIMITS {
@@ -100,40 +95,6 @@ pub fn check_limits(data: &PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
-/// `DataStoreService.makeDueNowForProjects` with `nextContentScanAt`: the content scans of
-/// every probe-scanned store of the projects due now - a store due sooner keeps its time - and
-/// the probes they are on, each once.
-pub async fn make_content_scans_due_now(
-    pool: &PgPool,
-    project_ids: &[String],
-    at: DateTime<Utc>,
-) -> Result<Vec<String>, sqlx::Error> {
-    let ids: Vec<Uuid> = project_ids
-        .iter()
-        .filter_map(|id| Uuid::parse_str(id).ok())
-        .collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    sqlx::query_scalar(
-        r#"WITH "madeDue" AS (
-               UPDATE "DataStore"
-               SET "nextContentScanAt" = LEAST(COALESCE("nextContentScanAt", $2::timestamptz), $2::timestamptz)
-               WHERE "projectId" = ANY($1::uuid[])
-                 AND "deletedAt" IS NULL
-                 AND "scanProbeId" IS NOT NULL
-               RETURNING "scanProbeId"
-           )
-           SELECT DISTINCT "scanProbeId"::text AS "probeId"
-           FROM "madeDue"
-           WHERE "scanProbeId" IS NOT NULL"#,
-    )
-    .bind(&ids)
-    .bind(at)
-    .fetch_all(pool)
-    .await
-}
-
 /// `DataSecuritySettingService`'s hooks.
 #[derive(Debug, Clone)]
 pub struct DataSecuritySettingHooks {
@@ -154,20 +115,15 @@ impl DataSecuritySettingHooks {
             tracing::error!("{what} the database is not reachable from this process");
             return;
         };
-        let probe_ids = match make_content_scans_due_now(pool, project_ids, now()).await {
-            Ok(probe_ids) => probe_ids,
-            Err(error) => {
-                tracing::error!(error = %error, "{what}");
-                return;
-            }
-        };
-        // Each probe they are on is told within seconds, not at its fallback poll
-        // (`ProbePendingWorkHints.markProbesPending`).
-        let hints = ProbePendingWorkHints::new(self.deps.cache.clone());
-        for probe_id in probe_ids.iter().filter(|id| Uuid::parse_str(id).is_ok()) {
-            hints
-                .record_poll_outcome(probe_id, DATA_SECURITY_PROBE_FEATURE, true, None)
-                .await;
+        let ids: Vec<Uuid> = project_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        let columns = [DueColumn::ContentScan];
+        match make_due_now(pool, ProbeStores::OfProjects(&ids), &columns, now()).await {
+            // Each probe they are on is told within seconds, not at its fallback poll.
+            Ok(probes) => tell_probes(&self.deps, &probes, &columns).await,
+            Err(error) => tracing::error!(error = %error, "{what}"),
         }
     }
 }

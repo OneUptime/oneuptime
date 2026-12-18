@@ -12,9 +12,9 @@
 //! - Decrypts `"DataStore"."connectionString"` via `ou_crypto::decrypt_with_rotation`,
 //!   connects to live PostgreSQL, MySQL/MariaDB, or ClickHouse targets, samples
 //!   tables/columns, classifies sensitive data (Credit Card w/ Luhn, US SSN, Email,
-//!   Phone, AWS Access Key, JWT, Private Key, IBAN), writes real `"DataSecurityScan"`,
-//!   `"DataStoreFinding"`, and `"DataSecurityIssue"` rows, and marks
-//!   `contentScanStatus = 'Succeeded'` (never `'Completed'`).
+//!   Phone, AWS Access Key, JWT, Private Key), writes real `"DataSecurityScan"` and
+//!   `"DataStoreFinding"` rows, marks `contentScanStatus = 'Succeeded'` (never
+//!   `'Completed'`) and has the project evaluated, which judges what was found.
 //! - Collects real table health metadata (`rowCount`, `sizeInBytes`, `columnCount`,
 //!   `lastChangedAt`) into `"DataAsset"` and marks `tableHealthStatus = 'Collected'`
 //!   (never `'Healthy'`).
@@ -25,12 +25,15 @@ use crate::data_observability::collection::{
     claim_and_queue_due_stores, collect_store, database_connection_refusal, CollectionContext,
     DatabaseHostGuard, EgressDatabaseHostGuard,
 };
+use crate::data_observability::data_type_catalog::{DataTypeInfo, DATA_TYPE_CATALOG};
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricCatalog};
 use crate::data_observability::table_health_ingest::NoWatchedTableLimit;
+use crate::security_data_hooks::data_security_jobs::queue_data_security_evaluation;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, QuerySettings, Statement};
+use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -66,16 +69,23 @@ const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(10);
 /// Sensitive data classification hit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SensitiveMatch {
-    /// Stable data type slug (`credit-card`, `us-ssn`, `email-address`, etc.).
-    pub data_type_id: &'static str,
-    /// Human-readable data type name.
-    pub data_type_name: &'static str,
-    /// Category (`Financial`, `Government ID`, `Contact`, `Credentials`).
-    pub category: &'static str,
-    /// Sensitivity (`Restricted`, `Confidential`, `Internal`).
-    pub sensitivity: &'static str,
+    /// The data type found, as Data Security's catalog knows it.
+    pub data_type: &'static DataTypeInfo,
     /// Masked sample safe for display (never raw secret/PII).
     pub masked_sample: String,
+}
+
+/// Takes a hit in, when the catalog knows its type.
+fn hit(hits: &mut Vec<SensitiveMatch>, data_type_id: &str, masked_sample: String) {
+    if let Some(data_type) = DATA_TYPE_CATALOG
+        .iter()
+        .find(|info| info.id == data_type_id)
+    {
+        hits.push(SensitiveMatch {
+            data_type,
+            masked_sample,
+        });
+    }
 }
 
 /// Classifies a single cell value and optional column name into zero or more
@@ -90,70 +100,46 @@ pub fn classify_sensitive_value(value: &str, column_name: &str) -> Vec<Sensitive
 
     // 1. Private key material
     if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
-        hits.push(SensitiveMatch {
-            data_type_id: "private-key",
-            data_type_name: "Private Key",
-            category: "Credentials",
-            sensitivity: "Restricted",
-            masked_sample: "-----BEGIN *** PRIVATE KEY-----".to_string(),
-        });
+        hit(
+            &mut hits,
+            "private-key",
+            "-----BEGIN *** PRIVATE KEY-----".to_string(),
+        );
     }
 
     // 2. AWS Access Key ID (`AKIA` / `ASIA` + 16 uppercase alnum)
     if let Some(key) = find_aws_access_key(trimmed) {
-        hits.push(SensitiveMatch {
-            data_type_id: "aws-access-key",
-            data_type_name: "AWS Access Key",
-            category: "Credentials",
-            sensitivity: "Restricted",
-            masked_sample: format!("{}************{}", &key[..4], &key[16..]),
-        });
+        hit(
+            &mut hits,
+            "aws-access-key-id",
+            format!("{}************{}", &key[..4], &key[16..]),
+        );
     }
 
     // 3. JWT (`eyJ...eyJ...sig`)
     if looks_like_jwt(trimmed) {
-        hits.push(SensitiveMatch {
-            data_type_id: "jwt-token",
-            data_type_name: "JSON Web Token",
-            category: "Credentials",
-            sensitivity: "Restricted",
-            masked_sample: "eyJ***.***.***".to_string(),
-        });
+        hit(&mut hits, "json-web-token", "eyJ***.***.***".to_string());
     }
 
     // 4. Credit card number (13-19 digits passing Luhn)
     if let Some(cc) = find_credit_card(trimmed) {
         let last4 = &cc[cc.len() - 4..];
-        hits.push(SensitiveMatch {
-            data_type_id: "credit-card",
-            data_type_name: "Credit Card Number",
-            category: "Financial",
-            sensitivity: "Restricted",
-            masked_sample: format!("****-****-****-{last4}"),
-        });
+        hit(
+            &mut hits,
+            "credit-card-number",
+            format!("****-****-****-{last4}"),
+        );
     }
 
     // 5. US Social Security Number (`NNN-NN-NNNN`, or 9 digits in an ssn-named column)
     if let Some(ssn) = find_us_ssn(trimmed, &col_lower) {
         let last4 = &ssn[ssn.len() - 4..];
-        hits.push(SensitiveMatch {
-            data_type_id: "us-ssn",
-            data_type_name: "US Social Security Number",
-            category: "Government ID",
-            sensitivity: "Restricted",
-            masked_sample: format!("***-**-{last4}"),
-        });
+        hit(&mut hits, "us-ssn", format!("***-**-{last4}"));
     }
 
     // 6. Email address
     if let Some(email) = find_email(trimmed) {
-        hits.push(SensitiveMatch {
-            data_type_id: "email-address",
-            data_type_name: "Email Address",
-            category: "Contact",
-            sensitivity: "Confidential",
-            masked_sample: mask_email(&email),
-        });
+        hit(&mut hits, "email-address", mask_email(&email));
     }
 
     // 7. Phone number (when column hints phone/mobile/tel or E.164 `+...`)
@@ -162,13 +148,7 @@ pub fn classify_sensitive_value(value: &str, column_name: &str) -> Vec<Sensitive
     {
         let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
         let last4 = &digits[digits.len().saturating_sub(4)..];
-        hits.push(SensitiveMatch {
-            data_type_id: "phone-number",
-            data_type_name: "Phone Number",
-            category: "Contact",
-            sensitivity: "Confidential",
-            masked_sample: format!("***-***-{last4}"),
-        });
+        hit(&mut hits, "phone-number", format!("***-***-{last4}"));
     }
 
     hits
@@ -559,11 +539,59 @@ pub async fn scan_single_data_store(
         });
     }
 
+    // Scanning connects OneUptime's own workers to the store: held back from a
+    // trial without a card (`ou_db_pg::trial_features`), for stores saved before
+    // that was asked too. The store waits for its next scan, as a disabled one does.
+    let may_scan = deps
+        .trial_gate
+        .may_use(&project_id.to_string())
+        .await
+        .map_err(|err| format!("Failed to read whether project {project_id} may scan: {err}"))?;
+    if !may_scan {
+        let message = TrialHeldBackFeature::DataSecurityScans.held_back_message();
+        let scan_id = insert_scan_row(
+            &deps.pool,
+            project_id,
+            store_id,
+            SCAN_STATUS_SKIPPED,
+            now,
+            Some(&message),
+        )
+        .await?;
+        let _ = finalize_scan_row(
+            &deps.pool,
+            scan_id,
+            SCAN_STATUS_SKIPPED,
+            0,
+            0,
+            0,
+            0,
+            Some(&message),
+        )
+        .await;
+        let _ = sqlx::query(
+            r#"UPDATE "DataStore"
+               SET "contentScanStatus" = $2, "nextContentScanAt" = $3, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(store_id)
+        .bind(SCAN_STATUS_SKIPPED)
+        .bind(next_scan_at)
+        .execute(&deps.pool)
+        .await;
+        return Ok(StoreScanOutcome {
+            status: SCAN_STATUS_SKIPPED.to_string(),
+            objects_read: 0,
+            rows_read: 0,
+            findings_found: 0,
+            message: Some(message),
+        });
+    }
+
     let kind: String = row.try_get("kind").unwrap_or_default();
     let store_name: String = row
         .try_get("name")
         .unwrap_or_else(|_| "Data Store".to_string());
-    let exposure: Option<String> = row.try_get("exposure").unwrap_or(None);
     let raw_conn: Option<String> = row.try_get("connectionString").unwrap_or(None);
     let exclusions_val: Option<Value> = row.try_get("scanExclusions").unwrap_or(None);
     let exclusions = parse_exclusions(exclusions_val.as_ref());
@@ -618,12 +646,10 @@ pub async fn scan_single_data_store(
 
     match sample_res {
         Ok(sampled) => {
-            let finding_count = persist_findings_and_issues(
+            let finding_count = persist_findings(
                 &deps.pool,
                 project_id,
                 store_id,
-                &store_name,
-                exposure.as_deref(),
                 scan_id,
                 &sampled.column_findings,
                 now,
@@ -653,32 +679,11 @@ pub async fn scan_single_data_store(
             )
             .await?;
 
-            let total_findings: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)::bigint FROM "DataStoreFinding"
-                   WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL
-                     AND COALESCE("isSuppressed", false) = false"#,
-            )
-            .bind(store_id)
-            .fetch_one(&deps.pool)
-            .await
-            .unwrap_or(0);
-            let open_issues: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)::bigint FROM "DataSecurityIssue"
-                   WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL
-                     AND COALESCE("status", 'Open') = 'Open'"#,
-            )
-            .bind(store_id)
-            .fetch_one(&deps.pool)
-            .await
-            .unwrap_or(0);
-
             sqlx::query(
                 r#"UPDATE "DataStore"
                    SET "contentScannedAt" = $2,
                        "contentScanStatus" = $3,
                        "nextContentScanAt" = $4,
-                       "findingCount" = $5,
-                       "openIssueCount" = $6,
                        "updatedAt" = NOW()
                    WHERE "_id" = $1"#,
             )
@@ -686,11 +691,11 @@ pub async fn scan_single_data_store(
             .bind(now)
             .bind(status)
             .bind(next_scan_at)
-            .bind(total_findings as i32)
-            .bind(open_issues as i32)
             .execute(&deps.pool)
             .await
             .map_err(|err| format!("Failed to update DataStore after scan: {err}"))?;
+            // What was found changes what the store's checks say.
+            queue_data_security_evaluation(Some(&deps.pool), &project_id.to_string()).await;
 
             Ok(StoreScanOutcome {
                 status: status.to_string(),
@@ -812,13 +817,10 @@ async fn finalize_scan_row(
     Ok(())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ColumnFindingAgg {
     location: String,
-    data_type_id: &'static str,
-    data_type_name: &'static str,
-    category: &'static str,
-    sensitivity: &'static str,
+    data_type: &'static DataTypeInfo,
     match_count: u64,
     value_count: u64,
     masked_samples: BTreeSet<String>,
@@ -1047,13 +1049,10 @@ fn record_cell_matches(
 ) {
     let matches = classify_sensitive_value(text, col_name);
     for m in matches {
-        let key = format!("{qualified_table}.{col_name}:{}", m.data_type_id);
+        let key = format!("{qualified_table}.{col_name}:{}", m.data_type.id);
         let entry = out.entry(key).or_insert_with(|| ColumnFindingAgg {
             location: format!("{qualified_table}.{col_name}"),
-            data_type_id: m.data_type_id,
-            data_type_name: m.data_type_name,
-            category: m.category,
-            sensitivity: m.sensitivity,
+            data_type: m.data_type,
             match_count: 0,
             value_count: 0,
             masked_samples: BTreeSet::new(),
@@ -1066,24 +1065,20 @@ fn record_cell_matches(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn persist_findings_and_issues(
+/// What a scan found, written as the store's findings. What they say of the store - its
+/// sensitivity, its checks, its issues - is the evaluation's to judge
+/// ([`crate::data_security::evaluator`]).
+async fn persist_findings(
     pool: &PgPool,
     project_id: Uuid,
     store_id: Uuid,
-    store_name: &str,
-    exposure: Option<&str>,
     scan_id: Uuid,
     findings: &BTreeMap<String, ColumnFindingAgg>,
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
-    let mut categories_found: BTreeSet<&str> = BTreeSet::new();
-    let mut data_types_found: BTreeSet<&str> = BTreeSet::new();
     let mut persisted = 0u64;
 
     for (finding_key, agg) in findings {
-        categories_found.insert(agg.category);
-        data_types_found.insert(agg.data_type_id);
         let samples: Vec<String> = agg.masked_samples.iter().cloned().collect();
         let existing_id: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "DataStoreFinding"
@@ -1133,10 +1128,10 @@ async fn persist_findings_and_issues(
             .bind(project_id)
             .bind(store_id)
             .bind(finding_key)
-            .bind(agg.data_type_id)
-            .bind(agg.data_type_name)
-            .bind(agg.category)
-            .bind(agg.sensitivity)
+            .bind(agg.data_type.id)
+            .bind(agg.data_type.name)
+            .bind(agg.data_type.category)
+            .bind(agg.data_type.sensitivity)
             .bind(&agg.location)
             .bind(agg.match_count as i32)
             .bind(agg.value_count as i32)
@@ -1148,73 +1143,6 @@ async fn persist_findings_and_issues(
             .map_err(|err| format!("Failed to insert DataStoreFinding: {err}"))?;
         }
         persisted += 1;
-    }
-
-    // Open a DataSecurityIssue when Restricted data or public-store sensitive data is detected
-    if !findings.is_empty() {
-        let has_restricted = findings.values().any(|f| f.sensitivity == "Restricted");
-        let is_public = exposure.is_some_and(|e| e.eq_ignore_ascii_case("Public"));
-        if has_restricted || is_public {
-            let issue_key = format!("sensitive-data-detected:{store_id}");
-            let severity = if is_public && has_restricted {
-                "Critical"
-            } else if has_restricted {
-                "High"
-            } else {
-                "Medium"
-            };
-            let title = format!("Sensitive data detected in {store_name}");
-            let dt_list: Vec<&str> = data_types_found.into_iter().collect();
-            let existing_issue: Option<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id" FROM "DataSecurityIssue"
-                   WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "issueKey" = $3 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(store_id)
-            .bind(&issue_key)
-            .fetch_optional(pool)
-            .await
-            .unwrap_or(None);
-
-            if let Some(iid) = existing_issue {
-                let _ = sqlx::query(
-                    r#"UPDATE "DataSecurityIssue"
-                       SET "severity" = $2,
-                           "dataTypeIds" = $3,
-                           "lastDetectedAt" = $4,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(iid)
-                .bind(severity)
-                .bind(json!(dt_list))
-                .bind(now)
-                .execute(pool)
-                .await;
-            } else {
-                let _ = sqlx::query(
-                    r#"INSERT INTO "DataSecurityIssue" (
-                           "_id", "projectId", "dataStoreId", "issueKey", "checkId",
-                           "checkGroup", "title", "severity", "status", "riskScore",
-                           "dataTypeIds", "firstDetectedAt", "lastDetectedAt",
-                           "version", "createdByActorType", "createdAt", "updatedAt"
-                       )
-                       VALUES ($1, $2, $3, $4, 'sensitive-data-content', 'Content', $5, $6, 'Open', $7, $8, $9, $9, 1, 'System', $9, $9)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(store_id)
-                .bind(&issue_key)
-                .bind(&title)
-                .bind(severity)
-                .bind(if severity == "Critical" { 90 } else { 65 })
-                .bind(json!(dt_list))
-                .bind(now)
-                .execute(pool)
-                .await;
-            }
-        }
     }
 
     Ok(persisted)
@@ -1239,120 +1167,6 @@ pub async fn count_watched_tables(pool: &PgPool) -> Result<u64, String> {
     .await
     .map_err(|err| format!("Failed to count watched tables: {err}"))?;
     Ok(res.rows_affected())
-}
-
-/// Evaluates posture checks across project `"DataStore"` rows (e.g. public
-/// exposure combined with sensitive findings) and refreshes `openIssueCount`.
-pub async fn evaluate_data_security_posture(
-    pool: &PgPool,
-    project_id_filter: Option<Uuid>,
-) -> Result<u64, String> {
-    let rows = if let Some(pid) = project_id_filter {
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "name", "exposure", COALESCE("findingCount", 0) AS "findingCount",
-                      COALESCE("isPublicByDesign", false) AS "isPublicByDesign"
-               FROM "DataStore"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-    } else {
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "name", "exposure", COALESCE("findingCount", 0) AS "findingCount",
-                      COALESCE("isPublicByDesign", false) AS "isPublicByDesign"
-               FROM "DataStore"
-               WHERE "deletedAt" IS NULL AND COALESCE("isArchived", false) = false
-               LIMIT 500"#,
-        )
-        .fetch_all(pool)
-        .await
-    }
-    .map_err(|err| format!("Failed to load DataStores for posture eval: {err}"))?;
-
-    let now = Utc::now();
-    let mut evaluated = 0u64;
-    for r in rows {
-        let store_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let name: String = r.try_get("name").unwrap_or_default();
-        let exposure: Option<String> = r.try_get("exposure").unwrap_or(None);
-        let finding_count: i32 = r.try_get("findingCount").unwrap_or(0);
-        let is_public_by_design: bool = r.try_get("isPublicByDesign").unwrap_or(false);
-
-        let is_public = exposure.is_some_and(|e| e.eq_ignore_ascii_case("Public"));
-        let issue_key = format!("public-sensitive-store:{store_id}");
-        if is_public && !is_public_by_design && finding_count > 0 {
-            let existing: Option<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id" FROM "DataSecurityIssue"
-                   WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "issueKey" = $3 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(store_id)
-            .bind(&issue_key)
-            .fetch_optional(pool)
-            .await
-            .unwrap_or(None);
-            if let Some(iid) = existing {
-                let _ = sqlx::query(
-                    r#"UPDATE "DataSecurityIssue" SET "status" = 'Open', "lastDetectedAt" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(iid)
-                .bind(now)
-                .execute(pool)
-                .await;
-            } else {
-                let _ = sqlx::query(
-                    r#"INSERT INTO "DataSecurityIssue" (
-                           "_id", "projectId", "dataStoreId", "issueKey", "checkId", "checkGroup",
-                           "title", "severity", "status", "riskScore", "firstDetectedAt", "lastDetectedAt",
-                           "version", "createdByActorType", "createdAt", "updatedAt"
-                       )
-                       VALUES ($1, $2, $3, $4, 'public-sensitive-store', 'Exposure', $5, 'Critical', 'Open', 95, $6, $6, 1, 'System', $6, $6)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(store_id)
-                .bind(&issue_key)
-                .bind(format!("Public data store `{name}` contains sensitive data"))
-                .bind(now)
-                .execute(pool)
-                .await;
-            }
-        } else {
-            let _ = sqlx::query(
-                r#"UPDATE "DataSecurityIssue"
-                   SET "status" = 'Resolved', "resolvedAt" = $4, "updatedAt" = NOW()
-                   WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "issueKey" = $3
-                     AND "deletedAt" IS NULL AND COALESCE("status", 'Open') = 'Open'"#,
-            )
-            .bind(project_id)
-            .bind(store_id)
-            .bind(&issue_key)
-            .bind(now)
-            .execute(pool)
-            .await;
-        }
-
-        let open_issues: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM "DataSecurityIssue"
-               WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL AND COALESCE("status", 'Open') = 'Open'"#,
-        )
-        .bind(store_id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-        let _ = sqlx::query(
-            r#"UPDATE "DataStore" SET "openIssueCount" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-        )
-        .bind(store_id)
-        .bind(open_issues as i32)
-        .execute(pool)
-        .await;
-        evaluated += 1;
-    }
-    Ok(evaluated)
 }
 
 fn is_postgres_target(kind: &str, conn_url: &str) -> bool {
@@ -1446,6 +1260,17 @@ pub async fn collect_store_with_deps(
     store_id: Uuid,
 ) -> Result<Option<crate::data_observability::table_health_ingest::TableHealthIngestResult>, String>
 {
+    // Collecting here connects OneUptime's own workers to the store: held back
+    // from a trial without a card (`ou_db_pg::trial_features`), for stores saved
+    // before that was asked too.
+    if !deps
+        .trial_gate
+        .may_use(&project_id.to_string())
+        .await
+        .map_err(|err| format!("Failed to read whether project {project_id} may collect: {err}"))?
+    {
+        return Ok(None);
+    }
     let Some(clickhouse) = deps.clickhouse.clone() else {
         return Err(
             "Data Observability cannot collect a store: the telemetry database is not reachable from this process.".to_string(),
@@ -1582,29 +1407,8 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                     summary: format!("Updated watched table counts for {count} stores"),
                 })
             }
-            "DataSecurity:EvaluateAll" => {
-                let count = evaluate_data_security_posture(&self.deps.pool, None)
-                    .await
-                    .map_err(HandlerError::Failed)?;
-                Ok(JobExecutionResult {
-                    records_processed: count,
-                    summary: format!("Evaluated Data Security posture for {count} stores"),
-                })
-            }
-            "DataSecurity:EvaluateProject" => {
-                let pid = extract_uuid_payload(ctx, "projectId");
-                let count = evaluate_data_security_posture(&self.deps.pool, pid)
-                    .await
-                    .map_err(HandlerError::Failed)?;
-                Ok(JobExecutionResult {
-                    records_processed: count,
-                    summary: format!("Evaluated Data Security posture for {count} stores"),
-                })
-            }
             // Honest non-faking handlers: never advance cursors or stamp fake lastReadAt
-            "DataSecurity:Discover"
-            | "DataSecurity:DiscoverProject"
-            | "DataSecurity:ReadDueConnections"
+            "DataSecurity:ReadDueConnections"
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:ScanProjectTelemetry"

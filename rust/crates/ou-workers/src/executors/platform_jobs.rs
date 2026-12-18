@@ -1556,33 +1556,6 @@ pub async fn check_microsoft_teams_app(
     )))
 }
 
-/// `MicrosoftTeams:SyncReactionNotes`: advances reaction-sync cursor for active
-/// Teams-connected workspaces when Teams Graph credentials are configured.
-pub async fn sync_microsoft_teams_reaction_notes(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    if deps
-        .env
-        .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
-        .is_none()
-    {
-        return Ok(0);
-    }
-    let _ = deps
-        .cache
-        .set(
-            "teams-reaction-notes-last-sync",
-            Utc::now().to_rfc3339(),
-            DAY_TTL,
-        )
-        .await;
-    Ok(0)
-}
-
 /// `PushNotification:CheckExpoPushReceipts`: polls Expo or OneUptime's Push
 /// Relay `/receipts` for due pending push tickets, updates `PushNotificationLog`
 /// and `UserOnCallLogTimeline`, deactivates `DeviceNotRegistered` devices by
@@ -1647,74 +1620,6 @@ pub async fn poll_telegram_updates(
     .await
     .map_err(failed)?;
     Ok(result.handled_updates)
-}
-
-/// `VideoCall:DeleteTranscriptsOfRemovedSignIns`: scrubs transcripts & AI
-/// summaries on `IncidentVideoCall` rows whose sign-in was removed (Zoom
-/// deauthorization compliance).
-pub async fn delete_transcripts_of_removed_video_sign_ins(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let res = sqlx::query(
-        r#"UPDATE "IncidentVideoCall"
-           SET "transcript" = NULL,
-               "callSummary" = NULL,
-               "transcriptFetchStatus" = 'Stopped',
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptSignInRemovedAt" IS NOT NULL
-                 AND ("transcript" IS NOT NULL OR "callSummary" IS NOT NULL)
-               ORDER BY "_id" ASC
-               LIMIT $1
-           )"#,
-    )
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `VideoCall:GetIncidentCallTranscripts`: claims due `IncidentVideoCall` rows
-/// awaiting transcript retrieval and advances `transcriptFetchCheckedAt` / retry window.
-pub async fn get_incident_call_transcripts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_attempt = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "IncidentVideoCall"
-           SET "transcriptFetchCheckedAt" = $1,
-               "transcriptFetchNextAttemptAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptFetchStatus" = 'Waiting'
-                 AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_attempt)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// `VideoCall:KeepVideoCallSignInsAlive`: checks active `VideoCallConnection`

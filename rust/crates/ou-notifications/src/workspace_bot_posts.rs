@@ -89,7 +89,7 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     utf8_percent_encode(value, URI_COMPONENT).to_string()
 }
 
@@ -321,15 +321,15 @@ fn is_mattermost_channel_name(value: &str) -> bool {
 /// Why a call to a Mattermost or Matrix server failed: its status, when it answered, and the
 /// words a person reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ServerError {
-    status: Option<u16>,
-    message: String,
+pub(crate) struct ServerError {
+    pub(crate) status: Option<u16>,
+    pub(crate) message: String,
 }
 
 /// A project's Mattermost server, as its connection names it.
-struct MattermostServer {
-    url: String,
-    token: String,
+pub(crate) struct MattermostServer {
+    pub(crate) url: String,
+    pub(crate) token: String,
     team_id: Option<String>,
 }
 
@@ -406,6 +406,24 @@ impl WorkspaceBotPosts {
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.ssrf_policy = policy;
         self
+    }
+
+    /// The Slack client posted through.
+    pub(crate) fn slack_client(&self) -> &SlackClient {
+        &self.slack
+    }
+
+    /// The Microsoft Teams client posted through.
+    pub fn teams_client(&self) -> &MicrosoftTeamsClient {
+        &self.teams
+    }
+
+    /// Whether this server is configured with a Microsoft Teams app.
+    pub fn has_teams_app(&self) -> bool {
+        self.teams_app
+            .client_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
     }
 
     /// Whether a master admin blocked the project (`BlockedProjectNotifications.isBlocked`);
@@ -1233,7 +1251,7 @@ impl WorkspaceBotPosts {
     // ----------------------------------------------------------- Mattermost
 
     /// One call to a project's Mattermost or Matrix server.
-    async fn call_server(
+    pub(crate) async fn call_server(
         &self,
         workspace_type: WorkspaceType,
         method: Method,
@@ -1701,7 +1719,7 @@ fn teams_channel(channel: &Value, team_id: &str) -> Channel {
 }
 
 /// A chat the connection keeps, by its id (`availableChats`).
-fn chat_of<'a>(misc_data: &'a Value, chat_id: &str) -> Option<&'a Value> {
+pub(crate) fn chat_of<'a>(misc_data: &'a Value, chat_id: &str) -> Option<&'a Value> {
     misc_data
         .get("availableChats")
         .and_then(Value::as_object)?
@@ -1827,7 +1845,7 @@ fn mattermost_channel(channel: &Value) -> Option<Channel> {
     Some(read)
 }
 
-fn mattermost_server(auth: &ProjectAuth) -> Result<MattermostServer, String> {
+pub(crate) fn mattermost_server(auth: &ProjectAuth) -> Result<MattermostServer, String> {
     let (url, token, team_id) = auth
         .mattermost_credentials()
         .ok_or_else(|| cannot_post_as_bot_reason(WorkspaceType::Mattermost, true))?;
@@ -1838,7 +1856,7 @@ fn mattermost_server(auth: &ProjectAuth) -> Result<MattermostServer, String> {
     })
 }
 
-fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), String> {
+pub(crate) fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), String> {
     auth.matrix_credentials()
         .ok_or_else(|| cannot_post_as_bot_reason(WorkspaceType::Matrix, true))
 }

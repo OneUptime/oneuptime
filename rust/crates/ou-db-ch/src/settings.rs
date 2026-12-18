@@ -16,6 +16,8 @@ pub const DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS: u64 = 1_000;
 pub const DEFAULT_MAX_CONCURRENT_INSERTS: usize = 4;
 /// Default maximum merged NDJSON payload bytes per ClickHouse insert (`TELEMETRY_FANIN_MAX_BATCH_BYTES` = 32 MiB).
 pub const DEFAULT_MAX_MERGED_BATCH_BYTES: usize = 32 * 1024 * 1024;
+/// Default maximum rows per merged WAL insert (Node's `TELEMETRY_FANIN_MAX_BATCH_ROWS`).
+pub const DEFAULT_MAX_MERGED_BATCH_ROWS: usize = 100_000;
 
 /// 3 GiB default per-query memory ceiling.
 pub const DEFAULT_MAX_MEMORY_USAGE_BYTES: u64 = 3_221_225_472;
@@ -590,6 +592,11 @@ pub struct ClickHouseInsertSettings {
     pub max_concurrent_inserts: usize,
     /// Maximum merged NDJSON payload size per ClickHouse insert during WAL drain (default `32 MiB`).
     pub max_merged_batch_bytes: usize,
+    /// Maximum rows per ClickHouse insert during WAL drain
+    /// (`TELEMETRY_FANIN_MAX_BATCH_ROWS`, default `100000`, Node's
+    /// `TelemetryFanInWriter` batch): records are merged up to it, and one
+    /// holding more is split.
+    pub max_merged_batch_rows: usize,
     /// Additional validated ClickHouse HTTP settings appended as query parameters.
     pub additional_settings: BTreeMap<String, String>,
     /// `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT`: inserts into the
@@ -614,6 +621,7 @@ impl Default for ClickHouseInsertSettings {
             async_insert_busy_timeout_ms: DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
             max_concurrent_inserts: DEFAULT_MAX_CONCURRENT_INSERTS,
             max_merged_batch_bytes: DEFAULT_MAX_MERGED_BATCH_BYTES,
+            max_merged_batch_rows: DEFAULT_MAX_MERGED_BATCH_ROWS,
             additional_settings: BTreeMap::new(),
             metrics_distributed_foreground_insert: false,
         }
@@ -670,6 +678,14 @@ impl ClickHouseInsertSettings {
             &mut warnings,
         ))
         .unwrap_or(DEFAULT_MAX_MERGED_BATCH_BYTES);
+        let max_merged_batch_rows = usize::try_from(env.parse_int(
+            "TELEMETRY_FANIN_MAX_BATCH_ROWS",
+            i64::try_from(DEFAULT_MAX_MERGED_BATCH_ROWS).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_MAX_MERGED_BATCH_ROWS);
         let metrics_distributed_foreground_insert = env.parse_switch(
             "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
             false,
@@ -687,6 +703,7 @@ impl ClickHouseInsertSettings {
             async_insert_busy_timeout_ms: busy_timeout_ms,
             max_concurrent_inserts,
             max_merged_batch_bytes,
+            max_merged_batch_rows,
             additional_settings: BTreeMap::new(),
             metrics_distributed_foreground_insert,
         }

@@ -23,6 +23,7 @@ export interface GlobalConfig {
   amazonSesRegion?: string | null;
   amazonSesSecretAccessKey?: string | null;
   backupScriptLastRun?: JSONValue | null;
+  blockedEmailDomains?: string | null;
   brandingDarkLogo?: string | null;
   brandingFavicon?: string | null;
   brandingLogo?: string | null;
@@ -222,6 +223,7 @@ export type GlobalConfigColumn =
   | "amazonSesRegion"
   | "amazonSesSecretAccessKey"
   | "backupScriptLastRun"
+  | "blockedEmailDomains"
   | "brandingDarkLogo"
   | "brandingFavicon"
   | "brandingLogo"
@@ -454,6 +456,7 @@ export const GlobalConfigDescriptor: DatabaseModelDescriptor<
     amazonSesRegion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     amazonSesSecretAccessKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true },
     backupScriptLastRun: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
+    blockedEmailDomains: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true },
     brandingDarkLogo: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true },
     brandingFavicon: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true },
     brandingLogo: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true },
