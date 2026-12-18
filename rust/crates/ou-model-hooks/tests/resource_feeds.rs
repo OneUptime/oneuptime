@@ -456,9 +456,8 @@ async fn a_resource_nobody_adds_was_created_automatically() -> TestResult {
         .unwrap_or_default();
     assert!(
         more.contains("OneUptime created this cloud resource on its own.")
-            && more.contains(
-                "**Provider resource ID**: `/subscriptions/1/virtualMachines/vm-web-01`"
-            )
+            && more
+                .contains("**Provider resource ID**: `/subscriptions/1/virtualMachines/vm-web-01`")
             && !more.contains("4f1c2b"),
         "{more}"
     );
