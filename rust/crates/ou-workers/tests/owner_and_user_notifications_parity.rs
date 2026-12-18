@@ -1984,3 +1984,128 @@ async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_
     assert_eq!(posted, ["/channel"]);
     Ok(())
 }
+
+// ============================================================================
+// A Mattermost message goes to the address its server's host name was checked at (Node's
+// SafeWebhookRequest): looked up once, checked, and every request of the send pinned to it
+// ============================================================================
+
+/// Answers each host name from the test's own table, counting the lookups.
+#[derive(Debug, Default)]
+struct TableResolver {
+    answers: std::collections::HashMap<String, Vec<std::net::IpAddr>>,
+    lookups: AtomicUsize,
+}
+
+#[async_trait]
+impl ou_notifications::smtp_egress::HostResolver for TableResolver {
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.answers
+            .get(host)
+            .cloned()
+            .ok_or_else(|| format!("{host} is not a name this test knows"))
+    }
+}
+
+#[tokio::test]
+async fn a_mattermost_message_goes_to_the_address_its_server_was_checked_at() -> TestResult {
+    const SECRET: &str = "notifications-test-secret";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Chat",
+        "chat-owner@acme.test",
+        "Chat Owner",
+        None,
+        None,
+    )
+    .await?;
+    // Mattermost answers on a local port, under a host name only the test's resolver knows:
+    // the system's resolver cannot find it, so a request reaches it only at the address the
+    // check was made with.
+    let (receiver, received) =
+        start_recording_http_server(StatusCode::OK, r#"{"id":"mm-1"}"#).await?;
+    let port = receiver.rsplit(':').next().ok_or("a port")?.to_string();
+    let connection = json!({
+        "serverUrl": format!("http://chat.mattermost.test:{port}"),
+        "accessToken": "mm-bot-token",
+        "botUserId": "bot-1",
+    });
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           (_id, version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES ($1, 1, $2, 'Mattermost', 'team-1', $3, '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(connection.to_string())
+    .execute(&pool)
+    .await?;
+    let about = NotificationAbout {
+        project_id: Some(project_id),
+        user_id: Some(user_id),
+        ..NotificationAbout::default()
+    };
+    let mut env = EnvSource::new();
+    env.set("ENCRYPTION_SECRET", SECRET);
+    let local_allowed = SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+
+    // The name resolves to the server's own address, which the policy allows: the message is
+    // sent there, all of its requests at the address checked, after one lookup.
+    let resolver = Arc::new(TableResolver {
+        answers: [(
+            "chat.mattermost.test".to_string(),
+            vec![std::net::IpAddr::from([127, 0, 0, 1])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TableResolver::default()
+    });
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(local_allowed.clone())
+        .with_host_resolver(resolver.clone());
+    let sent = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert!(sent.sent, "{}", sent.status_message);
+    assert_eq!(sent.provider_id.as_deref(), Some("mm-1"));
+    let paths: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(paths, ["/api/v4/channels/direct", "/api/v4/posts"]);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+
+    // The same name resolving to an address the policy refuses: refused before anything is
+    // sent, and the bot token goes nowhere.
+    let refusing = Arc::new(TableResolver {
+        answers: [(
+            "chat.mattermost.test".to_string(),
+            vec![std::net::IpAddr::from([169, 254, 169, 254])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TableResolver::default()
+    });
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(local_allowed)
+        .with_host_resolver(refusing);
+    let refused = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert!(!refused.sent);
+    assert!(
+        refused
+            .status_message
+            .starts_with("Mattermost server URL refused:"),
+        "{}",
+        refused.status_message
+    );
+    assert_eq!(received.lock().len(), 2);
+    Ok(())
+}
