@@ -101,7 +101,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-event-connection/{}/blocking/turn-off", "#14511"),
     ("POST", "/api/security-event-connection/{}/blocking/turn-on", "#14511"),
     ("POST", "/api/security-event-connection/{}/crowdsec/lift-ban", "#14511"),
-    ("POST", "/api/security-event-destination/test", "#14511"),
     ("POST", "/api/security-event/attack-campaigns", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block-check", "#14511"),
