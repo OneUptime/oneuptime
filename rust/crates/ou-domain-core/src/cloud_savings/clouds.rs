@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The tracking issue named where this server does less than Node did for a saving.
-pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
+/// The issue that tracks Fix in code on a saving, which this server does not do yet.
+pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14929";
 
 /// How long the AWS identity read from STS is kept (Node's `IDENTITY_CACHE_MS`).
 pub const AWS_IDENTITY_KEPT: Duration = Duration::from_secs(60 * 60);
@@ -246,7 +246,9 @@ impl Clouds {
                                 "Cloud connections: this OneUptime has no Cloud Connect access key ({CLOUD_CONNECT_AWS_ACCESS_KEY_ID}) and no AWS credentials of its own, so the IAM role way of connecting AWS is not offered. {error}"
                             );
                             // No AWS here at all is how most installations run: said quietly.
-                            if error.starts_with("No AWS credentials") {
+                            if error.starts_with(
+                                ou_notifications::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE,
+                            ) {
                                 tracing::debug!("{words}");
                             } else {
                                 tracing::warn!("{words}");

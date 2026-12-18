@@ -1253,8 +1253,9 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             "/api/workspace-notification-summary/test/{}",
             Uuid::new_v4()
         ))
+        // Served: a summary that is not the project's is nobody's to test.
         .answers(
-            not_served("Testing a workspace summary is not served by this OneUptime server yet."),
+            not_a_member(),
             credentials_required(),
             test_refused(),
             not_a_member(),

@@ -626,3 +626,35 @@ async fn a_line_item_adds_an_amount_to_one_account_or_group() -> TestResult {
     assert_eq!(column("recurrence").await?.as_deref(), Some("Once"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_cloud_resource_a_person_archives_is_theirs_and_one_they_restore_is_left_be() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let resources = table("CloudResource")?;
+    let swept = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "CloudResource"
+               (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "isArchived", "autoArchivedAt")
+               VALUES (1, $1::uuid, 'volume', 'volume', gen_random_uuid()::text, 'resource', FALSE, now())
+               RETURNING _id"#,
+        )
+        .bind(PROJECT)
+        .fetch_one(&pool)
+        .await
+    };
+    let (archived, restored, renamed) = (swept().await?, swept().await?, swept().await?);
+    for (id, data) in [
+        (archived, json!({ "isArchived": true })),
+        (restored, json!({ "isArchived": false })),
+        (renamed, json!({ "name": "disk" })),
+    ] {
+        assert_eq!(update(&service, resources, by_id(id), data).await?, 1);
+    }
+    let mark = |id| text_of(&pool, "CloudResource", "autoArchivedAt", id);
+    assert_eq!(mark(archived).await?, None);
+    assert!(mark(restored).await?.is_some());
+    assert!(mark(renamed).await?.is_some());
+    Ok(())
+}

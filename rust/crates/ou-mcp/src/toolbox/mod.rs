@@ -27,6 +27,7 @@ mod containers;
 mod context;
 mod error;
 mod exceptions;
+mod insights;
 mod logs;
 mod meaning;
 mod metrics;
@@ -394,6 +395,13 @@ static TOOLS: &[Tool] = &[
         products: &[ProductKey::Rum],
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(rum::query_rum_web_vitals(read, args)),
+    },
+    Tool {
+        name: "query_ai_insights",
+        gate: Gate::ReadsTable("AIInsight"),
+        products: &[ProductKey::AIInsights],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(insights::query_ai_insights(read, args)),
     },
     Tool {
         name: "query_telemetry_resources",

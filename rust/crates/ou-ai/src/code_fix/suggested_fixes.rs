@@ -1,0 +1,67 @@
+//! What the fixes OneUptime AI offers outside Code read - the fix pull request of an
+//! incident's or alert's investigation ([`super::fix_from_incident`]) - and start when a person
+//! asks: Code's gate, the repositories a person may use in Code, Code's runs, and the
+//! repositories a fix's facts resolve to.
+
+use std::fmt;
+use std::sync::Arc;
+
+use ou_db_pg::PgService;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::start_gate::StartGate;
+use crate::code_task::readiness::CodeFixReadiness;
+use crate::code_task::reads::Runs;
+use crate::code_task::CodeTaskApiState;
+
+/// What the offered fixes read: Code's state, and the readiness checks that resolve a fix's
+/// repository.
+#[derive(Clone)]
+pub struct SuggestedFixes {
+    code: Arc<CodeTaskApiState>,
+    readiness: Arc<CodeFixReadiness>,
+}
+
+/// Nothing of the stores is printed.
+impl fmt::Debug for SuggestedFixes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SuggestedFixes")
+            .field("readiness", &self.readiness)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SuggestedFixes {
+    /// The fixes read through Code's `code` state, their repositories resolved by `readiness`.
+    pub fn new(code: Arc<CodeTaskApiState>, readiness: Arc<CodeFixReadiness>) -> Self {
+        Self { code, readiness }
+    }
+
+    /// The records, written through the model service.
+    pub(crate) fn db(&self) -> &PgService {
+        self.code.db()
+    }
+
+    /// The statements Node writes by hand run on it.
+    pub(crate) fn pool(&self) -> &PgPool {
+        self.code.pool()
+    }
+
+    /// Code's gate and the repositories a person may use, asked of a fix.
+    pub(crate) fn start_gate(&self) -> StartGate<'_> {
+        StartGate {
+            db: self.code.db(),
+            gate: self.code.gate(),
+            readiness: &self.readiness,
+        }
+    }
+
+    /// Code's runs of `project_id`.
+    pub(crate) fn runs(&self, project_id: Uuid) -> Runs<'_> {
+        Runs {
+            pool: self.code.pool(),
+            project_id,
+        }
+    }
+}

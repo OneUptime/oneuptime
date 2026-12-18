@@ -229,7 +229,17 @@ impl CodeTaskApiState {
         self
     }
 
-    fn gate(&self) -> gate::Gate<'_> {
+    /// The records Code reads and writes, through the model service.
+    pub(crate) fn db(&self) -> &PgService {
+        &self.db
+    }
+
+    /// The statements Node writes by hand run on it.
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub(crate) fn gate(&self) -> gate::Gate<'_> {
         gate::Gate {
             db: &self.db,
             pool: &self.pool,

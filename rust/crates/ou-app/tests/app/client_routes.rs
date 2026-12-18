@@ -61,9 +61,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
-    ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
-    ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
-    ("POST", "/api/telemetry/traces/drop-filter-impact", "#14411"),
     ("GET", "/api/workspace-channel-members/alert-episode/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/alert-episode/{}/add", "#14411"),
     ("GET", "/api/workspace-channel-members/alert/{}", "#14411"),
@@ -75,8 +72,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("GET", "/api/workspace-channel-members/scheduled-maintenance/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
     ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
-    ("POST", "/api/workspace-notification-summary/test/{}", "#14411"),
-    ("GET", "/notification/server-aws-identity", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
     ("ANY", "/api/service-knowledge/{}", "#14411"),
     ("POST", "/api/telemetry-ai/fix", "#14411"),
@@ -96,8 +91,8 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
     ("POST", "/api/llm-observability-connection/test", "#14466"),
     ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
-    // #14468: cloud savings.
-    ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
+    // #14929: Fix in code on a saving.
+    ("POST", "/api/cloud-savings/fix-in-code", "#14929"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
