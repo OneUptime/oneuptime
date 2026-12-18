@@ -7,12 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::llm_provider_choice::RuleLlmProviderChoice;
+use ou_ai::service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
+use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+use ou_ai::usage::AiUsage;
 use ou_ai::{
-    execute_queued_ai_run, LLMToolCall, MessageRole, PgAiRunLimitsReader, QueuedRunServices,
-    StopReason, AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
-    AI_INVESTIGATION_TLDR_FEATURE,
+    execute_queued_ai_run, LLMClient, LLMToolCall, MessageRole, PgAiRunLimitsReader,
+    QueuedRunServices, StopReason, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE,
 };
 use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -41,7 +46,8 @@ enum Reply {
     LoseTheRun,
 }
 
-/// The project's AI service, recording every call.
+/// The project's AI service, recording every call. The LLM provider a rule picks is decided as
+/// the server's AI service decides it.
 #[derive(Debug)]
 struct ScriptedProjectLlm {
     pool: PgPool,
@@ -49,6 +55,35 @@ struct ScriptedProjectLlm {
     script: Mutex<VecDeque<Reply>>,
     /// What the confidence's classification answers.
     verdict: &'static str,
+    decider: AiService,
+}
+
+/// The server's AI service on the test database, for what it decides before a call.
+fn ai_service_on(pool: &PgPool) -> AiService {
+    let service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig {
+            encryption_secret: ["engine", "tests"].join("-"),
+            ..ou_db_pg::PgServiceConfig::default()
+        },
+    ));
+    let store = Arc::new(PgAiStore::new(pool.clone(), service));
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    AiService::new(
+        store.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+        Arc::new(LLMClient::new()),
+    )
 }
 
 impl ScriptedProjectLlm {
@@ -63,6 +98,7 @@ impl ScriptedProjectLlm {
             seen: Mutex::default(),
             script: Mutex::new(script.into()),
             verdict,
+            decider: ai_service_on(pool),
         })
     }
 
@@ -80,6 +116,16 @@ impl ScriptedProjectLlm {
 impl ProjectLlm for ScriptedProjectLlm {
     async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
         Ok(())
+    }
+
+    async fn decide_llm_provider(
+        &self,
+        project_id: Uuid,
+        picked_provider_id: Option<Uuid>,
+    ) -> RuleLlmProviderChoice {
+        self.decider
+            .decide_llm_provider(project_id, picked_provider_id)
+            .await
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
@@ -390,6 +436,105 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
             .starts_with("{\"analysisMarkdown\":"));
         assert!(!calls[0].messages[1].content.contains("impact-numbers"));
     }
+    Ok(())
+}
+
+/// The run's provider, as its rule picked it: its activity says which it used, or why another,
+/// first, and every call of the run is handed the pick only when it is used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_says_which_llm_provider_it_uses_when_its_rule_picked_one() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let provider = |name: &'static str, is_default: bool| {
+        let pool = f.pool.clone();
+        let project = f.project;
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "LlmProvider" (version, "projectId", name, slug, "llmType", "isGlobalLlm", "isDefault")
+                   VALUES (1, $1, $2, $3, 'OpenAI', FALSE, $4) RETURNING "_id""#,
+            )
+            .bind(project)
+            .bind(name)
+            .bind(format!("provider-{}", Uuid::new_v4().simple()))
+            .bind(is_default)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    provider("Team default", true).await?;
+    let picked = provider("Claude for incidents", false).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "llmProviderId" = $2 WHERE "_id" = $1"#)
+        .bind(f.run)
+        .bind(picked)
+        .execute(&f.pool)
+        .await?;
+    let said = |pool: PgPool, run: Uuid| async move {
+        sqlx::query_as::<_, (String, Option<Value>)>(
+            r#"SELECT "eventType", "resultSummary" FROM "AIRunEvent"
+                WHERE "aiRunId" = $1 ORDER BY "sequence""#,
+        )
+        .bind(run)
+        .fetch_all(&pool)
+        .await
+    };
+
+    // The pick, which the project may use: said as information, and handed to every call.
+    let llm = ScriptedProjectLlm::new(&f.pool, vec![Reply::Report]);
+    f.investigate(&llm).await?;
+    let events = said(f.pool.clone(), f.run).await?;
+    assert_eq!(events[0].0, "RunStarted");
+    assert_eq!(
+        events[1],
+        (
+            "ProgressLog".to_string(),
+            Some(json!({
+                "message": "Using Claude for incidents, the rule's LLM provider",
+                "severity": "Info",
+                "llmProvider": { "source": "RulePick", "providerName": "Claude for incidents" }
+            }))
+        )
+    );
+    let calls = llm.seen.lock().clone();
+    assert!(!calls.is_empty());
+    assert!(calls
+        .iter()
+        .all(|call| call.llm_provider_id == Some(picked)));
+
+    // Gone by the next attempt: the project's default, with a warning, and no call is handed
+    // the pick - each finds the project's provider itself.
+    sqlx::query(r#"UPDATE "LlmProvider" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(picked)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query(r#"UPDATE "AIRun" SET status = 'Running' WHERE "_id" = $1"#)
+        .bind(f.run)
+        .execute(&f.pool)
+        .await?;
+    let llm = ScriptedProjectLlm::new(&f.pool, vec![Reply::Report]);
+    f.investigate(&llm).await?;
+    let events = said(f.pool.clone(), f.run).await?;
+    let second_start = events
+        .iter()
+        .rposition(|(event_type, _)| event_type == "RunStarted")
+        .ok_or("no second attempt")?;
+    assert_eq!(
+        events[second_start + 1],
+        (
+            "ProgressLog".to_string(),
+            Some(json!({
+                "message": "Using Team default, the project's default LLM provider, because the rule's provider is no longer available",
+                "severity": "Warning",
+                "llmProvider": {
+                    "source": "ProjectDefault",
+                    "providerName": "Team default",
+                    "fallbackReason": "Unavailable"
+                }
+            }))
+        )
+    );
+    let calls = llm.seen.lock().clone();
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|call| call.llm_provider_id.is_none()));
     Ok(())
 }
 

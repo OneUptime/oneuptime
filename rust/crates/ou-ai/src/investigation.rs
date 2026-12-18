@@ -271,7 +271,7 @@ pub struct InvestigationServices {
 }
 
 /// A claimed run, and what it investigates.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct InvestigationToRun {
     /// `AIRun._id`, whose status is `Running`.
     pub run_id: Uuid,
@@ -283,8 +283,12 @@ pub struct InvestigationToRun {
     pub subject_id: Uuid,
     /// Who started it, when a person did.
     pub user_id: Option<Uuid>,
-    /// The LLM provider its rule picked.
+    /// The LLM provider every call of the run is handed: the one its rule picked, when it is
+    /// used (`RuleLlmProviderChoice.llmProviderId`).
     pub llm_provider_id: Option<Uuid>,
+    /// What the run's activity says first of its provider, when a rule picked one: the provider
+    /// it used, or why it used another (`LlmProviderChoice.getEventSummary`).
+    pub llm_provider_event: Option<Value>,
 }
 
 /// What an attempt stops with once its run is another's (`AI_RUN_ATTEMPT_SUPERSEDED_MESSAGE`):
@@ -582,6 +586,16 @@ pub async fn run_agentic_investigation(
             ..ActivityEvent::default()
         })
         .await;
+    // When a rule picked the run's LLM provider: which it uses, or why another, first.
+    if let Some(llm_provider_event) = run.llm_provider_event.clone() {
+        activity
+            .emit(ActivityEvent {
+                event_type: "ProgressLog",
+                result_summary: Some(llm_provider_event),
+                ..ActivityEvent::default()
+            })
+            .await;
+    }
 
     // What the project's team wrote for OneUptime AI, and the notes of the AI rules that
     // investigate this incident or alert and match it: first in the prompt, and recorded in the
@@ -1063,6 +1077,13 @@ pub async fn execute_queued_ai_run(
         return Err("Either runId or securityCaseId is required.".to_string());
     };
 
+    // The LLM provider the run uses: the one the rule that started it picks, else what it falls
+    // back to; every call of the run uses it (`LlmProviderChoice.decideForRun`). A run no rule
+    // picked one for reads and says nothing more.
+    let llm_provider = services
+        .project_llm
+        .decide_llm_provider(project_id, preferred_provider)
+        .await;
     let llm_backend = investigation_llm_backend(
         Arc::clone(&services.project_llm),
         project_id,
@@ -1070,7 +1091,7 @@ pub async fn execute_queued_ai_run(
         subject_id,
         resolved_run_id,
         None,
-        preferred_provider,
+        llm_provider.llm_provider_id,
     );
 
     run_agentic_investigation(
@@ -1090,7 +1111,8 @@ pub async fn execute_queued_ai_run(
             subject_kind,
             subject_id,
             user_id: None,
-            llm_provider_id: preferred_provider,
+            llm_provider_id: llm_provider.llm_provider_id,
+            llm_provider_event: llm_provider.event_summary(),
         },
     )
     .await

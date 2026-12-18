@@ -96,8 +96,12 @@ pub struct ChatMember {
 pub enum ChatRefusal {
     /// Their chat account is not connected to a OneUptime account in the project.
     NotConnected,
-    /// Anything else, in the words they are told.
+    /// Anything else about them or the record, in the words they are told.
     Said(String),
+    /// Something passing stopped it - the database could not be read, a write failed for a
+    /// reason that is no answer about them - in the words that ask them to try again. What
+    /// acts on its own, such as a job, tries again itself.
+    Unavailable(String),
 }
 
 impl ChatRefusal {
@@ -105,7 +109,7 @@ impl ChatRefusal {
     pub fn text(&self, workspace: ChatWorkspace<'_>) -> String {
         match self {
             Self::NotConnected => not_connected_message(workspace),
-            Self::Said(text) => text.clone(),
+            Self::Said(text) | Self::Unavailable(text) => text.clone(),
         }
     }
 
@@ -117,7 +121,7 @@ impl ChatRefusal {
 /// A database read that failed: the person is asked to try again, the cause logged.
 fn unreadable(error: &sqlx::Error) -> ChatRefusal {
     tracing::warn!(error = %error, "Could not read who acts on a chat action.");
-    ChatRefusal::said(TRY_AGAIN_MESSAGE)
+    ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
 }
 
 /// What `user_id` may do in `project_id` now, as the dashboard reads it for a request of
@@ -179,7 +183,7 @@ pub async fn member_props(
         .await
         .map_err(|error| {
             tracing::warn!(error = %error, "Could not read a chat member's permissions.");
-            ChatRefusal::said(TRY_AGAIN_MESSAGE)
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
         })?;
     if !props.user_tenant_access_permission.contains_key(&project) {
         return Err(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE));
@@ -586,7 +590,7 @@ async fn unreadable_refusal(
 /// person asked to try again.
 fn failed(error: &DbError, action: &str) -> ChatRefusal {
     tracing::error!(error = %error, "A chat action failed.");
-    ChatRefusal::Said(format!("Could not {action}. Please try again in a minute."))
+    ChatRefusal::Unavailable(format!("Could not {action}. Please try again in a minute."))
 }
 
 /// What a refused write tells the person who asked for it.
@@ -754,14 +758,21 @@ mod tests {
                     .to_owned()
             )
         );
+        // Something passing is no answer about the person: they are asked to try again, and
+        // what acts on its own tries again itself.
         assert_eq!(
             write_refusal(
                 DbError::Database("connection reset".to_owned()),
                 "acknowledge this incident"
             ),
-            ChatRefusal::Said(
+            ChatRefusal::Unavailable(
                 "Could not acknowledge this incident. Please try again in a minute.".to_owned()
             )
+        );
+        assert_eq!(
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+                .text(ChatWorkspace::MicrosoftTeams("tenant")),
+            TRY_AGAIN_MESSAGE
         );
     }
 
