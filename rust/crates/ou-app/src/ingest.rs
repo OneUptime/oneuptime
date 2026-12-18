@@ -44,8 +44,8 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::oidc::{verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet, GOOGLE_ISSUERS};
 use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
-use ou_config::EnvSource;
-use ou_db_ch::WalConfig;
+use ou_config::{ConfigWarning, EnvSource};
+use ou_db_ch::{ClickHouseClient, TelemetryWriterClient, TelemetryWriterSettings, WalConfig};
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -73,6 +73,10 @@ use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
 use ou_ingest::source_maps::{self, SourceMapState};
+use ou_ingest::telemetry_writer::{
+    WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
+};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
 use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
@@ -1013,6 +1017,85 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     state
 }
 
+/// What a telemetry writer takes at once: the posts and the bytes of them it
+/// holds (`TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS`,
+/// `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES`), and the posts it inserts
+/// (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`).
+struct TelemetryWriterLimits {
+    max_inflight_requests: usize,
+    max_inflight_bytes: u64,
+    concurrent_inserts: usize,
+}
+
+impl TelemetryWriterLimits {
+    fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let whole = |key: &str, default: usize, warnings: &mut Vec<ConfigWarning>| {
+            let fallback = i64::try_from(default).unwrap_or(i64::MAX);
+            let value = env.parse_int(key, fallback, Some(1), None, warnings);
+            usize::try_from(value).unwrap_or(default)
+        };
+        let bytes = usize::try_from(DEFAULT_WRITER_MAX_INFLIGHT_BYTES).unwrap_or(usize::MAX);
+        Self {
+            max_inflight_requests: whole(
+                "TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS",
+                DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
+                warnings,
+            ),
+            max_inflight_bytes: u64::try_from(whole(
+                "TELEMETRY_WRITER_MAX_INFLIGHT_BYTES",
+                bytes,
+                warnings,
+            ))
+            .unwrap_or(u64::MAX),
+            // The ClickHouse client says what is wrong with this one.
+            concurrent_inserts: whole(
+                "TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS",
+                DEFAULT_WRITER_CONCURRENT_INSERTS,
+                &mut Vec::new(),
+            ),
+        }
+    }
+
+    /// Holds the telemetry writer of `state` to them.
+    fn hold(&self, state: TelemetryState) -> TelemetryState {
+        state
+            .shedding
+            .set_writer_limits(self.max_inflight_requests, self.max_inflight_bytes);
+        state.with_writer_concurrent_inserts(self.concurrent_inserts)
+    }
+}
+
+/// The ClickHouse client that drains the write-ahead log of `composition`:
+/// through the telemetry writers when `TELEMETRY_WRITER_URL` names them
+/// (#14694), else into ClickHouse itself.
+pub(crate) fn wal_delivery_client(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> Result<ClickHouseClient, String> {
+    let client = composition.datastores.clickhouse.clone();
+    let mut warnings = Vec::new();
+    let settings = TelemetryWriterSettings::from_env(&composition.env, &mut warnings);
+    log_setting_warnings(&warnings);
+    let Some(settings) = settings else {
+        return Ok(client);
+    };
+    let limits = CacheRateLimitStore::new(composition.datastores.app_cache());
+    let cluster_key = ClusterKeyAuthorization::new(
+        composition.env.get_non_empty("ONEUPTIME_SECRET"),
+        signing_key.active_key(),
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(limits))),
+        ClientIpResolver::from_env(&composition.env),
+    )
+    .installation_cluster_key();
+    let writer = TelemetryWriterClient::new(settings, &cluster_key)
+        .map_err(|error| format!("TELEMETRY_WRITER_URL: {error}"))?;
+    tracing::info!(
+        url = writer.url(),
+        "Telemetry is posted to the telemetry writers (TELEMETRY_WRITER_URL), which insert it into ClickHouse."
+    );
+    Ok(client.delivering_through(writer))
+}
+
 /// Builds the production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys,
 /// ClickHouse insert fallback, and the shared production [`ou_telemetry::OtlpIngestService`]
 /// (`#14435`).
@@ -1043,13 +1126,21 @@ pub fn compatible_router(context: &Context<'_>) -> Router {
 /// the App's root queue-size route. A dSYM upload carries at most
 /// `SOURCE_MAP_MAX_FILES_PER_REQUEST` files (#14400). Product analytics
 /// batches are session replay's (`session_replay_router`), which remembers a
-/// batch id `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`.
+/// batch id `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`. The telemetry
+/// writers' own endpoint is among them (#14694).
 pub fn secondary_router(context: &Context<'_>) -> Router {
+    let mut warnings = Vec::new();
+    let writer = TelemetryWriterLimits::from_env(context.env, &mut warnings);
+    log_setting_warnings(&warnings);
     // The source map routes say what is wrong with these settings.
     let upload_limits = ou_config::SourceMapLimits::from_env(context.env, &mut Vec::new());
     let state = production_telemetry_state(context)
-        .with_upload_max_files_per_request(upload_limits.max_files_per_request);
-    secondary::router(state)
+        .with_upload_max_files_per_request(upload_limits.max_files_per_request)
+        .with_writer_sheds(WriterSheds::counted_in(context.datastores.app_cache()));
+    // A process that posts its own batches to the writers takes none.
+    let forwards = TelemetryWriterSettings::from_env(context.env, &mut Vec::new()).is_some();
+    state.shedding.set_writer_forwarding_enabled(forwards);
+    secondary::router(writer.hold(state))
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and
@@ -1071,7 +1162,7 @@ pub fn source_maps_router(context: &Context<'_>) -> Router {
 }
 
 /// Says, at start, each setting that was not usable and what is used instead.
-fn log_setting_warnings(warnings: &[ou_config::ConfigWarning]) {
+fn log_setting_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
