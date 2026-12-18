@@ -634,6 +634,210 @@ async fn a_vertex_ai_key_google_refuses_says_what_to_do() -> Result<(), String> 
     Ok(())
 }
 
+const BEDROCK_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
+const BEDROCK_SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+/// CloudWatch with Claude and Nova in us-east-1, none in us-west-2, and a key id it does not
+/// know.
+fn bedrock_account() -> Arc<FakeApi> {
+    FakeApi::new(|request, _| {
+        let authorization = request.header_value("Authorization").unwrap_or_default();
+        if !authorization.contains(&format!("Credential={BEDROCK_KEY_ID}/")) {
+            return Ok(answer(
+                400,
+                &json!({ "__type": "com.amazon.coral.service#UnrecognizedClientException", "message": "The security token included in the request is invalid." }),
+            ));
+        }
+        let target = request.header_value("X-Amz-Target").unwrap_or_default();
+        let is_east = request
+            .url
+            .starts_with("https://monitoring.us-east-1.amazonaws.com/");
+        let body = ou_security_connectors::testing::json_of(request);
+        Ok(match target {
+            "GraniteServiceVersion20100801.ListMetrics" if is_east => answer(
+                200,
+                &json!({ "Metrics": [
+                    { "Dimensions": [{ "Name": "ModelId", "Value": "anthropic.claude-sonnet-4" }] },
+                    { "Dimensions": [{ "Name": "ModelId", "Value": "amazon.nova-pro-v1:0" }] },
+                    { "Dimensions": [{ "Name": "ModelId", "Value": "anthropic.claude-sonnet-4" }, { "Name": "ContextWindow", "Value": "long" }] }
+                ]}),
+            ),
+            "GraniteServiceVersion20100801.ListMetrics" => answer(200, &json!({ "Metrics": [] })),
+            "GraniteServiceVersion20100801.GetMetricData" => {
+                // Models sorted: amazon.nova-pro-v1:0 is q0, Claude q1.
+                let day = 1_797_465_600;
+                let results: Vec<Value> = read_queries(&body)
+                    .into_iter()
+                    .map(|id| {
+                        let value = match id.as_str() {
+                            "q1_0" => 1000.0,
+                            "q1_1" => 200.0,
+                            "q1_2" => 300.0,
+                            "q1_4" => 7.0,
+                            "q0_0" => 50.0,
+                            "q0_4" => 2.0,
+                            _ => 0.0,
+                        };
+                        json!({ "Id": id, "Timestamps": [day], "Values": [value] })
+                    })
+                    .collect();
+                answer(200, &json!({ "MetricDataResults": results }))
+            }
+            other => answer(
+                400,
+                &json!({ "__type": format!("#UnknownOperation {other}") }),
+            ),
+        })
+    })
+}
+
+fn read_queries(body: &Value) -> Vec<String> {
+    body["MetricDataQueries"]
+        .as_array()
+        .map(|queries| {
+            queries
+                .iter()
+                .filter_map(|query| query["Id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_amazon_bedrock_account_is_tested_with_its_access_key() -> Result<(), String> {
+    let settings = validate_settings(
+        TestedProvider::AwsBedrock,
+        object(json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": "us-east-1, us-west-2" })),
+        object(json!({ "secretAccessKey": BEDROCK_SECRET })),
+        true,
+    )?;
+    let api = bedrock_account();
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    let counts = result.counts.clone().unwrap_or_default();
+    // The two models of us-east-1; the long-context series is not read twice.
+    assert_eq!((counts.models, counts.projects), (2, 1));
+    // Claude's 1,000 input tokens and the 300 read from the cache, and Nova's 50.
+    assert_eq!(counts.input_tokens, 1350.0);
+    assert_eq!(counts.output_tokens, 200.0);
+    assert_eq!(counts.requests, 9.0);
+
+    let requests = api.requests();
+    let targets: Vec<(String, String)> = requests
+        .iter()
+        .map(|request| {
+            (
+                request.url.clone(),
+                request
+                    .header_value("X-Amz-Target")
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            (
+                "https://monitoring.us-east-1.amazonaws.com/".to_string(),
+                "GraniteServiceVersion20100801.ListMetrics".to_string()
+            ),
+            (
+                "https://monitoring.us-east-1.amazonaws.com/".to_string(),
+                "GraniteServiceVersion20100801.GetMetricData".to_string()
+            ),
+            (
+                "https://monitoring.us-west-2.amazonaws.com/".to_string(),
+                "GraniteServiceVersion20100801.ListMetrics".to_string()
+            ),
+        ]
+    );
+    let data = &requests[1];
+    assert!(
+        data.header_value("Authorization").unwrap_or_default().starts_with(&format!(
+            "AWS4-HMAC-SHA256 Credential={BEDROCK_KEY_ID}/20261218/us-east-1/monitoring/aws4_request"
+        )),
+        "{:?}",
+        data.header_value("Authorization")
+    );
+    assert_eq!(
+        data.header_value("Content-Type"),
+        Some("application/x-amz-json-1.0")
+    );
+    let body = ou_security_connectors::testing::json_of(data);
+    assert_eq!(read_queries(&body).len(), 10);
+    // The last 7 UTC days, as epoch seconds, a day a sum.
+    assert_eq!(body["StartTime"], json!(1_797_033_600));
+    assert_eq!(body["EndTime"], json!(1_797_638_400));
+    assert_eq!(
+        body["MetricDataQueries"][0]["MetricStat"]["Period"],
+        json!(86400)
+    );
+    assert_eq!(
+        body["MetricDataQueries"][0]["MetricStat"]["Stat"],
+        json!("Sum")
+    );
+    assert_eq!(
+        body["MetricDataQueries"][0]["MetricStat"]["Metric"]["Dimensions"],
+        json!([{ "Name": "ModelId", "Value": "amazon.nova-pro-v1:0" }])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_amazon_bedrock_key_aws_refuses_is_an_authentication_failure() -> Result<(), String> {
+    let settings = validate_settings(
+        TestedProvider::AwsBedrock,
+        object(json!({ "accessKeyId": "AKIAUNKNOWNKEY000000", "regions": "us-east-1" })),
+        object(json!({ "secretAccessKey": BEDROCK_SECRET })),
+        true,
+    )?;
+    let result = test_connection(&settings, bedrock_account().as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail, "{result:?}");
+    let answered = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(
+        answered["failureKind"],
+        json!("authentication"),
+        "{answered}"
+    );
+    assert!(
+        result
+            .message
+            .starts_with("Amazon CloudWatch ListMetrics request failed with HTTP 400"),
+        "{}",
+        result.message
+    );
+    assert!(!result.message.contains(BEDROCK_SECRET));
+
+    for (config, said) in [
+        (
+            json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": " , " }),
+            "Name at least one AWS Region, such as us-east-1.".to_string(),
+        ),
+        (
+            json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": "us-east-1, mars-north-1x" }),
+            "Region must be an AWS Region code such as us-east-1, eu-central-1 or us-gov-west-1.".to_string(),
+        ),
+        (
+            json!({ "accessKeyId": "short", "regions": "us-east-1" }),
+            "Access key ID must be 16-128 letters or digits, such as the 20-character id that starts with AKIA (long-lived) or ASIA (temporary).".to_string(),
+        ),
+        (
+            json!({ "accessKeyId": BEDROCK_KEY_ID, "regions": (1..=11).map(|n| format!("us-east-{n}")).collect::<Vec<_>>().join(",") }),
+            "Name at most 10 AWS Regions in one connection.".to_string(),
+        ),
+    ] {
+        let refused = validate_settings(
+            TestedProvider::AwsBedrock,
+            object(config),
+            object(json!({ "secretAccessKey": BEDROCK_SECRET })),
+            true,
+        );
+        assert_eq!(refused.err(), Some(said));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_refused_key_fails_and_never_says_the_key() -> Result<(), String> {
     let api = FakeApi::new(|_, _| {

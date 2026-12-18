@@ -13,10 +13,10 @@
 //! What this release does not read, which the Node release did: a Queue
 //! Valkey (its jobs are in PostgreSQL), PgBouncer's pools, whether the
 //! telemetry writers turned inserts away (each counts its own refusals, at
-//! `/metrics/telemetry-writer-shed-rate`), the critical queues an install
-//! leaves to critical workers, and the forecast of a ClickHouse disk from
-//! what a day of telemetry takes on it: a disk is forecast from the hourly
-//! samples alone.
+//! `/metrics/telemetry-writer-shed-rate`), the critical queues a critical
+//! worker itself takes (those an app leaves to critical workers are read),
+//! and the forecast of a ClickHouse disk from what a day of telemetry takes
+//! on it: a disk is forecast from the hourly samples alone.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -586,7 +586,7 @@ pub async fn read_capacity_facts(
             &settings.app_role,
             settings.are_queue_workers_off,
         )),
-        critical_worker_queues: Vec::new(),
+        critical_worker_queues: settings.critical_worker_queues.clone(),
     }
 }
 

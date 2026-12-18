@@ -46,6 +46,9 @@ use crate::crypto_tokens::{
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
 use crate::first_admin::{self, FIRST_ACCOUNT_MADE_MESSAGE};
+use crate::identity_provider_sign_out::{
+    post_logout_redirect_uri, OidcSessionSignIn, GLOBAL_OIDC, PROJECT_OIDC,
+};
 use crate::invitation_email_window::InvitationEmailWindow;
 use crate::invitation_sso_sign_in;
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
@@ -137,7 +140,8 @@ use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
 use ou_security::email_domain_blocklist;
 use ou_security::{
-    build_rate_limit_response, CaptchaVerifier, IdentityRateLimitBucket, SameOriginRequest,
+    build_rate_limit_response, ip_allowlist_allows, CaptchaVerifier, IdentityRateLimitBucket,
+    SameOriginRequest,
 };
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
@@ -1710,6 +1714,8 @@ async fn sign_up_answer(
 // 1. Core Auth, Account Lifecycle, 2FA & Passkey Handlers
 // ============================================================================
 
+/// The password step of a sign-in. Only this step asks for the captcha: its token works once,
+/// so the second step cannot carry it again.
 async fn handle_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
@@ -2672,8 +2678,8 @@ async fn handle_reset_password(
 /// As at "Forgot password", a link is made and sent only after the answer.
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
-    meta: RequestMeta,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
@@ -3282,16 +3288,58 @@ async fn handle_logout(
     attach_cookies(answer, &removed)
 }
 
-/// Where a browser whose session a SAML provider gave is sent to sign out there too (Node's
-/// `IdentityProviderSignOut.getSignOutUrl`): the provider's Sign Out URL with a `LogoutRequest`
-/// naming the person and their session, signed with the installation's key - only while the
-/// provider is on and still asks to sign people out of it. `None` otherwise, and whenever it
-/// cannot be worked out: the person is signed out of OneUptime either way.
+/// Where a browser whose session a project's or the server's provider gave is sent, once that
+/// session has ended, to sign out at the provider too (Node's
+/// `IdentityProviderSignOut.getSignOutUrl`) - only while the provider is on and still asks to
+/// sign people out of it. `None` otherwise, and whenever it cannot be worked out: the person is
+/// signed out of OneUptime either way. What the session kept for it is forgotten then: the
+/// session has ended.
 async fn identity_provider_sign_out_url(
     state: &IdentityAppState,
-    ended: Option<SamlSessionSignIn>,
+    ended: Option<UserSessionRecord>,
 ) -> Option<String> {
-    let sign_in = ended?;
+    let session = ended?;
+    let url = match (session.oidc_sign_in, session.saml_sign_in) {
+        (Some(sign_in), _) => oidc_sign_out_url(state, sign_in).await,
+        (None, Some(sign_in)) => saml_sign_out_url(state, sign_in).await,
+        (None, None) => return None,
+    };
+    if let Err(error) = state
+        .store
+        .forget_identity_provider_sign_out(&session.id)
+        .await
+    {
+        tracing::warn!(%error, "What an ended session kept for its sign-out at its identity provider could not be forgotten.");
+    }
+    url
+}
+
+/// An OpenID Connect provider's `end_session_endpoint`, with the sign-in's ID token as
+/// `id_token_hint`, the client OneUptime signs in as and the way back to OneUptime, while the
+/// provider is on and asks for it (`IdentityProviderSignOut.getOidcSignOutUrl`).
+async fn oidc_sign_out_url(state: &IdentityAppState, sign_in: OidcSessionSignIn) -> Option<String> {
+    let provider = state
+        .store
+        .find_oidc_provider(&sign_in.provider_id)
+        .await
+        .ok()??;
+    let is_global = sign_in.provider_type == GLOBAL_OIDC;
+    if is_global != provider.owner_id.is_none()
+        || !provider.is_enabled
+        || !provider.sign_out_of_identity_provider
+    {
+        return None;
+    }
+    sign_in.sign_out_url(
+        &provider.client_id,
+        &post_logout_redirect_uri(&state.config.server_address()),
+    )
+}
+
+/// A SAML provider's Sign Out URL with a `LogoutRequest` naming the person and their session,
+/// signed with the installation's key, while the provider is on and asks for it
+/// (`IdentityProviderSignOut.getSamlSignOutUrl`).
+async fn saml_sign_out_url(state: &IdentityAppState, sign_in: SamlSessionSignIn) -> Option<String> {
     let provider = state
         .store
         .find_saml_provider(&sign_in.provider_id)
@@ -3349,13 +3397,13 @@ async fn identity_provider_sign_out_url(
 /// - the browser's sign-out cookie, once the access token's cookie is gone
 ///   too (#8638).
 ///
-/// The SAML sign-in that gave the session it ended, when one did, for the sign-out at the
-/// identity provider.
+/// The session it ended, as it was read before it ended, for the sign-out at the identity
+/// provider that gave it.
 async fn end_session_signed_out_of(
     state: &IdentityAppState,
     headers: &HeaderMap,
     body: &Value,
-) -> Result<Option<SamlSessionSignIn>, AuthError> {
+) -> Result<Option<UserSessionRecord>, AuthError> {
     let store = &state.store;
     let key = &state.config.token_signing_key;
     let cookies = request_cookies(headers);
@@ -3371,18 +3419,13 @@ async fn end_session_signed_out_of(
         if let Some(session) = session {
             let user = Some(session.user_id.as_str());
             if store.revoke_session(&session.id, user).await? {
-                return Ok(session.saml_sign_in);
+                return Ok(Some(session));
             }
         }
     }
-    // What a session named by its id kept of its sign-in, read before it ends.
-    let sign_in_of = |session_id: String| async move {
-        store
-            .find_session_by_id(&session_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|session| session.saml_sign_in)
+    // A session named by its id, read before it ends.
+    let session_of = |session_id: String| async move {
+        store.find_session_by_id(&session_id).await.ok().flatten()
     };
 
     let bearer = headers
@@ -3400,9 +3443,9 @@ async fn end_session_signed_out_of(
             JsonWebToken::decode_typed(key, access_token, purpose, expired_too);
         if let Ok(claims) = claims {
             let user = Some(claims.user_id.as_str());
-            let sign_in = sign_in_of(claims.session_id.clone()).await;
+            let session = session_of(claims.session_id.clone()).await;
             if store.revoke_session(&claims.session_id, user).await? {
-                return Ok(sign_in);
+                return Ok(session);
             }
         }
     }
@@ -3413,9 +3456,9 @@ async fn end_session_signed_out_of(
             JsonWebToken::decode_typed(key, sign_out_token, purpose, DecodeOptions::default());
         if let Ok(claims) = claims {
             let user = Some(claims.user_id.as_str());
-            let sign_in = sign_in_of(claims.session_id.clone()).await;
+            let session = session_of(claims.session_id.clone()).await;
             if store.revoke_session(&claims.session_id, user).await? {
-                return Ok(sign_in);
+                return Ok(session);
             }
         }
     }
@@ -5651,7 +5694,7 @@ async fn handle_project_saml_acs(
         &meta,
         fields.get("RelayState").and_then(Value::as_str),
         None,
-        Some(saml_sign_in),
+        Some(ProviderSignIn::Saml(saml_sign_in)),
         sign_in_again,
     )
     .await
@@ -5808,7 +5851,7 @@ async fn handle_global_saml_acs(
         &meta,
         fields.get("RelayState").and_then(Value::as_str),
         None,
-        Some(saml_sign_in),
+        Some(ProviderSignIn::Saml(saml_sign_in)),
         sign_in_again,
     )
     .await
@@ -6802,13 +6845,20 @@ async fn sign_in_with_project_oidc(
         .sign_in_again_requested_at
         .and_then(DateTime::<Utc>::from_timestamp_millis)
         .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
+    let provider_sign_in = oidc_sign_in_for_sign_out(
+        &provider,
+        PROJECT_OIDC,
+        provider_id,
+        &outcome,
+        stored.is_mobile,
+    );
     complete_project_sso_login(
         state,
         project_id,
         provider_id,
         &provider.name,
         "oidc",
-        "ProjectOIDC",
+        PROJECT_OIDC,
         &provider.default_team_ids,
         &outcome.email,
         outcome.name.as_deref(),
@@ -6817,7 +6867,7 @@ async fn sign_in_with_project_oidc(
         meta,
         None,
         stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
-        None,
+        provider_sign_in,
         sign_in_again,
     )
     .await
@@ -6986,11 +7036,13 @@ async fn sign_in_with_global_oidc(
         .sign_in_again_requested_at
         .and_then(DateTime::<Utc>::from_timestamp_millis)
         .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
+    let provider_sign_in =
+        oidc_sign_in_for_sign_out(&provider, GLOBAL_OIDC, provider_id, &outcome, is_mobile);
     complete_global_sso_login(
         state,
         provider_id,
         &provider.name,
-        "GlobalOIDC",
+        GLOBAL_OIDC,
         provider.disable_sign_up_with_sso,
         &provider.global_attachments,
         &outcome.email,
@@ -6999,7 +7051,7 @@ async fn sign_in_with_global_oidc(
         meta,
         None,
         is_mobile.then_some(stored.mobile_flow_id.as_deref()),
-        None,
+        provider_sign_in,
         sign_in_again,
     )
     .await
@@ -7299,6 +7351,62 @@ async fn create_sso_or_provider_user(
     }
 }
 
+/// What a browser's sign-in through a project's or the server's provider keeps with the session
+/// it gives (Node's `identityProviderSignOut`): a SAML sign-in, which the provider's own
+/// sign-out ends, or what an OpenID Connect provider gave to sign the person out of it too.
+#[derive(Debug)]
+enum ProviderSignIn {
+    Saml(SamlSessionSignIn),
+    Oidc(OidcSessionSignIn),
+}
+
+/// Keeps `sign_in` with session `session_id`, when there is one.
+async fn record_provider_sign_in(
+    state: &IdentityAppState,
+    session_id: &str,
+    sign_in: Option<ProviderSignIn>,
+) -> Result<(), AuthError> {
+    match sign_in {
+        Some(ProviderSignIn::Saml(sign_in)) => {
+            state
+                .store
+                .record_session_saml_sign_in(session_id, sign_in)
+                .await
+        }
+        Some(ProviderSignIn::Oidc(sign_in)) => {
+            state
+                .store
+                .record_session_oidc_sign_in(session_id, sign_in)
+                .await
+        }
+        None => Ok(()),
+    }
+}
+
+/// What a browser's sign-in through `provider` keeps to sign the person out of it too, while
+/// the provider asks for it (`IdentityProviderSignOut.forSignIn`): its discovery's
+/// `end_session_endpoint` and the sign-in's ID token. The mobile app's sign-ins keep nothing:
+/// the app signs out of OneUptime alone.
+fn oidc_sign_in_for_sign_out(
+    provider: &OidcProviderConfig,
+    provider_type: &str,
+    provider_id: &str,
+    outcome: &crate::oidc::OidcCallbackOutcome,
+    is_mobile: bool,
+) -> Option<ProviderSignIn> {
+    if is_mobile {
+        return None;
+    }
+    OidcSessionSignIn::for_sign_in(
+        provider.sign_out_of_identity_provider,
+        provider_type,
+        provider_id,
+        outcome.end_session_endpoint.as_deref(),
+        &outcome.id_token,
+    )
+    .map(ProviderSignIn::Oidc)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn complete_project_sso_login(
     state: &IdentityAppState,
@@ -7315,7 +7423,7 @@ async fn complete_project_sso_login(
     meta: &RequestMeta,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
-    saml_sign_in: Option<SamlSessionSignIn>,
+    provider_sign_in: Option<ProviderSignIn>,
     sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
@@ -7542,13 +7650,9 @@ async fn complete_project_sso_login(
         return Ok(resp);
     }
 
-    // A browser's sign-in, which the provider's own sign-out may end.
-    if let Some(sign_in) = saml_sign_in {
-        state
-            .store
-            .record_session_saml_sign_in(&session.id, sign_in)
-            .await?;
-    }
+    // A browser's sign-in, which the provider's own sign-out may end, or which signing out of
+    // OneUptime signs out of the provider too.
+    record_provider_sign_in(state, &session.id, provider_sign_in).await?;
     cookies.push(build_project_sso_cookie(
         project_id,
         &sso_token,
@@ -7574,7 +7678,7 @@ async fn complete_global_sso_login(
     meta: &RequestMeta,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
-    saml_sign_in: Option<SamlSessionSignIn>,
+    provider_sign_in: Option<ProviderSignIn>,
     sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
@@ -7731,13 +7835,9 @@ async fn complete_global_sso_login(
         return Ok(resp);
     }
 
-    // A browser's sign-in, which the provider's own sign-out may end.
-    if let Some(sign_in) = saml_sign_in {
-        state
-            .store
-            .record_session_saml_sign_in(&session.id, sign_in)
-            .await?;
-    }
+    // A browser's sign-in, which the provider's own sign-out may end, or which signing out of
+    // OneUptime signs out of the provider too.
+    record_provider_sign_in(state, &session.id, provider_sign_in).await?;
     cookies.push(build_global_sso_cookie(
         &global_sso_token,
         sso_lifetime,
@@ -7898,6 +7998,7 @@ async fn sign_in_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
+    meta: &RequestMeta,
 ) -> Result<PrivateResourceDetails, AuthError> {
     let details = state
         .store
@@ -7905,6 +8006,19 @@ async fn sign_in_resource(
         .await?
         .filter(|d| !d.is_archived)
         .ok_or_else(|| private_resource_not_found(kind))?;
+    // Before an address is looked at: a visitor the page itself is closed to signs in nowhere.
+    let client_ip = meta.client_ip.as_deref();
+    if !ip_allowlist_allows(&details.ip_allowlist, client_ip) {
+        return Err(AuthError::Forbidden(match (kind, client_ip) {
+            (PrivateResourceKind::Dashboard, Some(ip)) => {
+                format!("Your IP address {ip} is blocked from accessing this dashboard.")
+            }
+            (PrivateResourceKind::Dashboard, None) => {
+                "Unable to verify IP address for dashboard access.".to_string()
+            }
+            _ => "This form can only be opened from an allowed network.".to_string(),
+        }));
+    }
     if !details.config.require_sign_in || details.has_master_password {
         let message = match kind {
             PrivateResourceKind::StatusPage => {
@@ -7927,8 +8041,9 @@ async fn password_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
+    meta: &RequestMeta,
 ) -> Result<PrivateResourceDetails, AuthError> {
-    let details = sign_in_resource(state, kind, resource_id).await?;
+    let details = sign_in_resource(state, kind, resource_id, meta).await?;
     if !details.config.allow_password_sign_in {
         let message = match kind {
             PrivateResourceKind::StatusPage => {
@@ -7951,9 +8066,9 @@ async fn private_login_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
-    cookie_protocol: HttpProtocol,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    password_resource(state, kind, resource_id).await?;
+    password_resource(state, kind, resource_id, meta).await?;
     let email = CredentialGuard::assert_present(
         private_field(kind, data, "email", TextType::Email),
         "Email",
@@ -8010,8 +8125,16 @@ async fn private_login_common(
         })
         .await;
     }
-    issue_private_session_response(state, kind, resource_id, &user, None, true, cookie_protocol)
-        .await
+    issue_private_session_response(
+        state,
+        kind,
+        resource_id,
+        &user,
+        None,
+        true,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// Signs `user` in to `kind`'s `resource_id`: a new session, its cookies,
@@ -8487,7 +8610,7 @@ async fn private_forgot_password_common(
         "Email",
         None,
     )?;
-    let details = password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id, meta).await?;
     // Counted before the token is replaced, so the link in the latest email
     // still works, and before the address is looked up, so a refusal says
     // nothing about who is a private user.
@@ -8539,14 +8662,12 @@ async fn email_private_password_link(
     user.reset_password_expires_at = Some(Utc::now() + lifetime);
     let user = state.store.upsert_private_user(user).await?;
     let base = resource.public_url.trim_end_matches('/');
-    let (mail_kind, ext_kind, link) = match kind {
+    let (ext_kind, link) = match kind {
         PrivateResourceKind::StatusPage => (
-            AccountMailKind::StatusPageForgotPassword,
             ExtendedAccountMailKind::StatusPageForgotPassword,
             format!("{base}/reset-password/{token}"),
         ),
         PrivateResourceKind::Dashboard => (
-            AccountMailKind::PrivateUserForgotPassword,
             ExtendedAccountMailKind::PrivateUserForgotPassword,
             format!("{base}/reset-password/{token}"),
         ),
@@ -8559,23 +8680,10 @@ async fn email_private_password_link(
             let url = &resource.public_url;
             let token = encode_uri_component(&token);
             let link = format!("{url}{separator}resetPasswordToken={token}");
-            (
-                AccountMailKind::PrivateUserForgotPassword,
-                ExtendedAccountMailKind::PrivateUserForgotPassword,
-                link,
-            )
+            (ExtendedAccountMailKind::PrivateUserForgotPassword, link)
         }
     };
     let subject = format!("Password Reset Request for {}", resource.name);
-    state
-        .mailer
-        .send(AccountMail {
-            kind: mail_kind,
-            to: user.email.clone(),
-            subject: subject.clone(),
-            link: Some(link.clone()),
-        })
-        .await;
     state
         .mailer
         .send_extended(ExtendedAccountMail {
@@ -8617,7 +8725,7 @@ async fn private_reset_password_common(
         "password",
         TextType::HashedString,
     ))?;
-    let details = password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id, meta).await?;
     let resource = &details.config;
     let token_hash = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
@@ -8726,8 +8834,9 @@ async fn private_sign_in_methods_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    let details = sign_in_resource(state, kind, resource_id).await?;
+    let details = sign_in_resource(state, kind, resource_id, meta).await?;
     let res = details.config;
     let saml = state.store.list_scoped_saml_providers(resource_id).await?;
     let oidc = state.store.list_scoped_oidc_providers(resource_id).await?;
@@ -8750,14 +8859,7 @@ async fn handle_sp_login(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_login_common(
-        &state,
-        PrivateResourceKind::StatusPage,
-        sp_id,
-        data,
-        meta.cookie_protocol,
-    )
-    .await
+    private_login_common(&state, PrivateResourceKind::StatusPage, sp_id, data, &meta).await
 }
 
 async fn handle_sp_logout(
@@ -8896,15 +8998,6 @@ async fn email_status_page_sign_in_link(
     let subject = format!("Sign in to {}", page.name);
     state
         .mailer
-        .send(AccountMail {
-            kind: AccountMailKind::StatusPageMagicLink,
-            to: user.email.clone(),
-            subject: subject.clone(),
-            link: Some(link.clone()),
-        })
-        .await;
-    state
-        .mailer
         .send_extended(ExtendedAccountMail {
             kind: ExtendedAccountMailKind::StatusPageMagicLink,
             to: user.email,
@@ -8987,7 +9080,7 @@ async fn handle_dash_login(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -9071,9 +9164,10 @@ async fn handle_dash_exchange_code(
 
 async fn handle_dash_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(dash_id): Path<String>,
 ) -> Result<Response, AuthError> {
-    private_sign_in_methods_common(&state, PrivateResourceKind::Dashboard, &dash_id).await
+    private_sign_in_methods_common(&state, PrivateResourceKind::Dashboard, &dash_id, &meta).await
 }
 
 // Form Private User routes
@@ -9088,7 +9182,7 @@ async fn handle_form_login(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -9165,9 +9259,10 @@ async fn handle_form_exchange_code(
 
 async fn handle_form_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(form_id): Path<String>,
 ) -> Result<Response, AuthError> {
-    private_sign_in_methods_common(&state, PrivateResourceKind::Form, &form_id).await
+    private_sign_in_methods_common(&state, PrivateResourceKind::Form, &form_id, &meta).await
 }
 
 // ============================================================================

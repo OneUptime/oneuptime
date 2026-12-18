@@ -58,6 +58,8 @@ pub mod whatsapp_setup;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub mod workspace_app_health;
+pub mod workspace_app_outcomes;
+pub mod workspace_app_recorder;
 pub mod workspace_ask_to_connect;
 pub mod workspace_bot_posts;
 pub mod workspace_channel_links;

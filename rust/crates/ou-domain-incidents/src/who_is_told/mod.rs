@@ -10,19 +10,24 @@
 //! - [`paging`]: the policies a page runs, and whom each reaches (`resolvePaging`).
 //! - [`criteria`]: what a monitor's criteria say they open, at which severity, with which
 //!   words (`getMonitorCriteria`, `pickSeverity`, `MonitorRecordText`).
-//! - [`oncall_rules`]: which incident and alert on-call rules match what opens.
+//! - [`record_rules`]: the on-call, privacy, label and owner rules of incidents and alerts,
+//!   and which match what opens.
+//! - [`plans`]: what its privacy and label rules do to it.
+//! - [`owners`]: who owns it, and the owners no Created email reaches.
 //! - [`resolve`]: every monitor's chain at once (`resolveProject`).
 //!
-//! The rules that make what opens private, label it and give it owners, the owners no Created
-//! email reaches, the incident an alert incident rule declares and the episode a grouping rule
-//! opens are the rest of the resolve, not here yet: Setup Health refuses an answer a chain
-//! would change (`setup_health::NOT_SERVED_CHAINS`) until they are.
+//! The resources owner and label rules inherit from other than the monitor, the incident an
+//! alert incident rule declares and the episode a grouping rule opens are the rest of the
+//! resolve, not here yet: Setup Health refuses an answer a chain would change
+//! (`setup_health::NOT_SERVED_CHAINS`) until they are.
 
 pub mod context;
 pub mod criteria;
 pub mod levels;
 pub mod model;
-pub mod oncall_rules;
+pub mod owners;
 pub mod paging;
 pub mod people;
+pub mod plans;
+pub mod record_rules;
 pub mod resolve;

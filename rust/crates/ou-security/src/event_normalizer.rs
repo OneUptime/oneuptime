@@ -7,7 +7,7 @@
 //! `principal*`, `target*`, `process*`, `observables`, `mitre*`, `ruleId`/`ruleName`,
 //! numeric OCSF millisecond timestamps, and a valid `retentionDate` (never `1970-01-01`).
 
-use crate::connector_normalizers::crowdsec;
+use crate::connector_normalizers::{crowdsec, neuvector};
 use crate::log_parsers::json::{parse as parse_js, JsObject, JsValue};
 use crate::normalized_event::{NormalizedEvent, StoredTimeRange};
 use chrono::{DateTime, Utc};
@@ -48,7 +48,7 @@ impl SecurityEventFormat {
             "cef" => Some(Self::Cef),
             "leef" => Some(Self::Leef),
             "crowdsec" | "crowdsec-alert" => Some(Self::CrowdSec),
-            "neuvector" => Some(Self::NeuVector),
+            "neuvector" | "neuvector-webhook" => Some(Self::NeuVector),
             "generic" | "json" => Some(Self::Generic),
             _ => None,
         }
@@ -669,6 +669,18 @@ fn crowdsec_alert_of(raw: &Value) -> Option<JsObject> {
     }
 }
 
+/// The payload as NeuVector's event, when it is one (`NeuVectorNormalizer.isNeuVectorEvent`).
+fn neuvector_event_of(raw: &Value) -> Option<JsObject> {
+    let object = raw.as_object()?;
+    if !object.contains_key("reported_at") && !object.contains_key("reported_timestamp") {
+        return None;
+    }
+    match parse_js(&raw.to_string())? {
+        JsValue::Object(event) if neuvector::is_neuvector_event(&event) => Some(event),
+        _ => None,
+    }
+}
+
 fn detect_format(raw: &Value, explicit: Option<SecurityEventFormat>) -> SecurityEventFormat {
     if let Some(fmt) = explicit {
         return fmt;
@@ -702,9 +714,8 @@ fn detect_format(raw: &Value, explicit: Option<SecurityEventFormat>) -> Security
         if crowdsec_alert_of(raw).is_some() {
             return SecurityEventFormat::CrowdSec;
         }
-        if obj.contains_key("workload_name")
-            || (obj.contains_key("reported_at") && obj.contains_key("level"))
-        {
+        // NeuVector's webhook and syslog JSON (#11811).
+        if neuvector_event_of(raw).is_some() {
             return SecurityEventFormat::NeuVector;
         }
         if let Some(line) = obj
@@ -785,6 +796,17 @@ pub fn normalize_security_event(
         None
     };
     let fmt = if fmt == SecurityEventFormat::CrowdSec && crowdsec_alert.is_none() {
+        SecurityEventFormat::Generic
+    } else {
+        fmt
+    };
+    // The same for NeuVector's.
+    let neuvector_event = if fmt == SecurityEventFormat::NeuVector {
+        neuvector_event_of(raw).and_then(|event| neuvector::normalize(&event))
+    } else {
+        None
+    };
+    let fmt = if fmt == SecurityEventFormat::NeuVector && neuvector_event.is_none() {
         SecurityEventFormat::Generic
     } else {
         fmt
@@ -1154,25 +1176,51 @@ pub fn normalize_security_event(
                 .collect();
         }
         SecurityEventFormat::NeuVector => {
-            vendor_name = "NeuVector".to_string();
-            product_name = "NeuVector".to_string();
-            event_time_ms = parse_event_timestamp_ms(raw.get("reported_at"));
-            rule_name = str_at(raw, &["name"]).unwrap_or("").to_string();
-            message = str_at(raw, &["message"]).unwrap_or(&rule_name).to_string();
-            let (sid, sname) = normalize_severity(None, str_at(raw, &["level"]));
-            severity_id = sid;
-            severity_name = sname;
-            principal_host = str_at(raw, &["host_name"])
-                .or_else(|| str_at(raw, &["workload_name"]))
-                .unwrap_or("")
-                .to_string();
-            principal_ip = str_at(raw, &["client_ip"]).unwrap_or("").to_string();
-            target_ip = str_at(raw, &["server_ip"]).unwrap_or("").to_string();
-            target_port = i64_at(raw, &["server_port"]).unwrap_or(0) as i32;
-            class_name = str_at(raw, &["category"])
-                .unwrap_or("Security Event")
-                .to_string();
-            flatten_attributes("", raw, &mut attributes, 0);
+            // Read as a NeuVector connection reads it (`NeuVectorNormalizer`).
+            let event = neuvector_event.unwrap_or_default();
+            event_time_ms = (event.stored_time_range != StoredTimeRange::Anywhere)
+                .then(|| event.time.timestamp_millis());
+            event_uid = event.event_uid;
+            category_uid = event.category_uid;
+            category_name = event.category_name;
+            class_uid = event.class_uid;
+            class_name = event.class_name;
+            activity_name = event.activity_name;
+            severity_id = event.severity_id;
+            severity_name = event.severity_name;
+            status_name = event.status_name;
+            message = event.message;
+            vendor_name = event.vendor_name;
+            product_name = event.product_name;
+            rule_id = event.rule_id;
+            rule_name = event.rule_name;
+            mitre_tactics = event.mitre_tactics;
+            mitre_techniques = event.mitre_techniques;
+            principal_user = event.principal_user;
+            principal_host = event.principal_host;
+            principal_ip = event.principal_ip;
+            principal_process = event.principal_process;
+            process_name = event.process_name;
+            process_path = event.process_path;
+            process_command_line = event.process_command_line;
+            parent_process_name = event.parent_process_name;
+            parent_process_path = event.parent_process_path;
+            target_user = event.target_user;
+            target_host = event.target_host;
+            target_ip = event.target_ip;
+            target_port = event.target_port;
+            target_resource = event.target_resource;
+            observables = event.observables;
+            attributes = event
+                .attributes
+                .into_iter()
+                .map(|(key, value)| {
+                    let text = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_string);
+                    (key, text)
+                })
+                .collect();
         }
         SecurityEventFormat::Generic => {
             event_time_ms = parse_event_timestamp_ms(raw.get("time"))
@@ -1412,10 +1460,20 @@ pub fn normalize_connection_event(
     if raw.as_object().is_none_or(Map::is_empty) {
         return None;
     }
-    if detect_format(raw, explicit_format) == SecurityEventFormat::CrowdSec {
-        if let Some(alert) = crowdsec_alert_of(raw) {
-            return Some(crowdsec::normalize(&alert));
+    match detect_format(raw, explicit_format) {
+        SecurityEventFormat::CrowdSec => {
+            if let Some(alert) = crowdsec_alert_of(raw) {
+                return Some(crowdsec::normalize(&alert));
+            }
         }
+        SecurityEventFormat::NeuVector => {
+            if let Some(event) =
+                neuvector_event_of(raw).and_then(|event| neuvector::normalize(&event))
+            {
+                return Some(event);
+            }
+        }
+        _ => {}
     }
     let arrived_ms = now_unix_ms();
     let row = normalize_security_event("", "", raw, explicit_format, 1, Some(arrived_ms));

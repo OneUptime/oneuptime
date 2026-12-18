@@ -108,7 +108,8 @@ use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
-    RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit,
+    OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
+    RequestBodyLimit, WrongClusterKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -411,9 +412,10 @@ impl Composition {
                         self,
                         &signing_key,
                     )?);
+                    // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
+                    let delivery = ingest::wal_delivery_client(self, &signing_key)?;
                     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let handles = runtime
-                        .spawn_background_tasks(self.datastores.clickhouse.clone(), shutdown_rx);
+                    let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
                     let mut bg = self.started.background.lock().await;
                     bg.otlp_shutdown = Some(shutdown_tx);
                     bg.otlp_tasks = handles;
@@ -1035,6 +1037,9 @@ pub struct Builder {
     report: FeatureMounts,
     /// The app's router once every router is mounted, for what calls the app's own routes.
     app: AppRouterApiClient,
+    /// The Code product's state, once the API's routers made it: the MCP server's
+    /// `start_code_task` asks AI in a repository through it, as Code's routes do.
+    code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1820,6 +1825,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ai_core,
         code_fix_readiness,
     );
+    builder.code_tasks = Some(Arc::clone(&code_tasks));
     let app_cache = context.datastores.app_cache();
     let (platform, platform_wiring) = crate::platform::router(
         context,
@@ -2563,6 +2569,10 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             .with_server_products(server_products)
             // What is normal for a metric is read where no route answers it.
             .with_analytics(analytics_state(context, Arc::clone(&resolver)));
+    // start_code_task asks AI in Code as Code's own routes do; without them, it says so.
+    if let Some(code_tasks) = builder.code_tasks.clone() {
+        backend = backend.with_code_tasks(code_tasks);
+    }
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
@@ -2823,7 +2833,11 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
             client_ip: ClientIpResolver::from_env(env),
         },
     )
-    .with_http_protocol(context.config.http_protocol.clone());
+    .with_http_protocol(context.config.http_protocol.clone())
+    .with_calendar_limits(OnCallCalendarFeedRateLimit::new(
+        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+        OnCallCalendarFeedRateLimitConfig::from_env(env),
+    ));
     if let Some(module) = context.edition.module() {
         host = host.with_branding(Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(
             module,

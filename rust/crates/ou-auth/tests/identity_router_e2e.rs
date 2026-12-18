@@ -78,18 +78,25 @@ fn emailed_token(
     Ok(link.rsplit('/').next().unwrap_or_default().to_string())
 }
 
+/// The link of the newest email sent to a private user whose subject starts so, once the work
+/// after the answers is done.
+async fn emailed_private_link(
+    app: &TestApp,
+    subject: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    app.state.after_answer.wait().await;
+    let mail = app.mailer.sent_extended().into_iter().rev();
+    let mut mail = mail.filter(|mail| mail.subject.starts_with(subject));
+    Ok(mail
+        .next()
+        .and_then(|mail| mail.link)
+        .ok_or("no such email")?)
+}
+
 /// The token of the newest reset link emailed for a private user: the last
 /// part of a status page's or a dashboard's link, a form's in its query.
-fn emailed_private_reset_token(
-    mailer: &InMemoryAccountMailer,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let link = mailer
-        .sent()
-        .into_iter()
-        .rev()
-        .find(|mail| mail.subject.starts_with("Password Reset Request for "))
-        .and_then(|mail| mail.link)
-        .ok_or("no reset email")?;
+async fn emailed_private_reset_token(app: &TestApp) -> Result<String, Box<dyn std::error::Error>> {
+    let link = emailed_private_link(app, "Password Reset Request for ").await?;
     let token = match link.split_once("resetPasswordToken=") {
         Some((_, token)) => token,
         None => link.rsplit('/').next().unwrap_or_default(),
@@ -1710,6 +1717,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             userinfo_endpoint: None,
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
             token_endpoint_auth_methods_supported: None,
+            end_session_endpoint: None,
         })?,
     );
     app.fetcher
@@ -1809,6 +1817,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             default_team_ids: default_teams,
             disable_sign_up_with_sso: false,
             global_attachments: atts,
+            sign_out_of_identity_provider: false,
         });
     }
 
@@ -2084,8 +2093,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_fp, json!({}));
-    app.settled().await?;
-    let sp_reset_tok = emailed_private_reset_token(&app.mailer)?;
+    let sp_reset_tok = emailed_private_reset_token(&app).await?;
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
@@ -2103,8 +2111,8 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_ml, json!({}));
-    app.settled().await?;
-    let sp_ml_tok = emailed_token(&app.mailer, "/magic-link-login/")?;
+    let sp_ml_link = emailed_private_link(&app, "Sign in to ").await?;
+    let sp_ml_tok = sp_ml_link.rsplit('/').next().unwrap_or_default();
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/login-with-magic-link/{sp_id}"),
@@ -2175,8 +2183,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fp, json!({}));
-        app.settled().await?;
-        let reset_tok = emailed_private_reset_token(&app.mailer)?;
+        let reset_tok = emailed_private_reset_token(&app).await?;
         let kept = app.store.find_private_user_by_email(kind, res_id, email);
         let kept = kept.await?.and_then(|u| u.reset_password_token);
         assert!(kept.is_some_and(|kept| kept != reset_tok));
@@ -2188,6 +2195,143 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             )
             .await?;
         assert_eq!(st, StatusCode::OK);
+    }
+
+    // Signing out of a session a project's OpenID Connect provider gave, while the provider asks
+    // to sign people out of it too, sends the browser on to the provider's end_session_endpoint
+    // with the sign-in's ID token, the client and the way back to OneUptime (Node's
+    // `IdentityProviderSignOut.getOidcSignOutUrl`); what the session kept for it is forgotten
+    // once the session has ended. A provider that does not ask for it keeps nothing, and its
+    // sessions sign out of OneUptime alone.
+    let out_discovery = "https://oidc-out.example.com/.well-known/openid-configuration";
+    app.fetcher.set(
+        out_discovery,
+        200,
+        serde_json::to_vec(&OidcDiscoveryDocument {
+            issuer: "https://oidc-out.example.com".to_string(),
+            authorization_endpoint: "https://oidc-out.example.com/authorize".to_string(),
+            token_endpoint: "https://oidc-out.example.com/token".to_string(),
+            jwks_uri: "https://oidc.example.com/jwks".to_string(),
+            userinfo_endpoint: None,
+            id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+            token_endpoint_auth_methods_supported: None,
+            end_session_endpoint: Some("https://oidc-out.example.com/logout?tenant=t1".to_string()),
+        })?,
+    );
+    let signs_out = Uuid::new_v4().to_string();
+    let stays = Uuid::new_v4().to_string();
+    for (id, sign_out_of_identity_provider) in [(&signs_out, true), (&stays, false)] {
+        app.store.seed_oidc_provider(OidcProviderConfig {
+            id: id.clone(),
+            owner_id: Some(proj_id.clone()),
+            name: "Signing-out OIDC".to_string(),
+            description: String::new(),
+            is_enabled: true,
+            discovery_url: out_discovery.to_string(),
+            issuer_url: "https://oidc-out.example.com".to_string(),
+            authorization_endpoint: String::new(),
+            client_id: "out-cid".to_string(),
+            client_secret: "out-sec".to_string(),
+            scopes: "openid email profile".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: vec![team_id.clone()],
+            disable_sign_up_with_sso: false,
+            sign_out_of_identity_provider,
+            global_attachments: vec![],
+        });
+    }
+    for (id, email, asks) in [
+        (&signs_out, "oidc-out-1@example.com", true),
+        (&stays, "oidc-out-2@example.com", false),
+    ] {
+        let (st, hdrs, _) = app
+            .get_req(&format!("/api/identity/oidc/{proj_id}/{id}"), &[])
+            .await?;
+        assert_eq!(st, StatusCode::FOUND);
+        let state_cookie = cookie_header_from_set_cookies(&hdrs);
+        let loc = hdrs
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?;
+        let loc = Url::parse(loc)?;
+        let param = |name: &str| {
+            loc.query_pairs()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.into_owned())
+                .ok_or(format!("no {name}"))
+        };
+        let (state_param, nonce) = (param("state")?, param("nonce")?);
+        let id_token = sign_es256_id_token(
+            &oidc_kp,
+            "k1",
+            &json!({
+                "iss": "https://oidc-out.example.com",
+                "aud": "out-cid",
+                "nonce": nonce,
+                "sub": format!("sub-{email}"),
+                "email": email,
+                "email_verified": true,
+                "exp": now_ts + 300,
+            }),
+        )?;
+        app.fetcher.set(
+            "https://oidc-out.example.com/token",
+            200,
+            serde_json::to_vec(&json!({"id_token": id_token, "access_token": "at"}))?,
+        );
+        let (st, signed_in, _) = app
+            .get_req(
+                &format!(
+                    "/api/identity/oidc-callback/{proj_id}/{id}?code=code-2&state={state_param}"
+                ),
+                &[("cookie", &state_cookie)],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::FOUND);
+        let session_id = session_of(&set_cookie(&signed_in, "user-token")?)?;
+        let kept = app.store.find_session_by_id(&session_id).await?;
+        let kept = kept.ok_or("no session")?.oidc_sign_in;
+        let cookies = cookie_header_from_set_cookies(&signed_in);
+        let (st, _, answer) = app
+            .post_json("/api/identity/logout", json!({}), &[("cookie", &cookies)])
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(answer["loggedOut"], true);
+        if asks {
+            let kept = kept.ok_or("the sign-in kept nothing for its sign-out")?;
+            assert_eq!(
+                kept.end_session_endpoint,
+                "https://oidc-out.example.com/logout?tenant=t1"
+            );
+            assert_eq!(kept.id_token, id_token);
+            let url = answer["identityProviderSignOutUrl"]
+                .as_str()
+                .ok_or("no identityProviderSignOutUrl")?;
+            let url = Url::parse(url)?;
+            assert_eq!(url.host_str(), Some("oidc-out.example.com"));
+            assert_eq!(url.path(), "/logout");
+            let pairs: Vec<(String, String)> = url
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let back = format!("{}/accounts", app.state.config.server_address());
+            assert_eq!(
+                pairs,
+                vec![
+                    ("tenant".to_string(), "t1".to_string()),
+                    ("id_token_hint".to_string(), id_token.clone()),
+                    ("client_id".to_string(), "out-cid".to_string()),
+                    ("post_logout_redirect_uri".to_string(), back),
+                ]
+            );
+        } else {
+            assert_eq!(kept, None);
+            assert_eq!(answer.get("identityProviderSignOutUrl"), None, "{answer}");
+        }
+        let ended = app.store.find_session_by_id(&session_id).await?;
+        let ended = ended.ok_or("no session")?;
+        assert!(ended.is_revoked);
+        assert_eq!(ended.oidc_sign_in, None);
     }
 
     Ok(())
@@ -2564,6 +2708,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             userinfo_endpoint: None,
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
             token_endpoint_auth_methods_supported: None,
+            end_session_endpoint: None,
         })?,
     );
     app.fetcher.set(
@@ -2596,6 +2741,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             is_enabled: true,
             valid_team_ids: vec![open_team],
         }],
+        sign_out_of_identity_provider: false,
     });
 
     let ver = "q".repeat(64);
@@ -3852,6 +3998,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],
+        sign_out_of_identity_provider: false,
     });
     let (st, _, _) = app
         .get_req(&format!("/api/identity/oidc/{proj_e}/{dis_oidc}"), &[])
@@ -3894,6 +4041,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             default_team_ids: vec![],
             disable_sign_up_with_sso: false,
             global_attachments: vec![],
+            sign_out_of_identity_provider: false,
         });
         let (st, _, body) = app
             .get_req(&format!("/api/identity/oidc/{proj_e}/{undiscovered}"), &[])
@@ -3918,6 +4066,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         default_team_ids: vec![team_e.clone()],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],
+        sign_out_of_identity_provider: false,
     });
     let (st, oidc_h, _) = app
         .get_req(

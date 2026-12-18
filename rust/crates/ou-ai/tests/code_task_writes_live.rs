@@ -4,7 +4,10 @@
 //! task numbers and the records a turn carries, the Runner that takes a turn
 //! (`claim_next_code_fix_run`), and what that Runner is told of it
 //! (`/api/ai-agent-data/get-code-task-details`). And the refusals: the gate, a busy task, a
-//! turn that cannot be tried again, Code switched off, and too many Try again presses.
+//! turn that cannot be tried again, Code switched off, and too many Try again presses. And
+//! what this server does not do yet, which says so past Node's checks: production reviews of
+//! pull requests (`review-pull-request`, `review-again`) and a merged fix's follow-ups
+//! (`/api/ai-agent-task-pull-request/revert-pull-request`, `retry-regressed-fix`).
 
 use std::sync::Arc;
 
@@ -24,14 +27,17 @@ use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState, RepositoryReaders,
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
     CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
-    CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE,
+    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE,
+    CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
     CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
     CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
     CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
-    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::production_review::ask::PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
@@ -1391,6 +1397,112 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
         Some("Cancelled")
     );
     assert_eq!(h.claim().await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn production_reviews_and_a_merged_fixs_follow_ups_say_this_server_does_not_do_them_yet(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let refusal = |status: StatusCode, words: &str| (status, json!(words));
+
+    // A review of one of a repository's pull requests, by its number.
+    let review = format!("/code-task/review-pull-request/{REPO_WEB}");
+    let (status, body) = h.post(&review, &h.viewer, json!({ "number": 12 })).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE
+        )
+    );
+    for number in [json!("twelve"), json!(0), Value::Null] {
+        let (status, body) = h
+            .post(&review, &h.owner, json!({ "number": number }))
+            .await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            refusal(
+                StatusCode::BAD_REQUEST,
+                "Enter the number of a pull request, such as #12."
+            )
+        );
+    }
+    let (status, body) = h
+        .post(&review, &h.owner, json!({ "number": "#12" }))
+        .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE
+        )
+    );
+    let (status, _) = h
+        .post(
+            &format!("/code-task/review-pull-request/{}", Uuid::new_v4()),
+            &h.owner,
+            json!({ "number": 12 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A review asked for again: only a review is.
+    let again = format!("/code-task/review-again/{FIX_TASK}");
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE
+        )
+    );
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "codeFixTaskType" = 'GitHubPullRequestProductionReview' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h.post(&again, &h.viewer, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE
+        )
+    );
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE
+        )
+    );
+    // Nothing was queued.
+    assert_eq!(h.count_runs().await?, 2);
+
+    // A merged fix production showed did not work: reverted, or fixed again.
+    for path in [
+        "/ai-agent-task-pull-request/revert-pull-request",
+        "/ai-agent-task-pull-request/retry-regressed-fix",
+    ] {
+        let (status, body) = h.post(path, &h.owner, json!({})).await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            refusal(
+                StatusCode::BAD_REQUEST,
+                "A valid pullRequestId is required."
+            )
+        );
+        let named = json!({ "pullRequestId": Uuid::new_v4().to_string() });
+        let (status, body) = h.post(path, &h.owner, named).await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            refusal(StatusCode::BAD_REQUEST, FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE)
+        );
+    }
+    assert_eq!(h.count_runs().await?, 2);
     Ok(())
 }
 

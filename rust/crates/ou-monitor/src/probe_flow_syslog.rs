@@ -4,6 +4,10 @@
 //! `ou-ingest/src/secondary.rs`).
 
 use crate::criteria::date_at;
+use crate::probe_syslog_message::{
+    resolve_log_time, syslog_code, syslog_code_byte, syslog_code_text, ProbeSyslogMessage,
+    ReadProbeSyslogMessage, ResolvedLogTime,
+};
 use crate::snmp_trap_routing::{
     canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source,
     lookup_device_tiers_by_project_and_source, TrapCandidateDevice,
@@ -11,13 +15,13 @@ use crate::snmp_trap_routing::{
 use crate::syslog_device_matcher::{
     attribute_from_source, project_device_index, ProjectDeviceIndex, SyslogDeviceMatchKind,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
-use ou_network_events::mark_network_event;
+use ou_network_events::syslog::message::syslog_structured_data_attribute_key;
 use ou_network_events::syslog::normalizer::{
     normalize as normalize_syslog, NormalizedSyslogMessage,
 };
-use ou_network_events::syslog::vendor::SyslogParseInput;
+use ou_network_events::{mark_network_event, NetworkEventAttribute};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::hash_map::Entry;
@@ -322,10 +326,11 @@ pub fn syslog_facility_label(code: u16) -> &'static str {
         .unwrap_or("unknown")
 }
 
-/// A syslog severity (0..=7) as `(name, log severity, log severity number)`, as Node stores it
-/// (`SYSLOG_TO_OTEL_SEVERITY`): each severity's keyword (`emerg` to `debug`) read as a level
-/// word, so 0 is Fatal (21), 1 to 3 Error (19, 18, 17), 4 Warning (13), 5 and 6 Information
-/// (10, 9) and 7 Debug (5). Alert asks for action; it is no crash.
+/// A syslog severity as `(name, log severity, log severity number)`, as Node stores it
+/// (`SYSLOG_TO_OTEL_SEVERITY` and `mapSyslogSeverity`): each severity's keyword (`emerg` to
+/// `debug`) read as a level word, so 0 is Fatal (21), 1 to 3 Error (19, 18, 17), 4 Warning
+/// (13), 5 and 6 Information (10, 9) and 7 Debug (5). Alert asks for action; it is no crash.
+/// Past 7 a severity names nothing: `unknown`, stored as Unspecified (0).
 pub fn map_syslog_severity(code: u8) -> (&'static str, &'static str, i32) {
     let (text, number) = match code {
         0 => ("Fatal", 21),
@@ -335,9 +340,10 @@ pub fn map_syslog_severity(code: u8) -> (&'static str, &'static str, i32) {
         4 => ("Warning", 13),
         5 => ("Information", 10),
         6 => ("Information", 9),
-        _ => ("Debug", 5),
+        7 => ("Debug", 5),
+        _ => ("Unspecified", 0),
     };
-    (syslog_severity_label(u16::from(code.min(7))), text, number)
+    (syslog_severity_label(u16::from(code)), text, number)
 }
 
 /// A syslog facility's name (0..=23), `unknown` past them.
@@ -348,7 +354,9 @@ pub fn map_syslog_facility(code: u8) -> &'static str {
 /// Builds a valid 26-column ClickHouse `LogItemV3` JSON row from a raw syslog message
 /// (for wiring into `ou-ingest/src/secondary.rs::syslog_to_log_row` so HTTP/UDP/TCP syslog
 /// writes valid `DateTime64(9)`, `createdAt`, `retentionDate`, `_id`, `timeUnixNano`, and
-/// all entity key columns).
+/// all entity key columns). The log is stored under `time`; it was created, and is kept for
+/// `retention_days` from, `ingested_at`, as Node's syslog ingest kept it: a line a sender held
+/// back for days is kept as long as any other.
 #[allow(clippy::too_many_arguments)]
 pub fn syslog_message_to_log_item_v3_row(
     project_id: Uuid,
@@ -359,6 +367,7 @@ pub fn syslog_message_to_log_item_v3_row(
     severity: u8,
     mut attributes: Map<String, Value>,
     time: DateTime<Utc>,
+    ingested_at: DateTime<Utc>,
     retention_days: i64,
 ) -> Value {
     let (sev_name, otel_text, otel_num) = map_syslog_severity(severity);
@@ -380,7 +389,7 @@ pub fn syslog_message_to_log_item_v3_row(
 
     json!({
         "_id": Uuid::now_v7().to_string(),
-        "createdAt": format_ch_datetime(time),
+        "createdAt": format_ch_datetime(ingested_at),
         "projectId": project_id.to_string(),
         "primaryEntityId": primary_entity_id,
         "primaryEntityType": primary_entity_type,
@@ -404,21 +413,26 @@ pub fn syslog_message_to_log_item_v3_row(
         "observedTimeUnixNano": time_ns,
         "droppedAttributesCount": 0,
         "flags": 0,
-        "retentionDate": format_ch_retention_date(time, retention_days),
+        "retentionDate": format_ch_retention_date(ingested_at, retention_days),
     })
 }
 
-/// Builds ClickHouse `LogItemV3` rows from structured probe `SyslogMessage` JSON objects
-/// (`ProbeSyslogIngestService.ts` + `SyslogDeviceMatcher.ts`), preserving probe-parsed
-/// `sourceIpAddress`, `facility`, `severity`, `hostname`, `appName`, `procId`, `msgId`,
-/// `timestamp`, `receivedAt` and `message`.
+/// Builds ClickHouse `LogItemV3` rows from the syslog messages a probe posted
+/// (`ProbeSyslogIngestService.ts` + `SyslogDeviceMatcher.ts`).
+///
+/// Each message is rebuilt from what the probe posted, and what is no message is skipped
+/// ([`ProbeSyslogMessage::from_json`]). The line the probe heard is read again with the reader
+/// every syslog path shares ([`ReadProbeSyslogMessage::of`]): its structured data, process and
+/// message ids, the text after its header for the vendor parsers, and whether it had a priority.
 ///
 /// Each message is stored once for each device it is attributed to
 /// ([`attribute_from_source`]): every device of the probe its address is, or the device of their
 /// project the message names instead, with the sender recorded as its relay
 /// (`syslog.relay.id`, `syslog.relay.name`) and how it was found (`syslog.matchedBy`). A message
-/// no device claims is kept, unmatched, for the probe's project; on a global probe it is
-/// dropped.
+/// no device claims is kept, unmatched, for the probe's project, unless it is text with no
+/// priority that no vendor parser knows: an open port hears more than syslog. On a global probe
+/// it is dropped. Each log is stored under the time [`resolve_log_time`] gives, and kept for
+/// `retention_days` from `now`.
 pub async fn build_probe_syslog_log_item_v3_rows(
     pool: &PgPool,
     probe_id: Uuid,
@@ -432,14 +446,11 @@ pub async fn build_probe_syslog_log_item_v3_rows(
     let mut out = Vec::with_capacity(messages.len());
 
     for msg in messages {
-        let Some(obj) = msg.as_object() else {
+        let Some(message) = ProbeSyslogMessage::from_json(msg, now) else {
             continue;
         };
-        let source_ip = canonicalize_ip_or_host(
-            obj.get("sourceIpAddress")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        );
+        let read = ReadProbeSyslogMessage::of(&message);
+        let source_ip = canonicalize_ip_or_host(&read.source_ip_address);
         // The devices of this probe the address is, read once per address and batch.
         let source_devices = if source_ip.is_empty() {
             Vec::new()
@@ -454,45 +465,9 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             found
         };
 
-        let facility = obj
-            .get("facility")
-            .and_then(Value::as_u64)
-            .and_then(|n| u8::try_from(n).ok())
-            .unwrap_or(1);
-        let severity = obj
-            .get("severity")
-            .and_then(Value::as_u64)
-            .and_then(|n| u8::try_from(n).ok())
-            .unwrap_or(6);
-        let received_at = date_at(obj.get("receivedAt")).unwrap_or(now);
-        let device_time = date_at(obj.get("timestamp"));
-        let effective_time = match device_time {
-            Some(dt) if (dt - received_at).num_seconds().abs() <= 300 => dt,
-            _ => received_at,
-        };
-
-        let body = obj
-            .get("message")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| obj.get("raw").and_then(Value::as_str))
-            .unwrap_or("");
-
         // What the message says: its vendor's fields, the network event it is, and who it says
-        // it is about (`SyslogEventNormalizer`). The probe split "tag: text" into the app name
-        // and the message; a vendor whose format starts at the tag reads them together again.
-        let hostname = obj.get("hostname").and_then(Value::as_str);
-        let app_name = obj
-            .get("appName")
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty());
-        let content = app_name.map(|name| format!("{name}: {body}"));
-        let input = SyslogParseInput {
-            message: body,
-            content: content.as_deref(),
-            hostname,
-            app_name,
-        };
+        // it is about (`SyslogEventNormalizer`).
+        let input = read.parse_input();
         let normalized = normalize_syslog(&input, None);
 
         // Every project whose devices may claim it, read once per batch (and per minute).
@@ -511,52 +486,23 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             normalized.header_hostname.as_deref(),
             &|project_id| indexes.get(&project_id).cloned().flatten(),
         );
-
-        // What the message says goes in first, and what ingest knows goes in over it: nothing
-        // a line carries can replace where it came from or which device it was matched to.
-        let ingest_attributes = |normalized: &NormalizedSyslogMessage| {
-            let mut attrs = normalized.attributes.clone();
-            for key in [
-                "networkDevice.id",
-                "networkDevice.name",
-                "syslog.matchedBy",
-                "syslog.relay.id",
-                "syslog.relay.name",
-                "syslog.unmatched",
-            ] {
-                attrs.remove(key);
-            }
-            attrs.insert("probe.id".to_string(), Value::String(probe_id.to_string()));
-            if !source_ip.is_empty() {
-                attrs.insert(
-                    "syslog.sourceIp".to_string(),
-                    Value::String(source_ip.clone()),
-                );
-            }
-            for (src_key, attr_key) in [
-                ("hostname", "syslog.hostname"),
-                ("appName", "syslog.appName"),
-                ("procId", "syslog.processId"),
-                ("msgId", "syslog.messageId"),
-            ] {
-                if let Some(s) = obj
-                    .get(src_key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    attrs.insert(attr_key.to_string(), Value::String(s.to_string()));
-                }
-            }
-            if let Some(dt) = device_time {
-                if (dt - received_at).num_seconds().abs() > 300 {
-                    attrs.insert(
-                        "syslog.deviceTime".to_string(),
-                        Value::String(dt.to_rfc3339()),
-                    );
-                }
-            }
-            attrs
+        let log_time = resolve_log_time(read.timestamp, read.received_at, read.header_format, now);
+        let row = |project_id: Uuid,
+                   entity: (&str, &str),
+                   normalized: &NormalizedSyslogMessage,
+                   attributes: Map<String, Value>| {
+            syslog_message_to_log_item_v3_row(
+                project_id,
+                entity.0,
+                entity.1,
+                &read.message,
+                syslog_code_byte(read.facility),
+                syslog_code_byte(read.effective_severity(normalized.severity)),
+                attributes,
+                log_time.time,
+                now,
+                retention_days,
+            )
         };
 
         if attribution.devices.is_empty() {
@@ -564,7 +510,13 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             let Some(project_id) = attribution.unmatched_project_id else {
                 continue;
             };
-            let mut attrs = ingest_attributes(&normalized);
+            // Text with no priority that no vendor parser knows, from an address that is no
+            // device, has nothing that says it is a log: an open port hears more than syslog.
+            if !read.has_priority && normalized.parser_id.is_none() {
+                continue;
+            }
+            let mut attrs =
+                probe_syslog_attributes(&read, &normalized, probe_id, &source_ip, &log_time);
             attrs.insert(
                 "syslog.unmatched".to_string(),
                 Value::String("true".to_string()),
@@ -582,16 +534,11 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 .or_else(|| normalized.header_hostname.clone())
                 .unwrap_or_else(|| source_ip.clone());
             mark_network_event(&mut attrs, Some(&event_device));
-            out.push(syslog_message_to_log_item_v3_row(
+            out.push(row(
                 project_id,
-                &project_id.to_string(),
-                "Project",
-                body,
-                facility,
-                severity,
+                (&project_id.to_string(), "Project"),
+                &normalized,
                 attrs,
-                effective_time,
-                retention_days,
             ));
             continue;
         }
@@ -608,7 +555,8 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 } else {
                     &normalized
                 };
-            let mut attrs = ingest_attributes(normalized);
+            let mut attrs =
+                probe_syslog_attributes(&read, normalized, probe_id, &source_ip, &log_time);
             attrs.insert(
                 "networkDevice.id".to_string(),
                 Value::String(found.device.id.to_string()),
@@ -646,21 +594,101 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 .or_else(|| normalized.header_hostname.clone())
                 .unwrap_or_else(|| source_ip.clone());
             mark_network_event(&mut attrs, Some(&event_device));
-            out.push(syslog_message_to_log_item_v3_row(
+            out.push(row(
                 found.device.project_id,
-                &found.device.id.to_string(),
-                "NetworkDevice",
-                body,
-                facility,
-                severity,
+                (&found.device.id.to_string(), "NetworkDevice"),
+                normalized,
                 attrs,
-                effective_time,
-                retention_days,
             ));
         }
     }
 
     out
+}
+
+/// What a forwarded message is stored with before ingest says whose it is (Node's
+/// `buildAttributes`). What the message says goes in first, its structured data over it, and
+/// what ingest knows over both: the address it came from, its facility and severity by code and
+/// by name, the probe, what its header says, and the device's own time when the log is not
+/// stored under it. Nothing a line carries can say which device it is from, how it was matched
+/// or which device an event is about: ingest decides those.
+fn probe_syslog_attributes(
+    read: &ReadProbeSyslogMessage,
+    normalized: &NormalizedSyslogMessage,
+    probe_id: Uuid,
+    source_ip: &str,
+    log_time: &ResolvedLogTime,
+) -> Map<String, Value> {
+    let mut attrs = normalized.attributes.clone();
+    let mut put = |key: String, value: String| {
+        attrs.insert(key, Value::String(value));
+    };
+    if let Some(raw) = read
+        .structured_data_raw
+        .as_deref()
+        .filter(|raw| !raw.is_empty())
+    {
+        put("syslog.structured.raw".to_string(), raw.to_string());
+    }
+    for (sd_id, params) in &read.structured_data {
+        for (name, value) in params {
+            put(
+                syslog_structured_data_attribute_key(sd_id, name),
+                value.clone(),
+            );
+        }
+    }
+    let severity = read.effective_severity(normalized.severity);
+    put("syslog.sourceIp".to_string(), source_ip.to_string());
+    put(
+        "syslog.facility.code".to_string(),
+        syslog_code_text(read.facility),
+    );
+    put(
+        "syslog.facility.name".to_string(),
+        syslog_code(read.facility)
+            .map_or("unknown", syslog_facility_label)
+            .to_string(),
+    );
+    put(
+        "syslog.severity.code".to_string(),
+        syslog_code_text(severity),
+    );
+    put(
+        "syslog.severity.name".to_string(),
+        syslog_code(severity)
+            .map_or("unknown", syslog_severity_label)
+            .to_string(),
+    );
+    put("probe.id".to_string(), probe_id.to_string());
+    for (key, value) in [
+        ("syslog.hostname", &read.hostname),
+        ("syslog.appName", &read.app_name),
+        ("syslog.processId", &read.proc_id),
+        ("syslog.messageId", &read.msg_id),
+    ] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            put(key.to_string(), value.to_string());
+        }
+    }
+    if let Some(device_time) = log_time.device_time {
+        put(
+            "syslog.deviceTime".to_string(),
+            device_time.to_rfc3339_opts(SecondsFormat::Millis, true),
+        );
+    }
+    for key in [
+        "networkDevice.id",
+        "networkDevice.name",
+        NetworkEventAttribute::Device.key(),
+        "syslog.matchedBy",
+        "syslog.relay.id",
+        "syslog.relay.name",
+        "syslog.unmatched",
+    ] {
+        attrs.remove(key);
+    }
+    attrs
 }
 
 /// Inserts built syslog `LogItemV3` rows into ClickHouse as JSONEachRow.
