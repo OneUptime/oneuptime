@@ -177,12 +177,15 @@ pub fn read_points(response: &Map<String, Value>) -> Vec<MonitoringPoint> {
     points
 }
 
+/// A record's identity: its UTC day, model and Region.
+type DayKey = (DateTime<Utc>, String, String);
+
 /// The hours of both metrics added up into one record per UTC day, model and Region
 /// (`toRecords`).
 pub fn to_records(tokens: &[MonitoringPoint], invocations: &[MonitoringPoint]) -> Vec<UsageRecord> {
-    let mut order: Vec<(DateTime<Utc>, String, String)> = Vec::new();
-    let mut records: HashMap<(DateTime<Utc>, String, String), UsageRecord> = HashMap::new();
-    let mut record_of = |point: &MonitoringPoint| -> (DateTime<Utc>, String, String) {
+    let mut order: Vec<DayKey> = Vec::new();
+    let mut records: HashMap<DayKey, UsageRecord> = HashMap::new();
+    let mut record_of = |point: &MonitoringPoint| -> DayKey {
         let day = start_of_utc_day(point.hour);
         let model = point
             .resource_labels
@@ -213,7 +216,7 @@ pub fn to_records(tokens: &[MonitoringPoint], invocations: &[MonitoringPoint]) -
         });
         key
     };
-    let mut adds: Vec<((DateTime<Utc>, String, String), &str, f64)> = Vec::new();
+    let mut adds: Vec<(DayKey, &str, f64)> = Vec::new();
     for point in tokens {
         let key = record_of(point);
         let kind = point
