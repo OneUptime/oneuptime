@@ -70256,7 +70256,6 @@
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "지금은 이 서버가 새로 생기거나 늘어나는 예외와 오류 로그 급증만 찾으며, 속도 저하, 회귀, 드리프트 등 다른 문제는 아직 찾지 않습니다.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "이 서버는 아직 로그에서 반복되는 오류, 로그에 남지 않는 실패, 노이즈가 많은 줄을 찾지 않습니다.",
   "This server does not look for metrics to improve or missing metrics yet.": "이 서버는 아직 개선할 메트릭과 누락된 메트릭을 찾지 않습니다.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "이 서버는 아직 트레이스에서 느리거나 실패하는 작업과 부족한 트레이싱을 찾지 않습니다.",
   "Blocked Email Domains": "차단된 이메일 도메인",
   "What each account used and what it cost, by day, model, project, key and person.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다."
 }

@@ -382,6 +382,15 @@ impl fmt::Debug for AzureSaasApi {
     }
 }
 
+/// A count of seats as JSON writes a JavaScript number: a whole one without a fraction.
+fn seats(quantity: f64) -> Value {
+    if quantity.fract() == 0.0 && quantity.abs() < 1e15 {
+        json!(quantity as i64)
+    } else {
+        json!(quantity)
+    }
+}
+
 /// A trimmed, non-empty string field.
 fn trimmed(map: &Map<String, Value>, key: &str) -> Option<String> {
     map.get(key)
@@ -482,6 +491,31 @@ impl AzureSaasApi {
             Err(err) if err.is_not_found() => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// Activates a subscription its buyer has set up, which is when Microsoft starts
+    /// billing it (`activate`): with its plan and quantity, where it has them.
+    pub async fn activate(
+        &self,
+        subscription_id: &str,
+        plan_id: Option<&str>,
+        quantity: Option<f64>,
+    ) -> Result<(), MarketplaceApiError> {
+        let url = format!(
+            "{}/api/saas/subscriptions/{}/activate",
+            self.api_origin,
+            encode_uri_component(subscription_id)
+        );
+        let mut body = Map::new();
+        if let Some(plan_id) = plan_id {
+            body.insert("planId".to_string(), json!(plan_id));
+        }
+        if let Some(quantity) = quantity {
+            body.insert("quantity".to_string(), seats(quantity));
+        }
+        self.call(Method::POST, &url, Some(&Value::Object(body)))
+            .await
+            .map(|_| ())
     }
 
     /// Usage events, each with its own status: a 200 does not mean every event

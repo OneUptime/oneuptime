@@ -9,9 +9,12 @@ use crate::components::{
 };
 use crate::engine::{RunByHand, WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
-use crate::principal::RunPrincipal;
 use crate::record_events::is_update_watched;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
+use crate::run_records::{
+    as_cannot_read, resolve_run_record_values, search_run_records, NOT_A_RECORD_TRIGGER_MESSAGE,
+    RUN_RECORD_SEARCH_MAX_LENGTH, SEARCH_TOO_LONG_MESSAGE,
+};
 use crate::template::RefreshNowRefusal;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
@@ -1082,16 +1085,28 @@ async fn manual_run(
     let wf = workflow_in_project(state, &member, workflow_id).await?;
     assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
     // `(req.body?.data as JSONObject) || {}`, and a dry run only when asked for with `true`.
-    // Not ported: resolveRunRecordValues, which looks up a record trigger's record when
-    // it is named by its number (INC-8), and failOnUnresolvedReferences, which
-    // ExecuteWorkflowRequest has no field for.
+    // Not ported: failOnUnresolvedReferences, which ExecuteWorkflowRequest has no field for.
     let data = request
         .body
         .get("data")
-        .filter(|data| crate::js::is_truthy(data));
+        .filter(|data| crate::js::is_truthy(data))
+        .cloned()
+        .unwrap_or(json!({}));
+    // A record trigger runs with a record, which a person may name by its number - INC-8 -
+    // rather than its ID: it is looked up in this project, with their own permissions, before
+    // the run is queued (`resolveRunRecordValues`).
+    let data = resolve_run_record_values(
+        state.store.as_ref(),
+        &wf,
+        &member.project_id,
+        &looked_up_as(&request, &member),
+        data,
+    )
+    .await
+    .map_err(error_answer)?;
     let run = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),
-        ..member_run(wf, member, data.cloned().unwrap_or(json!({})))?
+        ..member_run(wf, member, data)?
     };
     enqueue_run(state, run).await?;
     Ok(scheduled())
@@ -1423,9 +1438,6 @@ fn parse_component_ids(value: Option<&Value>) -> Result<Vec<String>, Response> {
     Ok(wanted)
 }
 
-/// The longest search a run-record lookup takes (`RUN_RECORD_SEARCH_MAX_LENGTH`).
-const RUN_RECORD_SEARCH_MAX_LENGTH: usize = 200;
-
 /// `RunRecordsAPI.parseSearch`.
 fn parse_search(value: Option<&Value>) -> Result<String, Response> {
     let search = match value {
@@ -1434,14 +1446,10 @@ fn parse_search(value: Option<&Value>) -> Result<String, Response> {
         Some(_) => return Err(bad_request("search must be text.")),
     };
     if crate::js::utf16_len(search) > RUN_RECORD_SEARCH_MAX_LENGTH {
-        return Err(bad_request("Type at most 200 characters."));
+        return Err(bad_request(SEARCH_TOO_LONG_MESSAGE));
     }
     Ok(search.clone())
 }
-
-/// `RunRecordMessages.notARecordTrigger` (Common/Types/Workflow/RunRecord.ts).
-const NOT_A_RECORD_TRIGGER_MESSAGE: &str =
-    "This workflow's trigger doesn't run on a record, so there is nothing to look up.";
 
 fn redact_preview_secret_keys(val: &Value) -> Value {
     match val {
@@ -1488,7 +1496,9 @@ async fn handle_run_records(
     )
 }
 
-/// `RunRecordsAPI.searchRunRecords`.
+/// `RunRecordsAPI.searchRunRecords`: the records Run Workflow can run a workflow with, for
+/// people who may run it - Run Workflow's own gate - read with their own permissions, in the
+/// workflow's project, never a private incident, alert or episode (`RunRecordSearch.search`).
 async fn run_records(
     state: &WorkflowState,
     workflow_id: &str,
@@ -1502,41 +1512,30 @@ async fn run_records(
     let member = assert_project_member(&request, raw_query, headers)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
+    assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
 
     let Some((table, _)) = wf.trigger_id.as_deref().and_then(record_trigger) else {
         return Err(bad_request(NOT_A_RECORD_TRIGGER_MESSAGE));
     };
-
-    let principal = RunPrincipal {
-        project_id: member.project_id.clone(),
-        workflow_id: wf.id.clone(),
-        workflow_name: Some(wf.name.clone()),
-        run_as: wf.run_as.clone(),
-        ..RunPrincipal::default()
-    };
-    let all = state
-        .model_store
-        .find_many(table.table_name, &principal, &Map::new(), 50)
-        .await
-        .map_err(error_answer)?;
-
-    // Not ported: RunRecordSearch, which looks records up by number, ID or name with the
-    // member's own permissions and answers RunRecordOptions; this answers the project's
-    // records whose JSON holds the search.
-    let q = search.trim().to_ascii_lowercase();
-    let filtered: Vec<Value> = all
-        .into_iter()
-        .filter(|rec| q.is_empty() || rec.to_string().to_ascii_lowercase().contains(&q))
-        .collect();
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "tableName": table.table_name,
-            "records": filtered
-        })),
+    let records = search_run_records(
+        state.store.as_ref(),
+        table,
+        &member.project_id,
+        &looked_up_as(&request, &member),
+        &search,
     )
-        .into_response())
+    .await
+    .map_err(|error| error_answer(as_cannot_read(table, error)))?;
+    Ok((StatusCode::OK, Json(json!({ "records": records }))).into_response())
+}
+
+/// Who a run's record is looked up as: the caller, as the session's resolver read them. A
+/// member a test signs in by token was read by none, and holds no permission to read with.
+fn looked_up_as(request: &MemberRequest, member: &AuthenticatedMember) -> InteractionProps {
+    request.props.clone().unwrap_or_else(|| InteractionProps {
+        tenant_id: Some(member.project_id.clone()),
+        ..InteractionProps::default()
+    })
 }
 
 /// The record trigger events, the combined one first so its suffix is not read as
@@ -1546,7 +1545,9 @@ const RECORD_TRIGGER_EVENTS: [&str; 4] =
 
 /// The table and event of a record trigger (`getRunRecordTrigger`): `<table>-<event>`, for
 /// a table whose `enableWorkflowOn` gives it that trigger.
-fn record_trigger(trigger_id: &str) -> Option<(&'static PgTableDescriptor, &'static str)> {
+pub(crate) fn record_trigger(
+    trigger_id: &str,
+) -> Option<(&'static PgTableDescriptor, &'static str)> {
     RECORD_TRIGGER_EVENTS.into_iter().find_map(|event| {
         let model_id = trigger_id.strip_suffix(event)?.strip_suffix('-')?;
         let table = find_model_table(model_id, event)?;

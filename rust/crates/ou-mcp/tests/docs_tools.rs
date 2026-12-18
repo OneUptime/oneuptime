@@ -13,6 +13,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_mcp::docs_tools::NO_DOCS_SUGGESTION;
 use ou_mcp::*;
+use ou_runtime::app_metrics::automation::{MCP_TOOL_CALL_COUNT, MCP_TOOL_CALL_DURATION};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -462,5 +463,39 @@ async fn docs_that_cannot_be_read_fail_the_call() -> TestResult {
     let (failed, answer) = call(&app, "read_docs", json!({ "page": "ai/mcp-server" })).await?;
     assert!(failed);
     assert_eq!(answer["error"], "The docs page could not be read.");
+    Ok(())
+}
+
+/// Each tool call is counted in OneUptime's own metrics, as Node's tool handler counted it: by
+/// the tool's name (`unknown` for a name no tool has) and outcome (`success`, `refused` for an
+/// error result the agent reads, `error` for a call that failed). The counters are this
+/// process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn each_tool_call_is_counted_by_its_tool_and_outcome() -> TestResult {
+    let counted = |tool: &str, outcome: &str| {
+        MCP_TOOL_CALL_COUNT.sum_of(&[("mcp.tool.name", tool), ("outcome", outcome)])
+    };
+    let answered = endpoint(Some(Arc::default()))?;
+    let (failed, _) = call(&answered, "search_docs", json!({ "query": "on-call" })).await?;
+    assert!(!failed);
+    assert_eq!(counted("search_docs", "success"), 1.0);
+    assert_eq!(
+        MCP_TOOL_CALL_DURATION
+            .count_of(&[("mcp.tool.name", "search_docs"), ("outcome", "success")]),
+        1
+    );
+    let unread = endpoint(None)?;
+    let (failed, _) = call(&unread, "read_docs", json!({ "page": "ai/mcp-server" })).await?;
+    assert!(failed);
+    assert_eq!(counted("read_docs", "refused"), 1.0);
+    // A name no tool has: no tool to name.
+    rpc(
+        &unread,
+        "tools/call",
+        json!({ "name": "no_such_tool_at_all", "arguments": {} }),
+    )
+    .await?;
+    assert_eq!(counted("unknown", "error"), 1.0);
+    assert_eq!(counted("no_such_tool_at_all", "error"), 0.0);
     Ok(())
 }

@@ -499,7 +499,8 @@ async fn the_workflow_routes_are_refused_while_workflows_is_switched_off() -> Te
     assert_eq!(answers[0], scheduled);
     assert_eq!(answers[1], scheduled);
     assert_eq!(answers[2], scheduled);
-    assert_eq!(answers[3]["tableName"], json!("Incident"), "{}", answers[3]);
+    // The record list: the project has no incident to list (RunRecordSearch's answer).
+    assert_eq!(answers[3], json!({ "records": [] }));
     assert!(
         answers[4]["oauthAccessTokenExpiresAt"].is_string(),
         "{}",
