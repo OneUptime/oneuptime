@@ -74,6 +74,7 @@ pub mod process_health;
 pub mod process_registry;
 pub mod raised_log_level_audit;
 mod read_replica;
+pub mod realtime_connections;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;

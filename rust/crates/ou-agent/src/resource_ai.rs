@@ -3207,12 +3207,12 @@ pub async fn handle_resource_command_job_with_env(
     job_heartbeat_interval: Duration,
 ) -> Result<ResourceCommandExecutionResult, AgentError> {
     let checked = PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets)
-        .and_then(
-            |guarded| match executor_refusal(config, &guarded, executor_protected_targets) {
+        .and_then(|guarded| {
+            match executor_refusal(config, env, &guarded, executor_protected_targets) {
                 Some(refusal) => Err(refusal),
                 None => Ok(guarded),
-            },
-        );
+            }
+        });
     let (outcome, was_stopped) = match checked {
         Ok(guarded) => {
             // Check initial lease / stop signal before executing.
@@ -3307,11 +3307,12 @@ pub async fn handle_resource_command_job_with_env(
 /// one it cannot identify (Node's `HostExecutor.getProtectedProcessRefusal`).
 fn executor_refusal(
     config: &ResourceAiConfig,
+    env: &EnvSource,
     guarded: &GuardedCommand,
     executor_protected_targets: &[String],
 ) -> Option<String> {
     if guarded.resource_type.is_cloud() {
-        return crate::cloud_ai::prepare_refusal(guarded);
+        return crate::cloud_ai::prepare_refusal(config, env, guarded);
     }
     if guarded.resource_type != AiResourceType::Host || guarded.tier == ResourceCommandTier::Read {
         return None;
@@ -3377,11 +3378,14 @@ async fn run_resource_ai_loop(
     // What this agent never changes: the configured targets and what its executor protects of
     // itself (its own units, engine and process tree). Every check of a change asks with this
     // list, and the posture reports it.
-    let protected_targets = crate::host_ai::executor_protected_targets(
-        config.resource_type,
-        &config.protected_targets,
-        &ctx.env,
-    );
+    let protected_targets = merge_targets(&[
+        &crate::host_ai::executor_protected_targets(
+            config.resource_type,
+            &config.protected_targets,
+            &ctx.env,
+        ),
+        &crate::cloud_ai::protected_targets(&config, &ctx.env),
+    ]);
     let posture = config.build_posture(&protected_targets);
 
     // Build Proxmox guest power-task poller up front so it runs even while registration retries.
