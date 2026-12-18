@@ -3571,7 +3571,7 @@ async fn a_secondary_route_reads_no_body_before_its_key_is_accepted() -> TestRes
     let oversized = Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
     let header = |key: &str| ("x-oneuptime-token".to_string(), key.to_string());
     let bearer = |key: &str| ("authorization".to_string(), format!("Bearer {key}"));
-    let routes: Vec<(String, Box<dyn Fn(&str) -> (String, String)>)> = vec![
+    let routes: Vec<(String, Credential)> = vec![
         ("/fluentd/v1/logs".into(), Box::new(move |key| header(key))),
         (
             "/telemetry/syslog/v1/logs".into(),
@@ -3646,3 +3646,6 @@ async fn a_secondary_route_reads_no_body_before_its_key_is_accepted() -> TestRes
 const SECONDARY_MISSING: &str = ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE;
 const SECONDARY_INVALID: &str = ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE;
 const SECONDARY_DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
+
+/// How a route's client sends a key: the header it names and its value.
+type Credential = Box<dyn Fn(&str) -> (String, String)>;

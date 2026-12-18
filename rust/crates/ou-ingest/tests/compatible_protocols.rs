@@ -2219,7 +2219,7 @@ async fn a_compatible_route_reads_no_body_before_its_key_is_accepted() -> TestRe
     let oversized = bytes::Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
     let sentry_auth = |key: &str| format!("Sentry sentry_version=7, sentry_key={key}");
     let basic = |key: &str| format!("Basic {}", BASE64_STD.encode(format!("user:{key}")));
-    let routes: Vec<(&str, Box<dyn Fn(&str) -> (String, String)>)> = vec![
+    let routes: Vec<(&str, Credential)> = vec![
         (
             "/loki/api/v1/push",
             Box::new(move |key| ("authorization".into(), format!("Bearer {key}"))),
@@ -2296,3 +2296,6 @@ async fn a_compatible_route_reads_no_body_before_its_key_is_accepted() -> TestRe
 const MISSING: &str = ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE;
 const INVALID: &str = ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE;
 const DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
+
+/// How a route's client sends a key: the header it names and its value.
+type Credential = Box<dyn Fn(&str) -> (String, String)>;
