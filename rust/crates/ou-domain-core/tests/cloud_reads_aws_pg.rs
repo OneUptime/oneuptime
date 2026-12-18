@@ -354,8 +354,17 @@ impl World {
     /// it was last seen.
     async fn resources(
         &self,
-    ) -> Result<Vec<(String, String, String, Option<Uuid>, Option<DateTime<Utc>>, Value)>, AnyError>
-    {
+    ) -> Result<
+        Vec<(
+            String,
+            String,
+            String,
+            Option<Uuid>,
+            Option<DateTime<Utc>>,
+            Value,
+        )>,
+        AnyError,
+    > {
         let rows = sqlx::query(
             r#"SELECT "name", "cloudResourceType", "providerResourceId", "cloudConnectionId",
                       "lastSeenAt", "telemetryAttributes"
@@ -434,8 +443,7 @@ fn time(text: &str) -> DateTime<Utc> {
 /// to the connection, and hands its datapoints to the metrics ingest under the connection's own
 /// service, as a CloudWatch receiver writes them.
 #[tokio::test]
-async fn a_read_keeps_the_accounts_resources_and_hands_their_metrics_to_the_ingest() -> TestResult
-{
+async fn a_read_keeps_the_accounts_resources_and_hands_their_metrics_to_the_ingest() -> TestResult {
     let (_db, pool) = or_skip!(fresh_pool().await?);
     let now = time("2026-12-18T10:07:30Z");
     let w = world(pool, now).await?;
@@ -449,10 +457,15 @@ async fn a_read_keeps_the_accounts_resources_and_hands_their_metrics_to_the_inge
         summary["resourceTypes"],
         json!([{ "type": "AWS::EC2::Instance", "count": 1 }])
     );
-    assert_eq!(summary["regions"], json!([{ "region": REGION, "count": 1 }]));
+    assert_eq!(
+        summary["regions"],
+        json!([{ "region": REGION, "count": 1 }])
+    );
     assert_eq!(summary["newResources"], 1);
     assert_eq!(summary["pointsWritten"], 6);
-    assert!(summary["requestCount"].as_u64().is_some_and(|count| count > 40));
+    assert!(summary["requestCount"]
+        .as_u64()
+        .is_some_and(|count| count > 40));
     assert_eq!(
         pulled.next_pull_at,
         Some(now + Duration::minutes(10)),
@@ -598,7 +611,10 @@ async fn the_next_read_carries_on_from_its_cursor_and_adds_nothing_twice() -> Te
         time("2026-12-18T09:55:00Z").timestamp()
     );
     // Within the hour, no sweep and no names: the pairs and the account are kept.
-    assert!(w.fake.calls_of("ResourceGroupsTaggingAPI_20170126.GetResources").is_empty());
+    assert!(w
+        .fake
+        .calls_of("ResourceGroupsTaggingAPI_20170126.GetResources")
+        .is_empty());
     let resources = w.resources().await?;
     assert_eq!(resources.len(), 1);
     assert_eq!(resources[0].0, "checkout web");
@@ -623,7 +639,10 @@ async fn a_refused_credential_fails_the_read_and_keeps_where_it_got_to() -> Test
     let pulled = w.read(later).await?;
     assert_eq!(pulled.summary["status"], "failed", "{}", pulled.summary);
     assert_eq!(pulled.summary["failureKind"], "authentication");
-    assert_eq!(pulled.summary["resourceCount"], 1, "what it held stays listed");
+    assert_eq!(
+        pulled.summary["resourceCount"], 1,
+        "what it held stays listed"
+    );
     assert!(pulled
         .last_error
         .as_deref()

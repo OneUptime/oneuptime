@@ -127,7 +127,12 @@ fn to_resource_metrics(group: &CloudMetricGroup) -> Value {
     let metrics: Vec<Value> = group
         .metrics
         .iter()
-        .filter(|metric| metric.datapoint_sets.iter().any(|set| !set.points.is_empty()))
+        .filter(|metric| {
+            metric
+                .datapoint_sets
+                .iter()
+                .any(|set| !set.points.is_empty())
+        })
         .map(|metric| {
             let data_points: Vec<Value> = metric
                 .datapoint_sets
@@ -211,10 +216,7 @@ mod tests {
                 datapoint_sets: vec![CloudMetricDatapointSet {
                     attributes: vec![
                         string_attribute("Namespace", "AWS/EC2"),
-                        kvlist_attribute(
-                            "Dimensions",
-                            &[string_attribute("InstanceId", "i-1")],
-                        ),
+                        kvlist_attribute("Dimensions", &[string_attribute("InstanceId", "i-1")]),
                     ],
                     points: (0..points)
                         .map(|index| CloudMetricPoint {
@@ -267,11 +269,7 @@ mod tests {
         let payloads = build_metrics_payloads(&[group(1500), group(600), group(0), group(2500)]);
         let sizes: Vec<usize> = payloads
             .iter()
-            .map(|payload| {
-                payload["resourceMetrics"]
-                    .as_array()
-                    .map_or(0, Vec::len)
-            })
+            .map(|payload| payload["resourceMetrics"].as_array().map_or(0, Vec::len))
             .collect();
         assert_eq!(sizes, vec![1, 1, 1]);
         assert_eq!(count_points(&[group(1500), group(600)]), 2100);

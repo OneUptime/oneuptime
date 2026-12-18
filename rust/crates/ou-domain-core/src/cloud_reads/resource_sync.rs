@@ -334,7 +334,10 @@ async fn find_or_create(
         return Ok(Created::OverBudget);
     }
     let candidates = monitored::name_candidates(resource);
-    let unique = candidates.last().cloned().unwrap_or_else(|| identifier.clone());
+    let unique = candidates
+        .last()
+        .cloned()
+        .unwrap_or_else(|| identifier.clone());
     let name = free_name(store.pool, project_id, &candidates)
         .await?
         .unwrap_or_else(|| unique.clone());
@@ -620,7 +623,11 @@ pub async fn sync(
             None => count_live(store.pool, project_id).await?,
         };
         let mut resource = entry.resource.clone();
-        if let Some(name) = entry.display_name.as_deref().filter(|name| !name.is_empty()) {
+        if let Some(name) = entry
+            .display_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
             resource.name = name.to_string();
         }
         let made = find_or_create(store, project_id, &resource, &mut live_count).await;

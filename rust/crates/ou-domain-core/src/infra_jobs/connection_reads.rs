@@ -30,11 +30,11 @@ use crate::state::{CloudConnectionClient, ControllerProber};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::finding_alerts::server_url;
 use ou_workers::executors::support::failed;
-use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -589,7 +589,8 @@ struct ReadConnection<'a> {
 
 /// What a project whose plan has no telemetry, or a server that ingests none, is told
 /// (`CloudConnectionPullRunner.run`).
-pub const READ_NOT_IN_PLAN_MESSAGE: &str = "Cloud connections are not part of this project's plan, or telemetry ingestion is turned off.";
+pub const READ_NOT_IN_PLAN_MESSAGE: &str =
+    "Cloud connections are not part of this project's plan, or telemetry ingestion is turned off.";
 
 /// What a read says when it found more resources than one read adds.
 pub const MORE_RESOURCES_WARNING: &str =
@@ -700,7 +701,12 @@ async fn run_aws_read(
     let connection_key = connection.connection_id.to_string();
     let service_name = ensure_cloud_connection_service(pool, &connection_key)
         .await
-        .map_err(|error| store_failure("The connection's telemetry service could not be kept", error))?
+        .map_err(|error| {
+            store_failure(
+                "The connection's telemetry service could not be kept",
+                error,
+            )
+        })?
         .unwrap_or_default();
     let linked = load_held(pool, connection.project_id, connection.connection_id)
         .await

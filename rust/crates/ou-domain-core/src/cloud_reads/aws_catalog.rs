@@ -276,9 +276,7 @@ pub fn custom_name(rule: &AwsResourceRule, dimensions: &BTreeMap<String, String>
             elb_v2_name(dimension(dimensions, "LoadBalancer"))
         }
         "AWS::StepFunctions::StateMachine" => arn_tail(dimension(dimensions, "StateMachineArn")),
-        "AWS::CertificateManager::Certificate" => {
-            arn_tail(dimension(dimensions, "CertificateArn"))
-        }
+        "AWS::CertificateManager::Certificate" => arn_tail(dimension(dimensions, "CertificateArn")),
         _ => rule
             .identity_dimensions
             .first()
@@ -474,7 +472,10 @@ mod tests {
             &metric,
             &dimensions(&[("Engine", "System")])
         ));
-        assert!(is_key_metric_series(&metric, &dimensions(&[("Engine", "")])));
+        assert!(is_key_metric_series(
+            &metric,
+            &dimensions(&[("Engine", "")])
+        ));
         assert!(!is_key_metric_series(
             &metric,
             &dimensions(&[("Engine", "Firewall")])
@@ -513,7 +514,11 @@ mod tests {
             "arn:aws:ec2:eu-west-1:210987654321:instance/i-1"
         );
         assert_eq!(
-            fill("{dim:ServiceName} ({dim:ClusterName})", &dimensions(&[]), None),
+            fill(
+                "{dim:ServiceName} ({dim:ClusterName})",
+                &dimensions(&[]),
+                None
+            ),
             " ()"
         );
     }

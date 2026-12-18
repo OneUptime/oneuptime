@@ -23,11 +23,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_security::ClusterKeyAuthorization;
-use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_telemetry::auth::{
     InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
 };
 use ou_telemetry::cache_generations::CacheGenerations;
+use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, PgIngestionKeys, KEY_GENERATION_TTL};
 use ou_telemetry::ttl_cache::TtlCache;
 use parking_lot::Mutex;
@@ -917,7 +917,6 @@ impl PgTelemetryKeyStore {
             .set(connection_id, connection.clone(), ttl, now);
         Ok(connection)
     }
-
 }
 
 /// A key's policy as the ingest routes read it, with `secret` as its secret.

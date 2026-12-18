@@ -89,14 +89,12 @@ pub fn find_rule(
                 .identity_dimensions
                 .iter()
                 .all(|name| dimensions.get(name).is_some_and(|value| is_usable(value)));
-            let has_required_values =
-                rule.required_dimension_values
-                    .iter()
-                    .all(|(name, value)| {
-                        dimensions.get(name).map_or(String::new(), |held| {
-                            js::trim(held).to_lowercase()
-                        }) == value.to_lowercase()
-                    });
+            let has_required_values = rule.required_dimension_values.iter().all(|(name, value)| {
+                dimensions
+                    .get(name)
+                    .map_or(String::new(), |held| js::trim(held).to_lowercase())
+                    == value.to_lowercase()
+            });
             let is_excluded = rule
                 .excluded_dimensions
                 .iter()

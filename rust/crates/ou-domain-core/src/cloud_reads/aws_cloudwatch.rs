@@ -206,7 +206,8 @@ impl CloudWatch<'_> {
                         }
                     });
                     let values = array_of(result.get("Values"));
-                    for (position, timestamp) in array_of(result.get("Timestamps")).iter().enumerate()
+                    for (position, timestamp) in
+                        array_of(result.get("Timestamps")).iter().enumerate()
                     {
                         let time = read_timestamp(timestamp);
                         let value = values.get(position).and_then(Value::as_f64);
@@ -322,14 +323,19 @@ mod tests {
 
     #[test]
     fn timestamps_are_epoch_seconds_or_iso_times() {
-        assert_eq!(read_timestamp(&json!(1_766_000_000)), Some(1_766_000_000_000));
+        assert_eq!(
+            read_timestamp(&json!(1_766_000_000)),
+            Some(1_766_000_000_000)
+        );
         assert_eq!(
             read_timestamp(&json!("2026-12-18T09:55:00Z")),
             Some(1_797_587_700_000)
         );
         assert_eq!(read_timestamp(&json!(null)), None);
         assert_eq!(
-            read_dimensions(Some(&json!([{ "Name": "InstanceId", "Value": "i-1" }, { "Value": "x" }]))),
+            read_dimensions(Some(
+                &json!([{ "Name": "InstanceId", "Value": "i-1" }, { "Value": "x" }])
+            )),
             vec![Dimension {
                 name: "InstanceId".to_string(),
                 value: "i-1".to_string()

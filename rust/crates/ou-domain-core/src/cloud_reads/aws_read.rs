@@ -137,10 +137,7 @@ fn iso(time: DateTime<Utc>) -> String {
 }
 
 fn state_text(state: &Map<String, Value>, key: &str) -> Option<String> {
-    state
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    state.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 fn state_strings(state: &Map<String, Value>, key: &str) -> Vec<String> {
@@ -180,7 +177,12 @@ pub fn configured_regions(settings: &ConnectionSettings) -> Vec<String> {
 fn namespaces_for(region: &str) -> Vec<&'static AwsNamespaceKeyMetrics> {
     aws_catalog::key_metrics()
         .iter()
-        .filter(|entry| entry.only_region.as_deref().is_none_or(|only| only == region))
+        .filter(|entry| {
+            entry
+                .only_region
+                .as_deref()
+                .is_none_or(|only| only == region)
+        })
         .collect()
 }
 
@@ -888,7 +890,10 @@ mod tests {
 
     #[test]
     fn a_pair_is_a_region_and_a_namespace() {
-        assert_eq!(read_pair("eu-west-1|AWS/EC2"), Some(("eu-west-1", "AWS/EC2")));
+        assert_eq!(
+            read_pair("eu-west-1|AWS/EC2"),
+            Some(("eu-west-1", "AWS/EC2"))
+        );
         assert_eq!(read_pair("|AWS/EC2"), None);
         assert_eq!(read_pair("eu-west-1"), None);
         // CloudFront is read in us-east-1 alone.

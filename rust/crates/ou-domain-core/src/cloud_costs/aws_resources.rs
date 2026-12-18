@@ -194,7 +194,12 @@ pub async fn read(
         if !token.is_empty() {
             body["NextPageToken"] = json!(token);
         }
-        let call = JsonCall::v1_1("ce", ask.region, RESOURCE_COST_TARGET, "resource cost request");
+        let call = JsonCall::v1_1(
+            "ce",
+            ask.region,
+            RESOURCE_COST_TARGET,
+            "resource cost request",
+        );
         let answer = send_json(clouds, keys, call, &body, budget).await?;
         for period in array_of(answer.get("ResultsByTime")) {
             let day = text_of(period.get("TimePeriod").and_then(|p| p.get("Start")));
