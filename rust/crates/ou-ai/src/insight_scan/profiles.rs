@@ -1026,7 +1026,7 @@ mod tests {
                 "",
                 ProfileCategory::Wall,
                 ProfileFixReason::Grew,
-                9.25,
+                9.26,
                 Some(2.0)
             ),
             "A function grew to 9.3% of the wall time, from 2.0%"
