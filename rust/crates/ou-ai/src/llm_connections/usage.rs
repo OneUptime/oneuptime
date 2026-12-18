@@ -42,6 +42,8 @@ pub struct UsageFetch {
     pub request_count: usize,
     /// What the person should know that did not stop the read.
     pub warnings: Vec<String>,
+    /// The resources read, used or not, for a provider whose account holds several (Azure's).
+    pub resources: Option<usize>,
 }
 
 /// Which tokens a cost line charges for (`LlmProviderTokenType`).

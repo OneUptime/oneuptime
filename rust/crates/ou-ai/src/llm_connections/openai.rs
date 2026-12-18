@@ -535,6 +535,7 @@ pub async fn fetch_usage(
         records: to_records(&usage, &read_cost_lines(&costs), &names),
         request_count: client.requests,
         warnings,
+        resources: None,
     })
 }
 

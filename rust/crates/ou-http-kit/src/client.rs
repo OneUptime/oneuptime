@@ -815,7 +815,7 @@ fn known_cause(cause: &(dyn StdError + 'static), dialled: &[SocketAddr]) -> Opti
 
 /// `error` and its causes, outermost first. An I/O error's `source` passes
 /// over the error it wraps, so that is taken instead.
-fn causes<'a>(
+pub(crate) fn causes<'a>(
     error: &'a (dyn StdError + 'static),
 ) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
     std::iter::successors(Some(error), |&cause| cause_of(cause))
