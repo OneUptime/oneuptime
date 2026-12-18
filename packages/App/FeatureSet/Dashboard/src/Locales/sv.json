@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "Den här servern letar ännu inte efter undantag utan stack trace.",
   "This server does not look for metrics to improve or missing metrics yet.": "Den här servern letar ännu inte efter mätvärden att förbättra eller mätvärden som saknas.",
   "This server does not look through profiles for slow code yet.": "Den här servern går ännu inte igenom profiler efter långsam kod.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Den här servern går ännu inte igenom spår efter långsamma och felande operationer eller saknad spårning."
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Den här servern går ännu inte igenom spår efter långsamma och felande operationer eller saknad spårning.",
+  "Blocked Email Domains": "Blockerade e-postdomäner"
 }

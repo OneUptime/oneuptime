@@ -21,8 +21,17 @@ const INSTANCES: &str = r#"SELECT i."instanceName", i."revision", a."name" AS "a
     FROM "CloudResourceInstance" i LEFT JOIN "CloudApp" a ON a."_id" = i."cloudAppId"
     WHERE i."projectId" = $1 ORDER BY i."instanceName""#;
 
+/// The lines of the environment's feed an app's revisions write: all but the one that says
+/// telemetry added the environment.
 const FEED: &str = r#"SELECT "cloudResourceFeedEventType", "feedInfoInMarkdown", "displayColor"
-    FROM "CloudResourceFeed" WHERE "projectId" = $1 ORDER BY "createdAt""#;
+    FROM "CloudResourceFeed"
+    WHERE "projectId" = $1 AND "cloudResourceFeedEventType" <> 'CloudResourceCreated'
+    ORDER BY "createdAt""#;
+
+/// The lines that say telemetry added a cloud resource.
+const CREATED: &str = r#"SELECT "cloudResourceFeedEventType", "feedInfoInMarkdown"
+    FROM "CloudResourceFeed"
+    WHERE "projectId" = $1 AND "cloudResourceFeedEventType" = 'CloudResourceCreated'"#;
 
 /// An ECS task's own resource, running `revision` of the checkout task definition.
 fn task<'a>(revision: &'a str, arn: &'a str) -> Vec<(&'a str, &'a str)> {
@@ -112,8 +121,15 @@ async fn an_app_its_revisions_and_its_instances_are_kept_from_its_telemetry() ->
             "latestCpuPercent": 12.5, "latestMemoryBytes": 67_108_864,
         })]
     );
-    // The first revision an app is heard running is no deploy of it.
+    // The first revision an app is heard running is no deploy of it; the environment's feed
+    // says only that telemetry added it.
     assert_eq!(h.rows(FEED).await?, Vec::<Value>::new());
+    let created = h.rows(CREATED).await?;
+    assert_eq!(created.len(), 1);
+    assert!(
+        text(&created[0], "feedInfoInMarkdown").starts_with("🤖 [Cloud Environment AWS ECS"),
+        "{created:?}"
+    );
 
     // A new revision beside the old one: a deploy.
     h.span(&task("43", TASK_B)).await?;
