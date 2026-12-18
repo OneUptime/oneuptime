@@ -20,6 +20,7 @@ use ou_ai::code_fix::exception_fix::ExceptionFixes;
 use ou_ai::code_fix::exception_insight_fix::{
     EXCEPTION_FIX_EXCEPTION_CLOSED_MESSAGE, EXCEPTION_FIX_INSIGHT_NOT_FOUND_MESSAGE,
 };
+use ou_ai::code_fix::log_insight_fix::LOG_FIX_INSIGHT_NOT_FOUND_MESSAGE;
 use ou_ai::code_fix::telemetry_ai_fix::TELEMETRY_AI_FIX_CONNECT_REPOSITORY_MESSAGE;
 use ou_ai::code_fix::trace_insight_fix::{
     TRACE_FIX_ALREADY_RUNNING_MESSAGE, TRACE_FIX_INSIGHT_CLOSED_MESSAGE,
@@ -66,6 +67,8 @@ const BARE: &str = "7f1e0000-0000-4000-8000-0000000000e3";
 const EXCEPTION: &str = "7f1e0000-0000-4000-8000-0000000000e4";
 const HOTSPOT: &str = "7f1e0000-0000-4000-8000-0000000000e5";
 const LOGS: &str = "7f1e0000-0000-4000-8000-0000000000e6";
+const METRICS: &str = "7f1e0000-0000-4000-8000-0000000000e9";
+const ERROR_LOG: &str = "7f1e0000-0000-4000-8000-0000000000ea";
 const RISING: &str = "7f1e0000-0000-4000-8000-0000000000e7";
 const NO_STACK_TRACES: &str = "7f1e0000-0000-4000-8000-0000000000e8";
 const EXCEPTION_NEW: &str = "7f1e0000-0000-4000-8000-0000000000f1";
@@ -205,6 +208,20 @@ async fn seed(pool: &PgPool) -> TestResult {
         (EXCEPTION, "NewException", "checkout", json!({})),
         (HOTSPOT, "ProfileHotspot", "checkout", json!({})),
         (LOGS, "LogErrorPattern", "checkout", json!({})),
+        (METRICS, "MetricHighCardinality", "checkout", json!({})),
+        (
+            ERROR_LOG,
+            "LogErrorPattern",
+            "checkout",
+            json!({ "log": {
+                "serviceId": SERVICE, "kind": "Error",
+                "windowStartTime": "2026-12-18T08:00:00.000Z", "windowEndTime": "2026-12-18T09:00:00.000Z",
+                "logCount": 1200, "errorLogCount": 400, "pattern": "payment <num> failed for order <uuid>",
+                "patternCount": 340, "severities": ["Error"], "searchText": "failed for order",
+                "traceCount": 12, "sampleTraceIds": [TRACE_ID],
+                "codeLocations": [{ "filePath": "src/pay.ts", "functionName": "charge", "lineNumber": 42 }],
+            } }),
+        ),
         (RISING, "ExceptionSpike", "checkout", json!({})),
         (
             NO_STACK_TRACES,
@@ -702,10 +719,16 @@ async fn a_finding_with_nothing_to_fix_by_offers_nothing_and_a_viewer_reads_no_f
         );
     }
     // A lane whose planner is not ported: nothing offered, refused as not served.
+    assert_eq!(h.suggestion(METRICS).await?, none);
+    assert_eq!(
+        h.refused(METRICS, json!({})).await?,
+        TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE
+    );
+    // A log finding filed with no evidence to fix by offers nothing.
     assert_eq!(h.suggestion(LOGS).await?, none);
     assert_eq!(
         h.refused(LOGS, json!({})).await?,
-        TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE
+        LOG_FIX_INSIGHT_NOT_FOUND_MESSAGE
     );
 
     // A viewer may not read the project's findings: both are refused, as Node's reads refused
@@ -928,5 +951,59 @@ async fn a_services_missing_stack_traces_become_a_code_request_with_its_loudest_
         .unwrap_or_default()
         .starts_with("Window: 2026-12-17T09:00:00.000Z to 2026-12-18T09:00:00.000Z\n"));
     assert_eq!(h.finding(NO_STACK_TRACES).await?.0, "FixOpened".to_string());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_log_finding_becomes_a_code_request_with_its_pattern_never_a_line() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    assert_eq!(
+        h.suggestion(ERROR_LOG).await?,
+        json!({
+            "offer": "Act", "blocker": null,
+            "repository": { "id": REPO_CHECKOUT, "name": "checkout" },
+            "repositories": [], "taskId": null,
+        })
+    );
+    let (status, started) = h.fix(ERROR_LOG, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let tasks = h.tasks().await?;
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(
+        task.try_get::<Option<String>, _>("title")?.as_deref(),
+        Some("Fix why checkout logs \"payment <num> failed for order <uuid>\"")
+    );
+    assert_eq!(
+        task.try_get::<Option<Uuid>, _>("codeRepositoryId")?
+            .map(|id| id.to_string()),
+        Some(REPO_CHECKOUT.to_string())
+    );
+    assert_eq!(
+        task.try_get::<Option<Uuid>, _>("triggeredByAiInsightId")?
+            .map(|id| id.to_string()),
+        Some(ERROR_LOG.to_string())
+    );
+    let context: Value = task.try_get("taskContext")?;
+    let message = context["request"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("Fix why checkout logs \"payment <num> failed for order <uuid>\"\n\nOver the last hour it logged this error 340 times at Error: \"payment <num> failed for order <uuid>\". It was logged in 12 traces.\n\nFind the code that writes this log line"),
+        "{message}"
+    );
+    assert!(!message.contains("change nothing"), "{message}");
+    // A request that logged it, read now, and the pattern as a note - never a line.
+    let items = context["request"]["context"]
+        .as_array()
+        .ok_or("no context")?;
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0]["type"], json!("Trace"));
+    assert_eq!(items[0]["traceId"], json!(TRACE_ID));
+    let note = items[1]["text"].as_str().unwrap_or_default();
+    assert!(
+        note.starts_with("Message pattern: payment <num> failed for order <uuid>\nWords to search the code for: failed for order\n"),
+        "{note}"
+    );
+    assert!(note.ends_with("Code: src/pay.ts:42 (charge)"), "{note}");
+    assert_eq!(h.finding(ERROR_LOG).await?.0, "FixOpened".to_string());
     Ok(())
 }
