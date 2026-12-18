@@ -26,7 +26,7 @@ const LOG_LINES: u32 = 20;
 /// The longest field of a line kept, in JavaScript characters (`MAX_FIELD_LENGTH`).
 const MAX_FIELD_LENGTH: usize = 4000;
 
-/// A span of a trace, as its line in the tree needs it.
+/// A span of a trace, as its line in the tree and a trace's performance patterns need it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TraceSpan {
     /// Its id.
@@ -39,6 +39,14 @@ pub struct TraceSpan {
     pub duration_unix_nano: f64,
     /// Whether it ended in an error.
     pub is_error: bool,
+    /// When it started, in nanoseconds since the epoch.
+    pub start_time_unix_nano: f64,
+    /// When it ended, in nanoseconds since the epoch.
+    pub end_time_unix_nano: f64,
+    /// Its attributes, as text (`db.statement`, `code.filepath`, ...).
+    pub attributes: HashMap<String, String>,
+    /// The service (or host, or cluster) it is of.
+    pub primary_entity_id: Option<Uuid>,
 }
 
 /// A log line, as the AI is given one.
@@ -284,7 +292,7 @@ mod tests {
             parent_span_id: parent.to_string(),
             name: name.to_string(),
             duration_unix_nano: nanos,
-            is_error: false,
+            ..TraceSpan::default()
         }
     }
 

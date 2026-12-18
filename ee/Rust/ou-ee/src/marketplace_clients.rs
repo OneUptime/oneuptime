@@ -802,63 +802,6 @@ pub fn parse_gcp_pubsub_event(body: &Value) -> Option<GcpMarketplaceEvent> {
     parse_gcp_event_object(root, None)
 }
 
-/// Parsed Vercel Marketplace webhook event (`VercelMarketplaceWebhooks.ts`).
-#[derive(Debug, Clone)]
-pub struct VercelWebhookEvent {
-    /// Event identifier for replay deduplication (`id`).
-    pub id: String,
-    /// Event type (e.g. `marketplace.invoice.overdue`, `integration-configuration.removed`).
-    pub event_type: String,
-    /// Event payload object (`payload`).
-    pub payload: Map<String, Value>,
-}
-
-/// Parses a Vercel webhook JSON payload, returning `None` when not an object with a non-empty `type`.
-pub fn parse_vercel_webhook_event(body: &[u8]) -> Option<VercelWebhookEvent> {
-    let val: Value = serde_json::from_slice(body).ok()?;
-    let obj = val.as_object()?;
-    let event_type = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?
-        .to_string();
-    let id = obj
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let payload = obj
-        .get("payload")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    Some(VercelWebhookEvent {
-        id,
-        event_type,
-        payload,
-    })
-}
-
-/// Extracts `installationId` from a Vercel webhook `payload` (`payload.installationId` or
-/// `payload.configuration.id`).
-pub fn vercel_event_installation_id(payload: &Map<String, Value>) -> Option<String> {
-    payload
-        .get("installationId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            payload
-                .get("configuration")
-                .and_then(Value::as_object)
-                .and_then(|c| c.get("id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .map(ToString::to_string)
-}
-
 // ============================================================================
 // AWS EventBridge & Legacy Event Parser (`AwsMarketplaceInbound.ts`)
 // ============================================================================
@@ -2441,34 +2384,6 @@ mod tests {
         }))
         .is_none());
         assert!(decode_base64_flex("!!!not-base64!!!").is_none());
-
-        let vercel_raw = json!({
-            "id": "v-1",
-            "type": "marketplace.invoice.overdue",
-            "payload": { "installationId": "icfg_1" }
-        })
-        .to_string();
-        let vercel_ev = parse_vercel_webhook_event(vercel_raw.as_bytes());
-        assert_eq!(vercel_ev.as_ref().map(|e| e.id.as_str()), Some("v-1"));
-        assert_eq!(
-            vercel_ev
-                .as_ref()
-                .and_then(|e| vercel_event_installation_id(&e.payload)),
-            Some("icfg_1".to_string())
-        );
-        let cfg_payload = json!({
-            "configuration": { "id": "icfg_nested" }
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        assert_eq!(
-            vercel_event_installation_id(&cfg_payload),
-            Some("icfg_nested".to_string())
-        );
-        assert!(parse_vercel_webhook_event(b"{}").is_none());
-        assert!(parse_vercel_webhook_event(b"not-json").is_none());
-        assert!(parse_vercel_webhook_event(b"[]").is_none());
 
         let _ = shutdown_tx.send(());
         let _ = srv.await;

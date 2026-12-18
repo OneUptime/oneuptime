@@ -8,6 +8,7 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_db_pg::UserPermission;
 use ou_http_kit::AllowlistEntry;
 use ou_mcp::*;
 use serde_json::{json, Map, Value};
@@ -61,7 +62,7 @@ fn live_member(user_id: &str) -> LiveUserAccess {
         project_active: true,
         has_authorize_mcp_permission: true,
         sso_fresh: true,
-        permissions: vec!["ProjectOwner".to_string()],
+        permissions: vec![UserPermission::allow("ProjectOwner")],
     }
 }
 
@@ -677,7 +678,10 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
 fn context(project: Option<&str>, permissions: &[&str], can_write: bool) -> ToolExecutionContext {
     ToolExecutionContext {
         project_id: project.map(str::to_string),
-        permissions: permissions.iter().map(|p| (*p).to_string()).collect(),
+        permissions: permissions
+            .iter()
+            .map(|p| UserPermission::allow(*p))
+            .collect(),
         can_write,
         ..ToolExecutionContext::default()
     }

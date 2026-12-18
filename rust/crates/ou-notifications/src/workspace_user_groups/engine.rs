@@ -41,15 +41,15 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::trusting_process_roots;
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::organization;
 use super::slack::SlackUserGroups;
+use super::teams::MicrosoftTeamsTags;
 pub use super::teams::TeamsAppCredentials;
-use super::teams::{MicrosoftTeamsTags, TeamsConnection};
 use super::{
     first_chars, iso_time, locale_compare, next_sync_at, read_sync_state, GroupWorkspace, Person,
     Problem, ProviderResult, SyncCache, SyncState, Target, UserGroupError, ONEUPTIME_PRODUCT_NAME,
@@ -57,6 +57,8 @@ use super::{
 };
 use crate::slack::SlackClient;
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use crate::workspace_connection::read_project_auth;
+pub use crate::workspace_connection::ProjectAuth;
 
 /// How many due groups one round of the worker job looks at
 /// (`WORKSPACE_USER_GROUP_SYNC_BATCH_SIZE`).
@@ -85,45 +87,6 @@ pub struct OneUptimeName;
 impl ProductNameSource for OneUptimeName {
     async fn product_name(&self) -> Option<String> {
         None
-    }
-}
-
-/// A project's connection to a workspace, as a sync reads it
-/// (`WorkspaceProjectAuthTokenService.getProjectAuth`): the newest.
-#[derive(Clone, PartialEq)]
-pub struct ProjectAuth {
-    /// The workspace's own id of the project's connection (a Slack team or
-    /// Enterprise organization, a Microsoft Entra tenant).
-    pub workspace_project_id: String,
-    /// The connection's token, decrypted.
-    pub auth_token: String,
-    /// When the token runs out, when it says (Microsoft Teams' Graph token).
-    pub auth_token_expires_at: Option<DateTime<Utc>>,
-    /// The connection's `miscData`.
-    pub misc_data: Value,
-}
-
-/// The token is not printed.
-impl fmt::Debug for ProjectAuth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProjectAuth")
-            .field("workspace_project_id", &self.workspace_project_id)
-            .field("auth_token_expires_at", &self.auth_token_expires_at)
-            .field("misc_data", &self.misc_data)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ProjectAuth {
-    /// The connection, as the Microsoft Teams tags read it.
-    pub fn teams_connection(&self, project_id: &str) -> TeamsConnection {
-        TeamsConnection {
-            project_id: project_id.to_string(),
-            tenant_id: self.workspace_project_id.clone(),
-            auth_token: self.auth_token.clone(),
-            auth_token_expires_at: self.auth_token_expires_at,
-            misc_data: self.misc_data.clone(),
-        }
     }
 }
 
@@ -933,52 +896,7 @@ impl WorkspaceUserGroupSync {
         project_id: &str,
         workspace: GroupWorkspace,
     ) -> Result<Option<ProjectAuth>, DbError> {
-        let Some(table) = find_table("WorkspaceProjectAuthToken") else {
-            return Ok(None);
-        };
-        let mut query = Map::new();
-        query.insert("projectId".into(), json!(project_id));
-        query.insert("workspaceType".into(), json!(workspace.as_str()));
-        let select: Map<String, Value> = [
-            "_id",
-            "authToken",
-            "authTokenExpiresAt",
-            "workspaceProjectId",
-            "miscData",
-            "workspaceType",
-        ]
-        .into_iter()
-        .map(|column| (column.to_string(), Value::Bool(true)))
-        .collect();
-        let mut sort = Map::new();
-        sort.insert("createdAt".into(), json!("DESC"));
-        let found = self
-            .service
-            .find_by(
-                table,
-                query,
-                Some(&select),
-                Some(&sort),
-                0,
-                1,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?;
-        Ok(found.rows.into_iter().next().map(|row| {
-            let text = |key: &str| {
-                row.get(key)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            ProjectAuth {
-                workspace_project_id: text("workspaceProjectId"),
-                auth_token: text("authToken"),
-                auth_token_expires_at: read_date(row.get("authTokenExpiresAt")),
-                misc_data: row.get("miscData").cloned().unwrap_or(Value::Null),
-            }
-        }))
+        read_project_auth(&self.service, project_id, workspace.as_str()).await
     }
 }
 
@@ -998,19 +916,6 @@ fn keep(previous: Option<&SyncState>, error: UserGroupError, now: DateTime<Utc>)
         problem_detail: error.detail.filter(|detail| !detail.is_empty()),
         checked_at: iso_time(now),
     }
-}
-
-/// A date column as a row read through the service gives it: an ISO text,
-/// or a wire date (`{"_type": "DateTime", "value": ...}`).
-fn read_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = match value? {
-        Value::String(text) => text.as_str(),
-        Value::Object(wire) => wire.get("value").and_then(Value::as_str)?,
-        _ => return None,
-    };
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
 }
 
 /// The join table's name, for the hooks and the routes.
@@ -1057,15 +962,7 @@ mod tests {
     }
 
     #[test]
-    fn dates_are_read_as_the_service_gives_them() {
-        let at = read_date(Some(&json!("2026-10-14T10:00:00.000Z")));
-        assert_eq!(at.map(|at| at.timestamp()), Some(1_791_972_000));
-        let wire = read_date(Some(
-            &json!({ "_type": "DateTime", "value": "2026-10-14T10:00:00Z" }),
-        ));
-        assert_eq!(wire, at);
-        assert_eq!(read_date(Some(&json!(5))), None);
-        assert_eq!(read_date(None), None);
+    fn the_hooks_and_the_routes_name_the_join_table() {
         assert_eq!(
             schedule_join_table(),
             "WorkspaceUserGroupOnCallDutyPolicySchedule"

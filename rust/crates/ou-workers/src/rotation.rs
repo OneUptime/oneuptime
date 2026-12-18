@@ -1,4 +1,4 @@
-//! Node's `JobRotation`: a job that works through every budget or project, and stops at its
+//! Node's `JobRotation`: a job that works through every project, budget or other item, and stops at its
 //! deadline, visits them in the order of their keys from just after the one its last run
 //! started last, round to the first and on - so a run cut short is carried on by the next,
 //! and the last items are reached too. Where it is kept, as Node keeps it: the cache's
@@ -6,8 +6,8 @@
 //! worker down is passed over by the next run, not tried first for ever. A cursor that cannot
 //! be read or kept starts the run from the top, which costs nothing but the order.
 
+use crate::execution::JobDeadline;
 use ou_cache::CacheBackend;
-use ou_workers::execution::JobDeadline;
 use std::time::Duration;
 
 /// The namespace of the cursors (`JOB_ROTATION_CURSOR_NAMESPACE`).
@@ -148,8 +148,8 @@ impl<'a> RotationRun<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::DeadlineReason;
     use ou_cache::LocalCacheBackend;
-    use ou_workers::execution::DeadlineReason;
 
     fn keys(entries: &[(String, u32)]) -> Vec<&str> {
         entries.iter().map(|(key, _)| key.as_str()).collect()
