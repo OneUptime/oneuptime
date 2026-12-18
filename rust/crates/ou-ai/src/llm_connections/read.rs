@@ -1,0 +1,1070 @@
+//! One read of one AI provider account (Node's `LlmConnectionPullRunner.run`, for provider
+//! accounts). A read:
+//!
+//! 1. holds to the project's plan: a reseller plan without telemetry features reads nothing, and
+//!    nor does an installation that turned telemetry ingestion off;
+//! 2. makes sure the connection has its own telemetry service;
+//! 3. reads the account's days since the last read ([`super::usage::next_window`]) through the
+//!    egress guard;
+//! 4. keeps what it read as daily metrics ([`super::writer`]);
+//! 5. records the outcome on the connection: when it read, what it found, the error (secrets
+//!    removed) and when it reads next.
+//!
+//! A failure never escapes as anything but a recorded outcome, and the bookkeeping write is
+//! guarded, so one connection's trouble never stops the others.
+//!
+//! OpenAI and Anthropic accounts, and Azure OpenAI and Foundry subscriptions, are read. A
+//! connection of a provider whose connector is not ported records, as before, a failed read
+//! that says nothing was imported (#14466).
+
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_security_connectors::ConnectorTransport;
+use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use super::error::{FailureKind, LlmProviderError};
+use super::usage::{days_between, next_window, start_of_utc_day, UsageFetch, UsageWindow};
+use super::writer::{write, WriteStores, WriteSummary, WriteTarget};
+use super::{anthropic, azure, openai, Settings, TestedProvider};
+
+/// The job that reads one connection (`LLM_CONNECTION_PULL_JOB`).
+pub const LLM_CONNECTION_PULL_JOB: &str = "LlmObservability:PullConnection";
+/// The job that queues a read of every connection that is due.
+pub const LLM_CONNECTION_PULL_DUE_JOB: &str = "LlmObservability:PullDueConnections";
+/// The minutes between two reads of a connection when its provider says nothing else
+/// (`intervalOf`'s fallback).
+pub const LLM_CONNECTION_DEFAULT_INTERVAL_MINUTES: i64 = 15;
+
+/// The queue the reads are run from (`QueueName.Worker`).
+const WORKER_QUEUE: &str = "Worker";
+/// How many due connections one statement claims.
+const DUE_BATCH_SIZE: i64 = 200;
+
+/// After a failure the next read waits at least this long (`RETRY_AFTER_FAILURE_MS`).
+const RETRY_AFTER_FAILURE_MINUTES: i64 = 15;
+/// After a refused credential, the next read waits this long
+/// (`RETRY_AFTER_REFUSED_CREDENTIAL_MS`).
+const RETRY_AFTER_REFUSED_CREDENTIAL_MINUTES: i64 = 60;
+/// A connection its plan keeps from reading is tried again a day later.
+const RETRY_AFTER_PLAN_HOURS: i64 = 24;
+/// What a read a plan skipped says.
+pub const LLM_CONNECTION_PLAN_MESSAGE: &str =
+    "AI connections are not part of this project's plan, or telemetry ingestion is turned off.";
+
+impl TestedProvider {
+    /// How often it is read (`pullIntervalInMinutes`).
+    pub const fn pull_interval_minutes(self) -> i64 {
+        match self {
+            Self::OpenAi | Self::Anthropic | Self::AzureOpenAi => 15,
+        }
+    }
+
+    /// How far back the first read goes (`backfillDays`).
+    pub const fn backfill_days(self) -> i64 {
+        match self {
+            Self::OpenAi | Self::Anthropic | Self::AzureOpenAi => 30,
+        }
+    }
+
+    /// `gen_ai.provider.name` of its calls (`genAiProviderName`).
+    pub const fn gen_ai_provider_name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::AzureOpenAi => "azure.ai.openai",
+        }
+    }
+
+    /// The telemetry service a new connection's data belongs to (`defaultServiceName`).
+    pub const fn default_service_name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Anthropic => "Anthropic",
+            Self::AzureOpenAi => "Azure OpenAI",
+        }
+    }
+}
+
+/// What a read reads with and writes to.
+#[derive(Clone, Copy)]
+pub struct ReadStores<'a> {
+    /// The database.
+    pub pool: &'a PgPool,
+    /// The model service: credentials are decrypted, and a new telemetry service made, through
+    /// it.
+    pub service: &'a PgService,
+    /// The metric table's database; without it nothing can be kept, and the read fails.
+    pub clickhouse: Option<&'a ClickHouseClient>,
+    /// The shared cache the metric catalog's fences are kept in.
+    pub valkey: Option<&'a ou_cache::ValkeyCacheBackend>,
+    /// What providers are asked through: the egress guard on a server.
+    pub transport: &'a dyn ConnectorTransport,
+    /// Whether this installation turned telemetry ingestion off (`TelemetryIngestionDisabled`).
+    pub telemetry_ingestion_disabled: bool,
+}
+
+impl std::fmt::Debug for ReadStores<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadStores")
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field(
+                "telemetry_ingestion_disabled",
+                &self.telemetry_ingestion_disabled,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a read ended (`LlmConnectionPullStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadStatus {
+    /// It read the whole window.
+    Success,
+    /// It did not work.
+    Failed,
+    /// It did not read: the connection is off, or the plan keeps it from reading.
+    Skipped,
+}
+
+impl ReadStatus {
+    /// Its name, as kept on the connection.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+/// What a read did (`LlmConnectionPullOutcome`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadOutcome {
+    /// How it ended.
+    pub status: ReadStatus,
+    /// What it found, as kept on the connection (`lastPullResult`).
+    pub result: Map<String, Value>,
+    /// Why it failed or did not read.
+    pub error: Option<String>,
+}
+
+impl ReadOutcome {
+    fn skipped(reason: &str, error: Option<String>) -> Self {
+        let mut result = Map::new();
+        result.insert("reason".to_string(), json!(reason));
+        Self {
+            status: ReadStatus::Skipped,
+            result,
+            error,
+        }
+    }
+}
+
+/// `at` as JavaScript's `toISOString` writes it.
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A time read off a JSON value; none for anything else.
+fn time_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let text = value?.as_str().filter(|text| !text.is_empty())?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// When a connection that just read is read next (`nextPullAt`).
+pub fn next_pull_at(
+    now: DateTime<Utc>,
+    interval_minutes: i64,
+    status: ReadStatus,
+    failure_kind: Option<FailureKind>,
+) -> DateTime<Utc> {
+    let interval = interval_minutes.max(1);
+    if status == ReadStatus::Failed {
+        let wait = match failure_kind {
+            Some(FailureKind::Authentication | FailureKind::Permission) => {
+                RETRY_AFTER_REFUSED_CREDENTIAL_MINUTES
+            }
+            _ => interval.max(RETRY_AFTER_FAILURE_MINUTES),
+        };
+        return now + Duration::minutes(wait);
+    }
+    now + Duration::minutes(interval)
+}
+
+/// What a provider account's reads have covered so far (`getUsageCoverage`): the newest day it
+/// ever read usage on, this read's or an earlier one's, and the first day it read.
+pub fn usage_coverage(
+    previous: Option<&Map<String, Value>>,
+    window: UsageWindow,
+    records: &[super::usage::UsageRecord],
+) -> (Option<DateTime<Utc>>, DateTime<Utc>) {
+    let mut newest = previous.and_then(|previous| time_of(previous.get("newestUsageDay")));
+    for record in records {
+        let used = record.input_tokens > 0.0
+            || record.output_tokens > 0.0
+            || record.requests.unwrap_or(0.0) > 0.0
+            || record.cost_usd.unwrap_or(0.0) > 0.0;
+        if used && newest.is_none_or(|newest| record.day > newest) {
+            newest = Some(start_of_utc_day(record.day));
+        }
+    }
+    let window_since = start_of_utc_day(window.start_day);
+    let since = match previous.and_then(|previous| time_of(previous.get("readSince"))) {
+        Some(previous_since) => previous_since.min(window_since),
+        None => window_since,
+    };
+    (newest, since)
+}
+
+/// What a failed read keeps of the result before it (`getKeptAfterFailure`): what the
+/// account's reads have covered, and its people's counts. A failed read reads nothing, so it
+/// changes none of them.
+pub fn kept_after_failure(previous: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let mut kept = Map::new();
+    let Some(previous) = previous else {
+        return kept;
+    };
+    for key in ["newestUsageDay", "readSince"] {
+        if let Some(value) = previous
+            .get(key)
+            .filter(|value| time_of(Some(value)).is_some())
+        {
+            kept.insert(key.to_string(), value.clone());
+        }
+    }
+    for key in ["members", "activeMembers"] {
+        if let Some(value) = previous.get(key).filter(|value| {
+            value
+                .as_f64()
+                .is_some_and(|count| count.is_finite() && count >= 0.0)
+        }) {
+            kept.insert(key.to_string(), value.clone());
+        }
+    }
+    kept
+}
+
+/// Whether a connection's reads start over (`readsStartOver`): its last read found no resource
+/// to read, which releases before #12551 took for a quiet account.
+pub fn reads_start_over(previous: Option<&Map<String, Value>>) -> bool {
+    previous
+        .and_then(|previous| previous.get("resources"))
+        .and_then(Value::as_f64)
+        == Some(0.0)
+}
+
+/// Where the last read got to (`readPullState`'s `cursor`).
+fn cursor_of(pull_state: Option<&Value>) -> Option<String> {
+    pull_state?
+        .get("cursor")?
+        .as_str()
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string)
+}
+
+/// A connection as a read sees it.
+struct Connection {
+    id: Uuid,
+    project_id: Uuid,
+    name: String,
+    provider: String,
+    secrets: Map<String, Value>,
+    config: Map<String, Value>,
+    service_id: Option<Uuid>,
+    pull_state: Option<Value>,
+    last_pull_result: Option<Map<String, Value>>,
+}
+
+fn uuid_at(row: &PgRow, column: &str) -> Option<Uuid> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .and_then(|text| Uuid::parse_str(text).ok())
+}
+
+/// The connection, decrypted, when it is enabled.
+async fn read_enabled_connection(
+    service: &PgService,
+    connection_id: Uuid,
+) -> Result<Option<Connection>, String> {
+    let table = find_table("LlmObservabilityConnection")
+        .ok_or_else(|| "No table is named LlmObservabilityConnection.".to_string())?;
+    let select: Map<String, Value> = [
+        "_id",
+        "projectId",
+        "name",
+        "provider",
+        "config",
+        "secrets",
+        "isEnabled",
+        "serviceId",
+        "pullState",
+        "lastPullResult",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), json!(true)))
+    .collect();
+    let row = service
+        .find_one_by_id(
+            table,
+            connection_id,
+            Some(&select),
+            &InteractionProps::root(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if row.get("isEnabled").and_then(Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let Some(project_id) = uuid_at(&row, "projectId") else {
+        return Ok(None);
+    };
+    let parse = |column: &str, label: &str| {
+        ou_security_connectors::settings::parse_json_object(row.get(column), label)
+    };
+    Ok(Some(Connection {
+        id: connection_id,
+        project_id,
+        name: row
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        provider: row
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        // A credential that does not read fails the read in its words, as Node's did.
+        secrets: parse("secrets", "Credentials").unwrap_or_default(),
+        config: parse("config", "Settings").unwrap_or_default(),
+        service_id: uuid_at(&row, "serviceId"),
+        pull_state: row
+            .get("pullState")
+            .cloned()
+            .filter(|state| !state.is_null()),
+        last_pull_result: row
+            .get("lastPullResult")
+            .and_then(Value::as_object)
+            .cloned(),
+    }))
+}
+
+/// Whether the project may read AI connections (`isTelemetryAllowed`): not while the
+/// installation turned telemetry ingestion off, nor under a reseller plan without telemetry
+/// features.
+async fn is_telemetry_allowed(stores: &ReadStores<'_>, project_id: Uuid) -> Result<bool, String> {
+    if stores.telemetry_ingestion_disabled {
+        return Ok(false);
+    }
+    let row = sqlx::query(
+        r#"SELECT p."resellerId", r."enableTelemetryFeatures"
+             FROM "Project" p
+             LEFT JOIN "Reseller" r ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
+            WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(stores.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let reseller: Option<Uuid> = row
+        .try_get("resellerId")
+        .map_err(|error| error.to_string())?;
+    if reseller.is_none() {
+        return Ok(true);
+    }
+    let features: Option<bool> = row
+        .try_get("enableTelemetryFeatures")
+        .map_err(|error| error.to_string())?;
+    Ok(features == Some(true))
+}
+
+/// The connection's telemetry service: the one it has, or a new one named after the connection,
+/// never a service the project already has, so a connection never writes into, or restricts, an
+/// app's own service (`ensureTelemetryService`).
+async fn ensure_telemetry_service(
+    stores: &ReadStores<'_>,
+    connection: &Connection,
+    default_name: &str,
+) -> Result<(Uuid, String), String> {
+    if let Some(service_id) = connection.service_id {
+        let name: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(service_id)
+        .fetch_optional(stores.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(name) = name.flatten().filter(|name| !name.is_empty()) {
+            return Ok((service_id, name));
+        }
+    }
+    let base_name = Some(connection.name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(default_name);
+    let name = pick_telemetry_service_name(stores.pool, connection.project_id, base_name).await?;
+    let table = find_table("Service").ok_or_else(|| "No table is named Service.".to_string())?;
+    let shown_name = if connection.name.is_empty() {
+        name.as_str()
+    } else {
+        connection.name.as_str()
+    };
+    let mut data = Map::new();
+    data.insert(
+        "projectId".to_string(),
+        json!(connection.project_id.to_string()),
+    );
+    data.insert("name".to_string(), json!(name));
+    data.insert(
+        "description".to_string(),
+        json!(format!(
+            "What the AI connection \"{shown_name}\" brings in."
+        )),
+    );
+    let created = stores
+        .service
+        .create(table, data, &InteractionProps::root(), Vec::new())
+        .await
+        .map_err(|error| format!("Its telemetry service could not be made: {error}"))?;
+    let service_id = uuid_at(&created.record, "_id")
+        .ok_or_else(|| "The telemetry service made has no id.".to_string())?;
+    sqlx::query(r#"UPDATE "LlmObservabilityConnection" SET "serviceId" = $2 WHERE "_id" = $1"#)
+        .bind(connection.id)
+        .bind(service_id)
+        .execute(stores.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((service_id, name))
+}
+
+/// A service name the project does not have yet: the base, then the base numbered up to 25,
+/// then the base and a random suffix (`pickTelemetryServiceName`).
+async fn pick_telemetry_service_name(
+    pool: &PgPool,
+    project_id: Uuid,
+    base_name: &str,
+) -> Result<String, String> {
+    let base: String = base_name.trim().chars().take(90).collect();
+    let base = if base.is_empty() {
+        "AI".to_string()
+    } else {
+        base
+    };
+    for index in 1..=25 {
+        let candidate = if index == 1 {
+            base.clone()
+        } else {
+            format!("{base} {index}")
+        };
+        let taken: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Service"
+                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER(BTRIM("name")) = LOWER(BTRIM($2))
+                ORDER BY "createdAt" ASC LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&candidate)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if taken.is_none() {
+            return Ok(candidate);
+        }
+    }
+    let suffix: String = Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect();
+    Ok(format!("{base} {suffix}"))
+}
+
+/// How long the service keeps metrics, in days (`resolveTelemetryRetentionInDays` for metrics).
+async fn metric_retention_days(pool: &PgPool, service_id: Uuid) -> Result<i64, String> {
+    let row = sqlx::query(
+        r#"SELECT s."retainTelemetryDataForDays"::bigint AS "serviceDays",
+                  s."telemetryRetentionConfig" AS "serviceConfig",
+                  p."defaultTelemetryRetentionInDays"::bigint AS "projectDays",
+                  p."telemetryRetentionConfig" AS "projectConfig"
+             FROM "Service" s JOIN "Project" p ON p."_id" = s."projectId"
+            WHERE s."_id" = $1"#,
+    )
+    .bind(service_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let read = |column: &str| {
+        row.as_ref()
+            .and_then(|row| row.try_get::<Option<i64>, _>(column).ok().flatten())
+    };
+    let config = |column: &str| {
+        row.as_ref()
+            .and_then(|row| row.try_get::<Option<Value>, _>(column).ok().flatten())
+    };
+    Ok(resolve_telemetry_retention_days(
+        TelemetryPillar::Metrics,
+        None,
+        config("serviceConfig").as_ref(),
+        read("serviceDays"),
+        config("projectConfig").as_ref(),
+        read("projectDays"),
+        None,
+    ))
+}
+
+/// What a read records on its connection.
+#[derive(Debug, Default)]
+struct Record {
+    last_pulled_at: Option<DateTime<Utc>>,
+    last_successful_pull_at: Option<DateTime<Utc>>,
+    /// `Some(None)` clears it.
+    last_error: Option<Option<String>>,
+    last_pull_result: Option<Map<String, Value>>,
+    /// `Some(None)` clears it: the next read is a first read.
+    pull_state: Option<Option<Value>>,
+    next_pull_at: Option<DateTime<Utc>>,
+}
+
+/// The bookkeeping write (`record`): guarded, so a failure to record never escapes.
+async fn record(pool: &PgPool, connection_id: Uuid, data: Record) {
+    let written = sqlx::query(
+        r#"UPDATE "LlmObservabilityConnection"
+              SET "lastPulledAt" = COALESCE($2, "lastPulledAt"),
+                  "lastSuccessfulPullAt" = COALESCE($3, "lastSuccessfulPullAt"),
+                  "lastError" = CASE WHEN $4 THEN $5 ELSE "lastError" END,
+                  "lastPullResult" = COALESCE($6, "lastPullResult"),
+                  "pullState" = CASE WHEN $7 THEN $8 ELSE "pullState" END,
+                  "nextPullAt" = COALESCE($9, "nextPullAt"),
+                  "updatedAt" = now()
+            WHERE "_id" = $1"#,
+    )
+    .bind(connection_id)
+    .bind(data.last_pulled_at)
+    .bind(data.last_successful_pull_at)
+    .bind(data.last_error.is_some())
+    .bind(data.last_error.flatten())
+    .bind(data.last_pull_result.map(Value::Object))
+    .bind(data.pull_state.is_some())
+    .bind(data.pull_state.flatten())
+    .bind(data.next_pull_at)
+    .execute(pool)
+    .await;
+    if let Err(error) = written {
+        tracing::error!(
+            %connection_id,
+            "AI connection: the read's outcome could not be recorded: {error}"
+        );
+    }
+}
+
+/// The title the connection's provider goes by, for one this server cannot read.
+fn untested_provider_title(provider: &str) -> &'static str {
+    crate::insights_api::llm_connection_provider_title(provider).unwrap_or("this provider")
+}
+
+/// What a connection of a provider whose connector is not ported says: nothing was imported.
+pub fn llm_connection_not_read_message(provider: &str) -> String {
+    format!(
+        "Reading {} connections is not available on this server yet, so nothing was imported.",
+        untested_provider_title(provider)
+    )
+}
+
+/// Reads one connection now and records what came of it (`LlmConnectionPullRunner.run`).
+pub async fn read_connection(
+    stores: &ReadStores<'_>,
+    connection_id: Uuid,
+    now: DateTime<Utc>,
+) -> ReadOutcome {
+    let started = std::time::Instant::now();
+    let connection = match read_enabled_connection(stores.service, connection_id).await {
+        Ok(Some(connection)) => connection,
+        Ok(None) => return ReadOutcome::skipped("not enabled", None),
+        Err(error) => {
+            tracing::error!(%connection_id, "AI connection: could not be read: {error}");
+            return ReadOutcome {
+                status: ReadStatus::Failed,
+                result: Map::new(),
+                error: Some(error),
+            };
+        }
+    };
+    match is_telemetry_allowed(stores, connection.project_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            record(
+                stores.pool,
+                connection.id,
+                Record {
+                    last_pulled_at: Some(now),
+                    last_error: Some(Some(LLM_CONNECTION_PLAN_MESSAGE.to_string())),
+                    next_pull_at: Some(now + Duration::hours(RETRY_AFTER_PLAN_HOURS)),
+                    ..Record::default()
+                },
+            )
+            .await;
+            return ReadOutcome::skipped("plan", Some(LLM_CONNECTION_PLAN_MESSAGE.to_string()));
+        }
+        Err(error) => {
+            tracing::error!(%connection_id, "AI connection: the project's plan could not be read: {error}");
+            return ReadOutcome {
+                status: ReadStatus::Failed,
+                result: Map::new(),
+                error: Some(error),
+            };
+        }
+    }
+    let Some(provider) = TestedProvider::of(&connection.provider) else {
+        return record_not_read(stores.pool, &connection, now).await;
+    };
+    let starts_over = reads_start_over(connection.last_pull_result.as_ref());
+    let previous = if starts_over {
+        None
+    } else {
+        connection.last_pull_result.clone()
+    };
+    let settings = Settings {
+        provider,
+        config: connection.config.clone(),
+        secrets: connection.secrets.clone(),
+    };
+    let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match read_usage(
+        stores,
+        &connection,
+        provider,
+        &settings,
+        starts_over,
+        previous.as_ref(),
+        now,
+    )
+    .await
+    {
+        Ok((mut result, next_state)) => {
+            result.insert("durationMs".to_string(), json!(elapsed()));
+            result.insert("finishedAt".to_string(), json!(iso(Utc::now())));
+            result.insert("status".to_string(), json!(ReadStatus::Success.as_str()));
+            record(
+                stores.pool,
+                connection.id,
+                Record {
+                    last_pulled_at: Some(now),
+                    last_successful_pull_at: Some(now),
+                    last_error: Some(None),
+                    last_pull_result: Some(result.clone()),
+                    pull_state: Some(Some(next_state)),
+                    next_pull_at: Some(next_pull_at(
+                        now,
+                        provider.pull_interval_minutes(),
+                        ReadStatus::Success,
+                        None,
+                    )),
+                },
+            )
+            .await;
+            ReadOutcome {
+                status: ReadStatus::Success,
+                result,
+                error: None,
+            }
+        }
+        Err(failure) => {
+            let mut result = kept_after_failure(previous.as_ref());
+            result.insert("status".to_string(), json!(ReadStatus::Failed.as_str()));
+            result.insert("failureKind".to_string(), json!(failure.kind));
+            result.insert("durationMs".to_string(), json!(elapsed()));
+            result.insert("finishedAt".to_string(), json!(iso(Utc::now())));
+            record(
+                stores.pool,
+                connection.id,
+                Record {
+                    last_pulled_at: Some(now),
+                    last_error: Some(Some(failure.message.clone())),
+                    last_pull_result: Some(result.clone()),
+                    // A failed read leaves the cursor where it was, unless the reads start
+                    // over, which the next read must then do too.
+                    pull_state: starts_over.then_some(None),
+                    next_pull_at: Some(next_pull_at(
+                        now,
+                        provider.pull_interval_minutes(),
+                        ReadStatus::Failed,
+                        Some(failure.kind),
+                    )),
+                    ..Record::default()
+                },
+            )
+            .await;
+            ReadOutcome {
+                status: ReadStatus::Failed,
+                result,
+                error: Some(failure.message),
+            }
+        }
+    }
+}
+
+/// The read itself: the result it keeps and where the next read starts.
+async fn read_usage(
+    stores: &ReadStores<'_>,
+    connection: &Connection,
+    provider: TestedProvider,
+    settings: &Settings,
+    starts_over: bool,
+    previous: Option<&Map<String, Value>>,
+    now: DateTime<Utc>,
+) -> Result<(Map<String, Value>, Value), LlmProviderError> {
+    let secrets = settings.secret_values();
+    let unreachable =
+        |reason: String| LlmProviderError::unreachable(provider.title(), "read", &reason, &secrets);
+    let (service_id, service_name) =
+        ensure_telemetry_service(stores, connection, provider.default_service_name())
+            .await
+            .map_err(unreachable)?;
+    super::validate_connector_settings(settings)
+        .map_err(|message| LlmProviderError::new(&message, FailureKind::Settings, &secrets))?;
+    let cursor = if starts_over {
+        None
+    } else {
+        cursor_of(connection.pull_state.as_ref())
+    };
+    let window = next_window(now, cursor.as_deref(), provider.backfill_days());
+    // The provider's own failure, its secrets removed already: the key is the only secret.
+    let fetched: UsageFetch = match provider {
+        TestedProvider::OpenAi => {
+            let mut client = openai::client(stores.transport, &settings.admin_key(), None, None);
+            openai::fetch_usage(&mut client, window).await?
+        }
+        TestedProvider::Anthropic => {
+            let mut client = anthropic::client(stores.transport, &settings.admin_key(), None, None);
+            anthropic::fetch_usage(&mut client, window).await?
+        }
+        TestedProvider::AzureOpenAi => {
+            let mut client =
+                azure::MonitorClient::new(stores.transport, settings, None).map_err(|message| {
+                    LlmProviderError::new(&message, FailureKind::Settings, &secrets)
+                })?;
+            azure::fetch_usage(&mut client, &settings.config_text("subscriptionId"), window).await?
+        }
+    };
+    let clickhouse = stores.clickhouse.ok_or_else(|| {
+        unreachable("this server keeps no telemetry to write the usage to".to_string())
+    })?;
+    let target = WriteTarget {
+        project_id: connection.project_id,
+        connection_id: connection.id,
+        connection_name: if connection.name.is_empty() {
+            provider.title().to_string()
+        } else {
+            connection.name.clone()
+        },
+        gen_ai_provider_name: provider.gen_ai_provider_name().to_string(),
+        service_id,
+        service_name,
+        retention_in_days: metric_retention_days(stores.pool, service_id)
+            .await
+            .map_err(unreachable)?,
+        // A provider that names no cost has its tokens priced at the project's prices, then
+        // the list prices (`loadProjectPrices`).
+        price_overrides: if provider.cost_is_estimated() {
+            Some(
+                ou_telemetry::pipeline_config::read_llm_prices(
+                    stores.pool.clone(),
+                    connection.project_id,
+                )
+                .await
+                .map_err(|error| unreachable(error.to_string()))?,
+            )
+        } else {
+            None
+        },
+    };
+    let written: WriteSummary = write(
+        WriteStores {
+            clickhouse,
+            pool: stores.pool,
+            service: stores.service,
+            valkey: stores.valkey,
+        },
+        &target,
+        window,
+        &fetched.records,
+        now,
+    )
+    .await
+    .map_err(unreachable)?;
+    let (newest_usage_day, read_since) = usage_coverage(previous, window, &fetched.records);
+    let mut result = Map::new();
+    result.insert("kind".to_string(), json!("usage"));
+    result.insert(
+        "days".to_string(),
+        json!(days_between(window.start_day, window.end_day)),
+    );
+    if let Some(newest) = newest_usage_day {
+        result.insert("newestUsageDay".to_string(), json!(iso(newest)));
+    }
+    result.insert("readSince".to_string(), json!(iso(read_since)));
+    if let Some(resources) = fetched.resources {
+        result.insert("resources".to_string(), json!(resources));
+    }
+    result.insert("daysWithUsage".to_string(), json!(written.days_with_usage));
+    result.insert("series".to_string(), json!(written.series_count));
+    result.insert("pointsWritten".to_string(), json!(written.points_written));
+    result.insert("inputTokens".to_string(), json!(written.input_tokens));
+    result.insert("outputTokens".to_string(), json!(written.output_tokens));
+    result.insert("requests".to_string(), json!(written.requests));
+    result.insert("costUsd".to_string(), json!(written.cost_usd));
+    result.insert("requestCount".to_string(), json!(fetched.request_count));
+    result.insert("warnings".to_string(), json!(fetched.warnings));
+    Ok((result, json!({ "cursor": iso(start_of_utc_day(now)) })))
+}
+
+/// Records, on a connection of a provider whose connector is not ported, the read this server
+/// could not make, as Node records a failed read: the attempt, why it failed (which the
+/// connections table shows as "Not working"), a failed result kept over what earlier reads
+/// covered, and the next attempt a day later. It never stamps `lastSuccessfulPullAt`.
+async fn record_not_read(
+    pool: &PgPool,
+    connection: &Connection,
+    now: DateTime<Utc>,
+) -> ReadOutcome {
+    let message = llm_connection_not_read_message(&connection.provider);
+    let mut result = connection.last_pull_result.clone().unwrap_or_default();
+    result.insert("status".to_string(), json!(ReadStatus::Failed.as_str()));
+    result.insert("failureKind".to_string(), json!(FailureKind::Other));
+    result.insert("durationMs".to_string(), json!(0));
+    result.insert("finishedAt".to_string(), json!(iso(now)));
+    record(
+        pool,
+        connection.id,
+        Record {
+            last_pulled_at: Some(now),
+            last_error: Some(Some(message.clone())),
+            last_pull_result: Some(result.clone()),
+            next_pull_at: Some(now + Duration::hours(RETRY_AFTER_PLAN_HOURS)),
+            ..Record::default()
+        },
+    )
+    .await;
+    ReadOutcome {
+        status: ReadStatus::Failed,
+        result,
+        error: Some(message),
+    }
+}
+
+/// The queue's job that reads `connection_id`: its payload is the id and nothing else, and at
+/// most one job per connection waits or runs (`LlmConnectionScheduler.jobOf`, its
+/// deduplication id), so two ticks, two servers or a "Read now" never read one connection twice
+/// at once.
+fn read_job(connection_id: Uuid) -> EnqueueJob {
+    let mut job = EnqueueJob::new(
+        WORKER_QUEUE,
+        json!({
+            "jobName": LLM_CONNECTION_PULL_JOB,
+            "data": { "connectionId": connection_id.to_string() },
+        }),
+    );
+    job.max_attempts = 1;
+    job.idempotency_key = Some(format!("llm-connection-pull-{connection_id}"));
+    job
+}
+
+/// Queues a read of one connection now ("Read now", `LlmConnectionScheduler.enqueue`). A read
+/// of it that waits already is the one that runs.
+///
+/// # Errors
+///
+/// When the queue cannot be written.
+pub async fn enqueue_read(pool: &PgPool, connection_id: Uuid) -> Result<(), String> {
+    let queue = PgJobQueue::new(pool.clone());
+    if let Err(error) = queue.ensure_schema().await {
+        tracing::warn!("AI connections: the job queue could not be checked: {error}");
+    }
+    queue
+        .enqueue(&read_job(connection_id))
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("The read could not be queued: {error}"))
+}
+
+/// Claims every enabled connection whose next read is due - or never set: a new connection, or
+/// one whose settings just changed - moves its next read one interval on, and queues its read
+/// (`LlmConnectionScheduler.enqueueDueConnections`). Answers how many it queued; stops early
+/// when `out_of_time` says so, and the next tick goes on.
+///
+/// # Errors
+///
+/// When the connections cannot be read.
+pub async fn enqueue_due_reads(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    out_of_time: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<u64, String> {
+    let queue = PgJobQueue::new(pool.clone());
+    if let Err(error) = queue.ensure_schema().await {
+        tracing::warn!("AI connections: the job queue could not be checked: {error}");
+    }
+    let mut queued = 0u64;
+    loop {
+        if out_of_time() {
+            break;
+        }
+        // Claimed and moved on in one statement, so two servers never claim one connection.
+        let claimed: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"UPDATE "LlmObservabilityConnection" c
+                  SET "nextPullAt" = $1 + make_interval(mins => $2)
+                 FROM (SELECT "_id" FROM "LlmObservabilityConnection"
+                        WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE
+                          AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
+                        ORDER BY "nextPullAt" ASC NULLS FIRST, "_id" ASC
+                        LIMIT $3
+                        FOR UPDATE SKIP LOCKED) due
+                WHERE c."_id" = due."_id"
+            RETURNING c."_id", c."provider""#,
+        )
+        .bind(now)
+        .bind(i32::try_from(LLM_CONNECTION_DEFAULT_INTERVAL_MINUTES).unwrap_or(15))
+        .bind(DUE_BATCH_SIZE)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("The due AI connections could not be read: {error}"))?;
+        let claimed_count = claimed.len();
+        for (connection_id, provider) in claimed {
+            // A provider whose reads come at another pace is moved on at its own.
+            if let Some(provider) = TestedProvider::of(&provider) {
+                let interval = provider.pull_interval_minutes();
+                if interval != LLM_CONNECTION_DEFAULT_INTERVAL_MINUTES {
+                    let _ = sqlx::query(
+                        r#"UPDATE "LlmObservabilityConnection" SET "nextPullAt" = $2 WHERE "_id" = $1"#,
+                    )
+                    .bind(connection_id)
+                    .bind(now + Duration::minutes(interval))
+                    .execute(pool)
+                    .await;
+                }
+            }
+            match queue.enqueue(&read_job(connection_id)).await {
+                Ok(_) => queued += 1,
+                Err(error) => tracing::warn!(
+                    %connection_id,
+                    "AI connections: a due read could not be queued: {error}"
+                ),
+            }
+        }
+        if i64::try_from(claimed_count).unwrap_or(i64::MAX) < DUE_BATCH_SIZE {
+            break;
+        }
+    }
+    Ok(queued)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .map(|at| at.with_timezone(&Utc))
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+    }
+
+    #[test]
+    fn a_read_is_followed_on_its_interval_and_a_failure_waits_longer() {
+        let now = day("2026-12-18T05:00:00Z");
+        assert_eq!(
+            next_pull_at(now, 15, ReadStatus::Success, None),
+            day("2026-12-18T05:15:00Z")
+        );
+        assert_eq!(
+            next_pull_at(now, 5, ReadStatus::Failed, Some(FailureKind::Unavailable)),
+            day("2026-12-18T05:15:00Z")
+        );
+        assert_eq!(
+            next_pull_at(
+                now,
+                15,
+                ReadStatus::Failed,
+                Some(FailureKind::Authentication)
+            ),
+            day("2026-12-18T06:00:00Z")
+        );
+        assert_eq!(
+            next_pull_at(now, 15, ReadStatus::Failed, Some(FailureKind::Permission)),
+            day("2026-12-18T06:00:00Z")
+        );
+    }
+
+    #[test]
+    fn what_a_failed_read_keeps_and_when_reads_start_over() {
+        let previous = serde_json::json!({
+            "newestUsageDay": "2026-12-10T00:00:00.000Z",
+            "readSince": "2026-11-18T00:00:00.000Z",
+            "members": 4,
+            "activeMembers": -1,
+            "costUsd": 12.5,
+            "resources": 0
+        });
+        let previous = previous.as_object().cloned().unwrap_or_default();
+        let kept = kept_after_failure(Some(&previous));
+        assert_eq!(
+            Value::Object(kept),
+            serde_json::json!({
+                "newestUsageDay": "2026-12-10T00:00:00.000Z",
+                "readSince": "2026-11-18T00:00:00.000Z",
+                "members": 4
+            })
+        );
+        assert!(reads_start_over(Some(&previous)));
+        assert!(!reads_start_over(None));
+    }
+
+    #[test]
+    fn coverage_keeps_the_newest_usage_and_the_first_day_read() {
+        let window = UsageWindow {
+            start_day: day("2026-12-16T00:00:00Z"),
+            end_day: day("2026-12-19T00:00:00Z"),
+        };
+        let record = |at: &str, input: f64| super::super::usage::UsageRecord {
+            day: day(at),
+            model: "gpt-4o".to_string(),
+            person: String::new(),
+            project: String::new(),
+            api_key: String::new(),
+            input_tokens: input,
+            output_tokens: 0.0,
+            cache_read_tokens: 0.0,
+            cache_write_tokens: 0.0,
+            requests: None,
+            cost_usd: None,
+        };
+        let previous = serde_json::json!({
+            "newestUsageDay": "2026-12-10T00:00:00.000Z",
+            "readSince": "2026-11-18T00:00:00.000Z"
+        });
+        let previous = previous.as_object().cloned();
+        let (newest, since) = usage_coverage(
+            previous.as_ref(),
+            window,
+            &[
+                record("2026-12-17T00:00:00Z", 5.0),
+                record("2026-12-18T00:00:00Z", 0.0),
+            ],
+        );
+        assert_eq!(newest, Some(day("2026-12-17T00:00:00Z")));
+        assert_eq!(since, day("2026-11-18T00:00:00Z"));
+        let (newest, since) = usage_coverage(None, window, &[]);
+        assert_eq!((newest, since), (None, day("2026-12-16T00:00:00Z")));
+    }
+}

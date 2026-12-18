@@ -33,6 +33,19 @@ pub struct UsageRecord {
     pub cost_usd: Option<f64>,
 }
 
+/// What a read of a provider account brought in (`LlmUsageFetchResult`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageFetch {
+    /// One record per day and series that has usage.
+    pub records: Vec<UsageRecord>,
+    /// The requests the read made.
+    pub request_count: usize,
+    /// What the person should know that did not stop the read.
+    pub warnings: Vec<String>,
+    /// The resources read, used or not, for a provider whose account holds several (Azure's).
+    pub resources: Option<usize>,
+}
+
 /// Which tokens a cost line charges for (`LlmProviderTokenType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenType {
@@ -202,6 +215,52 @@ pub fn allocate(usage: &[UsageRecord], cost_lines: &[CostLine]) -> Vec<UsageReco
     records
 }
 
+/// How many of the most recent days every read reads again, today included
+/// (`LLM_USAGE_REOPEN_DAYS`): providers keep adding to today and may still correct the day or
+/// two before it.
+pub const LLM_USAGE_REOPEN_DAYS: i64 = 3;
+
+/// The days a read covers, as UTC day starts: `[start_day, end_day)` (`LlmUsageWindow`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsageWindow {
+    /// Its first day.
+    pub start_day: DateTime<Utc>,
+    /// The day after its last.
+    pub end_day: DateTime<Utc>,
+}
+
+/// The days the next read of a provider account covers (`LlmUsageDays.nextWindow`):
+/// - the first read goes back `backfill_days` days, today included;
+/// - later reads start [`LLM_USAGE_REOPEN_DAYS`] before the last read's day, so days still
+///   changing are read again and days missed while the connection was off or failing are caught
+///   up, but never further back than the first read would go;
+/// - every read ends after today.
+///
+/// `cursor` is where the last read got to (an ISO time).
+pub fn next_window(now: DateTime<Utc>, cursor: Option<&str>, backfill_days: i64) -> UsageWindow {
+    let today = start_of_utc_day(now);
+    let end_day = add_days(today, 1);
+    let earliest = add_days(today, -(backfill_days.max(1) - 1));
+    let last_read = cursor.and_then(|cursor| day_from_iso_time(Some(&Value::from(cursor))));
+    let Some(last_read) = last_read.filter(|last_read| *last_read <= today) else {
+        return UsageWindow {
+            start_day: earliest,
+            end_day,
+        };
+    };
+    let reopened = add_days(last_read, -(LLM_USAGE_REOPEN_DAYS - 1));
+    UsageWindow {
+        start_day: reopened.max(earliest),
+        end_day,
+    }
+}
+
+/// Whole days from one day start to another (`daysBetween`).
+pub fn days_between(start_day: DateTime<Utc>, end_day: DateTime<Utc>) -> i64 {
+    let millis = (end_day - start_day).num_milliseconds() as f64;
+    (millis / 86_400_000.0).round() as i64
+}
+
 /// The start of `at`'s UTC day (`startOfUtcDay`).
 pub fn start_of_utc_day(at: DateTime<Utc>) -> DateTime<Utc> {
     at.date_naive().and_time(NaiveTime::MIN).and_utc()
@@ -337,6 +396,42 @@ mod tests {
         assert_eq!(records[2].cost_usd, Some(0.25));
         let total: f64 = records.iter().filter_map(|record| record.cost_usd).sum();
         assert!((total - 1.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_read_reopens_its_last_days_and_never_reaches_past_the_first_read() {
+        let now = day("2026-12-18T05:00:00Z");
+        // The first read: 30 days, today included.
+        assert_eq!(
+            next_window(now, None, 30),
+            UsageWindow {
+                start_day: day("2026-11-19T00:00:00Z"),
+                end_day: day("2026-12-19T00:00:00Z"),
+            }
+        );
+        // The next: three days, today included, from the last read's day.
+        assert_eq!(
+            next_window(now, Some("2026-12-18T00:00:00.000Z"), 30).start_day,
+            day("2026-12-16T00:00:00Z")
+        );
+        // A connection off for a year reads no further back than a first read would.
+        assert_eq!(
+            next_window(now, Some("2025-12-18T00:00:00.000Z"), 30).start_day,
+            day("2026-11-19T00:00:00Z")
+        );
+        // A cursor in the future, or none that reads, starts over.
+        assert_eq!(
+            next_window(now, Some("2027-01-01T00:00:00.000Z"), 30).start_day,
+            day("2026-11-19T00:00:00Z")
+        );
+        assert_eq!(
+            next_window(now, Some("soon"), 1).start_day,
+            day("2026-12-18T00:00:00Z")
+        );
+        assert_eq!(
+            days_between(day("2026-12-16T00:00:00Z"), day("2026-12-19T00:00:00Z")),
+            3
+        );
     }
 
     #[test]

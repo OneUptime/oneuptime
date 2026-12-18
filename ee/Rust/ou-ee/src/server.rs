@@ -47,6 +47,7 @@ use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
 use serde_json::Value;
 
+use crate::backup_api::build_pg_backup_router;
 use crate::billing::StripeBillingProvider;
 use crate::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
@@ -65,11 +66,10 @@ use crate::pg_billing::{
     NotificationBillingMailer, PgBillingApiState, PgBillingStore,
 };
 use crate::pg_governance::{
-    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
-    build_pg_custom_channel_router, build_pg_help_and_support_router,
-    build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
-    register_governance_model_hooks, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
-    PgGovernanceStore,
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
+    build_pg_help_and_support_router, build_pg_session_length_router,
+    build_pg_team_compliance_router, build_pg_white_label_router, register_governance_model_hooks,
+    PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState, PgGovernanceStore,
 };
 use crate::pg_license::{
     build_pg_license_client_router, build_pg_license_server_router, parse_ed25519_signing_key_pem,
@@ -626,9 +626,13 @@ impl EnterpriseModule for OneUptimeEnterprise {
             token_signing_key: context.signing_key.clone(),
             public_url: public_url.clone(),
             store: Arc::new(
-                PgScimStore::new(context.datastores.postgres.clone(), billing)
-                    .with_encryption_secrets(scim_secret, scim_prev_secret)
-                    .with_mailer(shared_mailer, public_url),
+                PgScimStore::new(
+                    context.datastores.postgres.clone(),
+                    context.database.service(),
+                    billing,
+                )
+                .with_encryption_secrets(scim_secret, scim_prev_secret)
+                .with_mailer(shared_mailer, public_url),
             ),
         });
 

@@ -32,7 +32,8 @@ pub use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeat
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
-    InMemoryRateLimitStore, SystemClock,
+    InMemoryRateLimitStore, SystemClock, VerificationCodeRateLimit,
+    VerificationCodeRateLimitConfig,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1209,7 +1210,9 @@ pub struct NotificationDeletionImpact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfigState {
-    /// Whether SMTP/email is configured.
+    /// Whether this server can send email (`ServerSendingStatus.canSendEmailPubliclyFrom`): set
+    /// up, and not refused without ever having sent. Whether it is set up at all is
+    /// `email_set_up_problem`.
     pub email_configured: bool,
     /// Whether Twilio SMS/call is configured.
     pub twilio_configured: bool,
@@ -1278,7 +1281,8 @@ pub struct GlobalConfigState {
     /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
     #[serde(default)]
     pub suggest_server_accounts_when_inviting: bool,
-    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    /// Why email is not set up, if it is not (`ServerChannelSetup.getEmailSetUpProblem`): the
+    /// email channel's status is "not set up" by this alone, as Node's was.
     #[serde(default)]
     pub email_set_up_problem: Option<String>,
     /// SMS setup problem string when known not set up.
@@ -1294,6 +1298,17 @@ pub struct GlobalConfigState {
     /// Whether the server's Telegram has its bot token.
     #[serde(default)]
     pub telegram_set_up: bool,
+    /// What takes the server's email (`getEmailSentThrough`): the mail
+    /// server's host, or the provider's name; none while nothing is set up.
+    #[serde(default)]
+    pub email_sent_through: Option<String>,
+    /// What takes the server's SMS (`getCallAndSmsSentThrough`): its
+    /// gateway's host or the provider's name; none: Twilio.
+    #[serde(default)]
+    pub sms_sent_through: Option<String>,
+    /// What takes the server's calls, as for its SMS.
+    #[serde(default)]
+    pub call_sent_through: Option<String>,
 }
 
 impl Default for GlobalConfigState {
@@ -1344,6 +1359,9 @@ impl Default for GlobalConfigState {
             call_set_up_problem: None,
             whatsapp_set_up: false,
             telegram_set_up: false,
+            email_sent_through: None,
+            sms_sent_through: None,
+            call_sent_through: None,
         }
     }
 }
@@ -6632,6 +6650,9 @@ pub struct CoreDomainState {
     pub reauthentication: Arc<dyn ReauthenticationStore>,
     /// The identity routes' attempt limits (Node's `IdentityRateLimit`).
     pub identity_rate_limit: Arc<IdentityRateLimit>,
+    /// How many codes a person may try, and ask for, for their notification methods
+    /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
+    pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6705,6 +6726,10 @@ impl CoreDomainState {
             identity_rate_limit: Arc::new(IdentityRateLimit::new(
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 IdentityRateLimitConfig::default(),
+            )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                VerificationCodeRateLimitConfig::default(),
             )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
@@ -6866,6 +6891,10 @@ impl CoreDomainState {
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 IdentityRateLimitConfig::from_env(env),
             )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                VerificationCodeRateLimitConfig::from_env(env),
+            )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
             clouds,
@@ -6928,6 +6957,10 @@ impl CoreDomainState {
         self.identity_rate_limit = Arc::new(IdentityRateLimit::new(
             Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
             IdentityRateLimitConfig::default(),
+        ));
+        self.verification_rate_limit = Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+            VerificationCodeRateLimitConfig::default(),
         ));
         self.clock = clock;
     }

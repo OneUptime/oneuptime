@@ -125,7 +125,7 @@ describe("the Rust database baseline", () => {
     expect(committed).not.toMatch(/^-- Dumped (from|by) /m);
   });
 
-  test("is frozen post-cutover: dead Node generator removed, migrate.rs wires rust_schema_migrations, and migration docs target Rust (#13843)", () => {
+  test("is frozen post-cutover: dead Node generator removed, migrate.rs wires ou-db-pg's rust_schema_migrations, and migration docs target Rust (#13843)", () => {
     const rootPkg = JSON.parse(read("package.json"));
     expect(rootPkg.scripts["generate-rust-baseline"]).toBeUndefined();
 
@@ -142,8 +142,16 @@ describe("the Rust database baseline", () => {
     expect(run.stderr).toContain("frozen");
     expect(run.stderr).toContain("ou_schema_migrations");
 
+    // The registry lives in ou-db-pg, so the test databases apply it too (#15169), and a
+    // restored backup is brought up to this release by the same list.
+    expect(read("rust/crates/ou-db-pg/src/release.rs")).toContain(
+      "pub fn rust_schema_migrations()",
+    );
+    expect(read("rust/crates/ou-db-pg/src/testing.rs")).toContain(
+      "&rust_schema_migrations()",
+    );
     const migrateRs = read("rust/bins/oneuptime/src/migrate.rs");
-    expect(migrateRs).toContain("pub fn rust_schema_migrations()");
+    expect(migrateRs).toContain("let migrations = rust_schema_migrations();");
     expect(migrateRs).toContain("run_migrate_with(env, options, &migrations)");
 
     const docs = read("Docs/migrations/README.md");

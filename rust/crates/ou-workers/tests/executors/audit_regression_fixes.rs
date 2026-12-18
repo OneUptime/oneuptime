@@ -3166,7 +3166,9 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now)
     .execute(&pool)
     .await?;
-    // A connected function none of whose instances is fresh keeps them all.
+    // A connected function none of whose warm environments is fresh loses them all: its
+    // platform recycles them and a function scaled to zero has none, and each is judged against
+    // the function's own last report, as Node's `CleanupStaleResources` judged them.
     let fn_quiet: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunction"
            (version, "projectId", name, slug, "functionIdentifier", "otelCollectorStatus", "lastSeenAt")
@@ -3176,7 +3178,7 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now)
     .fetch_one(&pool)
     .await?;
-    let fn_inst_quiet_kept: Uuid = sqlx::query_scalar(
+    let fn_inst_quiet_gone: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunctionInstance"
            (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
            VALUES (1, $1, $2, 'env-quiet', $3) RETURNING _id"#,
@@ -3210,13 +3212,13 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
         "Idle ServerlessFunction must preserve its last-known instances"
     );
     assert!(
-        sqlx::query_scalar::<_, bool>(
+        !sqlx::query_scalar::<_, bool>(
             r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunctionInstance" WHERE _id = $1)"#
         )
-        .bind(fn_inst_quiet_kept)
+        .bind(fn_inst_quiet_gone)
         .fetch_one(&pool)
         .await?,
-        "a function none of whose instances is fresh keeps them all"
+        "a connected function's stale environments go even when none of them is fresh"
     );
 
     Ok(())

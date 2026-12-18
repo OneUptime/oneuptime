@@ -4,18 +4,18 @@
  * Each service's memory limit, as the compose files hand it over (#12131).
  *
  * On a server where Docker has less than 16 GB, npm start writes a limit for
- * each service into config.env (Scripts/Install/MemoryBudget.js, which
- * MemoryBudget.test.js covers). These hold the other half: that each limit
- * reaches the service that keeps to it - NODE_MAX_HEAP_MB of each Node.js
- * service, which its image's start script takes as the heap's ceiling,
- * ClickHouse's max_server_memory_usage and Valkey's maxmemory - in
- * docker-compose.yml, its scale overlay and compose.quickstart.yml; that the
- * quickstart's own start commands take NODE_MAX_HEAP_MB as the images do;
+ * ClickHouse, Valkey and probe-1 into config.env (Scripts/Install/
+ * MemoryBudget.js, which MemoryBudget.test.js covers). These hold the other
+ * half: that each limit reaches the service that keeps to it - ClickHouse's
+ * max_server_memory_usage and Valkey's maxmemory - in docker-compose.yml,
+ * its scale overlay and compose.quickstart.yml; that no service is handed a
+ * Node.js heap, as OneUptime's services run no Node.js any more (#14756);
  * and that the Docker Compose guide's table says what npm start does.
  *
  * probe-1's is a container limit (#12514), GLOBAL_PROBE_1_MEMORY_LIMIT, as
- * its synthetic checks' browsers are processes of their own beside Node.js:
- * Compose gives it to the container, and the probe fits its checks to it.
+ * its synthetic checks' browsers are processes of their own beside the
+ * probe: Compose gives it to the container, and the probe fits its checks to
+ * it.
  */
 
 const fs = require("fs");
@@ -25,7 +25,6 @@ const {
   BUDGETS,
   SCALE_BUDGETS,
   SCALE_SHARE,
-  NODE_HEAP_SETTINGS,
   sizeMemoryBudget,
 } = require("../../Scripts/Install/MemoryBudget");
 const {
@@ -37,26 +36,13 @@ const {
   readCompose,
 } = require("./Utils/ComposePorts");
 const { parseXml, childrenNamed } = require("./Utils/Xml");
-const {
-  withoutRegistryPrefix,
-} = require("../../Scripts/Install/ImageRegistry");
-const {
-  MB,
-  REPORT,
-  scriptsOf,
-  heapRuleOf,
-  writeCgroups,
-  localized,
-  parseReport,
-  environment,
-  heapSizeLimitMbFor,
-} = require("./Utils/NodeHeapRule");
 
 const describeWithCompose =
   process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1" || hasDockerCompose()
     ? describe
     : describe.skip;
 
+const MB = 1024 * 1024;
 const GIB = 1024 * MB;
 const EIGHT_GB_SERVER = 8.1 * 1000 * 1000 * 1000;
 const TEMPLATE = fs.readFileSync(
@@ -84,70 +70,36 @@ const QUICKSTART_COMMANDS = {
   "global-runner": "Runner",
 };
 
-function heapMapping(setting) {
-  return `\${${setting}:-}`;
-}
+// OneUptime's services run no Node.js any more (#14756): none is handed a heap.
+describe("no service is handed a Node.js heap", () => {
+  test("no service of docker-compose.yml, its overlays or the quickstart sets NODE_MAX_HEAP_MB", () => {
+    const handed = [];
 
-describe("each Node.js service takes its heap's ceiling from its own setting", () => {
-  test.each(Object.entries(NODE_HEAP_SETTINGS))(
-    "%s: NODE_MAX_HEAP_MB from %s",
-    (service, setting) => {
-      const compose = base.services[service] ? base : scale;
-
-      expect(compose.services[service]).toBeDefined();
-      expect(compose.services[service].environment.NODE_MAX_HEAP_MB).toBe(
-        heapMapping(setting),
-      );
-    },
-  );
-
-  test("the scale overlay's worker, critical-worker and telemetry-writer, which extend the app, set their own rather than take the app's", () => {
-    for (const service of ["worker", "critical-worker", "telemetry-writer"]) {
-      expect(scale.services[service].extends.service).toBe("app");
-      expect(scale.services[service].environment.NODE_MAX_HEAP_MB).not.toBe(
-        heapMapping("APP_NODE_MAX_HEAP_MB"),
-      );
+    for (const file of [
+      "docker-compose.base.yml",
+      "docker-compose.scale.yml",
+      "docker-compose.low-ram.yml",
+      "compose.quickstart.yml",
+    ]) {
+      for (const [name, service] of Object.entries(
+        readCompose(file).services || {},
+      )) {
+        if (
+          service.environment &&
+          Object.prototype.hasOwnProperty.call(
+            service.environment,
+            "NODE_MAX_HEAP_MB",
+          )
+        ) {
+          handed.push(`${file}: ${name}`);
+        }
+      }
     }
+
+    expect(handed).toEqual([]);
   });
 
-  test("every Node.js service has one: the services of the images whose start script reads it", () => {
-    const nodeImages = /^oneuptime\/(app|probe|runner|nginx):/;
-    const nodeServices = [readCompose("docker-compose.yml"), scale]
-      .map((compose) => {
-        return Object.entries(compose.services)
-          .filter(([, service]) => {
-            return nodeImages.test(withoutRegistryPrefix(service.image));
-          })
-          .map(([name]) => {
-            return name;
-          });
-      })
-      .flat()
-      .sort();
-
-    expect(nodeServices).toEqual([
-      "app",
-      "critical-worker",
-      "global-runner",
-      "ingress",
-      "probe-1",
-      "telemetry-writer",
-      "worker",
-    ]);
-    for (const service of nodeServices) {
-      expect({ service, setting: NODE_HEAP_SETTINGS[service] }).toEqual({
-        service,
-        setting: expect.stringMatching(/_NODE_MAX_HEAP_MB$/),
-      });
-    }
-  });
-
-  test("the quickstart passes the same settings, and ClickHouse's cap", () => {
-    for (const service of ["app", "ingress", "probe-1", "global-runner"]) {
-      expect(quickstart.services[service].environment.NODE_MAX_HEAP_MB).toBe(
-        heapMapping(NODE_HEAP_SETTINGS[service]),
-      );
-    }
+  test("the quickstart passes ClickHouse's cap as docker-compose.yml does", () => {
     expect(
       quickstart.services.clickhouse.environment
         .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
@@ -208,7 +160,9 @@ describe("ClickHouse and Valkey read theirs", () => {
       "utf8",
     );
 
-    for (const budget of BUDGETS) {
+    for (const budget of BUDGETS.filter((limit) => {
+      return limit.setting;
+    })) {
       expect({
         setting: budget.setting,
         read: raw.includes(`\${${budget.setting}:-`),
@@ -341,14 +295,11 @@ describe("rendered by Docker Compose", () => {
       const { config, stderr } = render(["docker-compose.yml"], sized, ["ha"]);
 
       expect(stderr).toBe("");
-      expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBe("1920");
-      expect(config.services["probe-1"].environment.NODE_MAX_HEAP_MB).toBe(
-        "448",
-      );
-      expect(
-        config.services["global-runner"].environment.NODE_MAX_HEAP_MB,
-      ).toBe("384");
-      expect(config.services.ingress.environment.NODE_MAX_HEAP_MB).toBe("384");
+      for (const service of ["app", "probe-1", "global-runner", "ingress"]) {
+        expect(
+          config.services[service].environment.NODE_MAX_HEAP_MB,
+        ).toBeUndefined();
+      }
       expect(
         config.services.clickhouse.environment
           .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
@@ -366,7 +317,9 @@ describe("rendered by Docker Compose", () => {
 
       expect(stderr).toBe("");
       for (const service of ["app", "probe-1", "global-runner", "ingress"]) {
-        expect(config.services[service].environment.NODE_MAX_HEAP_MB).toBe("");
+        expect(
+          config.services[service].environment.NODE_MAX_HEAP_MB,
+        ).toBeUndefined();
       }
       expect(config.services["probe-1"].mem_limit).toBeUndefined();
       expect(
@@ -376,7 +329,7 @@ describe("rendered by Docker Compose", () => {
       expect(config.services.valkey.environment.VALKEY_MAX_MEMORY).toBe("2gb");
     });
 
-    test("the scale overlay's worker and telemetry-writer take their own setting, not the app's", () => {
+    test("the scale overlay's tiers are handed no Node.js heap either, whatever config.env still sets", () => {
       const withWorker = new Map(sized);
 
       withWorker.set("WORKER_NODE_MAX_HEAP_MB", "3072");
@@ -384,25 +337,30 @@ describe("rendered by Docker Compose", () => {
       const { config, stderr } = render(
         ["docker-compose.yml", "docker-compose.scale.yml"],
         withWorker,
-        ["worker", "telemetry-writer"],
+        ["worker", "critical-worker", "telemetry-writer"],
       );
 
       expect(stderr).toBe("");
-      expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBe("1920");
-      expect(config.services.worker.environment.NODE_MAX_HEAP_MB).toBe("3072");
-      expect(
-        config.services["telemetry-writer"].environment.NODE_MAX_HEAP_MB,
-      ).toBe("");
+      for (const service of [
+        "app",
+        "worker",
+        "critical-worker",
+        "telemetry-writer",
+      ]) {
+        expect(
+          config.services[service].environment.NODE_MAX_HEAP_MB,
+        ).toBeUndefined();
+      }
     });
 
-    test("under the low-RAM override, its container limits hold the heaps: the app's 2048m to 1536 MB", () => {
+    test("under the low-RAM override, its container limits hold the services: the app's 2048m", () => {
       const { config, stderr } = render(
         ["docker-compose.yml", "docker-compose.low-ram.yml"],
         shipped,
       );
 
       expect(stderr).toBe("");
-      expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBe("");
+      expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBeUndefined();
       expect(config.services.app.mem_limit).toBe(String(2048 * MB));
     });
 
@@ -445,14 +403,11 @@ describe("rendered by Docker Compose", () => {
       const { config, stderr } = render(["compose.quickstart.yml"], sized);
 
       expect(stderr).toBe("");
-      expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBe("1920");
-      expect(config.services["probe-1"].environment.NODE_MAX_HEAP_MB).toBe(
-        "448",
-      );
-      expect(
-        config.services["global-runner"].environment.NODE_MAX_HEAP_MB,
-      ).toBe("384");
-      expect(config.services.ingress.environment.NODE_MAX_HEAP_MB).toBe("384");
+      for (const service of ["app", "probe-1", "global-runner", "ingress"]) {
+        expect(
+          config.services[service].environment.NODE_MAX_HEAP_MB,
+        ).toBeUndefined();
+      }
       expect(
         config.services.clickhouse.environment
           .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
@@ -477,9 +432,9 @@ describe("the Docker Compose guide", () => {
   };
 
   /*
-   * The rows of the table whose first column names APP_NODE_MAX_HEAP_MB, as
-   * cells: the first such table, or the one after it (`nth` 1), the scale
-   * overlay's.
+   * The rows of the table whose first row names
+   * CLICKHOUSE_MAX_SERVER_MEMORY_USAGE, as cells: the first such table, or
+   * the one after it (`nth` 1), the scale overlay's.
    */
   const limitsTableOf = (language, nth) => {
     const lines = fs
@@ -490,7 +445,9 @@ describe("the Docker Compose guide", () => {
       .split("\n");
     const starts = lines
       .map((line, index) => {
-        return line.startsWith("| `APP_NODE_MAX_HEAP_MB` |") ? index : -1;
+        return line.startsWith("| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` |")
+          ? index
+          : -1;
       })
       .filter((index) => {
         return index >= 0;
@@ -531,7 +488,10 @@ describe("the Docker Compose guide", () => {
     "%s: the table names each limit npm start sizes, with its share of the memory and its least",
     (language) => {
       expect(limitsTableOf(language)).toEqual(
-        BUDGETS.map((budget) => {
+        // The limits it writes: what it keeps for OneUptime's own services is in the text (#14756).
+        BUDGETS.filter((budget) => {
+          return budget.setting;
+        }).map((budget) => {
           return [
             `\`${budget.setting}\``,
             expect.any(String),
@@ -549,7 +509,9 @@ describe("the Docker Compose guide", () => {
     (language) => {
       expect(SCALE_SHARE).toBe(0.85);
       expect(limitsTableOf(language, 1)).toEqual(
-        SCALE_BUDGETS.map((budget) => {
+        SCALE_BUDGETS.filter((budget) => {
+          return budget.setting;
+        }).map((budget) => {
           return [
             `\`${budget.setting}\``,
             expect.any(String),

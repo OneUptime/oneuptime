@@ -212,7 +212,7 @@ fn read_connection_string(value: &Value, of_kind: Option<&str>) -> Result<Option
 
 /// `normalizeWatchedPaths`: the paths cleaned up - one per line, each once, with no leading
 /// slash - or nothing when none are left.
-fn normalized_watched_paths(value: &Value) -> Value {
+pub(crate) fn normalized_watched_paths(value: &Value) -> Value {
     let mut paths: Vec<&str> = Vec::new();
     for line in value.as_str().unwrap_or_default().split('\n') {
         let path = js_trim(line).trim_start_matches('/');

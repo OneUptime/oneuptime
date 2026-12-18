@@ -956,10 +956,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every 15 minutes OneUptime looks for new and rising exceptions and ones with no stack trace, and files them in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look for exceptions with no stack trace yet.",
-      ),
     },
     {
       column: "enableAutomaticExceptionRemediation",

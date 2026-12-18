@@ -121,7 +121,7 @@ const NON_BLANK_TEXT_PATTERN: &str = "[^\\t\\n\\v\\f\\r \\x{A0}\\x{1680}\\x{2000
 const ENGINE_CORRECTED_MORE: &str = "Client libraries of wire-compatible databases report the engine they speak to, so a database first seen in application traces can be named after the wrong engine. A stronger source - a container image, a collector receiver or the Database Agent - corrects it. A fork (MariaDB, Valkey, ScyllaDB ...) refines the engine it forks when a source at least as strong names it, or its container image does; application traces alone never override an image or a collector. An engine a person chose is never changed.";
 
 /// A database's feed.
-const DATABASE_SERVER_FEED: FeedTable = FeedTable {
+pub(crate) const DATABASE_SERVER_FEED: FeedTable = FeedTable {
     table: "DatabaseServerFeed",
     record_column: "databaseServerId",
     event_type_column: "databaseServerFeedEventType",
@@ -594,7 +594,7 @@ async fn restore_if_auto_archived(deps: &ExecutorDeps, row: &DatabaseServerRow) 
 }
 
 /// `getDatabaseServerMarkdownLink`: `[Database <name>](<its page>)`.
-async fn database_link(
+pub(crate) async fn database_link(
     deps: &ExecutorDeps,
     project_id: Uuid,
     id: Uuid,

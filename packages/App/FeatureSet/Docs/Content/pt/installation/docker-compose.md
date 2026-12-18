@@ -1317,17 +1317,13 @@ Com as configurações padrão, uma sonda verifica até 50 monitores ao mesmo te
 
 ## Limites de memória
 
-Em um servidor onde o Docker tem menos de 16 GB de memória, `npm start` dá a cada serviço um limite de memória próprio e o grava em `config.env`. Assim, um momento de carga faz um serviço trabalhar dentro do próprio limite, em vez de esgotar a memória do servidor inteiro. Com os buffers compartilhados do PostgreSQL, os limites somam cerca de quatro quintos da memória, e `npm start` mostra o que definiu.
+Em um servidor onde o Docker tem menos de 16 GB de memória, `npm start` dá ao ClickHouse, ao Valkey e ao `probe-1` um limite de memória próprio e o grava em `config.env`. Os serviços do próprio OneUptime não executam mais Node.js e não têm limite a definir: `npm start` reserva em vez disso uma parte da memória para cada um, tanta quanto tinha o seu heap de Node.js. Assim, um momento de carga faz um serviço trabalhar dentro do próprio limite, em vez de esgotar a memória do servidor inteiro. Com os buffers compartilhados do PostgreSQL e as partes reservadas, os limites somam cerca de quatro quintos da memória, e `npm start` mostra o que definiu.
 
 | Configuração | O que limita | Parte da memória | No mínimo |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | O heap do Node.js de `app`, em MB | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | O ClickHouse, em bytes | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | O Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | O heap do Node.js de `probe-1`, em MB | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Todo o `probe-1`: seu processo do Node.js e os navegadores das suas execuções sintéticas | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | O heap do Node.js de `ingress`, em MB | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | O heap do Node.js de `global-runner`, em MB | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Todo o `probe-1`: a sonda e os navegadores das suas execuções sintéticas | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` é de 2048 MB em todo servidor onde é definido: espaço para a sonda e uma execução sintética de até 1,5 GiB, então `probe-1` faz suas execuções sintéticas uma por vez, e o log dele diz isso ao iniciar. Ele não entra nos quatro quintos, porque o navegador de uma execução, em geral de 600 a 900 MiB, ocupa a memória só enquanto a execução dura. Enquanto `config.env` definir `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` ou `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, `npm start` não dá nenhum limite a `probe-1`, e diz isso a cada inicialização: um `config.env` da versão 18.3.0 ou anterior os define como `4` e `1610612736`, quatro execuções ao mesmo tempo de até 1,5 GiB cada, que não cabem em 2048 MB. Esvazie os dois para que o limite seja definido.
 
@@ -1335,21 +1331,14 @@ O `npm start` preenche uma configuração vazia ou ausente, e mantém um valor q
 
 O `npm start` também grava no `config.env` a memória para a qual dimensionou os limites, como `ONEUPTIME_MEMORY_SIZED_FOR`. Quando a memória do Docker muda mais de 5%, como quando você redimensiona o servidor, ele dimensiona de novo cada limite que ainda tem o valor que ele gravou. Com 16 GB ou mais, e sem a sobreposição de escala, ele os esvazia, para que cada serviço volte ao próprio padrão. Ele mostra cada limite que mudou. Um limite que você mudou fica como você o definiu; quando é menor que a metade do que o `npm start` lhe daria, o `npm start` diz isso a cada inicialização.
 
-Um serviço Node.js que precisa de mais do que o seu limite para com `JavaScript heap out of memory` nos logs e reinicia. Se continuar reiniciando, `npm run doctor` indica a configuração a aumentar. O ClickHouse recusa uma consulta que o levaria além do limite, e um Valkey cheio recusa gravações, que os remetentes de telemetria tentam de novo. O `probe-2` usa `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, que o `npm start` deixa por sua conta.
+O ClickHouse recusa uma consulta que o levaria além do limite, e um Valkey cheio recusa gravações, que os remetentes de telemetria tentam de novo. Um `config.env` de antes da 18.8.0 ainda pode conter os heaps de Node.js que o `npm start` gravou, como `APP_NODE_MAX_HEAP_MB`: o `npm start` esvazia cada um que ainda tenha o valor que ele gravou, já que nada mais os lê, e o servidor nomeia o que você mesmo definiu.
 
-Com a sobreposição de escala, o `npm start` dimensiona os limites em todo servidor, também nos de 16 GB ou mais, e com eles os heaps dos serviços `worker`, `critical-worker` e `telemetry-writer` da sobreposição. O Valkey dela usa `SCALE_VALKEY_MAX_MEMORY`, 4 GB quando vazio, em vez de `VALKEY_MAX_MEMORY`, e o PostgreSQL, 1 GB de buffers compartilhados. Por isso os outros ficam com partes menores, um heap para cada réplica, e o ClickHouse fica com o que sobra de 85% da memória. Nenhum heap passa de 8096 MB, o padrão das próprias imagens.
+Com a sobreposição de escala, o `npm start` dimensiona os limites em todo servidor, também nos de 16 GB ou mais, e reserva uma parte para cada réplica dos serviços `worker`, `critical-worker` e `telemetry-writer` da sobreposição. O Valkey dela usa `SCALE_VALKEY_MAX_MEMORY`, 4 GB quando vazio, em vez de `VALKEY_MAX_MEMORY`, e o PostgreSQL, 1 GB de buffers compartilhados. Por isso as partes dos serviços são menores, e o ClickHouse fica com o que sobra de 85% da memória. Nenhum serviço tem mais de 8096 MB reservados.
 
 | Configuração | O que limita | Parte da memória | No mínimo |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | O heap do Node.js de `app`, em MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | O heap do Node.js de cada `worker`, em MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | O heap do Node.js de cada `critical-worker`, em MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | O heap do Node.js de cada `telemetry-writer`, em MB | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | O ClickHouse, em bytes | O resto de 85% | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | O heap do Node.js de `probe-1`, em MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Todo o `probe-1`: seu processo do Node.js e os navegadores das suas execuções sintéticas | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | O heap do Node.js de `ingress`, em MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | O heap do Node.js de cada `global-runner`, em MB | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Todo o `probe-1`: a sonda e os navegadores das suas execuções sintéticas | 1/8 | 2048 MB |
 
 Num servidor de 16 GB com cada camada nas suas duas réplicas, os limites chegam a 85% da memória. O `probe-1` faz uma execução sintética por vez num servidor de 16 GB, duas ao mesmo tempo com 32 GB e quatro com 64 GB. Quando `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` ou `TELEMETRY_WRITER_REPLICAS` roda mais réplicas e leva os limites além de nove décimos da memória, o `npm start` indica a configuração a diminuir. Tire a sobreposição num servidor de 16 GB ou mais, e o `npm start` esvazia os limites que gravou.
 
@@ -1403,7 +1392,7 @@ O `npm start` para antes de iniciar qualquer coisa enquanto o `config.env` entre
 
 Os contêineres `worker` iniciam apenas os workers de fila (`APP_ROLE=worker`), e os contêineres `telemetry-writer` apenas os endpoints de telemetria (`APP_ROLE=telemetry-writer`): nenhum deles atende a API, a interface ou a documentação, nem escuta OTLP por gRPC ou MQTT. Para que um deles inicie também a API, a interface e a documentação, defina `WORKER_APP_ROLE=all` ou `TELEMETRY_WRITER_APP_ROLE=all` no `config.env`. Os contêineres `critical-worker` iniciam só os workers das filas críticas (`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`), seja qual for o `WORKER_QUEUES` que o `config.env` dá aos outros.
 
-Com a sobreposição, o `npm start` dimensiona o limite de memória de cada serviço para o servidor, incluindo os heaps de `worker` e `telemetry-writer`, como diz a seção de limites de memória acima.
+Com a sobreposição, o `npm start` dimensiona os limites de memória para o servidor e reserva uma parte da memória para cada `worker`, `critical-worker` e `telemetry-writer`, como diz a seção de limites de memória acima.
 
 Você também pode ajustar os limites dos armazenamentos de dados diretamente no `config.env` por meio de `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` e da memória do Valkey: com esta sobreposição, ela é `SCALE_VALKEY_MAX_MEMORY` (`4gb` quando vazia), não `VALKEY_MAX_MEMORY`.
 

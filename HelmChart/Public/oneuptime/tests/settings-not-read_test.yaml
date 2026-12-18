@@ -142,6 +142,52 @@ tests:
           path: data["findings.txt"]
           pattern: 'setting-no-longer-read'
 
+  # The services run no Node.js, so a heap the values set sizes nothing (#14756).
+  - it: names a nodeMaxHeapMb the install set, and gives no pod a Node.js heap
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+      - templates/app.yaml
+      - templates/probe.yaml
+    set:
+      app:
+        nodeMaxHeapMb: 9500
+        resources:
+          limits:
+            memory: 16Gi
+      probes:
+        one:
+          nodeMaxHeapMb: 2048
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  app\.nodeMaxHeapMb: OneUptime''s services run no Node\.js any more, so there is no heap to size\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  probes\.one\.nodeMaxHeapMb: OneUptime''s services run no Node\.js any more, so there is no heap to size\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: .*app\.nodeMaxHeapMb: '
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+          any: true
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+          any: true
+
   # The queues are in PostgreSQL, so a Valkey for them alone held a pod and a volume that nothing used (#14694).
   - it: runs no Valkey for the queues under a scale profile, and gives the app no address of one
     templates:

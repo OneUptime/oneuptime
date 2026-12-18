@@ -23,7 +23,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceRecordChannel, WorkspaceType,
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
-use ou_notifications::teams::build_adaptive_card_v15;
+use ou_notifications::teams::{build_adaptive_card_v15, MicrosoftTeamsServiceUrl};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -32,6 +32,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
+
+/// Why a live message whose stored Bot Framework address is not a Microsoft Teams host is not
+/// updated (Node's `MicrosoftTeamsServiceUrl.resolve`).
+pub const UNTRUSTED_TEAMS_SERVICE_URL_MESSAGE: &str = "The Microsoft Teams service URL stored for this conversation is not a Microsoft Bot Framework endpoint, so OneUptime will not send to it. Remove the OneUptime app from this team or chat in Microsoft Teams and add it again.";
 
 /// Prefix of `WorkspaceLiveMessage.messageKey` for on-call policy runs (`WorkspaceLiveMessageKey.forOnCallPolicyRun`).
 pub const ON_CALL_POLICY_RUN_MESSAGE_KEY_PREFIX: &str = "OnCallPolicyRun:";
@@ -484,8 +488,10 @@ pub async fn refresh_on_call_policy_run_message_now(
     let new_hash = content_hash_of(&plain_text, &markdown);
 
     let slack_client = SlackClient::new(&config.slack_api_base_url, config.enforce_slack_hosts);
+    // The bot's token goes to the Bot Framework address alone: no redirect is followed.
     let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .timeout(WORKSPACE_UPDATE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
 
@@ -539,16 +545,24 @@ pub async fn refresh_on_call_policy_run_message_now(
                     .map(|_| ())
                     .map_err(|err| err.to_string())
             }
-            "MicrosoftTeams" => {
+            "MicrosoftTeams" => 'teams: {
+                let stored = message_data
+                    .as_ref()
+                    .and_then(|d| d.get("serviceUrl"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty());
+                // A stored address is sent the bot's token only when it is a Microsoft Teams host
+                // (Node's `MicrosoftTeamsServiceUrl.resolve`).
+                if config.teams_service_url_override.is_none()
+                    && stored.is_some_and(|url| !MicrosoftTeamsServiceUrl::is_trusted(url))
+                {
+                    break 'teams Err(UNTRUSTED_TEAMS_SERVICE_URL_MESSAGE.to_string());
+                }
                 let service_url = config
                     .teams_service_url_override
                     .as_deref()
-                    .or_else(|| {
-                        message_data
-                            .as_ref()
-                            .and_then(|d| d.get("serviceUrl"))
-                            .and_then(Value::as_str)
-                    })
+                    .or(stored)
                     .unwrap_or("https://smba.trafficmanager.net/amer/")
                     .trim_end_matches('/');
                 let card = build_adaptive_card_v15(&plain_text, &markdown, &[], 0, false);

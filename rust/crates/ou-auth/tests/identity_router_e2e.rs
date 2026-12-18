@@ -1580,6 +1580,41 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         assert_eq!(answered, Some(email), "{exch_body}");
     }
 
+    // Signing out of a session the project's SAML provider gave sends the browser on to the
+    // provider's Sign Out URL with a signed LogoutRequest, as the provider asks (Node's
+    // `IdentityProviderSignOut.getSignOutUrl`); a password session has nowhere to go.
+    let again_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_proj,
+        "samluser@example.com",
+        Some("11111111-2222-4333-8444-555555555555"),
+    )?;
+    let (st, signed_in, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(&again_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FOUND);
+    let cookies = cookie_header_from_set_cookies(&signed_in);
+    let (st, _, answer) = app
+        .post_json("/api/identity/logout", json!({}), &[("cookie", &cookies)])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let url = answer["identityProviderSignOutUrl"]
+        .as_str()
+        .ok_or("no identityProviderSignOutUrl")?;
+    let url = Url::parse(url)?;
+    assert_eq!(url.host_str(), Some("idp.example.com"));
+    assert_eq!(url.path(), "/slo");
+    let params: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    for name in ["SAMLRequest", "SigAlg", "Signature"] {
+        assert!(params.iter().any(|p| p == name), "{name}: {url}");
+    }
+
     // 4. Hosted Project SSO Confirmation GET & POST flow
     let hosted = TestApp::new(true)?;
     hosted
@@ -4113,7 +4148,10 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 8. App with NO saml_signing_key returns 404 on /saml-signing-certificate and 503 on SLO
+    // 8. An app with no configured key signs with the installation's own, made and kept in the
+    //    database by the first server that needs it (Node's `InstanceSamlSigningKeyService`):
+    //    on PostgreSQL the certificate is served and the SLO route signs; a store that keeps
+    //    none still answers 404 and 503.
     let mut no_key_cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, &app.secret);
     no_key_cfg.saml_signing_key = None;
     let no_key_state = Arc::new(IdentityAppState::new(
@@ -4131,7 +4169,14 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let keeps_a_key = app.store.postgres().is_some();
+    if keeps_a_key {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let certificate = resp.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8(certificate.to_vec())?.contains("BEGIN CERTIFICATE"));
+    } else {
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
     let resp2 = no_key_router
         .oneshot(
             Request::builder()
@@ -4139,7 +4184,12 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp2.status() == StatusCode::SERVICE_UNAVAILABLE,
+        !keeps_a_key,
+        "{}",
+        resp2.status()
+    );
 
     Ok(())
 }

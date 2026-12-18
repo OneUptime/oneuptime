@@ -861,3 +861,127 @@ async fn live_multi_kind_discovery_host_readings_and_entity_registry() -> TestRe
 
     Ok(())
 }
+
+/// #15175: what telemetry says of each kind beside its identity is kept on its Inventory row,
+/// as Node's `descriptiveAttributeKeysByType` kept it - a host's addresses and MACs joined
+/// (the all-zero MAC left out), its device facts under their other spellings, an OpenStack
+/// instance's name, flavor and hypervisor, a Kubernetes pod's uid.
+#[tokio::test]
+async fn inventory_keeps_what_telemetry_says_of_each_kind() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let wal_dir = tempdir()?;
+    let svc = make_ingest_service(pool.clone(), wal_dir.path())?;
+    let auth = test_auth(&project_id);
+    let now_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
+
+    let logs = |attributes: Vec<KeyValue>| OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes,
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    time_unix_nano: now_ns,
+                    severity_number: 9,
+                    severity_text: "INFO".to_string(),
+                    body: Some(AnyValue::String("hello".to_string())),
+                    ..Default::default()
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    };
+    let _ = svc
+        .ingest_typed_logs(
+            &auth,
+            &logs(vec![
+                kv_s("host.name", "edge-01"),
+                kv_s("os.type", "linux"),
+                kv_s("os.name", "Ubuntu"),
+                kv_arr("host.ip", &["10.0.0.5", "fe80::1", "10.0.0.5"]),
+                kv_arr("host.mac", &["00-00-00-00-00-00", "AC-DE-48-00-11-22"]),
+                kv_s("host.model", "PowerEdge R650"),
+            ]),
+            None,
+        )
+        .await?;
+    let _ = svc
+        .ingest_typed_logs(
+            &auth,
+            &logs(vec![
+                kv_s("service.name", "nova-worker"),
+                kv_s("openstack.cloud.name", "east"),
+                kv_s(
+                    "openstack.instance.id",
+                    "8a1f0c52-0d1e-4c4f-9a7e-0d1c2b3a4f5e",
+                ),
+                kv_s("openstack.instance.name", "Web-01"),
+                kv_s("openstack.instance.flavor", "m1.small"),
+                kv_s("openstack.hypervisor.name", "Compute-1"),
+            ]),
+            None,
+        )
+        .await?;
+    let _ = svc
+        .ingest_typed_logs(
+            &auth,
+            &logs(vec![
+                kv_s("service.name", "billing-worker"),
+                kv_s("k8s.cluster.name", "prod"),
+                kv_s("k8s.namespace.name", "payments"),
+                kv_s("k8s.pod.name", "billing-worker-7c8d9-abcde"),
+                kv_s("k8s.pod.uid", "5b6f8a3e-1d2c-4b5a-9f8e-7d6c5b4a3f2e"),
+            ]),
+            None,
+        )
+        .await?;
+
+    let descriptive = |entity_type: &'static str| {
+        let pool = pool.clone();
+        let project_id = project_id.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<serde_json::Value>>(
+                r#"SELECT "descriptiveAttributes" FROM "InventoryItem"
+                   WHERE "projectId" = $1::uuid AND "entityType" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(&project_id)
+            .bind(entity_type)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(
+        descriptive("host").await?,
+        Some(serde_json::json!({
+            "os.type": "linux",
+            "os.name": "Ubuntu",
+            "host.ip": "10.0.0.5, fe80::1",
+            "host.mac": "AC-DE-48-00-11-22",
+            "device.model.name": "PowerEdge R650",
+        }))
+    );
+    assert_eq!(
+        descriptive("openstack.instance").await?,
+        Some(serde_json::json!({
+            "openstack.instance.name": "Web-01",
+            "openstack.instance.flavor": "m1.small",
+            "openstack.hypervisor.name": "Compute-1",
+        }))
+    );
+    assert_eq!(
+        descriptive("openstack.hypervisor").await?,
+        Some(serde_json::json!({ "openstack.hypervisor.name": "Compute-1" }))
+    );
+    assert_eq!(
+        descriptive("k8s.pod").await?,
+        Some(serde_json::json!({
+            "k8s.pod.name": "billing-worker-7c8d9-abcde",
+            "k8s.pod.uid": "5b6f8a3e-1d2c-4b5a-9f8e-7d6c5b4a3f2e",
+        }))
+    );
+    Ok(())
+}

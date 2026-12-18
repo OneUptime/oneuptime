@@ -72,6 +72,21 @@ impl InstallationHealthSource for PgInstallationHealthFindings {
     }
 }
 
+/// Hands telemetry a job read itself to the project's ingest, as a collector would have sent
+/// it: a cloud connection's read of its cloud's metrics (Node's `CloudMetricsImporter`, which
+/// the App gave the read as `OtelMetricsIngestService`).
+#[async_trait]
+pub trait TelemetryImporter: Send + Sync + fmt::Debug {
+    /// Ingests one OTLP/JSON metrics export (`{"resourceMetrics": [...]}`) of `project_id`,
+    /// delivered by `source_id` (a cloud connection's id): the rows it stored.
+    async fn import_metrics(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<usize, String>;
+}
+
 /// The stores and clients the real executors read and write through.
 ///
 /// `service` is the server's own [`PgService`], with every record's hooks
@@ -143,6 +158,9 @@ pub struct ExecutorDeps {
     /// collections and scans that connect OneUptime's own workers to a project's stores.
     /// Nothing where none is set, as on a self-hosted server.
     pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Where telemetry a job reads itself is ingested: the server's own metrics ingest, which
+    /// the server sets. None where it set none: such a job reads nothing it cannot hand on.
+    pub telemetry_importer: Option<Arc<dyn TelemetryImporter>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -174,6 +192,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("is_enterprise_edition", &self.is_enterprise_edition)
             .field("enterprise_features", &self.enterprise_features)
             .field("has_claims", &self.claims.is_some())
+            .field("telemetry_importer", &self.telemetry_importer)
             .finish_non_exhaustive()
     }
 }
@@ -203,7 +222,15 @@ impl ExecutorDeps {
             workspace_bot_posts: None,
             claims: None,
             trial_gate: Arc::new(NothingHeldBack),
+            telemetry_importer: None,
         }
+    }
+
+    /// The same stores, handing telemetry the jobs read themselves to `importer`.
+    #[must_use]
+    pub fn with_telemetry_importer(mut self, importer: Arc<dyn TelemetryImporter>) -> Self {
+        self.telemetry_importer = Some(importer);
+        self
     }
 
     /// The same stores, holding a trial without a card back as `gate` says.
