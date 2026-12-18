@@ -1611,7 +1611,8 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         StatusCode::UNAUTHORIZED
     );
 
-    // Claim completion with empty JSON object `{}` (falls back to session project) and DB storage error -> 500.
+    // Claim completion with an empty JSON object `{}` names no project and links none; a DB
+    // storage error -> 500.
     let mut state_empty_obj = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state_empty_obj.purchase_resolver =
         Arc::new(StaticResolver("aws-purchase-empty-obj".to_string()));
@@ -1642,7 +1643,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
 
     let mut state_err = PgCloudMarketplaceState::from_env(store.clone(), &env);
