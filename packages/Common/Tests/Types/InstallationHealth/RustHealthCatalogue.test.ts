@@ -180,6 +180,18 @@ import {
   INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
 } from "../../../Types/InstallationHealth/TrustedCaCertificatesHealth";
 import { GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS } from "../../../Types/Probe/GlobalProbesDisconnected";
+import {
+  INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+} from "../../../Types/InstallationHealth/UpgradeHealth";
+import {
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_ERROR_FIX_ON,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+} from "../../../Types/InstallationHealth/MigrationStepsHealth";
 import { PRESET_TITLES } from "../../../Types/Product/ServerProducts";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerInstallKind";
 import { describe, expect, test } from "@jest/globals";
@@ -599,6 +611,18 @@ const catalogue: () => Record<string, unknown> = (): Record<
             INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
               .fix,
         },
+        // An upgrade to a newer release that has not finished (upgrade_health.rs): its words and fixes by how it goes.
+        upgradeInProgress: INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+        upgradeStuck: INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+        upgradeStuckFix: INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+        upgradeStoppedFix: INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+        upgradeRefused: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
+        // What the latest ClickHouse schema sync could not do (upgrade_health.rs).
+        clickhouseSchema: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+        clickhouseSchemaFix: {
+          dataMigrationsLeft:
+            INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.dataMigrationsLeft,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -697,6 +721,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
         installWords({
           both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
           byInstallKind: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+        }),
+      ],
+      // A ClickHouse schema sync an error stopped: what runs it again (upgrade_health.rs).
+      [
+        "clickhouseSchemaErrorFix",
+        installWords({
+          both: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.error,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_ERROR_FIX_ON,
         }),
       ],
       [

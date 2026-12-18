@@ -437,6 +437,7 @@ async fn an_incident_investigation_keeps_to_the_incident_lanes_limits() -> TestR
         run_limits: limits.clone(),
         external_mcp: None,
         model_service: None,
+        remediation: None,
     };
     let _ = execute_queued_ai_run(&services, Some(run), None, None).await;
 

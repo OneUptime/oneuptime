@@ -93,8 +93,13 @@ async fn a_rule_starts_its_runbook_once() -> TestResult {
     let incident = f.incident("Checkout is down").await?;
 
     let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleRunbookStarted"]);
-    assert_eq!(decided.entries[0]["runbookName"], json!("Restart checkout"));
+    // A rule that runs its runbooks every time does not let OneUptime AI fix the incident on
+    // what it is linked to, and the card says so first.
+    assert_eq!(
+        reasons(&decided.entries),
+        ["NoAiFixRuleMatched", "RuleRunbookStarted"]
+    );
+    assert_eq!(decided.entries[1]["runbookName"], json!("Restart checkout"));
     let [execution] = decided.started_runbook_execution_ids[..] else {
         return Err("one runbook runs".into());
     };
@@ -117,13 +122,17 @@ async fn a_rule_starts_its_runbook_once() -> TestResult {
 
     // Asked again - after the investigation, or by Try again - the rule does nothing more.
     let again = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
-    assert_eq!(reasons(&again.entries), ["RuleAlreadyProposed"]);
+    assert_eq!(
+        reasons(&again.entries),
+        ["NoAiFixRuleMatched", "RuleAlreadyProposed"]
+    );
     assert_eq!(f.fixes(incident).await?.len(), 1);
     Ok(())
 }
 
 #[tokio::test]
-async fn the_runbooks_oneuptime_ai_was_to_pick_from_are_not_started_for_it() -> TestResult {
+async fn a_rule_that_leaves_the_fix_to_oneuptime_ai_queues_its_pick_and_starts_nothing_itself(
+) -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);
     let runbooks = [
         f.runbook("Fail over", true).await?,
@@ -136,16 +145,57 @@ async fn the_runbooks_oneuptime_ai_was_to_pick_from_are_not_started_for_it() -> 
         runbooks: &runbooks,
     })
     .await?;
+    let runs = |table: &'static str| {
+        let pool = f.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                r#"SELECT COUNT(*) FROM "{table}""#
+            )))
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    // With no LLM provider, OneUptime AI cannot pick: nothing is made.
     let incident = f.incident("Checkout is down").await?;
     let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleAiRunNotStarted"]);
+    assert_eq!(reasons(&decided.entries), ["RuleSkippedNoLlmProvider"]);
     assert!(f.fixes(incident).await?.is_empty());
-    let runs: i64 = sqlx::query_scalar(
-        r#"SELECT (SELECT COUNT(*) FROM "RunbookExecution") + (SELECT COUNT(*) FROM "AIRun")"#,
+    assert_eq!(runs("AIRun").await?, 0);
+
+    // With one, the rule's fix waits for OneUptime AI's pick, and its run is queued; none of the
+    // runbooks is started in its stead.
+    let provider = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "name", "slug", "llmType", "modelName", "projectId", "isGlobalLlm", "isDefault")
+           VALUES ($1, 1, 'Project model', $2, 'OpenAI', 'gpt-test', $3, FALSE, TRUE)"#,
     )
-    .fetch_one(&f.pool)
+    .bind(provider)
+    .bind(format!("llm-{provider}"))
+    .bind(f.project)
+    .execute(&f.pool)
     .await?;
-    assert_eq!(runs, 0);
+    let incident = f.incident("Checkout is down again").await?;
+    let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
+    assert_eq!(reasons(&decided.entries), ["RuleAiPickingRunbook"]);
+    assert_eq!(
+        f.fixes(incident).await?,
+        vec![("Planning".to_string(), None)]
+    );
+    let queued: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT r."runType", r.status FROM "AIRun" r
+             JOIN "AutoRemediationSuggestion" s ON s."aiRunId" = r."_id"
+                  AND r."triggeredByAutoRemediationSuggestionId" = s."_id"
+            WHERE s."incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(
+        queued,
+        vec![("RemediationPlan".to_string(), "Queued".to_string())]
+    );
+    assert_eq!(runs("RunbookExecution").await?, 0);
     Ok(())
 }
 
@@ -194,6 +244,7 @@ async fn a_rule_proposes_what_it_may_not_start() -> TestResult {
     assert_eq!(
         reasons(&decided.entries),
         [
+            "NoAiFixRuleMatched",
             "RuleRunbookProposed",
             "RuleRunbookProposedByCircuitBreaker",
             "RuleRunbookNotStarted"
@@ -260,6 +311,9 @@ async fn rules_that_do_not_fix_say_so() -> TestResult {
         .bind(rule)
         .execute(&f.pool)
         .await?;
-    assert_eq!(reasons(&reason().await?), ["RuleHasNoRunbooks"]);
+    assert_eq!(
+        reasons(&reason().await?),
+        ["NoAiFixRuleMatched", "RuleHasNoRunbooks"]
+    );
     Ok(())
 }
