@@ -45,6 +45,10 @@ async fn a_tables_page_says_what_it_holds_who_breaks_it_and_what_reads_it() -> T
                            'Confidential', 3)"#
             ),
             &format!(
+                r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+                   VALUES ('{service}', 1, '{{project}}', 'checkout', 'checkout')"#
+            ),
+            &format!(
                 r#"INSERT INTO "DataAssetUsage" ("version", "projectId", "dataAssetId", "dataStoreId", "serviceId",
                                                  "serviceName", "accessKind", "usageKey", "firstSeenAt", "lastSeenAt", "isAiApp")
                    VALUES (1, '{{project}}', '{orders}', '{store}', '{service}', 'checkout', 'Write', 'w', now(), now(), false),

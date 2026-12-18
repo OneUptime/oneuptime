@@ -682,7 +682,10 @@ fn calls_statement(project_id: Uuid, since: DateTime<Utc>, until: DateTime<Utc>)
     statement
 }
 
-/// `buildTableUsageEndpointsStatement`.
+/// `buildTableUsageEndpointsStatement`: each call tied to the route of its trace's server span
+/// in the same service. The server side is one row per trace and service, so a plain join gives
+/// every call its route; Node's `ANY INNER JOIN` kept one row per key of both sides in
+/// ClickHouse, so only one call of each trace was counted at its endpoint.
 fn endpoints_statement(project_id: Uuid, since: DateTime<Utc>, until: DateTime<Utc>) -> Statement {
     let mut statement = Statement::from_sql(format!(
         "SELECT c.serviceId AS serviceId, c.dbSystem AS dbSystem, c.dbNamespace AS dbNamespace, \
@@ -694,7 +697,7 @@ fn endpoints_statement(project_id: Uuid, since: DateTime<Utc>, until: DateTime<U
     statement.push_sql(" AND kind = 'SPAN_KIND_CLIENT'");
     push_window(&mut statement, since, until);
     statement.push_sql(&format!(
-        " AND {NAMES_A_DATABASE}) c ANY INNER JOIN (SELECT traceId, primaryEntityId AS serviceId, \
+        " AND {NAMES_A_DATABASE}) c INNER JOIN (SELECT traceId, primaryEntityId AS serviceId, \
          any(attributes['http.route']) AS route FROM SpanItemV3 WHERE projectId = "
     ));
     statement.push_param(ChParamType::String, project_id.to_string());
