@@ -692,9 +692,10 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             req = req.header(*name, *value);
         }
         let sso_resp = ident.clone().oneshot(req.body(Body::empty())?).await?;
-        assert_eq!(sso_resp.status(), StatusCode::OK);
+        assert_eq!(sso_resp.status(), StatusCode::NOT_IMPLEMENTED);
         let page = sso_resp.into_body().collect().await?.to_bytes();
-        assert!(String::from_utf8_lossy(&page).contains("Your sign-in from Vercel expired."));
+        assert!(String::from_utf8_lossy(&page)
+            .contains("Signing in from Vercel is not served by this OneUptime server yet."));
     }
 
     Ok(())

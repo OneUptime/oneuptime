@@ -15,9 +15,9 @@ use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::edition::{decide, Edition};
 use ou_app::enterprise::{
-    audit_log_recorder, init, init_within, licensing, register_model_hooks, register_worker_jobs,
-    session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule,
-    EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
+    audit_log_recorder, init, init_within, licensing, project_billing_hooks, register_model_hooks,
+    register_worker_jobs, session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError,
+    EnterpriseModule, EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
 };
 use ou_app::features::{mount, Composition, Context, FeatureMounts, Started};
 use ou_app::licensing::{
@@ -624,6 +624,9 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
     );
     assert_eq!(bare.product_branding_logo(), None);
     assert!(bare.billing_provider(&context).is_none());
+    // Nor is a marketplace-billed project's plan change told to it.
+    assert!(project_billing_hooks(Some(&bare)).is_none());
+    assert!(project_billing_hooks(None).is_none());
     assert_eq!(bare.help_and_support_settings().await, Ok(None));
     bare.forget_help_and_support_settings();
     assert!(session_lengths(Some(&bare), &context).is_none());

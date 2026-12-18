@@ -351,6 +351,7 @@ async fn read_chains(
     let server = ServerSettings {
         is_billing_enabled: settings.is_billing_enabled,
         env: settings.env.clone(),
+        custom_channels_are_active: settings.custom_channels_are_active(),
     };
     resolve_project(
         pool,
