@@ -543,6 +543,14 @@ const FeaturesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
+      type: SettingType.Integer,
+      description:
+        "The live cloud resources a cloud connection's reads may add to a project on their own; archived ones do not count. 0 adds none.",
+      defaultValue: "5000",
+      min: 0,
+    },
+    {
       name: "DOCKER_INVENTORY_STALE_MINUTES",
       type: SettingType.String,
     },

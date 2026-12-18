@@ -1,0 +1,5381 @@
+[
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "InstanceId": "sample-instanceid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Instance",
+   "name": "sample-instanceid",
+   "providerResourceId": "arn:aws:ec2:eu-west-1:210987654321:instance/sample-instanceid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ec2::instance|instanceid=sample-instanceid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.InstanceId": "sample-instanceid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:79f34942de7eddfea41bec8ba8d14a808d4aa102",
+   "nameCandidates": [
+    "sample-instanceid",
+    "sample-instanceid (EC2 Instance)",
+    "sample-instanceid (EC2 Instance, eu-west-1)",
+    "sample-instanceid (EC2 Instance, eu-west-1, 210987654321)",
+    "sample-instanceid (79f34942)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "InstanceId": "sample-instanceid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Instance",
+   "name": "sample-instanceid",
+   "providerResourceId": "arn:aws-us-gov:ec2:us-gov-west-1:210987654321:instance/sample-instanceid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ec2::instance|instanceid=sample-instanceid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.InstanceId": "sample-instanceid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:b2dc928b8a69ca80378eaaf21dbad09d9a32d932",
+   "nameCandidates": [
+    "sample-instanceid",
+    "sample-instanceid (EC2 Instance)",
+    "sample-instanceid (EC2 Instance, us-gov-west-1)",
+    "sample-instanceid (EC2 Instance, us-gov-west-1, 210987654321)",
+    "sample-instanceid (b2dc928b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "InstanceId": "sample-instanceid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Instance",
+   "name": "sample-instanceid",
+   "providerResourceId": "AWS/EC2 InstanceId=sample-instanceid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ec2::instance|instanceid=sample-instanceid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.InstanceId": "sample-instanceid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:af576eebcfb488f7b911616488b92d2ed4d8ca48",
+   "nameCandidates": [
+    "sample-instanceid",
+    "sample-instanceid (EC2 Instance)",
+    "sample-instanceid (EC2 Instance, eu-west-1)",
+    "sample-instanceid (af576eeb)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "sample-autoscalinggroupname",
+   "providerResourceId": "AWS/EC2 AutoScalingGroupName=sample-autoscalinggroupname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::autoscaling::autoscalinggroup|autoscalinggroupname=sample-autoscalinggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.AutoScalingGroupName": "sample-autoscalinggroupname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:11dd2d39fc858618f3b920ac83fbe76100246230",
+   "nameCandidates": [
+    "sample-autoscalinggroupname",
+    "sample-autoscalinggroupname (Auto Scaling Group)",
+    "sample-autoscalinggroupname (Auto Scaling Group, eu-west-1)",
+    "sample-autoscalinggroupname (Auto Scaling Group, eu-west-1, 210987654321)",
+    "sample-autoscalinggroupname (11dd2d39)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "sample-autoscalinggroupname",
+   "providerResourceId": "AWS/EC2 AutoScalingGroupName=sample-autoscalinggroupname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::autoscaling::autoscalinggroup|autoscalinggroupname=sample-autoscalinggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.AutoScalingGroupName": "sample-autoscalinggroupname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:aa3f14dc42a58daa8e22c01de0e7020cd39bdc9c",
+   "nameCandidates": [
+    "sample-autoscalinggroupname",
+    "sample-autoscalinggroupname (Auto Scaling Group)",
+    "sample-autoscalinggroupname (Auto Scaling Group, us-gov-west-1)",
+    "sample-autoscalinggroupname (Auto Scaling Group, us-gov-west-1, 210987654321)",
+    "sample-autoscalinggroupname (aa3f14dc)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "sample-autoscalinggroupname",
+   "providerResourceId": "AWS/EC2 AutoScalingGroupName=sample-autoscalinggroupname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::autoscaling::autoscalinggroup|autoscalinggroupname=sample-autoscalinggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.AutoScalingGroupName": "sample-autoscalinggroupname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b74261c155fe338e871191486d5c0f7030bc781d",
+   "nameCandidates": [
+    "sample-autoscalinggroupname",
+    "sample-autoscalinggroupname (Auto Scaling Group)",
+    "sample-autoscalinggroupname (Auto Scaling Group, eu-west-1)",
+    "sample-autoscalinggroupname (b74261c1)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EC2",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname",
+   "InstanceId": "sample-instanceid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Instance",
+   "name": "sample-instanceid",
+   "providerResourceId": "arn:aws:ec2:eu-west-1:210987654321:instance/sample-instanceid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ec2::instance|instanceid=sample-instanceid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.InstanceId": "sample-instanceid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:79f34942de7eddfea41bec8ba8d14a808d4aa102",
+   "nameCandidates": [
+    "sample-instanceid",
+    "sample-instanceid (EC2 Instance)",
+    "sample-instanceid (EC2 Instance, eu-west-1)",
+    "sample-instanceid (EC2 Instance, eu-west-1, 210987654321)",
+    "sample-instanceid (79f34942)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AutoScaling",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "sample-autoscalinggroupname",
+   "providerResourceId": "AWS/AutoScaling AutoScalingGroupName=sample-autoscalinggroupname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::autoscaling::autoscalinggroup|autoscalinggroupname=sample-autoscalinggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AutoScaling",
+    "Dimensions.AutoScalingGroupName": "sample-autoscalinggroupname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:11dd2d39fc858618f3b920ac83fbe76100246230",
+   "nameCandidates": [
+    "sample-autoscalinggroupname",
+    "sample-autoscalinggroupname (Auto Scaling Group)",
+    "sample-autoscalinggroupname (Auto Scaling Group, eu-west-1)",
+    "sample-autoscalinggroupname (Auto Scaling Group, eu-west-1, 210987654321)",
+    "sample-autoscalinggroupname (11dd2d39)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AutoScaling",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "sample-autoscalinggroupname",
+   "providerResourceId": "AWS/AutoScaling AutoScalingGroupName=sample-autoscalinggroupname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::autoscaling::autoscalinggroup|autoscalinggroupname=sample-autoscalinggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AutoScaling",
+    "Dimensions.AutoScalingGroupName": "sample-autoscalinggroupname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:aa3f14dc42a58daa8e22c01de0e7020cd39bdc9c",
+   "nameCandidates": [
+    "sample-autoscalinggroupname",
+    "sample-autoscalinggroupname (Auto Scaling Group)",
+    "sample-autoscalinggroupname (Auto Scaling Group, us-gov-west-1)",
+    "sample-autoscalinggroupname (Auto Scaling Group, us-gov-west-1, 210987654321)",
+    "sample-autoscalinggroupname (aa3f14dc)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AutoScaling",
+  "dimensions": {
+   "AutoScalingGroupName": "sample-autoscalinggroupname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "sample-autoscalinggroupname",
+   "providerResourceId": "AWS/AutoScaling AutoScalingGroupName=sample-autoscalinggroupname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::autoscaling::autoscalinggroup|autoscalinggroupname=sample-autoscalinggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AutoScaling",
+    "Dimensions.AutoScalingGroupName": "sample-autoscalinggroupname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b74261c155fe338e871191486d5c0f7030bc781d",
+   "nameCandidates": [
+    "sample-autoscalinggroupname",
+    "sample-autoscalinggroupname (Auto Scaling Group)",
+    "sample-autoscalinggroupname (Auto Scaling Group, eu-west-1)",
+    "sample-autoscalinggroupname (b74261c1)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EBS",
+  "dimensions": {
+   "VolumeId": "sample-volumeid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Volume",
+   "name": "sample-volumeid",
+   "providerResourceId": "arn:aws:ec2:eu-west-1:210987654321:volume/sample-volumeid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ec2::volume|volumeid=sample-volumeid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EBS",
+    "Dimensions.VolumeId": "sample-volumeid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:2fcb17c90aec3fc199c9f61d87b3b40ea7a855b4",
+   "nameCandidates": [
+    "sample-volumeid",
+    "sample-volumeid (EBS Volume)",
+    "sample-volumeid (EBS Volume, eu-west-1)",
+    "sample-volumeid (EBS Volume, eu-west-1, 210987654321)",
+    "sample-volumeid (2fcb17c9)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EBS",
+  "dimensions": {
+   "VolumeId": "sample-volumeid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Volume",
+   "name": "sample-volumeid",
+   "providerResourceId": "arn:aws-us-gov:ec2:us-gov-west-1:210987654321:volume/sample-volumeid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ec2::volume|volumeid=sample-volumeid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EBS",
+    "Dimensions.VolumeId": "sample-volumeid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:6ad2898124c9548255ffd7479829910dfc637965",
+   "nameCandidates": [
+    "sample-volumeid",
+    "sample-volumeid (EBS Volume)",
+    "sample-volumeid (EBS Volume, us-gov-west-1)",
+    "sample-volumeid (EBS Volume, us-gov-west-1, 210987654321)",
+    "sample-volumeid (6ad28981)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EBS",
+  "dimensions": {
+   "VolumeId": "sample-volumeid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::Volume",
+   "name": "sample-volumeid",
+   "providerResourceId": "AWS/EBS VolumeId=sample-volumeid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ec2::volume|volumeid=sample-volumeid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EBS",
+    "Dimensions.VolumeId": "sample-volumeid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:19efda7a7082b6533dbc2ea56bff8f3b315ed45f",
+   "nameCandidates": [
+    "sample-volumeid",
+    "sample-volumeid (EBS Volume)",
+    "sample-volumeid (EBS Volume, eu-west-1)",
+    "sample-volumeid (19efda7a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ELB",
+  "dimensions": {
+   "LoadBalancerName": "sample-loadbalancername"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "name": "sample-loadbalancername",
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:210987654321:loadbalancer/sample-loadbalancername",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticloadbalancing::loadbalancer|loadbalancername=sample-loadbalancername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ELB",
+    "Dimensions.LoadBalancerName": "sample-loadbalancername",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:bb8c0adf2d6fa4031d60f77723a6eb58574b29cf",
+   "nameCandidates": [
+    "sample-loadbalancername",
+    "sample-loadbalancername (Classic Load Balancer)",
+    "sample-loadbalancername (Classic Load Balancer, eu-west-1)",
+    "sample-loadbalancername (Classic Load Balancer, eu-west-1, 210987654321)",
+    "sample-loadbalancername (bb8c0adf)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ELB",
+  "dimensions": {
+   "LoadBalancerName": "sample-loadbalancername"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "name": "sample-loadbalancername",
+   "providerResourceId": "arn:aws-us-gov:elasticloadbalancing:us-gov-west-1:210987654321:loadbalancer/sample-loadbalancername",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticloadbalancing::loadbalancer|loadbalancername=sample-loadbalancername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ELB",
+    "Dimensions.LoadBalancerName": "sample-loadbalancername",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:97fb0d4a258544ffe9d42294230c1c5a6aac5ac0",
+   "nameCandidates": [
+    "sample-loadbalancername",
+    "sample-loadbalancername (Classic Load Balancer)",
+    "sample-loadbalancername (Classic Load Balancer, us-gov-west-1)",
+    "sample-loadbalancername (Classic Load Balancer, us-gov-west-1, 210987654321)",
+    "sample-loadbalancername (97fb0d4a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ELB",
+  "dimensions": {
+   "LoadBalancerName": "sample-loadbalancername"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "name": "sample-loadbalancername",
+   "providerResourceId": "AWS/ELB LoadBalancerName=sample-loadbalancername",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticloadbalancing::loadbalancer|loadbalancername=sample-loadbalancername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ELB",
+    "Dimensions.LoadBalancerName": "sample-loadbalancername",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:0e1dab3f2e648748e91dcab44b599a1b089ddc28",
+   "nameCandidates": [
+    "sample-loadbalancername",
+    "sample-loadbalancername (Classic Load Balancer)",
+    "sample-loadbalancername (Classic Load Balancer, eu-west-1)",
+    "sample-loadbalancername (0e1dab3f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApplicationELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:210987654321:loadbalancer/app/checkout/50dc6c495c0c9188",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApplicationELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6f4500e787fdec6dd2268405a043defde4cc21b3",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1)",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1, 210987654321)",
+    "checkout (6f4500e7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApplicationELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "arn:aws-us-gov:elasticloadbalancing:us-gov-west-1:210987654321:loadbalancer/app/checkout/50dc6c495c0c9188",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApplicationELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:8a16d2ec70268dcb04c343d4f63766e18f8e7c2b",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), us-gov-west-1)",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), us-gov-west-1, 210987654321)",
+    "checkout (8a16d2ec)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApplicationELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "AWS/ApplicationELB LoadBalancer=app/checkout/50dc6c495c0c9188",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApplicationELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:d58aafc1a1dd8a24c7f36fb06a9b757ec7907137",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1)",
+    "checkout (d58aafc1)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NetworkELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:210987654321:loadbalancer/app/checkout/50dc6c495c0c9188",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6f4500e787fdec6dd2268405a043defde4cc21b3",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1)",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1, 210987654321)",
+    "checkout (6f4500e7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NetworkELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "arn:aws-us-gov:elasticloadbalancing:us-gov-west-1:210987654321:loadbalancer/app/checkout/50dc6c495c0c9188",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:8a16d2ec70268dcb04c343d4f63766e18f8e7c2b",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), us-gov-west-1)",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), us-gov-west-1, 210987654321)",
+    "checkout (8a16d2ec)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NetworkELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "AWS/NetworkELB LoadBalancer=app/checkout/50dc6c495c0c9188",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:d58aafc1a1dd8a24c7f36fb06a9b757ec7907137",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1)",
+    "checkout (d58aafc1)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GatewayELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:210987654321:loadbalancer/app/checkout/50dc6c495c0c9188",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GatewayELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6f4500e787fdec6dd2268405a043defde4cc21b3",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1)",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1, 210987654321)",
+    "checkout (6f4500e7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GatewayELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "arn:aws-us-gov:elasticloadbalancing:us-gov-west-1:210987654321:loadbalancer/app/checkout/50dc6c495c0c9188",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GatewayELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:8a16d2ec70268dcb04c343d4f63766e18f8e7c2b",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), us-gov-west-1)",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), us-gov-west-1, 210987654321)",
+    "checkout (8a16d2ec)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GatewayELB",
+  "dimensions": {
+   "LoadBalancer": "app/checkout/50dc6c495c0c9188"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "checkout",
+   "providerResourceId": "AWS/GatewayELB LoadBalancer=app/checkout/50dc6c495c0c9188",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticloadbalancingv2::loadbalancer|loadbalancer=app/checkout/50dc6c495c0c9188",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GatewayELB",
+    "Dimensions.LoadBalancer": "app/checkout/50dc6c495c0c9188",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:d58aafc1a1dd8a24c7f36fb06a9b757ec7907137",
+   "nameCandidates": [
+    "checkout",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "checkout (Elastic Load Balancer (ALB, NLB, GWLB), eu-west-1)",
+    "checkout (d58aafc1)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NATGateway",
+  "dimensions": {
+   "NatGatewayId": "sample-natgatewayid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::NatGateway",
+   "name": "sample-natgatewayid",
+   "providerResourceId": "arn:aws:ec2:eu-west-1:210987654321:natgateway/sample-natgatewayid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ec2::natgateway|natgatewayid=sample-natgatewayid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NATGateway",
+    "Dimensions.NatGatewayId": "sample-natgatewayid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:669574d671331e659510b0a8cadaf90c2e5b4830",
+   "nameCandidates": [
+    "sample-natgatewayid",
+    "sample-natgatewayid (NAT Gateway)",
+    "sample-natgatewayid (NAT Gateway, eu-west-1)",
+    "sample-natgatewayid (NAT Gateway, eu-west-1, 210987654321)",
+    "sample-natgatewayid (669574d6)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NATGateway",
+  "dimensions": {
+   "NatGatewayId": "sample-natgatewayid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::NatGateway",
+   "name": "sample-natgatewayid",
+   "providerResourceId": "arn:aws-us-gov:ec2:us-gov-west-1:210987654321:natgateway/sample-natgatewayid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ec2::natgateway|natgatewayid=sample-natgatewayid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NATGateway",
+    "Dimensions.NatGatewayId": "sample-natgatewayid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:51b1e6b9097f7ddba14553cefe0364b42d7220a2",
+   "nameCandidates": [
+    "sample-natgatewayid",
+    "sample-natgatewayid (NAT Gateway)",
+    "sample-natgatewayid (NAT Gateway, us-gov-west-1)",
+    "sample-natgatewayid (NAT Gateway, us-gov-west-1, 210987654321)",
+    "sample-natgatewayid (51b1e6b9)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NATGateway",
+  "dimensions": {
+   "NatGatewayId": "sample-natgatewayid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::NatGateway",
+   "name": "sample-natgatewayid",
+   "providerResourceId": "AWS/NATGateway NatGatewayId=sample-natgatewayid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ec2::natgateway|natgatewayid=sample-natgatewayid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NATGateway",
+    "Dimensions.NatGatewayId": "sample-natgatewayid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:a5217bffc3ca3c2d0fe6d2f06916af7d08dc44c5",
+   "nameCandidates": [
+    "sample-natgatewayid",
+    "sample-natgatewayid (NAT Gateway)",
+    "sample-natgatewayid (NAT Gateway, eu-west-1)",
+    "sample-natgatewayid (a5217bff)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/TransitGateway",
+  "dimensions": {
+   "TransitGateway": "sample-transitgateway"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::TransitGateway",
+   "name": "sample-transitgateway",
+   "providerResourceId": "arn:aws:ec2:eu-west-1:210987654321:transit-gateway/sample-transitgateway",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ec2::transitgateway|transitgateway=sample-transitgateway",
+   "telemetryAttributes": {
+    "Namespace": "AWS/TransitGateway",
+    "Dimensions.TransitGateway": "sample-transitgateway",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:5928b56da26b716b8cbce36f8840717ea6ddbb39",
+   "nameCandidates": [
+    "sample-transitgateway",
+    "sample-transitgateway (Transit Gateway)",
+    "sample-transitgateway (Transit Gateway, eu-west-1)",
+    "sample-transitgateway (Transit Gateway, eu-west-1, 210987654321)",
+    "sample-transitgateway (5928b56d)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/TransitGateway",
+  "dimensions": {
+   "TransitGateway": "sample-transitgateway"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::TransitGateway",
+   "name": "sample-transitgateway",
+   "providerResourceId": "arn:aws-us-gov:ec2:us-gov-west-1:210987654321:transit-gateway/sample-transitgateway",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ec2::transitgateway|transitgateway=sample-transitgateway",
+   "telemetryAttributes": {
+    "Namespace": "AWS/TransitGateway",
+    "Dimensions.TransitGateway": "sample-transitgateway",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:3f4508952580e6b27637ded7a1c5039e8c639f6e",
+   "nameCandidates": [
+    "sample-transitgateway",
+    "sample-transitgateway (Transit Gateway)",
+    "sample-transitgateway (Transit Gateway, us-gov-west-1)",
+    "sample-transitgateway (Transit Gateway, us-gov-west-1, 210987654321)",
+    "sample-transitgateway (3f450895)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/TransitGateway",
+  "dimensions": {
+   "TransitGateway": "sample-transitgateway"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::TransitGateway",
+   "name": "sample-transitgateway",
+   "providerResourceId": "AWS/TransitGateway TransitGateway=sample-transitgateway",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ec2::transitgateway|transitgateway=sample-transitgateway",
+   "telemetryAttributes": {
+    "Namespace": "AWS/TransitGateway",
+    "Dimensions.TransitGateway": "sample-transitgateway",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ddbf0c2b8c619f6ffcb60a00a06b5b956106b36c",
+   "nameCandidates": [
+    "sample-transitgateway",
+    "sample-transitgateway (Transit Gateway)",
+    "sample-transitgateway (Transit Gateway, eu-west-1)",
+    "sample-transitgateway (ddbf0c2b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/VPN",
+  "dimensions": {
+   "VpnId": "sample-vpnid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::VPNConnection",
+   "name": "sample-vpnid",
+   "providerResourceId": "arn:aws:ec2:eu-west-1:210987654321:vpn-connection/sample-vpnid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ec2::vpnconnection|vpnid=sample-vpnid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/VPN",
+    "Dimensions.VpnId": "sample-vpnid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:006d4ef47936f5b6d5183a2769da4be6dcc46aa9",
+   "nameCandidates": [
+    "sample-vpnid",
+    "sample-vpnid (Site-to-Site VPN Connection)",
+    "sample-vpnid (Site-to-Site VPN Connection, eu-west-1)",
+    "sample-vpnid (Site-to-Site VPN Connection, eu-west-1, 210987654321)",
+    "sample-vpnid (006d4ef4)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/VPN",
+  "dimensions": {
+   "VpnId": "sample-vpnid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::VPNConnection",
+   "name": "sample-vpnid",
+   "providerResourceId": "arn:aws-us-gov:ec2:us-gov-west-1:210987654321:vpn-connection/sample-vpnid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ec2::vpnconnection|vpnid=sample-vpnid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/VPN",
+    "Dimensions.VpnId": "sample-vpnid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:8f961f23b4362a0c4a83955887396f5dc2cab986",
+   "nameCandidates": [
+    "sample-vpnid",
+    "sample-vpnid (Site-to-Site VPN Connection)",
+    "sample-vpnid (Site-to-Site VPN Connection, us-gov-west-1)",
+    "sample-vpnid (Site-to-Site VPN Connection, us-gov-west-1, 210987654321)",
+    "sample-vpnid (8f961f23)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/VPN",
+  "dimensions": {
+   "VpnId": "sample-vpnid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EC2::VPNConnection",
+   "name": "sample-vpnid",
+   "providerResourceId": "AWS/VPN VpnId=sample-vpnid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ec2::vpnconnection|vpnid=sample-vpnid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/VPN",
+    "Dimensions.VpnId": "sample-vpnid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:eab0249faa8ec6e51685c38aacdd5745a3c633a0",
+   "nameCandidates": [
+    "sample-vpnid",
+    "sample-vpnid (Site-to-Site VPN Connection)",
+    "sample-vpnid (Site-to-Site VPN Connection, eu-west-1)",
+    "sample-vpnid (eab0249f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DX",
+  "dimensions": {
+   "ConnectionId": "sample-connectionid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DirectConnect::Connection",
+   "name": "sample-connectionid",
+   "providerResourceId": "arn:aws:directconnect:eu-west-1:210987654321:dxcon/sample-connectionid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::directconnect::connection|connectionid=sample-connectionid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DX",
+    "Dimensions.ConnectionId": "sample-connectionid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ece5a6f39e04b0a62fc6f5dba2878d05b746fbe0",
+   "nameCandidates": [
+    "sample-connectionid",
+    "sample-connectionid (Direct Connect Connection)",
+    "sample-connectionid (Direct Connect Connection, eu-west-1)",
+    "sample-connectionid (Direct Connect Connection, eu-west-1, 210987654321)",
+    "sample-connectionid (ece5a6f3)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DX",
+  "dimensions": {
+   "ConnectionId": "sample-connectionid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::DirectConnect::Connection",
+   "name": "sample-connectionid",
+   "providerResourceId": "arn:aws-us-gov:directconnect:us-gov-west-1:210987654321:dxcon/sample-connectionid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::directconnect::connection|connectionid=sample-connectionid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DX",
+    "Dimensions.ConnectionId": "sample-connectionid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:36e4ea258a962deb554d3088c9bfedc3ea81dc7d",
+   "nameCandidates": [
+    "sample-connectionid",
+    "sample-connectionid (Direct Connect Connection)",
+    "sample-connectionid (Direct Connect Connection, us-gov-west-1)",
+    "sample-connectionid (Direct Connect Connection, us-gov-west-1, 210987654321)",
+    "sample-connectionid (36e4ea25)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DX",
+  "dimensions": {
+   "ConnectionId": "sample-connectionid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DirectConnect::Connection",
+   "name": "sample-connectionid",
+   "providerResourceId": "AWS/DX ConnectionId=sample-connectionid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::directconnect::connection|connectionid=sample-connectionid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DX",
+    "Dimensions.ConnectionId": "sample-connectionid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:81eb746cd0610cf548536d922a375d0f98c579e6",
+   "nameCandidates": [
+    "sample-connectionid",
+    "sample-connectionid (Direct Connect Connection)",
+    "sample-connectionid (Direct Connect Connection, eu-west-1)",
+    "sample-connectionid (81eb746c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/CloudFront",
+  "dimensions": {
+   "DistributionId": "E2QWRUHAPOMQZL"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::CloudFront::Distribution",
+   "name": "E2QWRUHAPOMQZL",
+   "providerResourceId": "arn:aws:cloudfront::210987654321:distribution/E2QWRUHAPOMQZL",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::cloudfront::distribution|distributionid=e2qwruhapomqzl",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CloudFront",
+    "Dimensions.DistributionId": "E2QWRUHAPOMQZL",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:03d154961504405d8ea85d6860aaed768fe8c92e",
+   "nameCandidates": [
+    "E2QWRUHAPOMQZL",
+    "E2QWRUHAPOMQZL (CloudFront Distribution)",
+    "E2QWRUHAPOMQZL (CloudFront Distribution, eu-west-1)",
+    "E2QWRUHAPOMQZL (CloudFront Distribution, eu-west-1, 210987654321)",
+    "E2QWRUHAPOMQZL (03d15496)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/CloudFront",
+  "dimensions": {
+   "DistributionId": "E2QWRUHAPOMQZL"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::CloudFront::Distribution",
+   "name": "E2QWRUHAPOMQZL",
+   "providerResourceId": "arn:aws-us-gov:cloudfront::210987654321:distribution/E2QWRUHAPOMQZL",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::cloudfront::distribution|distributionid=e2qwruhapomqzl",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CloudFront",
+    "Dimensions.DistributionId": "E2QWRUHAPOMQZL",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:430bb21901693a1bb718a364e611a0fda6fa211e",
+   "nameCandidates": [
+    "E2QWRUHAPOMQZL",
+    "E2QWRUHAPOMQZL (CloudFront Distribution)",
+    "E2QWRUHAPOMQZL (CloudFront Distribution, us-gov-west-1)",
+    "E2QWRUHAPOMQZL (CloudFront Distribution, us-gov-west-1, 210987654321)",
+    "E2QWRUHAPOMQZL (430bb219)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/CloudFront",
+  "dimensions": {
+   "DistributionId": "E2QWRUHAPOMQZL"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::CloudFront::Distribution",
+   "name": "E2QWRUHAPOMQZL",
+   "providerResourceId": "AWS/CloudFront DistributionId=E2QWRUHAPOMQZL",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::cloudfront::distribution|distributionid=e2qwruhapomqzl",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CloudFront",
+    "Dimensions.DistributionId": "E2QWRUHAPOMQZL",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:29dac25f38b5399f8ed10cd98ff4960fabd7f1d1",
+   "nameCandidates": [
+    "E2QWRUHAPOMQZL",
+    "E2QWRUHAPOMQZL (CloudFront Distribution)",
+    "E2QWRUHAPOMQZL (CloudFront Distribution, eu-west-1)",
+    "E2QWRUHAPOMQZL (29dac25f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GlobalAccelerator",
+  "dimensions": {
+   "Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::GlobalAccelerator::Accelerator",
+   "name": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "providerResourceId": "arn:aws:globalaccelerator::210987654321:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::globalaccelerator::accelerator|accelerator=1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GlobalAccelerator",
+    "Dimensions.Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:9160de4898b0b8a2acb546c454bc478136384b8f",
+   "nameCandidates": [
+    "1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator, eu-west-1)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator, eu-west-1, 210987654321)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (9160de48)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GlobalAccelerator",
+  "dimensions": {
+   "Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::GlobalAccelerator::Accelerator",
+   "name": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "providerResourceId": "arn:aws-us-gov:globalaccelerator::210987654321:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::globalaccelerator::accelerator|accelerator=1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GlobalAccelerator",
+    "Dimensions.Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:6fd0144eba0815ea1e3fa9e54365502d85713781",
+   "nameCandidates": [
+    "1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator, us-gov-west-1)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator, us-gov-west-1, 210987654321)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (6fd0144e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GlobalAccelerator",
+  "dimensions": {
+   "Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::GlobalAccelerator::Accelerator",
+   "name": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "providerResourceId": "AWS/GlobalAccelerator Accelerator=1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::globalaccelerator::accelerator|accelerator=1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GlobalAccelerator",
+    "Dimensions.Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6fc4da333153b5aab6ab7462c7c5e2f3365607e1",
+   "nameCandidates": [
+    "1234abcd-abcd-1234-abcd-1234abcdefgh",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (Global Accelerator, eu-west-1)",
+    "1234abcd-abcd-1234-abcd-1234abcdefgh (6fc4da33)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/GlobalAccelerator",
+  "dimensions": {
+   "Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "Listener": "sample-listener"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": null
+ },
+ {
+  "namespace": "AWS/GlobalAccelerator",
+  "dimensions": {
+   "Accelerator": "1234abcd-abcd-1234-abcd-1234abcdefgh",
+   "EndpointGroup": "sample-endpointgroup"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": null
+ },
+ {
+  "namespace": "AWS/Route53",
+  "dimensions": {
+   "HealthCheckId": "sample-healthcheckid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Route53::HealthCheck",
+   "name": "sample-healthcheckid",
+   "providerResourceId": "arn:aws:route53:::healthcheck/sample-healthcheckid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::route53::healthcheck|healthcheckid=sample-healthcheckid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Route53",
+    "Dimensions.HealthCheckId": "sample-healthcheckid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:8dbf53bdb842d5fa0e0d7cbda07c97d9965391c1",
+   "nameCandidates": [
+    "sample-healthcheckid",
+    "sample-healthcheckid (Route 53 Health Check)",
+    "sample-healthcheckid (Route 53 Health Check, eu-west-1)",
+    "sample-healthcheckid (Route 53 Health Check, eu-west-1, 210987654321)",
+    "sample-healthcheckid (8dbf53bd)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Route53",
+  "dimensions": {
+   "HealthCheckId": "sample-healthcheckid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Route53::HealthCheck",
+   "name": "sample-healthcheckid",
+   "providerResourceId": "arn:aws-us-gov:route53:::healthcheck/sample-healthcheckid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::route53::healthcheck|healthcheckid=sample-healthcheckid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Route53",
+    "Dimensions.HealthCheckId": "sample-healthcheckid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:e4aa1c926ba4bcf256ef1037b166902652f85e53",
+   "nameCandidates": [
+    "sample-healthcheckid",
+    "sample-healthcheckid (Route 53 Health Check)",
+    "sample-healthcheckid (Route 53 Health Check, us-gov-west-1)",
+    "sample-healthcheckid (Route 53 Health Check, us-gov-west-1, 210987654321)",
+    "sample-healthcheckid (e4aa1c92)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Route53",
+  "dimensions": {
+   "HealthCheckId": "sample-healthcheckid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Route53::HealthCheck",
+   "name": "sample-healthcheckid",
+   "providerResourceId": "arn:aws:route53:::healthcheck/sample-healthcheckid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::route53::healthcheck|healthcheckid=sample-healthcheckid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Route53",
+    "Dimensions.HealthCheckId": "sample-healthcheckid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:3a8708fd0df2f36a25d24644bf7dcb4d9001cb19",
+   "nameCandidates": [
+    "sample-healthcheckid",
+    "sample-healthcheckid (Route 53 Health Check)",
+    "sample-healthcheckid (Route 53 Health Check, eu-west-1)",
+    "sample-healthcheckid (3a8708fd)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NetworkFirewall",
+  "dimensions": {
+   "FirewallName": "sample-firewallname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::NetworkFirewall::Firewall",
+   "name": "sample-firewallname",
+   "providerResourceId": "arn:aws:network-firewall:eu-west-1:210987654321:firewall/sample-firewallname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::networkfirewall::firewall|firewallname=sample-firewallname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkFirewall",
+    "Dimensions.FirewallName": "sample-firewallname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:12a5bfd607a4b5b6e62d5c8001a699d2a2c1213e",
+   "nameCandidates": [
+    "sample-firewallname",
+    "sample-firewallname (Network Firewall)",
+    "sample-firewallname (Network Firewall, eu-west-1)",
+    "sample-firewallname (Network Firewall, eu-west-1, 210987654321)",
+    "sample-firewallname (12a5bfd6)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NetworkFirewall",
+  "dimensions": {
+   "FirewallName": "sample-firewallname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::NetworkFirewall::Firewall",
+   "name": "sample-firewallname",
+   "providerResourceId": "arn:aws-us-gov:network-firewall:us-gov-west-1:210987654321:firewall/sample-firewallname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::networkfirewall::firewall|firewallname=sample-firewallname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkFirewall",
+    "Dimensions.FirewallName": "sample-firewallname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:db4eaae9726b6dc27d04e35dc76d572780360cb3",
+   "nameCandidates": [
+    "sample-firewallname",
+    "sample-firewallname (Network Firewall)",
+    "sample-firewallname (Network Firewall, us-gov-west-1)",
+    "sample-firewallname (Network Firewall, us-gov-west-1, 210987654321)",
+    "sample-firewallname (db4eaae9)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/NetworkFirewall",
+  "dimensions": {
+   "FirewallName": "sample-firewallname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::NetworkFirewall::Firewall",
+   "name": "sample-firewallname",
+   "providerResourceId": "AWS/NetworkFirewall FirewallName=sample-firewallname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::networkfirewall::firewall|firewallname=sample-firewallname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkFirewall",
+    "Dimensions.FirewallName": "sample-firewallname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:02e1fedc65541c5b1bf561a65336a5b25810b32d",
+   "nameCandidates": [
+    "sample-firewallname",
+    "sample-firewallname (Network Firewall)",
+    "sample-firewallname (Network Firewall, eu-west-1)",
+    "sample-firewallname (02e1fedc)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/WAFV2",
+  "dimensions": {
+   "WebACL": "sample-webacl",
+   "Rule": "ALL"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::WAFv2::WebACL",
+   "name": "sample-webacl",
+   "providerResourceId": "AWS/WAFV2 WebACL=sample-webacl",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::wafv2::webacl|webacl=sample-webacl",
+   "telemetryAttributes": {
+    "Namespace": "AWS/WAFV2",
+    "Dimensions.WebACL": "sample-webacl",
+    "Dimensions.Rule": "ALL",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6bafd86c9293b8c18e36d81fab5a44b2fc391814",
+   "nameCandidates": [
+    "sample-webacl",
+    "sample-webacl (WAF Web ACL)",
+    "sample-webacl (WAF Web ACL, eu-west-1)",
+    "sample-webacl (WAF Web ACL, eu-west-1, 210987654321)",
+    "sample-webacl (6bafd86c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/WAFV2",
+  "dimensions": {
+   "WebACL": "sample-webacl",
+   "Rule": "ALL"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::WAFv2::WebACL",
+   "name": "sample-webacl",
+   "providerResourceId": "AWS/WAFV2 WebACL=sample-webacl",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::wafv2::webacl|webacl=sample-webacl",
+   "telemetryAttributes": {
+    "Namespace": "AWS/WAFV2",
+    "Dimensions.WebACL": "sample-webacl",
+    "Dimensions.Rule": "ALL",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:80c526db432e3a283719195e5e84827261dc7cff",
+   "nameCandidates": [
+    "sample-webacl",
+    "sample-webacl (WAF Web ACL)",
+    "sample-webacl (WAF Web ACL, us-gov-west-1)",
+    "sample-webacl (WAF Web ACL, us-gov-west-1, 210987654321)",
+    "sample-webacl (80c526db)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/WAFV2",
+  "dimensions": {
+   "WebACL": "sample-webacl",
+   "Rule": "ALL"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::WAFv2::WebACL",
+   "name": "sample-webacl",
+   "providerResourceId": "AWS/WAFV2 WebACL=sample-webacl",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::wafv2::webacl|webacl=sample-webacl",
+   "telemetryAttributes": {
+    "Namespace": "AWS/WAFV2",
+    "Dimensions.WebACL": "sample-webacl",
+    "Dimensions.Rule": "ALL",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b868660c154caaa088590b63ca93b7267c5c24c1",
+   "nameCandidates": [
+    "sample-webacl",
+    "sample-webacl (WAF Web ACL)",
+    "sample-webacl (WAF Web ACL, eu-west-1)",
+    "sample-webacl (b868660c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/WAFV2",
+  "dimensions": {
+   "WebACL": "sample-webacl",
+   "Rule": "ALL",
+   "RuleGroup": "sample-rulegroup"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": null
+ },
+ {
+  "namespace": "AWS/WAFV2",
+  "dimensions": {
+   "WebACL": "sample-webacl",
+   "Rule": "Other"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": null
+ },
+ {
+  "namespace": "AWS/S3",
+  "dimensions": {
+   "BucketName": "uploads"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::S3::Bucket",
+   "name": "uploads",
+   "providerResourceId": "arn:aws:s3:::uploads",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::s3::bucket|bucketname=uploads",
+   "telemetryAttributes": {
+    "Namespace": "AWS/S3",
+    "Dimensions.BucketName": "uploads",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:66248e39f3d83cbf5741929de833d99fcf973f7e",
+   "nameCandidates": [
+    "uploads",
+    "uploads (S3 Bucket)",
+    "uploads (S3 Bucket, eu-west-1)",
+    "uploads (S3 Bucket, eu-west-1, 210987654321)",
+    "uploads (66248e39)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/S3",
+  "dimensions": {
+   "BucketName": "uploads"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::S3::Bucket",
+   "name": "uploads",
+   "providerResourceId": "arn:aws-us-gov:s3:::uploads",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::s3::bucket|bucketname=uploads",
+   "telemetryAttributes": {
+    "Namespace": "AWS/S3",
+    "Dimensions.BucketName": "uploads",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:eafbf9a6f9ee6de2c026784739ecd9c63bdeefac",
+   "nameCandidates": [
+    "uploads",
+    "uploads (S3 Bucket)",
+    "uploads (S3 Bucket, us-gov-west-1)",
+    "uploads (S3 Bucket, us-gov-west-1, 210987654321)",
+    "uploads (eafbf9a6)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/S3",
+  "dimensions": {
+   "BucketName": "uploads"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::S3::Bucket",
+   "name": "uploads",
+   "providerResourceId": "arn:aws:s3:::uploads",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::s3::bucket|bucketname=uploads",
+   "telemetryAttributes": {
+    "Namespace": "AWS/S3",
+    "Dimensions.BucketName": "uploads",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f246d1c0ec4d0ffc8a7ba790c6eac5929cc2ad13",
+   "nameCandidates": [
+    "uploads",
+    "uploads (S3 Bucket)",
+    "uploads (S3 Bucket, eu-west-1)",
+    "uploads (f246d1c0)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EFS",
+  "dimensions": {
+   "FileSystemId": "sample-filesystemid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EFS::FileSystem",
+   "name": "sample-filesystemid",
+   "providerResourceId": "arn:aws:elasticfilesystem:eu-west-1:210987654321:file-system/sample-filesystemid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::efs::filesystem|filesystemid=sample-filesystemid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EFS",
+    "Dimensions.FileSystemId": "sample-filesystemid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:edb570096ce6895e2d9ff3a352a4c09481011f39",
+   "nameCandidates": [
+    "sample-filesystemid",
+    "sample-filesystemid (EFS File System)",
+    "sample-filesystemid (EFS File System, eu-west-1)",
+    "sample-filesystemid (EFS File System, eu-west-1, 210987654321)",
+    "sample-filesystemid (edb57009)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EFS",
+  "dimensions": {
+   "FileSystemId": "sample-filesystemid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::EFS::FileSystem",
+   "name": "sample-filesystemid",
+   "providerResourceId": "arn:aws-us-gov:elasticfilesystem:us-gov-west-1:210987654321:file-system/sample-filesystemid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::efs::filesystem|filesystemid=sample-filesystemid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EFS",
+    "Dimensions.FileSystemId": "sample-filesystemid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:083bd9276bc63c19ca3a99cdc2844ea2d0999722",
+   "nameCandidates": [
+    "sample-filesystemid",
+    "sample-filesystemid (EFS File System)",
+    "sample-filesystemid (EFS File System, us-gov-west-1)",
+    "sample-filesystemid (EFS File System, us-gov-west-1, 210987654321)",
+    "sample-filesystemid (083bd927)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/EFS",
+  "dimensions": {
+   "FileSystemId": "sample-filesystemid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::EFS::FileSystem",
+   "name": "sample-filesystemid",
+   "providerResourceId": "AWS/EFS FileSystemId=sample-filesystemid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::efs::filesystem|filesystemid=sample-filesystemid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EFS",
+    "Dimensions.FileSystemId": "sample-filesystemid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:0305badb0fa09a3ff013e25bbcc5299a153e1b78",
+   "nameCandidates": [
+    "sample-filesystemid",
+    "sample-filesystemid (EFS File System)",
+    "sample-filesystemid (EFS File System, eu-west-1)",
+    "sample-filesystemid (0305badb)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/FSx",
+  "dimensions": {
+   "FileSystemId": "sample-filesystemid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::FSx::FileSystem",
+   "name": "sample-filesystemid",
+   "providerResourceId": "arn:aws:fsx:eu-west-1:210987654321:file-system/sample-filesystemid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::fsx::filesystem|filesystemid=sample-filesystemid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/FSx",
+    "Dimensions.FileSystemId": "sample-filesystemid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:2893ab793c814e29d1b4db2f6e9b357d0f637223",
+   "nameCandidates": [
+    "sample-filesystemid",
+    "sample-filesystemid (FSx File System)",
+    "sample-filesystemid (FSx File System, eu-west-1)",
+    "sample-filesystemid (FSx File System, eu-west-1, 210987654321)",
+    "sample-filesystemid (2893ab79)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/FSx",
+  "dimensions": {
+   "FileSystemId": "sample-filesystemid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::FSx::FileSystem",
+   "name": "sample-filesystemid",
+   "providerResourceId": "arn:aws-us-gov:fsx:us-gov-west-1:210987654321:file-system/sample-filesystemid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::fsx::filesystem|filesystemid=sample-filesystemid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/FSx",
+    "Dimensions.FileSystemId": "sample-filesystemid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:e912a1c2288fe9647aba4f3f3fd06bff84dab171",
+   "nameCandidates": [
+    "sample-filesystemid",
+    "sample-filesystemid (FSx File System)",
+    "sample-filesystemid (FSx File System, us-gov-west-1)",
+    "sample-filesystemid (FSx File System, us-gov-west-1, 210987654321)",
+    "sample-filesystemid (e912a1c2)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/FSx",
+  "dimensions": {
+   "FileSystemId": "sample-filesystemid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::FSx::FileSystem",
+   "name": "sample-filesystemid",
+   "providerResourceId": "AWS/FSx FileSystemId=sample-filesystemid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::fsx::filesystem|filesystemid=sample-filesystemid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/FSx",
+    "Dimensions.FileSystemId": "sample-filesystemid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:488e4b681a51a0e807ddad46b9a9c1e09e743a36",
+   "nameCandidates": [
+    "sample-filesystemid",
+    "sample-filesystemid (FSx File System)",
+    "sample-filesystemid (FSx File System, eu-west-1)",
+    "sample-filesystemid (488e4b68)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername",
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Service",
+   "name": "sample-servicename (sample-clustername)",
+   "providerResourceId": "arn:aws:ecs:eu-west-1:210987654321:service/sample-clustername/sample-servicename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ecs::service|clustername=sample-clustername|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:79c2e2c3cdefcf79963abc1e529d61142b69956b",
+   "nameCandidates": [
+    "sample-servicename (sample-clustername)",
+    "sample-servicename (sample-clustername) (ECS Service)",
+    "sample-servicename (sample-clustername) (ECS Service, eu-west-1)",
+    "sample-servicename (sample-clustername) (ECS Service, eu-west-1, 210987654321)",
+    "sample-servicename (sample-clustername) (79c2e2c3)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername",
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Service",
+   "name": "sample-servicename (sample-clustername)",
+   "providerResourceId": "arn:aws-us-gov:ecs:us-gov-west-1:210987654321:service/sample-clustername/sample-servicename",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ecs::service|clustername=sample-clustername|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:fc5549fdc4f3b6e9d3c5a79a66d9e39f8598fbb6",
+   "nameCandidates": [
+    "sample-servicename (sample-clustername)",
+    "sample-servicename (sample-clustername) (ECS Service)",
+    "sample-servicename (sample-clustername) (ECS Service, us-gov-west-1)",
+    "sample-servicename (sample-clustername) (ECS Service, us-gov-west-1, 210987654321)",
+    "sample-servicename (sample-clustername) (fc5549fd)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername",
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Service",
+   "name": "sample-servicename (sample-clustername)",
+   "providerResourceId": "AWS/ECS ClusterName=sample-clustername ServiceName=sample-servicename",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ecs::service|clustername=sample-clustername|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:988a6cccee7a384cb5e67b1f726a380dca50d895",
+   "nameCandidates": [
+    "sample-servicename (sample-clustername)",
+    "sample-servicename (sample-clustername) (ECS Service)",
+    "sample-servicename (sample-clustername) (ECS Service, eu-west-1)",
+    "sample-servicename (sample-clustername) (988a6ccc)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Cluster",
+   "name": "sample-clustername",
+   "providerResourceId": "arn:aws:ecs:eu-west-1:210987654321:cluster/sample-clustername",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ecs::cluster|clustername=sample-clustername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:4aa80d70efef23a99654b2d0bc1a98fe3b1e9479",
+   "nameCandidates": [
+    "sample-clustername",
+    "sample-clustername (ECS Cluster)",
+    "sample-clustername (ECS Cluster, eu-west-1)",
+    "sample-clustername (ECS Cluster, eu-west-1, 210987654321)",
+    "sample-clustername (4aa80d70)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Cluster",
+   "name": "sample-clustername",
+   "providerResourceId": "arn:aws-us-gov:ecs:us-gov-west-1:210987654321:cluster/sample-clustername",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::ecs::cluster|clustername=sample-clustername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:1ea73fe8abd5c7af158a23c399be7da90226f356",
+   "nameCandidates": [
+    "sample-clustername",
+    "sample-clustername (ECS Cluster)",
+    "sample-clustername (ECS Cluster, us-gov-west-1)",
+    "sample-clustername (ECS Cluster, us-gov-west-1, 210987654321)",
+    "sample-clustername (1ea73fe8)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Cluster",
+   "name": "sample-clustername",
+   "providerResourceId": "AWS/ECS ClusterName=sample-clustername",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::ecs::cluster|clustername=sample-clustername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:61d5c07c0d7a9edac26ff1462a09dba24b929019",
+   "nameCandidates": [
+    "sample-clustername",
+    "sample-clustername (ECS Cluster)",
+    "sample-clustername (ECS Cluster, eu-west-1)",
+    "sample-clustername (61d5c07c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ECS",
+  "dimensions": {
+   "ClusterName": "sample-clustername",
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ECS::Service",
+   "name": "sample-servicename (sample-clustername)",
+   "providerResourceId": "arn:aws:ecs:eu-west-1:210987654321:service/sample-clustername/sample-servicename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::ecs::service|clustername=sample-clustername|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "sample-clustername",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:79c2e2c3cdefcf79963abc1e529d61142b69956b",
+   "nameCandidates": [
+    "sample-servicename (sample-clustername)",
+    "sample-servicename (sample-clustername) (ECS Service)",
+    "sample-servicename (sample-clustername) (ECS Service, eu-west-1)",
+    "sample-servicename (sample-clustername) (ECS Service, eu-west-1, 210987654321)",
+    "sample-servicename (sample-clustername) (79c2e2c3)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppRunner",
+  "dimensions": {
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AppRunner::Service",
+   "name": "sample-servicename",
+   "providerResourceId": "AWS/AppRunner ServiceName=sample-servicename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::apprunner::service|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppRunner",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:325a0812d2e275e3a7c0df7099eb17b75e6302e9",
+   "nameCandidates": [
+    "sample-servicename",
+    "sample-servicename (App Runner Service)",
+    "sample-servicename (App Runner Service, eu-west-1)",
+    "sample-servicename (App Runner Service, eu-west-1, 210987654321)",
+    "sample-servicename (325a0812)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppRunner",
+  "dimensions": {
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::AppRunner::Service",
+   "name": "sample-servicename",
+   "providerResourceId": "AWS/AppRunner ServiceName=sample-servicename",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::apprunner::service|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppRunner",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:2fb9aac38357bfb799a0cd195786ee7d50244a38",
+   "nameCandidates": [
+    "sample-servicename",
+    "sample-servicename (App Runner Service)",
+    "sample-servicename (App Runner Service, us-gov-west-1)",
+    "sample-servicename (App Runner Service, us-gov-west-1, 210987654321)",
+    "sample-servicename (2fb9aac3)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppRunner",
+  "dimensions": {
+   "ServiceName": "sample-servicename"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AppRunner::Service",
+   "name": "sample-servicename",
+   "providerResourceId": "AWS/AppRunner ServiceName=sample-servicename",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::apprunner::service|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppRunner",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:12d2113bf8f63891305f66c7ddb5047d885634de",
+   "nameCandidates": [
+    "sample-servicename",
+    "sample-servicename (App Runner Service)",
+    "sample-servicename (App Runner Service, eu-west-1)",
+    "sample-servicename (12d2113b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppRunner",
+  "dimensions": {
+   "ServiceName": "sample-servicename",
+   "ServiceID": "sample-serviceid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AppRunner::Service",
+   "name": "sample-servicename",
+   "providerResourceId": "arn:aws:apprunner:eu-west-1:210987654321:service/sample-servicename/sample-serviceid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::apprunner::service|servicename=sample-servicename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppRunner",
+    "Dimensions.ServiceName": "sample-servicename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:325a0812d2e275e3a7c0df7099eb17b75e6302e9",
+   "nameCandidates": [
+    "sample-servicename",
+    "sample-servicename (App Runner Service)",
+    "sample-servicename (App Runner Service, eu-west-1)",
+    "sample-servicename (App Runner Service, eu-west-1, 210987654321)",
+    "sample-servicename (325a0812)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElasticBeanstalk",
+  "dimensions": {
+   "EnvironmentName": "sample-environmentname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticBeanstalk::Environment",
+   "name": "sample-environmentname",
+   "providerResourceId": "AWS/ElasticBeanstalk EnvironmentName=sample-environmentname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticbeanstalk::environment|environmentname=sample-environmentname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElasticBeanstalk",
+    "Dimensions.EnvironmentName": "sample-environmentname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:77ed5bd6124de69be50df9bfe0b2c6992d0244e2",
+   "nameCandidates": [
+    "sample-environmentname",
+    "sample-environmentname (Elastic Beanstalk Environment)",
+    "sample-environmentname (Elastic Beanstalk Environment, eu-west-1)",
+    "sample-environmentname (Elastic Beanstalk Environment, eu-west-1, 210987654321)",
+    "sample-environmentname (77ed5bd6)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElasticBeanstalk",
+  "dimensions": {
+   "EnvironmentName": "sample-environmentname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticBeanstalk::Environment",
+   "name": "sample-environmentname",
+   "providerResourceId": "AWS/ElasticBeanstalk EnvironmentName=sample-environmentname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticbeanstalk::environment|environmentname=sample-environmentname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElasticBeanstalk",
+    "Dimensions.EnvironmentName": "sample-environmentname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:3bb1c76082d08a4e4ce92887c1e9c057ad91ab44",
+   "nameCandidates": [
+    "sample-environmentname",
+    "sample-environmentname (Elastic Beanstalk Environment)",
+    "sample-environmentname (Elastic Beanstalk Environment, us-gov-west-1)",
+    "sample-environmentname (Elastic Beanstalk Environment, us-gov-west-1, 210987654321)",
+    "sample-environmentname (3bb1c760)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElasticBeanstalk",
+  "dimensions": {
+   "EnvironmentName": "sample-environmentname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticBeanstalk::Environment",
+   "name": "sample-environmentname",
+   "providerResourceId": "AWS/ElasticBeanstalk EnvironmentName=sample-environmentname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticbeanstalk::environment|environmentname=sample-environmentname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElasticBeanstalk",
+    "Dimensions.EnvironmentName": "sample-environmentname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ac4dd40b01d418baaf2a64214142199aa895046f",
+   "nameCandidates": [
+    "sample-environmentname",
+    "sample-environmentname (Elastic Beanstalk Environment)",
+    "sample-environmentname (Elastic Beanstalk Environment, eu-west-1)",
+    "sample-environmentname (ac4dd40b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElasticBeanstalk",
+  "dimensions": {
+   "EnvironmentName": "sample-environmentname",
+   "ApplicationName": "sample-applicationname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElasticBeanstalk::Environment",
+   "name": "sample-environmentname",
+   "providerResourceId": "arn:aws:elasticbeanstalk:eu-west-1:210987654321:environment/sample-applicationname/sample-environmentname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticbeanstalk::environment|environmentname=sample-environmentname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElasticBeanstalk",
+    "Dimensions.EnvironmentName": "sample-environmentname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:77ed5bd6124de69be50df9bfe0b2c6992d0244e2",
+   "nameCandidates": [
+    "sample-environmentname",
+    "sample-environmentname (Elastic Beanstalk Environment)",
+    "sample-environmentname (Elastic Beanstalk Environment, eu-west-1)",
+    "sample-environmentname (Elastic Beanstalk Environment, eu-west-1, 210987654321)",
+    "sample-environmentname (77ed5bd6)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Lambda",
+  "dimensions": {
+   "FunctionName": "sample-functionname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Lambda::Function",
+   "name": "sample-functionname",
+   "providerResourceId": "arn:aws:lambda:eu-west-1:210987654321:function:sample-functionname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::lambda::function|functionname=sample-functionname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Lambda",
+    "Dimensions.FunctionName": "sample-functionname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:d0e479590b92f11056391bd6fab856b1f0c62e30",
+   "nameCandidates": [
+    "sample-functionname",
+    "sample-functionname (Lambda Function)",
+    "sample-functionname (Lambda Function, eu-west-1)",
+    "sample-functionname (Lambda Function, eu-west-1, 210987654321)",
+    "sample-functionname (d0e47959)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Lambda",
+  "dimensions": {
+   "FunctionName": "sample-functionname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Lambda::Function",
+   "name": "sample-functionname",
+   "providerResourceId": "arn:aws-us-gov:lambda:us-gov-west-1:210987654321:function:sample-functionname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::lambda::function|functionname=sample-functionname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Lambda",
+    "Dimensions.FunctionName": "sample-functionname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:0d94a6a28c75d3d14d9076cab94a396e09d9a689",
+   "nameCandidates": [
+    "sample-functionname",
+    "sample-functionname (Lambda Function)",
+    "sample-functionname (Lambda Function, us-gov-west-1)",
+    "sample-functionname (Lambda Function, us-gov-west-1, 210987654321)",
+    "sample-functionname (0d94a6a2)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Lambda",
+  "dimensions": {
+   "FunctionName": "sample-functionname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Lambda::Function",
+   "name": "sample-functionname",
+   "providerResourceId": "AWS/Lambda FunctionName=sample-functionname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::lambda::function|functionname=sample-functionname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Lambda",
+    "Dimensions.FunctionName": "sample-functionname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f869d9c7d115df79d042d95167a1c055201cc04d",
+   "nameCandidates": [
+    "sample-functionname",
+    "sample-functionname (Lambda Function)",
+    "sample-functionname (Lambda Function, eu-west-1)",
+    "sample-functionname (f869d9c7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/States",
+  "dimensions": {
+   "StateMachineArn": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::StepFunctions::StateMachine",
+   "name": "Orders",
+   "providerResourceId": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::stepfunctions::statemachine|statemachinearn=arn:aws:states:eu-west-1:210987654321:statemachine:orders",
+   "telemetryAttributes": {
+    "Namespace": "AWS/States",
+    "Dimensions.StateMachineArn": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:3744e2a7897afa703bb6babcdfb3bd0e7a97ba2f",
+   "nameCandidates": [
+    "Orders",
+    "Orders (Step Functions State Machine)",
+    "Orders (Step Functions State Machine, eu-west-1)",
+    "Orders (Step Functions State Machine, eu-west-1, 210987654321)",
+    "Orders (3744e2a7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/States",
+  "dimensions": {
+   "StateMachineArn": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::StepFunctions::StateMachine",
+   "name": "Orders",
+   "providerResourceId": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::stepfunctions::statemachine|statemachinearn=arn:aws:states:eu-west-1:210987654321:statemachine:orders",
+   "telemetryAttributes": {
+    "Namespace": "AWS/States",
+    "Dimensions.StateMachineArn": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:fdb296703bb68d61e07c9f636b1284743f7a17d0",
+   "nameCandidates": [
+    "Orders",
+    "Orders (Step Functions State Machine)",
+    "Orders (Step Functions State Machine, us-gov-west-1)",
+    "Orders (Step Functions State Machine, us-gov-west-1, 210987654321)",
+    "Orders (fdb29670)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/States",
+  "dimensions": {
+   "StateMachineArn": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::StepFunctions::StateMachine",
+   "name": "Orders",
+   "providerResourceId": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::stepfunctions::statemachine|statemachinearn=arn:aws:states:eu-west-1:210987654321:statemachine:orders",
+   "telemetryAttributes": {
+    "Namespace": "AWS/States",
+    "Dimensions.StateMachineArn": "arn:aws:states:eu-west-1:210987654321:stateMachine:Orders",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f94d78d5ec8d71edf6b5ad92d49f0fd4b6b84f66",
+   "nameCandidates": [
+    "Orders",
+    "Orders (Step Functions State Machine)",
+    "Orders (Step Functions State Machine, eu-west-1)",
+    "Orders (f94d78d5)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::rds::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ad6724e76379e5e59e4c1676de753cc45cb51d4a",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (RDS DB Instance)",
+    "sample-dbinstanceidentifier (RDS DB Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (RDS DB Instance, eu-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (ad6724e7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws-us-gov:rds:us-gov-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::rds::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:e91b316fe3f3b14c871ac360c7aefa59f8d87a45",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (RDS DB Instance)",
+    "sample-dbinstanceidentifier (RDS DB Instance, us-gov-west-1)",
+    "sample-dbinstanceidentifier (RDS DB Instance, us-gov-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (e91b316f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "AWS/RDS DBInstanceIdentifier=sample-dbinstanceidentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::rds::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f3dcb4f456a5f47a257f1083679fb73df4b39f2a",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (RDS DB Instance)",
+    "sample-dbinstanceidentifier (RDS DB Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (f3dcb4f4)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:cluster:sample-dbclusteridentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::rds::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f9c2d6ac3be8e8d29a491a67612ba43756d8d3c8",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster)",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster, eu-west-1)",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster, eu-west-1, 210987654321)",
+    "sample-dbclusteridentifier (f9c2d6ac)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "arn:aws-us-gov:rds:us-gov-west-1:210987654321:cluster:sample-dbclusteridentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::rds::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:b3ff285d0196f111b7d017eae8afa850d03fac94",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster)",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster, us-gov-west-1)",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster, us-gov-west-1, 210987654321)",
+    "sample-dbclusteridentifier (b3ff285d)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "AWS/RDS DBClusterIdentifier=sample-dbclusteridentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::rds::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:12edef8799389ffa3b2f680303e1650ebeb61940",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster)",
+    "sample-dbclusteridentifier (Aurora / RDS DB Cluster, eu-west-1)",
+    "sample-dbclusteridentifier (12edef87)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/RDS",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier",
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::RDS::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::rds::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ad6724e76379e5e59e4c1676de753cc45cb51d4a",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (RDS DB Instance)",
+    "sample-dbinstanceidentifier (RDS DB Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (RDS DB Instance, eu-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (ad6724e7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::docdb::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:95d2c13e5ee5522b7544dc3490181d028d1f6ddf",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (DocumentDB Instance)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, eu-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (95d2c13e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws-us-gov:rds:us-gov-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::docdb::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:546a6b3e655cf9434f948a1b4f9e1d906d5f6a30",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (DocumentDB Instance)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, us-gov-west-1)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, us-gov-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (546a6b3e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "AWS/DocDB DBInstanceIdentifier=sample-dbinstanceidentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::docdb::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b926a4fa1d71ff4b12a4e94ac050866e64a31d5d",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (DocumentDB Instance)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (b926a4fa)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:cluster:sample-dbclusteridentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::docdb::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:885feeae1838cbba8294ac2671943f554083ad36",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (DocumentDB Cluster)",
+    "sample-dbclusteridentifier (DocumentDB Cluster, eu-west-1)",
+    "sample-dbclusteridentifier (DocumentDB Cluster, eu-west-1, 210987654321)",
+    "sample-dbclusteridentifier (885feeae)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "arn:aws-us-gov:rds:us-gov-west-1:210987654321:cluster:sample-dbclusteridentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::docdb::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:94500e59bf4edd3fca7c7ad617ad906e45f58621",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (DocumentDB Cluster)",
+    "sample-dbclusteridentifier (DocumentDB Cluster, us-gov-west-1)",
+    "sample-dbclusteridentifier (DocumentDB Cluster, us-gov-west-1, 210987654321)",
+    "sample-dbclusteridentifier (94500e59)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "AWS/DocDB DBClusterIdentifier=sample-dbclusteridentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::docdb::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:1f6520c4fe496e1e8f6a6616b8f74d44643c10b8",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (DocumentDB Cluster)",
+    "sample-dbclusteridentifier (DocumentDB Cluster, eu-west-1)",
+    "sample-dbclusteridentifier (1f6520c4)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DocDB",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier",
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DocDB::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::docdb::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:95d2c13e5ee5522b7544dc3490181d028d1f6ddf",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (DocumentDB Instance)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (DocumentDB Instance, eu-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (95d2c13e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::neptune::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:e3ad8dafeec0d13e9e697faa900d57a97abd2c5c",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (Neptune Instance)",
+    "sample-dbinstanceidentifier (Neptune Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (Neptune Instance, eu-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (e3ad8daf)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws-us-gov:rds:us-gov-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::neptune::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:13208f613fada035fc8f0a0ba0af1b997162b719",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (Neptune Instance)",
+    "sample-dbinstanceidentifier (Neptune Instance, us-gov-west-1)",
+    "sample-dbinstanceidentifier (Neptune Instance, us-gov-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (13208f61)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "AWS/Neptune DBInstanceIdentifier=sample-dbinstanceidentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::neptune::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:a09133d06bfd406f12996943e48fdf6117b0e2d3",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (Neptune Instance)",
+    "sample-dbinstanceidentifier (Neptune Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (a09133d0)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:cluster:sample-dbclusteridentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::neptune::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:4e92331f70644d227c518888d1e6435c4a65219c",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (Neptune Cluster)",
+    "sample-dbclusteridentifier (Neptune Cluster, eu-west-1)",
+    "sample-dbclusteridentifier (Neptune Cluster, eu-west-1, 210987654321)",
+    "sample-dbclusteridentifier (4e92331f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "arn:aws-us-gov:rds:us-gov-west-1:210987654321:cluster:sample-dbclusteridentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::neptune::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:d729266761d5404ff812250abf3cf311fc8bcd78",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (Neptune Cluster)",
+    "sample-dbclusteridentifier (Neptune Cluster, us-gov-west-1)",
+    "sample-dbclusteridentifier (Neptune Cluster, us-gov-west-1, 210987654321)",
+    "sample-dbclusteridentifier (d7292667)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBCluster",
+   "name": "sample-dbclusteridentifier",
+   "providerResourceId": "AWS/Neptune DBClusterIdentifier=sample-dbclusteridentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::neptune::dbcluster|dbclusteridentifier=sample-dbclusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBClusterIdentifier": "sample-dbclusteridentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:85735067145132c731909e56ffba9e0967bcea87",
+   "nameCandidates": [
+    "sample-dbclusteridentifier",
+    "sample-dbclusteridentifier (Neptune Cluster)",
+    "sample-dbclusteridentifier (Neptune Cluster, eu-west-1)",
+    "sample-dbclusteridentifier (85735067)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Neptune",
+  "dimensions": {
+   "DBClusterIdentifier": "sample-dbclusteridentifier",
+   "DBInstanceIdentifier": "sample-dbinstanceidentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Neptune::DBInstance",
+   "name": "sample-dbinstanceidentifier",
+   "providerResourceId": "arn:aws:rds:eu-west-1:210987654321:db:sample-dbinstanceidentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::neptune::dbinstance|dbinstanceidentifier=sample-dbinstanceidentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBInstanceIdentifier": "sample-dbinstanceidentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:e3ad8dafeec0d13e9e697faa900d57a97abd2c5c",
+   "nameCandidates": [
+    "sample-dbinstanceidentifier",
+    "sample-dbinstanceidentifier (Neptune Instance)",
+    "sample-dbinstanceidentifier (Neptune Instance, eu-west-1)",
+    "sample-dbinstanceidentifier (Neptune Instance, eu-west-1, 210987654321)",
+    "sample-dbinstanceidentifier (e3ad8daf)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DynamoDB",
+  "dimensions": {
+   "TableName": "sample-tablename"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DynamoDB::Table",
+   "name": "sample-tablename",
+   "providerResourceId": "arn:aws:dynamodb:eu-west-1:210987654321:table/sample-tablename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::dynamodb::table|tablename=sample-tablename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DynamoDB",
+    "Dimensions.TableName": "sample-tablename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f3ec2dab739ee033e0391d1c6a422f6a5e13dbe8",
+   "nameCandidates": [
+    "sample-tablename",
+    "sample-tablename (DynamoDB Table)",
+    "sample-tablename (DynamoDB Table, eu-west-1)",
+    "sample-tablename (DynamoDB Table, eu-west-1, 210987654321)",
+    "sample-tablename (f3ec2dab)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DynamoDB",
+  "dimensions": {
+   "TableName": "sample-tablename"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::DynamoDB::Table",
+   "name": "sample-tablename",
+   "providerResourceId": "arn:aws-us-gov:dynamodb:us-gov-west-1:210987654321:table/sample-tablename",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::dynamodb::table|tablename=sample-tablename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DynamoDB",
+    "Dimensions.TableName": "sample-tablename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:f99610f4a40fa7c74170e2be547d527e2602b531",
+   "nameCandidates": [
+    "sample-tablename",
+    "sample-tablename (DynamoDB Table)",
+    "sample-tablename (DynamoDB Table, us-gov-west-1)",
+    "sample-tablename (DynamoDB Table, us-gov-west-1, 210987654321)",
+    "sample-tablename (f99610f4)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/DynamoDB",
+  "dimensions": {
+   "TableName": "sample-tablename"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::DynamoDB::Table",
+   "name": "sample-tablename",
+   "providerResourceId": "AWS/DynamoDB TableName=sample-tablename",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::dynamodb::table|tablename=sample-tablename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DynamoDB",
+    "Dimensions.TableName": "sample-tablename",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:14721f627c600a9df9599a86283b37a491e726a4",
+   "nameCandidates": [
+    "sample-tablename",
+    "sample-tablename (DynamoDB Table)",
+    "sample-tablename (DynamoDB Table, eu-west-1)",
+    "sample-tablename (14721f62)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "CacheClusterId": "sample-cacheclusterid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::CacheCluster",
+   "name": "sample-cacheclusterid",
+   "providerResourceId": "arn:aws:elasticache:eu-west-1:210987654321:cluster:sample-cacheclusterid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticache::cachecluster|cacheclusterid=sample-cacheclusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.CacheClusterId": "sample-cacheclusterid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:31217682dacd4f3ca319ee8c93ab22ee808f48f1",
+   "nameCandidates": [
+    "sample-cacheclusterid",
+    "sample-cacheclusterid (ElastiCache Cluster)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1, 210987654321)",
+    "sample-cacheclusterid (31217682)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "CacheClusterId": "sample-cacheclusterid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::CacheCluster",
+   "name": "sample-cacheclusterid",
+   "providerResourceId": "arn:aws-us-gov:elasticache:us-gov-west-1:210987654321:cluster:sample-cacheclusterid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticache::cachecluster|cacheclusterid=sample-cacheclusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.CacheClusterId": "sample-cacheclusterid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:1511022aa9725213629d9da37b35079066074d07",
+   "nameCandidates": [
+    "sample-cacheclusterid",
+    "sample-cacheclusterid (ElastiCache Cluster)",
+    "sample-cacheclusterid (ElastiCache Cluster, us-gov-west-1)",
+    "sample-cacheclusterid (ElastiCache Cluster, us-gov-west-1, 210987654321)",
+    "sample-cacheclusterid (1511022a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "CacheClusterId": "sample-cacheclusterid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::CacheCluster",
+   "name": "sample-cacheclusterid",
+   "providerResourceId": "AWS/ElastiCache CacheClusterId=sample-cacheclusterid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticache::cachecluster|cacheclusterid=sample-cacheclusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.CacheClusterId": "sample-cacheclusterid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:32bd200e795f5fddb1fa5ba2d39b375306f50a0f",
+   "nameCandidates": [
+    "sample-cacheclusterid",
+    "sample-cacheclusterid (ElastiCache Cluster)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1)",
+    "sample-cacheclusterid (32bd200e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "ReplicationGroupId": "sample-replicationgroupid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::ReplicationGroup",
+   "name": "sample-replicationgroupid",
+   "providerResourceId": "arn:aws:elasticache:eu-west-1:210987654321:replicationgroup:sample-replicationgroupid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticache::replicationgroup|replicationgroupid=sample-replicationgroupid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.ReplicationGroupId": "sample-replicationgroupid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:34b4c07475ea64df7a624de7174e6aece60a077f",
+   "nameCandidates": [
+    "sample-replicationgroupid",
+    "sample-replicationgroupid (ElastiCache Replication Group)",
+    "sample-replicationgroupid (ElastiCache Replication Group, eu-west-1)",
+    "sample-replicationgroupid (ElastiCache Replication Group, eu-west-1, 210987654321)",
+    "sample-replicationgroupid (34b4c074)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "ReplicationGroupId": "sample-replicationgroupid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::ReplicationGroup",
+   "name": "sample-replicationgroupid",
+   "providerResourceId": "arn:aws-us-gov:elasticache:us-gov-west-1:210987654321:replicationgroup:sample-replicationgroupid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticache::replicationgroup|replicationgroupid=sample-replicationgroupid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.ReplicationGroupId": "sample-replicationgroupid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:548fa69bf6c12ad587a9105435525ab330a2200d",
+   "nameCandidates": [
+    "sample-replicationgroupid",
+    "sample-replicationgroupid (ElastiCache Replication Group)",
+    "sample-replicationgroupid (ElastiCache Replication Group, us-gov-west-1)",
+    "sample-replicationgroupid (ElastiCache Replication Group, us-gov-west-1, 210987654321)",
+    "sample-replicationgroupid (548fa69b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "ReplicationGroupId": "sample-replicationgroupid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::ReplicationGroup",
+   "name": "sample-replicationgroupid",
+   "providerResourceId": "AWS/ElastiCache ReplicationGroupId=sample-replicationgroupid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticache::replicationgroup|replicationgroupid=sample-replicationgroupid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.ReplicationGroupId": "sample-replicationgroupid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:3651b3ac3cbd0df2b7816824e975ea69cd7d2b61",
+   "nameCandidates": [
+    "sample-replicationgroupid",
+    "sample-replicationgroupid (ElastiCache Replication Group)",
+    "sample-replicationgroupid (ElastiCache Replication Group, eu-west-1)",
+    "sample-replicationgroupid (3651b3ac)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "ReplicationGroupId": "sample-replicationgroupid",
+   "CacheClusterId": "sample-cacheclusterid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::CacheCluster",
+   "name": "sample-cacheclusterid",
+   "providerResourceId": "arn:aws:elasticache:eu-west-1:210987654321:cluster:sample-cacheclusterid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticache::cachecluster|cacheclusterid=sample-cacheclusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.CacheClusterId": "sample-cacheclusterid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:31217682dacd4f3ca319ee8c93ab22ee808f48f1",
+   "nameCandidates": [
+    "sample-cacheclusterid",
+    "sample-cacheclusterid (ElastiCache Cluster)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1, 210987654321)",
+    "sample-cacheclusterid (31217682)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "clusterId": "sample-clusterid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::ServerlessCache",
+   "name": "sample-clusterid",
+   "providerResourceId": "arn:aws:elasticache:eu-west-1:210987654321:serverlesscache:sample-clusterid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticache::serverlesscache|clusterid=sample-clusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.clusterId": "sample-clusterid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:d7d094e39e3280608238c1cea20e9c5061e3e774",
+   "nameCandidates": [
+    "sample-clusterid",
+    "sample-clusterid (ElastiCache Serverless Cache)",
+    "sample-clusterid (ElastiCache Serverless Cache, eu-west-1)",
+    "sample-clusterid (ElastiCache Serverless Cache, eu-west-1, 210987654321)",
+    "sample-clusterid (d7d094e3)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "clusterId": "sample-clusterid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::ServerlessCache",
+   "name": "sample-clusterid",
+   "providerResourceId": "arn:aws-us-gov:elasticache:us-gov-west-1:210987654321:serverlesscache:sample-clusterid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::elasticache::serverlesscache|clusterid=sample-clusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.clusterId": "sample-clusterid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:b8f2858aa780faf22dd56239dfba689e14fba92f",
+   "nameCandidates": [
+    "sample-clusterid",
+    "sample-clusterid (ElastiCache Serverless Cache)",
+    "sample-clusterid (ElastiCache Serverless Cache, us-gov-west-1)",
+    "sample-clusterid (ElastiCache Serverless Cache, us-gov-west-1, 210987654321)",
+    "sample-clusterid (b8f2858a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "clusterId": "sample-clusterid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::ServerlessCache",
+   "name": "sample-clusterid",
+   "providerResourceId": "AWS/ElastiCache clusterId=sample-clusterid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::elasticache::serverlesscache|clusterid=sample-clusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.clusterId": "sample-clusterid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6fc98f75bc9b688e2f882ba632f7e02233ae4f1f",
+   "nameCandidates": [
+    "sample-clusterid",
+    "sample-clusterid (ElastiCache Serverless Cache)",
+    "sample-clusterid (ElastiCache Serverless Cache, eu-west-1)",
+    "sample-clusterid (6fc98f75)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ElastiCache",
+  "dimensions": {
+   "clusterId": "sample-clusterid",
+   "CacheClusterId": "sample-cacheclusterid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ElastiCache::CacheCluster",
+   "name": "sample-cacheclusterid",
+   "providerResourceId": "arn:aws:elasticache:eu-west-1:210987654321:cluster:sample-cacheclusterid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::elasticache::cachecluster|cacheclusterid=sample-cacheclusterid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.CacheClusterId": "sample-cacheclusterid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:31217682dacd4f3ca319ee8c93ab22ee808f48f1",
+   "nameCandidates": [
+    "sample-cacheclusterid",
+    "sample-cacheclusterid (ElastiCache Cluster)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1)",
+    "sample-cacheclusterid (ElastiCache Cluster, eu-west-1, 210987654321)",
+    "sample-cacheclusterid (31217682)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/MemoryDB",
+  "dimensions": {
+   "ClusterName": "sample-clustername"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::MemoryDB::Cluster",
+   "name": "sample-clustername",
+   "providerResourceId": "arn:aws:memorydb:eu-west-1:210987654321:cluster/sample-clustername",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::memorydb::cluster|clustername=sample-clustername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/MemoryDB",
+    "Dimensions.ClusterName": "sample-clustername",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b2e840d08031f4a0ef1320035f4f0081a8e17b91",
+   "nameCandidates": [
+    "sample-clustername",
+    "sample-clustername (MemoryDB Cluster)",
+    "sample-clustername (MemoryDB Cluster, eu-west-1)",
+    "sample-clustername (MemoryDB Cluster, eu-west-1, 210987654321)",
+    "sample-clustername (b2e840d0)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/MemoryDB",
+  "dimensions": {
+   "ClusterName": "sample-clustername"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::MemoryDB::Cluster",
+   "name": "sample-clustername",
+   "providerResourceId": "arn:aws-us-gov:memorydb:us-gov-west-1:210987654321:cluster/sample-clustername",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::memorydb::cluster|clustername=sample-clustername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/MemoryDB",
+    "Dimensions.ClusterName": "sample-clustername",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:fd7a679f99d4324f6b2e7d537e04a985b3940584",
+   "nameCandidates": [
+    "sample-clustername",
+    "sample-clustername (MemoryDB Cluster)",
+    "sample-clustername (MemoryDB Cluster, us-gov-west-1)",
+    "sample-clustername (MemoryDB Cluster, us-gov-west-1, 210987654321)",
+    "sample-clustername (fd7a679f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/MemoryDB",
+  "dimensions": {
+   "ClusterName": "sample-clustername"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::MemoryDB::Cluster",
+   "name": "sample-clustername",
+   "providerResourceId": "AWS/MemoryDB ClusterName=sample-clustername",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::memorydb::cluster|clustername=sample-clustername",
+   "telemetryAttributes": {
+    "Namespace": "AWS/MemoryDB",
+    "Dimensions.ClusterName": "sample-clustername",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:df35fd8cd1cdb826bc623c7df2eb0f64200e6ad6",
+   "nameCandidates": [
+    "sample-clustername",
+    "sample-clustername (MemoryDB Cluster)",
+    "sample-clustername (MemoryDB Cluster, eu-west-1)",
+    "sample-clustername (df35fd8c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Redshift",
+  "dimensions": {
+   "ClusterIdentifier": "sample-clusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Redshift::Cluster",
+   "name": "sample-clusteridentifier",
+   "providerResourceId": "arn:aws:redshift:eu-west-1:210987654321:cluster:sample-clusteridentifier",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::redshift::cluster|clusteridentifier=sample-clusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Redshift",
+    "Dimensions.ClusterIdentifier": "sample-clusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:2572290a3d40ecb120f5c5c3d2e6f2cf07f00f4a",
+   "nameCandidates": [
+    "sample-clusteridentifier",
+    "sample-clusteridentifier (Redshift Cluster)",
+    "sample-clusteridentifier (Redshift Cluster, eu-west-1)",
+    "sample-clusteridentifier (Redshift Cluster, eu-west-1, 210987654321)",
+    "sample-clusteridentifier (2572290a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Redshift",
+  "dimensions": {
+   "ClusterIdentifier": "sample-clusteridentifier"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Redshift::Cluster",
+   "name": "sample-clusteridentifier",
+   "providerResourceId": "arn:aws-us-gov:redshift:us-gov-west-1:210987654321:cluster:sample-clusteridentifier",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::redshift::cluster|clusteridentifier=sample-clusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Redshift",
+    "Dimensions.ClusterIdentifier": "sample-clusteridentifier",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:27e6940a54b5fcccc2608ae01c4058c5dae256d0",
+   "nameCandidates": [
+    "sample-clusteridentifier",
+    "sample-clusteridentifier (Redshift Cluster)",
+    "sample-clusteridentifier (Redshift Cluster, us-gov-west-1)",
+    "sample-clusteridentifier (Redshift Cluster, us-gov-west-1, 210987654321)",
+    "sample-clusteridentifier (27e6940a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Redshift",
+  "dimensions": {
+   "ClusterIdentifier": "sample-clusteridentifier"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Redshift::Cluster",
+   "name": "sample-clusteridentifier",
+   "providerResourceId": "AWS/Redshift ClusterIdentifier=sample-clusteridentifier",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::redshift::cluster|clusteridentifier=sample-clusteridentifier",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Redshift",
+    "Dimensions.ClusterIdentifier": "sample-clusteridentifier",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:1399c6d769dee671cca137516ff55f4461ee1784",
+   "nameCandidates": [
+    "sample-clusteridentifier",
+    "sample-clusteridentifier (Redshift Cluster)",
+    "sample-clusteridentifier (Redshift Cluster, eu-west-1)",
+    "sample-clusteridentifier (1399c6d7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ES",
+  "dimensions": {
+   "DomainName": "sample-domainname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::OpenSearchService::Domain",
+   "name": "sample-domainname",
+   "providerResourceId": "arn:aws:es:eu-west-1:210987654321:domain/sample-domainname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::opensearchservice::domain|domainname=sample-domainname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ES",
+    "Dimensions.DomainName": "sample-domainname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b34738a7635d13cf34234f311d21fd23f50a4a9a",
+   "nameCandidates": [
+    "sample-domainname",
+    "sample-domainname (OpenSearch Domain)",
+    "sample-domainname (OpenSearch Domain, eu-west-1)",
+    "sample-domainname (OpenSearch Domain, eu-west-1, 210987654321)",
+    "sample-domainname (b34738a7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ES",
+  "dimensions": {
+   "DomainName": "sample-domainname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::OpenSearchService::Domain",
+   "name": "sample-domainname",
+   "providerResourceId": "arn:aws-us-gov:es:us-gov-west-1:210987654321:domain/sample-domainname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::opensearchservice::domain|domainname=sample-domainname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ES",
+    "Dimensions.DomainName": "sample-domainname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:772b6574325ffe2756c41c3f93aa6478575aeaf9",
+   "nameCandidates": [
+    "sample-domainname",
+    "sample-domainname (OpenSearch Domain)",
+    "sample-domainname (OpenSearch Domain, us-gov-west-1)",
+    "sample-domainname (OpenSearch Domain, us-gov-west-1, 210987654321)",
+    "sample-domainname (772b6574)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ES",
+  "dimensions": {
+   "DomainName": "sample-domainname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::OpenSearchService::Domain",
+   "name": "sample-domainname",
+   "providerResourceId": "AWS/ES DomainName=sample-domainname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::opensearchservice::domain|domainname=sample-domainname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ES",
+    "Dimensions.DomainName": "sample-domainname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6d6ebbbf0fe7157c43b2a094a76dbf930b7e5791",
+   "nameCandidates": [
+    "sample-domainname",
+    "sample-domainname (OpenSearch Domain)",
+    "sample-domainname (OpenSearch Domain, eu-west-1)",
+    "sample-domainname (6d6ebbbf)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SQS",
+  "dimensions": {
+   "QueueName": "sample-queuename"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::SQS::Queue",
+   "name": "sample-queuename",
+   "providerResourceId": "arn:aws:sqs:eu-west-1:210987654321:sample-queuename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::sqs::queue|queuename=sample-queuename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SQS",
+    "Dimensions.QueueName": "sample-queuename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:bd9598b6ca24ccecaa687c9feedd2d58f85924c7",
+   "nameCandidates": [
+    "sample-queuename",
+    "sample-queuename (SQS Queue)",
+    "sample-queuename (SQS Queue, eu-west-1)",
+    "sample-queuename (SQS Queue, eu-west-1, 210987654321)",
+    "sample-queuename (bd9598b6)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SQS",
+  "dimensions": {
+   "QueueName": "sample-queuename"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::SQS::Queue",
+   "name": "sample-queuename",
+   "providerResourceId": "arn:aws-us-gov:sqs:us-gov-west-1:210987654321:sample-queuename",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::sqs::queue|queuename=sample-queuename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SQS",
+    "Dimensions.QueueName": "sample-queuename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:fd510400236510d2adde541266b9cbab2e7007de",
+   "nameCandidates": [
+    "sample-queuename",
+    "sample-queuename (SQS Queue)",
+    "sample-queuename (SQS Queue, us-gov-west-1)",
+    "sample-queuename (SQS Queue, us-gov-west-1, 210987654321)",
+    "sample-queuename (fd510400)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SQS",
+  "dimensions": {
+   "QueueName": "sample-queuename"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::SQS::Queue",
+   "name": "sample-queuename",
+   "providerResourceId": "AWS/SQS QueueName=sample-queuename",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::sqs::queue|queuename=sample-queuename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SQS",
+    "Dimensions.QueueName": "sample-queuename",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:8a031470c644b3b05a082f66c0ac48a457154d5c",
+   "nameCandidates": [
+    "sample-queuename",
+    "sample-queuename (SQS Queue)",
+    "sample-queuename (SQS Queue, eu-west-1)",
+    "sample-queuename (8a031470)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SNS",
+  "dimensions": {
+   "TopicName": "sample-topicname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::SNS::Topic",
+   "name": "sample-topicname",
+   "providerResourceId": "arn:aws:sns:eu-west-1:210987654321:sample-topicname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::sns::topic|topicname=sample-topicname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SNS",
+    "Dimensions.TopicName": "sample-topicname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:418f63fe13bb7bf299f5486f6476051abc61d461",
+   "nameCandidates": [
+    "sample-topicname",
+    "sample-topicname (SNS Topic)",
+    "sample-topicname (SNS Topic, eu-west-1)",
+    "sample-topicname (SNS Topic, eu-west-1, 210987654321)",
+    "sample-topicname (418f63fe)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SNS",
+  "dimensions": {
+   "TopicName": "sample-topicname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::SNS::Topic",
+   "name": "sample-topicname",
+   "providerResourceId": "arn:aws-us-gov:sns:us-gov-west-1:210987654321:sample-topicname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::sns::topic|topicname=sample-topicname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SNS",
+    "Dimensions.TopicName": "sample-topicname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:33dd1c3a0b6d953929b13a8f7009c40a752f6807",
+   "nameCandidates": [
+    "sample-topicname",
+    "sample-topicname (SNS Topic)",
+    "sample-topicname (SNS Topic, us-gov-west-1)",
+    "sample-topicname (SNS Topic, us-gov-west-1, 210987654321)",
+    "sample-topicname (33dd1c3a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SNS",
+  "dimensions": {
+   "TopicName": "sample-topicname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::SNS::Topic",
+   "name": "sample-topicname",
+   "providerResourceId": "AWS/SNS TopicName=sample-topicname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::sns::topic|topicname=sample-topicname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SNS",
+    "Dimensions.TopicName": "sample-topicname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:8d5faf7c8f3818af45d4832d0569b2a5b6175c5a",
+   "nameCandidates": [
+    "sample-topicname",
+    "sample-topicname (SNS Topic)",
+    "sample-topicname (SNS Topic, eu-west-1)",
+    "sample-topicname (8d5faf7c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Kinesis",
+  "dimensions": {
+   "StreamName": "sample-streamname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Kinesis::Stream",
+   "name": "sample-streamname",
+   "providerResourceId": "arn:aws:kinesis:eu-west-1:210987654321:stream/sample-streamname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::kinesis::stream|streamname=sample-streamname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kinesis",
+    "Dimensions.StreamName": "sample-streamname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f26972f0a596ae2ae941f389d2d97970b025b458",
+   "nameCandidates": [
+    "sample-streamname",
+    "sample-streamname (Kinesis Data Stream)",
+    "sample-streamname (Kinesis Data Stream, eu-west-1)",
+    "sample-streamname (Kinesis Data Stream, eu-west-1, 210987654321)",
+    "sample-streamname (f26972f0)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Kinesis",
+  "dimensions": {
+   "StreamName": "sample-streamname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Kinesis::Stream",
+   "name": "sample-streamname",
+   "providerResourceId": "arn:aws-us-gov:kinesis:us-gov-west-1:210987654321:stream/sample-streamname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::kinesis::stream|streamname=sample-streamname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kinesis",
+    "Dimensions.StreamName": "sample-streamname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:0716927c777c4867793f798b122698d9870d2f1b",
+   "nameCandidates": [
+    "sample-streamname",
+    "sample-streamname (Kinesis Data Stream)",
+    "sample-streamname (Kinesis Data Stream, us-gov-west-1)",
+    "sample-streamname (Kinesis Data Stream, us-gov-west-1, 210987654321)",
+    "sample-streamname (0716927c)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Kinesis",
+  "dimensions": {
+   "StreamName": "sample-streamname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Kinesis::Stream",
+   "name": "sample-streamname",
+   "providerResourceId": "AWS/Kinesis StreamName=sample-streamname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::kinesis::stream|streamname=sample-streamname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kinesis",
+    "Dimensions.StreamName": "sample-streamname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:f785d16eb45ef8c6dbfb5abfbfe5837e73d6aa0a",
+   "nameCandidates": [
+    "sample-streamname",
+    "sample-streamname (Kinesis Data Stream)",
+    "sample-streamname (Kinesis Data Stream, eu-west-1)",
+    "sample-streamname (f785d16e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Firehose",
+  "dimensions": {
+   "DeliveryStreamName": "sample-deliverystreamname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::KinesisFirehose::DeliveryStream",
+   "name": "sample-deliverystreamname",
+   "providerResourceId": "arn:aws:firehose:eu-west-1:210987654321:deliverystream/sample-deliverystreamname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::kinesisfirehose::deliverystream|deliverystreamname=sample-deliverystreamname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Firehose",
+    "Dimensions.DeliveryStreamName": "sample-deliverystreamname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:dde675be9923d0a8d39367207c9dd54792e8dc65",
+   "nameCandidates": [
+    "sample-deliverystreamname",
+    "sample-deliverystreamname (Data Firehose Stream)",
+    "sample-deliverystreamname (Data Firehose Stream, eu-west-1)",
+    "sample-deliverystreamname (Data Firehose Stream, eu-west-1, 210987654321)",
+    "sample-deliverystreamname (dde675be)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Firehose",
+  "dimensions": {
+   "DeliveryStreamName": "sample-deliverystreamname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::KinesisFirehose::DeliveryStream",
+   "name": "sample-deliverystreamname",
+   "providerResourceId": "arn:aws-us-gov:firehose:us-gov-west-1:210987654321:deliverystream/sample-deliverystreamname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::kinesisfirehose::deliverystream|deliverystreamname=sample-deliverystreamname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Firehose",
+    "Dimensions.DeliveryStreamName": "sample-deliverystreamname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:96ff12b889cea1945fda9537067bc7b257700479",
+   "nameCandidates": [
+    "sample-deliverystreamname",
+    "sample-deliverystreamname (Data Firehose Stream)",
+    "sample-deliverystreamname (Data Firehose Stream, us-gov-west-1)",
+    "sample-deliverystreamname (Data Firehose Stream, us-gov-west-1, 210987654321)",
+    "sample-deliverystreamname (96ff12b8)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Firehose",
+  "dimensions": {
+   "DeliveryStreamName": "sample-deliverystreamname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::KinesisFirehose::DeliveryStream",
+   "name": "sample-deliverystreamname",
+   "providerResourceId": "AWS/Firehose DeliveryStreamName=sample-deliverystreamname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::kinesisfirehose::deliverystream|deliverystreamname=sample-deliverystreamname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Firehose",
+    "Dimensions.DeliveryStreamName": "sample-deliverystreamname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ff0ea0378bd6db4770db4b7e974e59eb03f08d63",
+   "nameCandidates": [
+    "sample-deliverystreamname",
+    "sample-deliverystreamname (Data Firehose Stream)",
+    "sample-deliverystreamname (Data Firehose Stream, eu-west-1)",
+    "sample-deliverystreamname (ff0ea037)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AmazonMQ",
+  "dimensions": {
+   "Broker": "sample-broker"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AmazonMQ::Broker",
+   "name": "sample-broker",
+   "providerResourceId": "AWS/AmazonMQ Broker=sample-broker",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::amazonmq::broker|broker=sample-broker",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AmazonMQ",
+    "Dimensions.Broker": "sample-broker",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:fcfde7361f5c0986b5b6f0878ae615aa53b12edd",
+   "nameCandidates": [
+    "sample-broker",
+    "sample-broker (Amazon MQ Broker)",
+    "sample-broker (Amazon MQ Broker, eu-west-1)",
+    "sample-broker (Amazon MQ Broker, eu-west-1, 210987654321)",
+    "sample-broker (fcfde736)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AmazonMQ",
+  "dimensions": {
+   "Broker": "sample-broker"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::AmazonMQ::Broker",
+   "name": "sample-broker",
+   "providerResourceId": "AWS/AmazonMQ Broker=sample-broker",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::amazonmq::broker|broker=sample-broker",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AmazonMQ",
+    "Dimensions.Broker": "sample-broker",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:6fce3b298b7fa53fd181ec35a3e19e0c30917957",
+   "nameCandidates": [
+    "sample-broker",
+    "sample-broker (Amazon MQ Broker)",
+    "sample-broker (Amazon MQ Broker, us-gov-west-1)",
+    "sample-broker (Amazon MQ Broker, us-gov-west-1, 210987654321)",
+    "sample-broker (6fce3b29)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AmazonMQ",
+  "dimensions": {
+   "Broker": "sample-broker"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AmazonMQ::Broker",
+   "name": "sample-broker",
+   "providerResourceId": "AWS/AmazonMQ Broker=sample-broker",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::amazonmq::broker|broker=sample-broker",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AmazonMQ",
+    "Dimensions.Broker": "sample-broker",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6f168e7aaa1c33ef4b1ee556fd4872193ae5191e",
+   "nameCandidates": [
+    "sample-broker",
+    "sample-broker (Amazon MQ Broker)",
+    "sample-broker (Amazon MQ Broker, eu-west-1)",
+    "sample-broker (6f168e7a)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Kafka",
+  "dimensions": {
+   "Cluster Name": "sample-cluster name"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::MSK::Cluster",
+   "name": "sample-cluster name",
+   "providerResourceId": "AWS/Kafka Cluster Name=sample-cluster name",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::msk::cluster|cluster name=sample-cluster name",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kafka",
+    "Dimensions.Cluster Name": "sample-cluster name",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:bdced492501d490dc870bb1b2215a3f631432a75",
+   "nameCandidates": [
+    "sample-cluster name",
+    "sample-cluster name (MSK Cluster)",
+    "sample-cluster name (MSK Cluster, eu-west-1)",
+    "sample-cluster name (MSK Cluster, eu-west-1, 210987654321)",
+    "sample-cluster name (bdced492)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Kafka",
+  "dimensions": {
+   "Cluster Name": "sample-cluster name"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::MSK::Cluster",
+   "name": "sample-cluster name",
+   "providerResourceId": "AWS/Kafka Cluster Name=sample-cluster name",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::msk::cluster|cluster name=sample-cluster name",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kafka",
+    "Dimensions.Cluster Name": "sample-cluster name",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:da4ab5fb356de441ce885ba21d4578b9fd8f65f0",
+   "nameCandidates": [
+    "sample-cluster name",
+    "sample-cluster name (MSK Cluster)",
+    "sample-cluster name (MSK Cluster, us-gov-west-1)",
+    "sample-cluster name (MSK Cluster, us-gov-west-1, 210987654321)",
+    "sample-cluster name (da4ab5fb)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Kafka",
+  "dimensions": {
+   "Cluster Name": "sample-cluster name"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::MSK::Cluster",
+   "name": "sample-cluster name",
+   "providerResourceId": "AWS/Kafka Cluster Name=sample-cluster name",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::msk::cluster|cluster name=sample-cluster name",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kafka",
+    "Dimensions.Cluster Name": "sample-cluster name",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:2dd954cba508615015f1e573ae0a76db727a44ca",
+   "nameCandidates": [
+    "sample-cluster name",
+    "sample-cluster name (MSK Cluster)",
+    "sample-cluster name (MSK Cluster, eu-west-1)",
+    "sample-cluster name (2dd954cb)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Events",
+  "dimensions": {
+   "RuleName": "sample-rulename"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Events::Rule",
+   "name": "sample-rulename",
+   "providerResourceId": "arn:aws:events:eu-west-1:210987654321:rule/sample-rulename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::events::rule|rulename=sample-rulename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "sample-rulename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:fb714c60e34035d2873270aa9097ceade8372cbb",
+   "nameCandidates": [
+    "sample-rulename",
+    "sample-rulename (EventBridge Rule)",
+    "sample-rulename (EventBridge Rule, eu-west-1)",
+    "sample-rulename (EventBridge Rule, eu-west-1, 210987654321)",
+    "sample-rulename (fb714c60)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Events",
+  "dimensions": {
+   "RuleName": "sample-rulename"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Events::Rule",
+   "name": "sample-rulename",
+   "providerResourceId": "arn:aws-us-gov:events:us-gov-west-1:210987654321:rule/sample-rulename",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::events::rule|rulename=sample-rulename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "sample-rulename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:9e2cff3360b523ddce60a165d99130c4d2928c70",
+   "nameCandidates": [
+    "sample-rulename",
+    "sample-rulename (EventBridge Rule)",
+    "sample-rulename (EventBridge Rule, us-gov-west-1)",
+    "sample-rulename (EventBridge Rule, us-gov-west-1, 210987654321)",
+    "sample-rulename (9e2cff33)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Events",
+  "dimensions": {
+   "RuleName": "sample-rulename"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Events::Rule",
+   "name": "sample-rulename",
+   "providerResourceId": "AWS/Events RuleName=sample-rulename",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::events::rule|rulename=sample-rulename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "sample-rulename",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:fb800150acca3244610507801b33b3d262cb0a1c",
+   "nameCandidates": [
+    "sample-rulename",
+    "sample-rulename (EventBridge Rule)",
+    "sample-rulename (EventBridge Rule, eu-west-1)",
+    "sample-rulename (fb800150)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Events",
+  "dimensions": {
+   "RuleName": "sample-rulename",
+   "EventBusName": "sample-eventbusname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Events::Rule",
+   "name": "sample-rulename",
+   "providerResourceId": "arn:aws:events:eu-west-1:210987654321:rule/sample-eventbusname/sample-rulename",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::events::rule|rulename=sample-rulename",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "sample-rulename",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:fb714c60e34035d2873270aa9097ceade8372cbb",
+   "nameCandidates": [
+    "sample-rulename",
+    "sample-rulename (EventBridge Rule)",
+    "sample-rulename (EventBridge Rule, eu-west-1)",
+    "sample-rulename (EventBridge Rule, eu-west-1, 210987654321)",
+    "sample-rulename (fb714c60)"
+   ]
+  }
+ },
+ {
+  "namespace": "Glue",
+  "dimensions": {
+   "JobName": "sample-jobname",
+   "JobRunId": "ALL"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Glue::Job",
+   "name": "sample-jobname",
+   "providerResourceId": "arn:aws:glue:eu-west-1:210987654321:job/sample-jobname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::glue::job|jobname=sample-jobname",
+   "telemetryAttributes": {
+    "Namespace": "Glue",
+    "Dimensions.JobName": "sample-jobname",
+    "Dimensions.JobRunId": "ALL",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:31eb3b48f4b9c996ce8e264ad175cb57d6cadf55",
+   "nameCandidates": [
+    "sample-jobname",
+    "sample-jobname (Glue Job)",
+    "sample-jobname (Glue Job, eu-west-1)",
+    "sample-jobname (Glue Job, eu-west-1, 210987654321)",
+    "sample-jobname (31eb3b48)"
+   ]
+  }
+ },
+ {
+  "namespace": "Glue",
+  "dimensions": {
+   "JobName": "sample-jobname",
+   "JobRunId": "ALL"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Glue::Job",
+   "name": "sample-jobname",
+   "providerResourceId": "arn:aws-us-gov:glue:us-gov-west-1:210987654321:job/sample-jobname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::glue::job|jobname=sample-jobname",
+   "telemetryAttributes": {
+    "Namespace": "Glue",
+    "Dimensions.JobName": "sample-jobname",
+    "Dimensions.JobRunId": "ALL",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:b27dd1e0f43b442aad328bbd74a71050b6f38923",
+   "nameCandidates": [
+    "sample-jobname",
+    "sample-jobname (Glue Job)",
+    "sample-jobname (Glue Job, us-gov-west-1)",
+    "sample-jobname (Glue Job, us-gov-west-1, 210987654321)",
+    "sample-jobname (b27dd1e0)"
+   ]
+  }
+ },
+ {
+  "namespace": "Glue",
+  "dimensions": {
+   "JobName": "sample-jobname",
+   "JobRunId": "ALL"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Glue::Job",
+   "name": "sample-jobname",
+   "providerResourceId": "Glue JobName=sample-jobname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::glue::job|jobname=sample-jobname",
+   "telemetryAttributes": {
+    "Namespace": "Glue",
+    "Dimensions.JobName": "sample-jobname",
+    "Dimensions.JobRunId": "ALL",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ddd8120af772b2ea1466e799e19f99fad0abbed8",
+   "nameCandidates": [
+    "sample-jobname",
+    "sample-jobname (Glue Job)",
+    "sample-jobname (Glue Job, eu-west-1)",
+    "sample-jobname (ddd8120a)"
+   ]
+  }
+ },
+ {
+  "namespace": "Glue",
+  "dimensions": {
+   "JobName": "sample-jobname",
+   "JobRunId": "Other"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": null
+ },
+ {
+  "namespace": "AWS/Athena",
+  "dimensions": {
+   "WorkGroup": "sample-workgroup"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Athena::WorkGroup",
+   "name": "sample-workgroup",
+   "providerResourceId": "arn:aws:athena:eu-west-1:210987654321:workgroup/sample-workgroup",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::athena::workgroup|workgroup=sample-workgroup",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Athena",
+    "Dimensions.WorkGroup": "sample-workgroup",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:bbab523fc6d2246f21d8165e227f057f9c71eaa2",
+   "nameCandidates": [
+    "sample-workgroup",
+    "sample-workgroup (Athena Workgroup)",
+    "sample-workgroup (Athena Workgroup, eu-west-1)",
+    "sample-workgroup (Athena Workgroup, eu-west-1, 210987654321)",
+    "sample-workgroup (bbab523f)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Athena",
+  "dimensions": {
+   "WorkGroup": "sample-workgroup"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Athena::WorkGroup",
+   "name": "sample-workgroup",
+   "providerResourceId": "arn:aws-us-gov:athena:us-gov-west-1:210987654321:workgroup/sample-workgroup",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::athena::workgroup|workgroup=sample-workgroup",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Athena",
+    "Dimensions.WorkGroup": "sample-workgroup",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:43262d333dc60b77c4e10a8612830e86533faf99",
+   "nameCandidates": [
+    "sample-workgroup",
+    "sample-workgroup (Athena Workgroup)",
+    "sample-workgroup (Athena Workgroup, us-gov-west-1)",
+    "sample-workgroup (Athena Workgroup, us-gov-west-1, 210987654321)",
+    "sample-workgroup (43262d33)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Athena",
+  "dimensions": {
+   "WorkGroup": "sample-workgroup"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Athena::WorkGroup",
+   "name": "sample-workgroup",
+   "providerResourceId": "AWS/Athena WorkGroup=sample-workgroup",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::athena::workgroup|workgroup=sample-workgroup",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Athena",
+    "Dimensions.WorkGroup": "sample-workgroup",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:269802eb9e87fce8e6c92d4157a5ac52c6ed8861",
+   "nameCandidates": [
+    "sample-workgroup",
+    "sample-workgroup (Athena Workgroup)",
+    "sample-workgroup (Athena Workgroup, eu-west-1)",
+    "sample-workgroup (269802eb)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiName": "sample-apiname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGateway::RestApi",
+   "name": "sample-apiname",
+   "providerResourceId": "AWS/ApiGateway ApiName=sample-apiname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::apigateway::restapi|apiname=sample-apiname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiName": "sample-apiname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ae489add953252425a716caf691fd7aba1e590c6",
+   "nameCandidates": [
+    "sample-apiname",
+    "sample-apiname (API Gateway REST API)",
+    "sample-apiname (API Gateway REST API, eu-west-1)",
+    "sample-apiname (API Gateway REST API, eu-west-1, 210987654321)",
+    "sample-apiname (ae489add)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiName": "sample-apiname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGateway::RestApi",
+   "name": "sample-apiname",
+   "providerResourceId": "AWS/ApiGateway ApiName=sample-apiname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::apigateway::restapi|apiname=sample-apiname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiName": "sample-apiname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:c22ab9220cb2f8ec9099e934945223dfe0d2f662",
+   "nameCandidates": [
+    "sample-apiname",
+    "sample-apiname (API Gateway REST API)",
+    "sample-apiname (API Gateway REST API, us-gov-west-1)",
+    "sample-apiname (API Gateway REST API, us-gov-west-1, 210987654321)",
+    "sample-apiname (c22ab922)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiName": "sample-apiname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGateway::RestApi",
+   "name": "sample-apiname",
+   "providerResourceId": "AWS/ApiGateway ApiName=sample-apiname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::apigateway::restapi|apiname=sample-apiname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiName": "sample-apiname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:498a96887abd55eec9d20fc58c398bd0abec400a",
+   "nameCandidates": [
+    "sample-apiname",
+    "sample-apiname (API Gateway REST API)",
+    "sample-apiname (API Gateway REST API, eu-west-1)",
+    "sample-apiname (498a9688)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiId": "a1b2c3d4e5"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGatewayV2::Api",
+   "name": "a1b2c3d4e5",
+   "providerResourceId": "arn:aws:apigateway:eu-west-1::/apis/a1b2c3d4e5",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::apigatewayv2::api|apiid=a1b2c3d4e5",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiId": "a1b2c3d4e5",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:2a0f89d777555c2e3126a423958512868ef5b8aa",
+   "nameCandidates": [
+    "a1b2c3d4e5",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API)",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API, eu-west-1)",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API, eu-west-1, 210987654321)",
+    "a1b2c3d4e5 (2a0f89d7)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiId": "a1b2c3d4e5"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGatewayV2::Api",
+   "name": "a1b2c3d4e5",
+   "providerResourceId": "arn:aws-us-gov:apigateway:us-gov-west-1::/apis/a1b2c3d4e5",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::apigatewayv2::api|apiid=a1b2c3d4e5",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiId": "a1b2c3d4e5",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:4567cb9bdccf61247c2d4a0f320bd97607372994",
+   "nameCandidates": [
+    "a1b2c3d4e5",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API)",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API, us-gov-west-1)",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API, us-gov-west-1, 210987654321)",
+    "a1b2c3d4e5 (4567cb9b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiId": "a1b2c3d4e5"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGatewayV2::Api",
+   "name": "a1b2c3d4e5",
+   "providerResourceId": "arn:aws:apigateway:eu-west-1::/apis/a1b2c3d4e5",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::apigatewayv2::api|apiid=a1b2c3d4e5",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiId": "a1b2c3d4e5",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:6f0ba484001bff396718d46011bef1a95da29444",
+   "nameCandidates": [
+    "a1b2c3d4e5",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API)",
+    "a1b2c3d4e5 (API Gateway HTTP or WebSocket API, eu-west-1)",
+    "a1b2c3d4e5 (6f0ba484)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/ApiGateway",
+  "dimensions": {
+   "ApiId": "a1b2c3d4e5",
+   "ApiName": "sample-apiname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::ApiGateway::RestApi",
+   "name": "sample-apiname",
+   "providerResourceId": "AWS/ApiGateway ApiName=sample-apiname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::apigateway::restapi|apiname=sample-apiname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiName": "sample-apiname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ae489add953252425a716caf691fd7aba1e590c6",
+   "nameCandidates": [
+    "sample-apiname",
+    "sample-apiname (API Gateway REST API)",
+    "sample-apiname (API Gateway REST API, eu-west-1)",
+    "sample-apiname (API Gateway REST API, eu-west-1, 210987654321)",
+    "sample-apiname (ae489add)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppSync",
+  "dimensions": {
+   "GraphQLAPIId": "sample-graphqlapiid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AppSync::GraphQLApi",
+   "name": "sample-graphqlapiid",
+   "providerResourceId": "arn:aws:appsync:eu-west-1:210987654321:apis/sample-graphqlapiid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::appsync::graphqlapi|graphqlapiid=sample-graphqlapiid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppSync",
+    "Dimensions.GraphQLAPIId": "sample-graphqlapiid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:ea4e96dac04a4a343e1532fef233146966acc2a6",
+   "nameCandidates": [
+    "sample-graphqlapiid",
+    "sample-graphqlapiid (AppSync GraphQL API)",
+    "sample-graphqlapiid (AppSync GraphQL API, eu-west-1)",
+    "sample-graphqlapiid (AppSync GraphQL API, eu-west-1, 210987654321)",
+    "sample-graphqlapiid (ea4e96da)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppSync",
+  "dimensions": {
+   "GraphQLAPIId": "sample-graphqlapiid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::AppSync::GraphQLApi",
+   "name": "sample-graphqlapiid",
+   "providerResourceId": "arn:aws-us-gov:appsync:us-gov-west-1:210987654321:apis/sample-graphqlapiid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::appsync::graphqlapi|graphqlapiid=sample-graphqlapiid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppSync",
+    "Dimensions.GraphQLAPIId": "sample-graphqlapiid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:13c52a442ccedb8d5f7c9bae02e420e8bd07d97f",
+   "nameCandidates": [
+    "sample-graphqlapiid",
+    "sample-graphqlapiid (AppSync GraphQL API)",
+    "sample-graphqlapiid (AppSync GraphQL API, us-gov-west-1)",
+    "sample-graphqlapiid (AppSync GraphQL API, us-gov-west-1, 210987654321)",
+    "sample-graphqlapiid (13c52a44)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/AppSync",
+  "dimensions": {
+   "GraphQLAPIId": "sample-graphqlapiid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::AppSync::GraphQLApi",
+   "name": "sample-graphqlapiid",
+   "providerResourceId": "AWS/AppSync GraphQLAPIId=sample-graphqlapiid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::appsync::graphqlapi|graphqlapiid=sample-graphqlapiid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppSync",
+    "Dimensions.GraphQLAPIId": "sample-graphqlapiid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:39480c1b779cbee61b1f730c3ed90f216052cca1",
+   "nameCandidates": [
+    "sample-graphqlapiid",
+    "sample-graphqlapiid (AppSync GraphQL API)",
+    "sample-graphqlapiid (AppSync GraphQL API, eu-west-1)",
+    "sample-graphqlapiid (39480c1b)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/CertificateManager",
+  "dimensions": {
+   "CertificateArn": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::CertificateManager::Certificate",
+   "name": "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "providerResourceId": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::certificatemanager::certificate|certificatearn=arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CertificateManager",
+    "Dimensions.CertificateArn": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:7a19bea235a2c453dae53409296c5328769a392a",
+   "nameCandidates": [
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate, eu-west-1)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate, eu-west-1, 210987654321)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (7a19bea2)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/CertificateManager",
+  "dimensions": {
+   "CertificateArn": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::CertificateManager::Certificate",
+   "name": "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "providerResourceId": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::certificatemanager::certificate|certificatearn=arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CertificateManager",
+    "Dimensions.CertificateArn": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:ec22fc555f5bc9a28b90549a236aae67d6db1e70",
+   "nameCandidates": [
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate, us-gov-west-1)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate, us-gov-west-1, 210987654321)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ec22fc55)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/CertificateManager",
+  "dimensions": {
+   "CertificateArn": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::CertificateManager::Certificate",
+   "name": "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "providerResourceId": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::certificatemanager::certificate|certificatearn=arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CertificateManager",
+    "Dimensions.CertificateArn": "arn:aws:acm:eu-west-1:210987654321:certificate/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:71b7dc111ab1d7840b29f4281c58e4aaf1feedcb",
+   "nameCandidates": [
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (ACM Certificate, eu-west-1)",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d (71b7dc11)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/KMS",
+  "dimensions": {
+   "KeyId": "sample-keyid"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::KMS::Key",
+   "name": "sample-keyid",
+   "providerResourceId": "arn:aws:kms:eu-west-1:210987654321:key/sample-keyid",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::kms::key|keyid=sample-keyid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/KMS",
+    "Dimensions.KeyId": "sample-keyid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b0c67798b326e2d03f779a0aa648876703067af9",
+   "nameCandidates": [
+    "sample-keyid",
+    "sample-keyid (KMS Key)",
+    "sample-keyid (KMS Key, eu-west-1)",
+    "sample-keyid (KMS Key, eu-west-1, 210987654321)",
+    "sample-keyid (b0c67798)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/KMS",
+  "dimensions": {
+   "KeyId": "sample-keyid"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::KMS::Key",
+   "name": "sample-keyid",
+   "providerResourceId": "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/sample-keyid",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::kms::key|keyid=sample-keyid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/KMS",
+    "Dimensions.KeyId": "sample-keyid",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:279d73c40089b7f8a4845fc1c718614378347276",
+   "nameCandidates": [
+    "sample-keyid",
+    "sample-keyid (KMS Key)",
+    "sample-keyid (KMS Key, us-gov-west-1)",
+    "sample-keyid (KMS Key, us-gov-west-1, 210987654321)",
+    "sample-keyid (279d73c4)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/KMS",
+  "dimensions": {
+   "KeyId": "sample-keyid"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::KMS::Key",
+   "name": "sample-keyid",
+   "providerResourceId": "AWS/KMS KeyId=sample-keyid",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::kms::key|keyid=sample-keyid",
+   "telemetryAttributes": {
+    "Namespace": "AWS/KMS",
+    "Dimensions.KeyId": "sample-keyid",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:3901a7019b66023e873ef50beea5d41640c7c2ee",
+   "nameCandidates": [
+    "sample-keyid",
+    "sample-keyid (KMS Key)",
+    "sample-keyid (KMS Key, eu-west-1)",
+    "sample-keyid (3901a701)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Cognito",
+  "dimensions": {
+   "UserPool": "sample-userpool"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Cognito::UserPool",
+   "name": "sample-userpool",
+   "providerResourceId": "arn:aws:cognito-idp:eu-west-1:210987654321:userpool/sample-userpool",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::cognito::userpool|userpool=sample-userpool",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Cognito",
+    "Dimensions.UserPool": "sample-userpool",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:9fa40650da4e0e6ea07337569b4b6da1e711e674",
+   "nameCandidates": [
+    "sample-userpool",
+    "sample-userpool (Cognito User Pool)",
+    "sample-userpool (Cognito User Pool, eu-west-1)",
+    "sample-userpool (Cognito User Pool, eu-west-1, 210987654321)",
+    "sample-userpool (9fa40650)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Cognito",
+  "dimensions": {
+   "UserPool": "sample-userpool"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Cognito::UserPool",
+   "name": "sample-userpool",
+   "providerResourceId": "arn:aws-us-gov:cognito-idp:us-gov-west-1:210987654321:userpool/sample-userpool",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::cognito::userpool|userpool=sample-userpool",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Cognito",
+    "Dimensions.UserPool": "sample-userpool",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:09cc73b99f206cd29bc85e621e86784a651a3172",
+   "nameCandidates": [
+    "sample-userpool",
+    "sample-userpool (Cognito User Pool)",
+    "sample-userpool (Cognito User Pool, us-gov-west-1)",
+    "sample-userpool (Cognito User Pool, us-gov-west-1, 210987654321)",
+    "sample-userpool (09cc73b9)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Cognito",
+  "dimensions": {
+   "UserPool": "sample-userpool"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Cognito::UserPool",
+   "name": "sample-userpool",
+   "providerResourceId": "AWS/Cognito UserPool=sample-userpool",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::cognito::userpool|userpool=sample-userpool",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Cognito",
+    "Dimensions.UserPool": "sample-userpool",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:dc7487e01e2d63ecdf9f2ea10d80c879c030959d",
+   "nameCandidates": [
+    "sample-userpool",
+    "sample-userpool (Cognito User Pool)",
+    "sample-userpool (Cognito User Pool, eu-west-1)",
+    "sample-userpool (dc7487e0)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SageMaker",
+  "dimensions": {
+   "EndpointName": "Fraud-Model"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::SageMaker::Endpoint",
+   "name": "Fraud-Model",
+   "providerResourceId": "arn:aws:sagemaker:eu-west-1:210987654321:endpoint/fraud-model",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::sagemaker::endpoint|endpointname=fraud-model",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SageMaker",
+    "Dimensions.EndpointName": "Fraud-Model",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:472ccf0466dc6aad9ae6f66a4619204f8dfaf163",
+   "nameCandidates": [
+    "Fraud-Model",
+    "Fraud-Model (SageMaker Endpoint)",
+    "Fraud-Model (SageMaker Endpoint, eu-west-1)",
+    "Fraud-Model (SageMaker Endpoint, eu-west-1, 210987654321)",
+    "Fraud-Model (472ccf04)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SageMaker",
+  "dimensions": {
+   "EndpointName": "Fraud-Model"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::SageMaker::Endpoint",
+   "name": "Fraud-Model",
+   "providerResourceId": "arn:aws-us-gov:sagemaker:us-gov-west-1:210987654321:endpoint/fraud-model",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::sagemaker::endpoint|endpointname=fraud-model",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SageMaker",
+    "Dimensions.EndpointName": "Fraud-Model",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:4371bcb8be83c35fa7d0c9b2fb2780ec2f044edb",
+   "nameCandidates": [
+    "Fraud-Model",
+    "Fraud-Model (SageMaker Endpoint)",
+    "Fraud-Model (SageMaker Endpoint, us-gov-west-1)",
+    "Fraud-Model (SageMaker Endpoint, us-gov-west-1, 210987654321)",
+    "Fraud-Model (4371bcb8)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/SageMaker",
+  "dimensions": {
+   "EndpointName": "Fraud-Model"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::SageMaker::Endpoint",
+   "name": "Fraud-Model",
+   "providerResourceId": "AWS/SageMaker EndpointName=Fraud-Model",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::sagemaker::endpoint|endpointname=fraud-model",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SageMaker",
+    "Dimensions.EndpointName": "Fraud-Model",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:79e1b17e7adbaba3ff3a3a9dbbdb8d48fde623a6",
+   "nameCandidates": [
+    "Fraud-Model",
+    "Fraud-Model (SageMaker Endpoint)",
+    "Fraud-Model (SageMaker Endpoint, eu-west-1)",
+    "Fraud-Model (79e1b17e)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Logs",
+  "dimensions": {
+   "LogGroupName": "sample-loggroupname"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Logs::LogGroup",
+   "name": "sample-loggroupname",
+   "providerResourceId": "arn:aws:logs:eu-west-1:210987654321:log-group:sample-loggroupname",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::logs::loggroup|loggroupname=sample-loggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Logs",
+    "Dimensions.LogGroupName": "sample-loggroupname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:8f5113bccd6ae1c06d93b0ab462ee6cf94989125",
+   "nameCandidates": [
+    "sample-loggroupname",
+    "sample-loggroupname (CloudWatch Log Group)",
+    "sample-loggroupname (CloudWatch Log Group, eu-west-1)",
+    "sample-loggroupname (CloudWatch Log Group, eu-west-1, 210987654321)",
+    "sample-loggroupname (8f5113bc)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Logs",
+  "dimensions": {
+   "LogGroupName": "sample-loggroupname"
+  },
+  "accountId": "210987654321",
+  "region": "us-gov-west-1",
+  "resource": {
+   "resourceType": "AWS::Logs::LogGroup",
+   "name": "sample-loggroupname",
+   "providerResourceId": "arn:aws-us-gov:logs:us-gov-west-1:210987654321:log-group:sample-loggroupname",
+   "accountId": "210987654321",
+   "region": "us-gov-west-1",
+   "identityKey": "aws|210987654321|us-gov-west-1|aws::logs::loggroup|loggroupname=sample-loggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Logs",
+    "Dimensions.LogGroupName": "sample-loggroupname",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "us-gov-west-1"
+   },
+   "identifier": "aws:968557919a87e896612e8985552446e6c7b5fd5b",
+   "nameCandidates": [
+    "sample-loggroupname",
+    "sample-loggroupname (CloudWatch Log Group)",
+    "sample-loggroupname (CloudWatch Log Group, us-gov-west-1)",
+    "sample-loggroupname (CloudWatch Log Group, us-gov-west-1, 210987654321)",
+    "sample-loggroupname (96855791)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Logs",
+  "dimensions": {
+   "LogGroupName": "sample-loggroupname"
+  },
+  "accountId": "",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Logs::LogGroup",
+   "name": "sample-loggroupname",
+   "providerResourceId": "AWS/Logs LogGroupName=sample-loggroupname",
+   "accountId": "",
+   "region": "eu-west-1",
+   "identityKey": "aws||eu-west-1|aws::logs::loggroup|loggroupname=sample-loggroupname",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Logs",
+    "Dimensions.LogGroupName": "sample-loggroupname",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:625cc5838baf0a1596600645794353e4e6ba3d04",
+   "nameCandidates": [
+    "sample-loggroupname",
+    "sample-loggroupname (CloudWatch Log Group)",
+    "sample-loggroupname (CloudWatch Log Group, eu-west-1)",
+    "sample-loggroupname (625cc583)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Lambda",
+  "dimensions": {
+   "FunctionName": "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": {
+   "resourceType": "AWS::Lambda::Function",
+   "name": "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "providerResourceId": "arn:aws:lambda:eu-west-1:210987654321:function:orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "accountId": "210987654321",
+   "region": "eu-west-1",
+   "identityKey": "aws|210987654321|eu-west-1|aws::lambda::function|functionname=orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Lambda",
+    "Dimensions.FunctionName": "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "resource.cloud.account.id": "210987654321",
+    "resource.cloud.region": "eu-west-1"
+   },
+   "identifier": "aws:b0a01313cc5bcc2ba585af0cdb2661e2a9f245c2",
+   "nameCandidates": [
+    "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+    "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… (Lambda Function)",
+    "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… (Lambda Function, eu-west-1)",
+    "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… (Lambda Function, eu-west-1, 210987654321)",
+    "orders-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… (b0a01313)"
+   ]
+  }
+ },
+ {
+  "namespace": "AWS/Usage",
+  "dimensions": {
+   "Service": "EC2",
+   "Resource": "vCPU"
+  },
+  "accountId": "210987654321",
+  "region": "eu-west-1",
+  "resource": null
+ }
+]

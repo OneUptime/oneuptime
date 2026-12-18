@@ -22,18 +22,15 @@ use crate::wire::ct_eq_bytes;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
-use ou_db_pg::Slug;
-use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_security::ClusterKeyAuthorization;
+use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_telemetry::auth::{
     InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
 };
 use ou_telemetry::cache_generations::CacheGenerations;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, PgIngestionKeys, KEY_GENERATION_TTL};
-use ou_telemetry::service_resolution::SERVICE_COLORS;
 use ou_telemetry::ttl_cache::TtlCache;
 use parking_lot::Mutex;
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -88,22 +85,9 @@ const DEVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c."iotFlee
 const STREAM_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.provider, c."isEnabled" AS is_enabled, c."streamKeyHashes" AS stream_key_hashes, c."serviceId"::text AS service_id, s.name AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
 const KEYED_CONNECTIONS_SQL: &str = r#"SELECT _id::text FROM "CloudConnection" WHERE provider IN ('aws', 'gcp') AND ("streamKeyCreatedAt" IS NOT NULL OR "streamKeyHashes" IS NOT NULL) AND "deletedAt" IS NULL ORDER BY _id ASC LIMIT $1"#;
 const TELEMETRY_ALLOWED_SQL: &str = r#"SELECT p."resellerId"::text AS reseller_id, r."enableTelemetryFeatures" AS enable_telemetry_features FROM "Project" p LEFT JOIN "Reseller" r ON r._id = p."resellerId" AND r."deletedAt" IS NULL WHERE p._id = $1::uuid AND p."deletedAt" IS NULL LIMIT 1"#;
-const CONNECTION_FOR_SERVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.name AS conn_name, c."serviceId"::text AS service_id, s.name AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
-const FIND_SERVICE_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) LIMIT 1"#;
-const CREATE_SERVICE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $5, $2, $4, 1, 'System') RETURNING _id::text"#;
-const LINK_CONNECTION_SERVICE_SQL: &str = r#"UPDATE "CloudConnection" SET "serviceId" = $1::uuid WHERE _id = $2::uuid AND "deletedAt" IS NULL"#;
 const READ_STREAM_SUMMARY_SQL: &str = r#"SELECT "streamSummary" FROM "CloudConnection" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
 const WRITE_STREAM_SUMMARY_SQL: &str = r#"UPDATE "CloudConnection" SET "streamSummary" = $1 WHERE _id = $2::uuid AND "deletedAt" IS NULL"#;
 const MARK_CONNECTED_SQL: &str = r#"UPDATE "IoTDeviceCredential" SET "lastConnectedAt" = $1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2::uuid"#;
-
-/// What a cloud connection's new telemetry service is described as (`ensureTelemetryService`):
-/// the metrics of the connection, named by its name or else by the service's.
-fn cloud_stream_service_description(connection_name: Option<&str>, service_name: &str) -> String {
-    let named = connection_name
-        .filter(|name| !name.is_empty())
-        .unwrap_or(service_name);
-    format!("The metrics the cloud connection \"{named}\" reads.")
-}
 
 /// A cloud stream connection as kept (`CachedStreamConnection`).
 #[derive(Debug, Clone)]
@@ -934,40 +918,6 @@ impl PgTelemetryKeyStore {
         Ok(connection)
     }
 
-    async fn pick_unique_service_name(
-        &self,
-        project_id: &str,
-        base_name: &str,
-    ) -> Result<String, sqlx::Error> {
-        let trimmed: String = base_name.trim().chars().take(90).collect();
-        let base = if trimmed.is_empty() {
-            "Cloud".to_string()
-        } else {
-            trimmed
-        };
-        for index in 1..=25usize {
-            let candidate = if index == 1 {
-                base.clone()
-            } else {
-                format!("{base} {index}")
-            };
-            let taken: Option<String> = sqlx::query_scalar(FIND_SERVICE_BY_NAME_SQL)
-                .bind(project_id)
-                .bind(&candidate)
-                .fetch_optional(self.keys.pool())
-                .await?;
-            if taken.is_none() {
-                return Ok(candidate);
-            }
-        }
-        let suffix: String = Uuid::new_v4()
-            .simple()
-            .to_string()
-            .chars()
-            .take(6)
-            .collect();
-        Ok(format!("{base} {suffix}"))
-    }
 }
 
 /// A key's policy as the ingest routes read it, with `secret` as its secret.
@@ -1146,49 +1096,10 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
                 return Ok(Some(service_name));
             }
         }
-        let Some(row) = sqlx::query(CONNECTION_FOR_SERVICE_SQL)
-            .bind(connection_id)
-            .fetch_optional(self.keys.pool())
-            .await?
-        else {
-            return Ok(None);
-        };
-        if let Some(existing_name) = row
-            .try_get::<Option<String>, _>("service_name")?
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Ok(Some(existing_name));
-        }
-        let project_id: String = row.try_get("project_id")?;
-        let connection_name: Option<String> = row.try_get("conn_name")?;
-        let conn_name = connection_name
-            .clone()
-            .unwrap_or_else(|| "Cloud".to_string());
-        let service_name = self
-            .pick_unique_service_name(&project_id, &conn_name)
-            .await?;
-        let slug = Slug::get_slug(&service_name, Some(100));
-        let color = SERVICE_COLORS[rand::thread_rng().gen_range(0..SERVICE_COLORS.len())];
-        let service_id: String = sqlx::query_scalar(CREATE_SERVICE_SQL)
-            .bind(&project_id)
-            .bind(&service_name)
-            .bind(&slug)
-            .bind(color)
-            .bind(cloud_stream_service_description(
-                connection_name.as_deref(),
-                &service_name,
-            ))
-            .fetch_one(self.keys.pool())
-            .await?;
-        // Its feed says how it came, as `ServiceService` wrote it for a connection's service.
-        write_discovered_line_in(self.keys.pool(), "Service", &service_id).await;
-        sqlx::query(LINK_CONNECTION_SERVICE_SQL)
-            .bind(&service_id)
-            .bind(connection_id)
-            .execute(self.keys.pool())
-            .await?;
+        let service_name = ensure_cloud_connection_service(self.keys.pool(), connection_id).await?;
+        // A service made now is the connection's from here: what is kept of it is read again.
         self.streams.lock().delete(connection_id);
-        Ok(Some(service_name))
+        Ok(service_name)
     }
 
     fn note_cloud_stream_refusal(&self, connection_id: &str, reason: CloudStreamRefusalReason) {

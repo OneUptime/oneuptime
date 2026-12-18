@@ -1,0 +1,935 @@
+//! Amazon Web Services: one AWS account, read from CloudWatch (Node's
+//! `AwsCloudConnector.readOneAccount`).
+//!
+//! Signs in as the connection says (a role it assumes with the project's external id, or an
+//! access key), then:
+//!
+//! 1. Sweeps for where resources are: every Region once a day when the connection names none,
+//!    else the Regions in use (or the ones it names) every hour, asking each namespace the
+//!    read reads ([`aws_catalog`]) whether its first key metric (or one of its probe metrics)
+//!    reported in the last three hours - one ListMetrics page per Region and namespace. A
+//!    Region that answers as an unknown credential (not opted in) or cannot be reached is
+//!    skipped after one call.
+//! 2. For every Region and namespace in use: lists each key metric's series, finds the
+//!    resource each series is about ([`monitored::resolve_series`]), and keeps per resource
+//!    the series with the fewest dimensions - the resource's own aggregate, not its per-target
+//!    or per-zone splits.
+//! 3. Reads those series' values since the last read (GetMetricData, one statistic each, 500 a
+//!    call), each period from its own cursor ([`windows`]), and builds the export the
+//!    CloudWatch receivers send ([`payload`]). A window moves on only when every Region was
+//!    read, so nothing is written twice.
+//! 4. Names resources CloudWatch knows by an id (an EC2 instance, a volume) by their Name tag,
+//!    every hour.
+//!
+//! A resource is found once it reports a key metric: AWS has no free call that lists
+//! everything an account holds.
+//!
+//! What this read does not do yet, which Node's did (#14927): read the member accounts of an
+//! organization (only the account the role is in is read, and the read says so), read the
+//! metrics people added to the reads, and leave to a stream the metrics it writes.
+
+use super::aws_catalog::{self, AwsKeyMetric, AwsNamespaceKeyMetrics};
+use super::aws_cloudwatch::{CloudWatch, Dimension, ListedMetric, MetricQuery, MetricResult};
+use super::monitored::{self, CloudMonitoredResource};
+use super::payload::{
+    build_metrics_payloads, connection_resource_attributes, count_points, kvlist_attribute,
+    string_attribute, CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint,
+    OtlpAttribute,
+};
+use super::windows::{metric_window, metric_window_policy, AWS_METRIC_DELAY_MS};
+use crate::cloud_costs::aws::{
+    array_of, is_organization, send_json, sts_region, text_of, JsonCall,
+};
+use crate::cloud_costs::records::{ReadBudget, ReadError};
+use crate::cloud_savings::aws::{caller_identity, sign_in, AwsKeys};
+use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::clouds::Clouds;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use futures::stream::{self, StreamExt};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Cloud API calls one read makes at most (`CLOUD_READ_MAX_REQUESTS`).
+pub const CLOUD_READ_MAX_REQUESTS: u32 = 3000;
+/// How long one read takes at most (`CLOUD_READ_MAX_DURATION_MS`).
+pub const CLOUD_READ_MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(6 * 60);
+
+/// Regions or Region-namespace pairs asked at once.
+const CONCURRENCY: usize = 8;
+/// A Region's other namespaces asked at once, once it answered.
+const NAMESPACE_CONCURRENCY: usize = 4;
+
+/// What a read says when it stopped at its limit.
+pub const BUDGET_SPENT_WARNING: &str = "This read stopped at its limit and carries on within a minute. Name fewer Regions to read the account in one go.";
+
+/// What a read of an organization's connection says while its member accounts are not read.
+pub const ORGANIZATION_NOT_READ_WARNING: &str = "Only the account the connection's role is in was read: this OneUptime server does not read the organization's other accounts yet.";
+
+/// What a read says when the role may not read the resources' names.
+pub const NAME_TAGS_REFUSED_WARNING: &str = "Resources keep their ids as names: the role or user may not call tag:GetResources. Run the setup command again to allow it.";
+
+/// A resource a read found, and the name its cloud gives it (`CloudDiscoveredResource`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredResource {
+    /// The resource, as its metrics are filed.
+    pub resource: CloudMonitoredResource,
+    /// What its cloud calls it, when that is not what its metrics say (an EC2 instance's Name
+    /// tag).
+    pub display_name: Option<String>,
+}
+
+/// What one read of a connection found (`CloudReadResult`).
+#[derive(Debug, Clone, Default)]
+pub struct CloudReadResult {
+    /// The accounts it read.
+    pub accounts: Vec<String>,
+    /// The resources it found, each once.
+    pub resources: Vec<DiscoveredResource>,
+    /// The accounts it listed in full: what they no longer have is gone. None for AWS, whose
+    /// resources are found from their metrics.
+    pub completely_listed_accounts: Vec<String>,
+    /// The metrics it read, as ingest request bodies.
+    pub payloads: Vec<Value>,
+    /// The datapoints in them.
+    pub points_written: usize,
+    /// The identities of the resources it wrote datapoints of: they are seen.
+    pub reported: HashSet<String>,
+    /// The cloud API calls it made.
+    pub request_count: u32,
+    /// What it could not do.
+    pub warnings: Vec<String>,
+    /// Whether it read everything it set out to: one that stopped at its limit carries on
+    /// within a minute.
+    pub complete: bool,
+    /// Where it got to, kept on the connection for the next read.
+    pub next_state: Map<String, Value>,
+}
+
+/// What a read of one AWS account is asked with.
+#[derive(Debug, Clone, Copy)]
+pub struct AwsReadAsk<'a> {
+    /// The clouds' clients and endpoints.
+    pub clouds: &'a Clouds,
+    /// The connection's decrypted settings.
+    pub settings: &'a ConnectionSettings,
+    /// Where the last read got to (`pullState`).
+    pub state: &'a Map<String, Value>,
+    /// The connection's telemetry service, the `service.name` of what it writes.
+    pub service_name: &'a str,
+    /// The connection's id, on every resource it writes.
+    pub connection_id: &'a str,
+    /// The read's time: its windows and cursors are reckoned from it.
+    pub now: DateTime<Utc>,
+    /// What the read may take.
+    pub budget: &'a ReadBudget,
+}
+
+/// One series a read reads: the listed series, its key metric, and its resource.
+#[derive(Debug, Clone)]
+struct Series {
+    metric: ListedMetric,
+    key_metric: &'static AwsKeyMetric,
+    resource: CloudMonitoredResource,
+}
+
+fn iso(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn state_text(state: &Map<String, Value>, key: &str) -> Option<String> {
+    state
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn state_strings(state: &Map<String, Value>, key: &str) -> Vec<String> {
+    array_of(state.get(key))
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `iso` is older than `age` at `now`, or no time at all (`isOlderThan`).
+fn is_older_than(iso: Option<&str>, age: Duration, now: DateTime<Utc>) -> bool {
+    iso.and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .is_none_or(|time| now - time.with_timezone(&Utc) >= age)
+}
+
+fn pair_key(region: &str, namespace: &str) -> String {
+    format!("{region}|{namespace}")
+}
+
+fn read_pair(key: &str) -> Option<(&str, &str)> {
+    let index = key.find('|')?;
+    (index > 0).then(|| (&key[..index], &key[index + 1..]))
+}
+
+/// The Regions the connection names, lower-cased; none means every Region, swept daily
+/// (`getConfiguredRegions`).
+pub fn configured_regions(settings: &ConnectionSettings) -> Vec<String> {
+    split_list(&settings.config_text("regions"))
+        .into_iter()
+        .map(|region| region.to_lowercase())
+        .collect()
+}
+
+/// The namespaces read in a Region: all of them but those bound to another (`namespacesFor`).
+fn namespaces_for(region: &str) -> Vec<&'static AwsNamespaceKeyMetrics> {
+    aws_catalog::key_metrics()
+        .iter()
+        .filter(|entry| entry.only_region.as_deref().is_none_or(|only| only == region))
+        .collect()
+}
+
+fn dimensions_of(metric: &ListedMetric) -> BTreeMap<String, String> {
+    metric
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.name.clone(), dimension.value.clone()))
+        .collect()
+}
+
+fn pairs_of(metric: &ListedMetric) -> Vec<(String, String)> {
+    metric
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.name.clone(), dimension.value.clone()))
+        .collect()
+}
+
+/// Whether an error ends the sweep: a spent budget, or a refused permission, which is the same
+/// in every Region.
+fn is_stopping(error: &ReadError) -> bool {
+    match error {
+        ReadError::BudgetSpent => true,
+        ReadError::Cloud(error) => error.kind == FailureKind::Permission,
+    }
+}
+
+/// A refused credential or permission: the read fails, as Node's did.
+fn refused(error: &ReadError) -> Option<CloudError> {
+    match error {
+        ReadError::Cloud(error)
+            if matches!(
+                error.kind,
+                FailureKind::Permission | FailureKind::Authentication
+            ) =>
+        {
+            Some(error.clone())
+        }
+        _ => None,
+    }
+}
+
+/// What the sweep found: the pairs with resources, and the Regions it could not read.
+#[derive(Debug, Default)]
+struct Swept {
+    active_pairs: Vec<String>,
+    unreachable_regions: Vec<String>,
+}
+
+/// The read's calls, as one credential in one account.
+struct Reader<'a> {
+    clouds: &'a Clouds,
+    keys: &'a AwsKeys,
+    budget: &'a ReadBudget,
+}
+
+impl Reader<'_> {
+    fn cloudwatch<'b>(&'b self, region: &'b str) -> CloudWatch<'b> {
+        CloudWatch {
+            clouds: self.clouds,
+            keys: self.keys,
+            region,
+            budget: self.budget,
+        }
+    }
+
+    /// Whether the namespace has a resource reporting its first key metric - or any of its
+    /// probe metrics, asked in turn until one is listed (`hasResources`).
+    async fn has_resources(
+        &self,
+        region: &str,
+        namespace: &AwsNamespaceKeyMetrics,
+    ) -> Result<bool, ReadError> {
+        for metric_name in aws_catalog::probe_metric_names(namespace) {
+            let listed = self
+                .cloudwatch(region)
+                .list_metrics(
+                    &namespace.namespace,
+                    Some(metric_name),
+                    true,
+                    namespace.is_listed_when_quiet,
+                )
+                .await?;
+            if !listed.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Which pairs of one Region have resources: its first namespace alone first, then the
+    /// rest. A failure of the first is the Region's; of another, that namespace's alone.
+    async fn sweep_region(&self, region: &str) -> Result<Vec<String>, ReadError> {
+        let namespaces = namespaces_for(region);
+        let Some((first, rest)) = namespaces.split_first() else {
+            return Ok(Vec::new());
+        };
+        let mut active = Vec::new();
+        if self.has_resources(region, first).await? {
+            active.push(pair_key(region, &first.namespace));
+        }
+        let outcomes: Vec<Result<bool, ReadError>> = stream::iter(rest.iter())
+            .map(|namespace| self.has_resources(region, namespace))
+            .buffered(NAMESPACE_CONCURRENCY)
+            .collect()
+            .await;
+        for (namespace, outcome) in rest.iter().zip(outcomes) {
+            match outcome {
+                Ok(true) => active.push(pair_key(region, &namespace.namespace)),
+                Ok(false) => {}
+                Err(error) if is_stopping(&error) => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Ok(active)
+    }
+
+    /// Which Region-namespace pairs have resources (`sweep`). A refused permission ends the
+    /// sweep, and so does a spent budget; when not one Region answered, its error is the
+    /// read's.
+    async fn sweep(&self, regions: &[String]) -> Result<Swept, ReadError> {
+        let outcomes: Vec<Result<Vec<String>, ReadError>> = stream::iter(regions.iter())
+            .map(|region| self.sweep_region(region))
+            .buffered(CONCURRENCY)
+            .collect()
+            .await;
+        let mut swept = Swept::default();
+        let mut reached = 0usize;
+        let mut first_error: Option<ReadError> = None;
+        for (region, outcome) in regions.iter().zip(outcomes) {
+            match outcome {
+                Ok(pairs) => {
+                    reached += 1;
+                    swept.active_pairs.extend(pairs);
+                }
+                Err(error) if is_stopping(&error) => return Err(error),
+                Err(error) => {
+                    swept.unreachable_regions.push(region.clone());
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        if reached == 0 {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+        }
+        Ok(swept)
+    }
+
+    /// Every series of the key metrics of one Region and namespace, with the resource it is
+    /// about; per resource and metric only the series with the fewest dimensions (several when
+    /// they tie: an ElastiCache cluster's nodes) (`listSeries`).
+    async fn list_series(
+        &self,
+        region: &str,
+        namespace: &'static AwsNamespaceKeyMetrics,
+        account_id: &str,
+    ) -> Result<Vec<Series>, ReadError> {
+        let mut order: Vec<String> = Vec::new();
+        let mut kept: HashMap<String, Vec<Series>> = HashMap::new();
+        for key_metric in &namespace.metrics {
+            let listed = self
+                .cloudwatch(region)
+                .list_metrics(
+                    &namespace.namespace,
+                    Some(&key_metric.metric_name),
+                    false,
+                    namespace.is_listed_when_quiet,
+                )
+                .await?;
+            for metric in listed {
+                if !aws_catalog::is_key_metric_series(key_metric, &dimensions_of(&metric)) {
+                    continue;
+                }
+                let Some(resource) = monitored::resolve_series(
+                    &metric.namespace,
+                    &pairs_of(&metric),
+                    account_id,
+                    region,
+                ) else {
+                    continue;
+                };
+                let key = format!("{}|{}", resource.identity_key, key_metric.metric_name);
+                let series = Series {
+                    metric,
+                    key_metric,
+                    resource,
+                };
+                match kept.get_mut(&key) {
+                    None => {
+                        order.push(key.clone());
+                        kept.insert(key, vec![series]);
+                    }
+                    Some(existing) => {
+                        let fewest = existing
+                            .first()
+                            .map_or(usize::MAX, |first| first.metric.dimensions.len());
+                        if series.metric.dimensions.len() < fewest {
+                            *existing = vec![series];
+                        } else if series.metric.dimensions.len() == fewest {
+                            existing.push(series);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(order
+            .into_iter()
+            .filter_map(|key| kept.remove(&key))
+            .flatten()
+            .collect())
+    }
+
+    /// ARN -> its Name tag, for the resources of one Region that have one (`getNameTags`, the
+    /// Resource Groups Tagging API's GetResources).
+    async fn name_tags(&self, region: &str) -> Result<HashMap<String, String>, ReadError> {
+        const TARGET: &str = "ResourceGroupsTaggingAPI_20170126.GetResources";
+        const MAX_PAGES: usize = 50;
+        let step = format!("resource names request in {region}");
+        let mut names = HashMap::new();
+        let mut token = String::new();
+        for _ in 0..MAX_PAGES {
+            let mut payload = json!({
+                "ResourceTypeFilters": [
+                    "ec2:instance",
+                    "ec2:volume",
+                    "ec2:natgateway",
+                    "ec2:vpn-connection",
+                    "ec2:transit-gateway",
+                    "elasticfilesystem:file-system",
+                ],
+                "TagFilters": [{ "Key": "Name" }],
+                "ResourcesPerPage": 100,
+            });
+            if let (false, Some(object)) = (token.is_empty(), payload.as_object_mut()) {
+                object.insert("PaginationToken".to_string(), json!(token));
+            }
+            let answer = send_json(
+                self.clouds,
+                self.keys,
+                JsonCall::v1_1("tagging", region, TARGET, &step),
+                &payload,
+                self.budget,
+            )
+            .await?;
+            for mapping in array_of(answer.get("ResourceTagMappingList")) {
+                let arn = text_of(mapping.get("ResourceARN"));
+                for tag in array_of(mapping.get("Tags")) {
+                    if text_of(tag.get("Key")) == "Name" {
+                        let value = text_of(tag.get("Value"));
+                        if !arn.is_empty() && !value.is_empty() {
+                            names.insert(arn.to_lowercase(), value);
+                        }
+                    }
+                }
+            }
+            let next = text_of(answer.get("PaginationToken"));
+            if next.is_empty() || next == token {
+                break;
+            }
+            token = next;
+        }
+        Ok(names)
+    }
+}
+
+/// The groups a read's points are written in: one OTel resource per account and Region.
+#[derive(Debug, Default)]
+struct Groups {
+    order: Vec<String>,
+    groups: HashMap<String, CloudMetricGroup>,
+}
+
+/// The resource attributes of a read's export (`resourceAttributes`).
+fn resource_attributes(
+    service_name: &str,
+    connection_id: &str,
+    account_id: &str,
+    region: &str,
+) -> Vec<OtlpAttribute> {
+    let mut attributes = connection_resource_attributes(service_name, connection_id, "aws");
+    attributes.push(string_attribute("cloud.account.id", account_id));
+    attributes.push(string_attribute("cloud.region", region));
+    attributes
+}
+
+/// Namespace, MetricName and the Dimensions kvlist, as the receivers write them
+/// (`datapointAttributes`).
+fn datapoint_attributes(metric: &ListedMetric) -> Vec<OtlpAttribute> {
+    vec![
+        string_attribute("Namespace", &metric.namespace),
+        string_attribute("MetricName", &metric.metric_name),
+        kvlist_attribute(
+            "Dimensions",
+            &metric
+                .dimensions
+                .iter()
+                .map(|dimension| string_attribute(&dimension.name, &dimension.value))
+                .collect::<Vec<_>>(),
+        ),
+    ]
+}
+
+impl Groups {
+    /// A series' points, in its account and Region's group (`addToGroup`).
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        service_name: &str,
+        connection_id: &str,
+        account_id: &str,
+        region: &str,
+        series: &Series,
+        points: Vec<CloudMetricPoint>,
+    ) {
+        let key = format!("{account_id}|{region}");
+        let group = self.groups.entry(key.clone()).or_insert_with(|| {
+            self.order.push(key.clone());
+            CloudMetricGroup {
+                resource_attributes: resource_attributes(
+                    service_name,
+                    connection_id,
+                    account_id,
+                    region,
+                ),
+                metrics: Vec::new(),
+            }
+        });
+        let name =
+            aws_catalog::stored_metric_name(&series.metric.namespace, &series.metric.metric_name);
+        let index = match group.metrics.iter().position(|metric| metric.name == name) {
+            Some(index) => index,
+            None => {
+                group.metrics.push(CloudMetric {
+                    name,
+                    unit: series.key_metric.unit.clone(),
+                    datapoint_sets: Vec::new(),
+                });
+                group.metrics.len() - 1
+            }
+        };
+        if let Some(metric) = group.metrics.get_mut(index) {
+            metric.datapoint_sets.push(CloudMetricDatapointSet {
+                attributes: datapoint_attributes(&series.metric),
+                points,
+            });
+        }
+    }
+
+    fn into_groups(mut self) -> Vec<CloudMetricGroup> {
+        self.order
+            .iter()
+            .filter_map(|key| self.groups.remove(key))
+            .collect()
+    }
+}
+
+/// Reads one AWS account (`readOneAccount`): signs in, sweeps for where resources are when
+/// that is due, lists the key metrics' series and reads their values since the last read.
+/// A refused credential or permission fails the read; anything else is a warning.
+pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
+    let AwsReadAsk {
+        clouds,
+        settings,
+        state,
+        service_name,
+        connection_id,
+        now,
+        budget,
+    } = ask;
+    let mut state = state.clone();
+    let mut warnings: Vec<String> = Vec::new();
+    let sts = sts_region(settings);
+    let call = sign_in(clouds, settings, sts, "").await?;
+    let keys = call.keys();
+    let reader = Reader {
+        clouds,
+        keys,
+        budget,
+    };
+    if is_organization(settings) {
+        warnings.push(ORGANIZATION_NOT_READ_WARNING.to_string());
+    }
+
+    let inventory_due = is_older_than(
+        state_text(&state, "inventoryAt").as_deref(),
+        Duration::hours(1),
+        now,
+    );
+    let mut accounts = state_strings(&state, "accounts");
+    if inventory_due || accounts.is_empty() {
+        accounts = vec![caller_identity(clouds, keys, sts).await?.account];
+    }
+    let account_id = accounts.first().cloned().unwrap_or_default();
+    let configured = configured_regions(settings);
+    let is_auto = configured.is_empty();
+    let mut active_pairs = state_strings(&state, "activePairs");
+
+    // 1. Where resources are.
+    let full_sweep_due = is_auto
+        && is_older_than(
+            state_text(&state, "fullSweepAt").as_deref(),
+            Duration::days(1),
+            now,
+        );
+    if full_sweep_due || inventory_due {
+        let mut active_regions: Vec<String> = Vec::new();
+        for key in &active_pairs {
+            if let Some((region, _)) = read_pair(key) {
+                if !active_regions.iter().any(|known| known == region) {
+                    active_regions.push(region.to_string());
+                }
+            }
+        }
+        let regions: Vec<String> = if !is_auto {
+            configured.clone()
+        } else if full_sweep_due {
+            aws_catalog::ALL_COMMERCIAL_REGIONS
+                .iter()
+                .map(|region| (*region).to_string())
+                .collect()
+        } else {
+            active_regions
+        };
+        let swept = if regions.is_empty() {
+            Ok(Swept::default())
+        } else {
+            reader.sweep(&regions).await
+        };
+        match swept {
+            Ok(swept) => {
+                // Pairs of Regions not swept this time are kept as they were.
+                active_pairs.retain(|key| {
+                    read_pair(key).is_none_or(|(region, _)| !regions.iter().any(|r| r == region))
+                });
+                active_pairs.extend(swept.active_pairs);
+                if !is_auto && !swept.unreachable_regions.is_empty() {
+                    warnings.push(format!(
+                        "Could not read {}: the Region is not enabled for the account, or could not be reached.",
+                        swept.unreachable_regions.join(", ")
+                    ));
+                }
+                if full_sweep_due {
+                    state.insert("fullSweepAt".to_string(), json!(iso(now)));
+                }
+                state.insert("inventoryAt".to_string(), json!(iso(now)));
+            }
+            // Out of budget: the pairs found before stay, and the sweep runs again.
+            Err(ReadError::BudgetSpent) => {}
+            Err(ReadError::Cloud(error)) => return Err(error),
+        }
+    }
+    state.insert("activePairs".to_string(), json!(active_pairs));
+    state.insert("accounts".to_string(), json!(accounts));
+
+    // 2. Each key metric's series, per Region and namespace in use.
+    let pairs: Vec<(String, &'static AwsNamespaceKeyMetrics)> = active_pairs
+        .iter()
+        .filter_map(|key| {
+            let (region, namespace) = read_pair(key)?;
+            let entry = aws_catalog::key_metrics()
+                .iter()
+                .find(|entry| entry.namespace == namespace)?;
+            Some((region.to_string(), entry))
+        })
+        .collect();
+    let listed: Vec<Result<Vec<Series>, ReadError>> = stream::iter(pairs.iter())
+        .map(|(region, namespace)| reader.list_series(region, namespace, &account_id))
+        .buffered(CONCURRENCY)
+        .collect()
+        .await;
+    let mut series: Vec<Series> = Vec::new();
+    for ((region, namespace), outcome) in pairs.iter().zip(listed) {
+        match outcome {
+            Ok(found) => series.extend(found),
+            Err(ReadError::BudgetSpent) => {}
+            Err(error) => {
+                if let Some(refused) = refused(&error) {
+                    return Err(refused);
+                }
+                warnings.push(format!(
+                    "Could not list {} in {region}: {error}",
+                    namespace.namespace
+                ));
+            }
+        }
+    }
+
+    // 3. Their values since the last read, per period.
+    let mut cursors: Map<String, Value> = state
+        .get("cursors")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut groups = Groups::default();
+    let mut reported: HashSet<String> = HashSet::new();
+    let mut periods: Vec<i64> = series
+        .iter()
+        .map(|entry| entry.key_metric.period_seconds)
+        .collect();
+    periods.sort_unstable();
+    periods.dedup();
+    for period_seconds in periods {
+        if budget.is_spent() {
+            break;
+        }
+        let cursor_key = period_seconds.to_string();
+        let policy = metric_window_policy(period_seconds, AWS_METRIC_DELAY_MS, None);
+        let Some(window) = metric_window(
+            &policy,
+            cursors.get(&cursor_key).and_then(Value::as_str),
+            now,
+        ) else {
+            continue;
+        };
+        let mut regions: Vec<String> = Vec::new();
+        let mut by_region: HashMap<String, Vec<&Series>> = HashMap::new();
+        for entry in series
+            .iter()
+            .filter(|entry| entry.key_metric.period_seconds == period_seconds)
+        {
+            let region = entry.resource.region.clone();
+            if !by_region.contains_key(&region) {
+                regions.push(region.clone());
+            }
+            by_region.entry(region).or_default().push(entry);
+        }
+        if regions.is_empty() {
+            cursors.insert(cursor_key, json!(iso(window.end)));
+            continue;
+        }
+        let read: Vec<Result<Vec<MetricResult>, ReadError>> = stream::iter(regions.iter())
+            .map(|region| {
+                let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+                let queries: Vec<MetricQuery> = of_region
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| MetricQuery {
+                        id: format!("q{index}"),
+                        namespace: item.metric.namespace.clone(),
+                        metric_name: item.metric.metric_name.clone(),
+                        dimensions: item.metric.dimensions.clone(),
+                        statistic: item.key_metric.statistic.clone(),
+                        period_seconds,
+                    })
+                    .collect();
+                let reader = &reader;
+                async move {
+                    reader
+                        .cloudwatch(region)
+                        .get_metric_data(&queries, window.start, window.end)
+                        .await
+                }
+            })
+            .buffered(CONCURRENCY)
+            .collect()
+            .await;
+        // The window moves on only when every Region was read: a partial window is dropped
+        // whole and read again, or a Region that worked would be written twice.
+        if read.iter().any(Result::is_err) {
+            for outcome in &read {
+                if let Err(error) = outcome {
+                    if matches!(error, ReadError::BudgetSpent) {
+                        continue;
+                    }
+                    if let Some(refused) = refused(error) {
+                        return Err(refused);
+                    }
+                    warnings.push(format!("Could not read metrics: {error}"));
+                }
+            }
+            continue;
+        }
+        for (region, outcome) in regions.iter().zip(read) {
+            let Ok(results) = outcome else {
+                continue;
+            };
+            let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+            for result in results {
+                let Some(item) = result
+                    .id
+                    .strip_prefix('q')
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .and_then(|index| of_region.get(index))
+                else {
+                    continue;
+                };
+                let points: Vec<CloudMetricPoint> = result
+                    .timestamps
+                    .iter()
+                    .zip(&result.values)
+                    .map(|(time_ms, value)| CloudMetricPoint {
+                        time_ms: *time_ms,
+                        value: *value,
+                    })
+                    .collect();
+                if !points.is_empty() {
+                    reported.insert(item.resource.identity_key.clone());
+                }
+                groups.add(
+                    service_name,
+                    connection_id,
+                    &account_id,
+                    region,
+                    item,
+                    points,
+                );
+            }
+        }
+        cursors.insert(cursor_key, json!(iso(window.end)));
+    }
+    state.insert("cursors".to_string(), Value::Object(cursors));
+
+    // 4. Names for resources known by an id.
+    let mut names: HashMap<String, String> = HashMap::new();
+    if inventory_due && !budget.is_spent() {
+        let mut regions: Vec<String> = Vec::new();
+        for entry in &series {
+            if !regions.contains(&entry.resource.region) {
+                regions.push(entry.resource.region.clone());
+            }
+        }
+        let tagged: Vec<Result<HashMap<String, String>, ReadError>> = stream::iter(regions.iter())
+            .map(|region| reader.name_tags(region))
+            .buffered(CONCURRENCY)
+            .collect()
+            .await;
+        let mut refused_names = false;
+        for outcome in tagged {
+            match outcome {
+                Ok(found) => names.extend(found),
+                Err(ReadError::Cloud(error)) if error.kind == FailureKind::Permission => {
+                    refused_names = true;
+                }
+                Err(_) => {}
+            }
+        }
+        if refused_names {
+            warnings.push(NAME_TAGS_REFUSED_WARNING.to_string());
+        }
+    }
+
+    let mut resources: Vec<DiscoveredResource> = Vec::new();
+    for entry in &series {
+        if resources
+            .iter()
+            .any(|known| known.resource.identity_key == entry.resource.identity_key)
+        {
+            continue;
+        }
+        resources.push(DiscoveredResource {
+            display_name: names
+                .get(&entry.resource.provider_resource_id.to_lowercase())
+                .cloned(),
+            resource: entry.resource.clone(),
+        });
+    }
+
+    let groups = groups.into_groups();
+    let spent = budget.is_spent();
+    if spent {
+        warnings.push(BUDGET_SPENT_WARNING.to_string());
+    }
+    Ok(CloudReadResult {
+        accounts,
+        resources,
+        completely_listed_accounts: Vec::new(),
+        payloads: build_metrics_payloads(&groups),
+        points_written: count_points(&groups),
+        reported,
+        request_count: budget.used(),
+        warnings,
+        complete: !spent,
+        next_state: state,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn time(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .map(|time| time.with_timezone(&Utc))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_time_is_older_than_an_age_or_no_time_at_all() {
+        let now = time("2026-12-18T10:00:00Z");
+        assert!(is_older_than(None, Duration::hours(1), now));
+        assert!(is_older_than(Some("soon"), Duration::hours(1), now));
+        assert!(is_older_than(
+            Some("2026-12-18T09:00:00.000Z"),
+            Duration::hours(1),
+            now
+        ));
+        assert!(!is_older_than(
+            Some("2026-12-18T09:00:01.000Z"),
+            Duration::hours(1),
+            now
+        ));
+    }
+
+    #[test]
+    fn a_pair_is_a_region_and_a_namespace() {
+        assert_eq!(read_pair("eu-west-1|AWS/EC2"), Some(("eu-west-1", "AWS/EC2")));
+        assert_eq!(read_pair("|AWS/EC2"), None);
+        assert_eq!(read_pair("eu-west-1"), None);
+        // CloudFront is read in us-east-1 alone.
+        assert!(namespaces_for("us-east-1")
+            .iter()
+            .any(|entry| entry.namespace == "AWS/CloudFront"));
+        assert!(!namespaces_for("eu-west-1")
+            .iter()
+            .any(|entry| entry.namespace == "AWS/CloudFront"));
+    }
+
+    #[test]
+    fn a_series_is_written_with_its_namespace_name_and_dimensions() {
+        let metric = ListedMetric {
+            namespace: "AWS/EC2".to_string(),
+            metric_name: "CPUUtilization".to_string(),
+            dimensions: vec![Dimension {
+                name: "InstanceId".to_string(),
+                value: "i-1".to_string(),
+            }],
+        };
+        assert_eq!(
+            datapoint_attributes(&metric)
+                .iter()
+                .map(|attribute| attribute.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Namespace", "MetricName", "Dimensions"]
+        );
+        assert_eq!(
+            resource_attributes("aws-prod", "c-1", "210987654321", "eu-west-1")
+                .iter()
+                .map(|attribute| attribute.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "service.name",
+                "cloud.provider",
+                "oneuptime.cloud.connection.id",
+                "cloud.account.id",
+                "cloud.region"
+            ]
+        );
+    }
+}
