@@ -7532,6 +7532,22 @@ impl PgService {
         self.emit_realtime(table, op, record_id, tenant_id).await;
     }
 
+    /// Tells the audit log of a write made round a table's hooks - labels a rule added to a
+    /// record, a page's own change of one (Node's `AuditLogService.recordUpdate` and
+    /// `recordDelete`, which such a write calls itself) - as a write of the record by `props`.
+    /// Like every audit entry, it never fails what it records.
+    pub async fn record_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        project_id: Option<&str>,
+        props: &InteractionProps,
+    ) {
+        self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
+            .await;
+    }
+
     /// The audit log's entry of a change to a record written around `update_by` - the labels a
     /// rule adds to it - by `props`.
     pub async fn record_update_in_audit_log(

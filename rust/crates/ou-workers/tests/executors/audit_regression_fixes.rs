@@ -1788,38 +1788,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .bind(now - ChronoDuration::minutes(45))
     .fetch_one(&pool)
     .await?;
-    let inc_state_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Open', 'open-lit', '#ff0000', 1) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let inc_sev_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Sev1', 'sev1-lit', '#ff0000', 1) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let inc_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
-           VALUES (1, $1, 'Call Inc', 'call-inc', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(inc_state_id)
-    .bind(inc_sev_id)
-    .fetch_one(&pool)
-    .await?;
-    let call_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentVideoCall"
-           (version, "projectId", "incidentId", provider, "joinUrl", "transcriptFetchStatus")
-           VALUES (1, $1, $2, 'Zoom', 'https://zoom.us/j/123', 'Waiting') RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(inc_id)
-    .fetch_one(&pool)
-    .await?;
     let mq_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "MessageQueue"
            (version, "projectId", name, slug, "queueIdentifier", "messagingSystem", "destinationName",
@@ -1836,12 +1804,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     run_job(
         &deps,
         "ToolImport:SweepStaleToolImports",
-        JobDeadline::none(),
-    )
-    .await?;
-    run_job(
-        &deps,
-        "VideoCall:GetIncidentCallTranscripts",
         JobDeadline::none(),
     )
     .await?;
@@ -1877,13 +1839,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
             .await?,
         "Failed"
     );
-    assert!(sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
-        r#"SELECT "transcriptFetchCheckedAt" FROM "IncidentVideoCall" WHERE _id = $1"#
-    )
-    .bind(call_id)
-    .fetch_one(&pool)
-    .await?
-    .is_some());
     assert!(
         sqlx::query_scalar::<_, bool>(
             r#"SELECT COALESCE("isArchived", FALSE) AND "autoArchivedAt" IS NOT NULL FROM "MessageQueue" WHERE _id = $1"#

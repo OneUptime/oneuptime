@@ -1365,14 +1365,14 @@ describe("what each process says of its settings", () => {
       views: [
         view({
           ...APP,
-          config: configOf({ invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"] }),
+          config: configOf({ invalidEnvVars: ["DATABASE_STATEMENT_TIMEOUT_MS"] }),
         }),
         view({
           ...WORKER,
           config: configOf({
             isTlsVerifyDisabled: true,
             invalidEnvVars: [
-              "DATABASE_QUERY_TIMEOUT_MS",
+              "DATABASE_STATEMENT_TIMEOUT_MS",
               "DATABASE_MAX_OPEN_CONNECTIONS",
             ],
           }),
@@ -1399,7 +1399,7 @@ describe("what each process says of its settings", () => {
     ).toEqual(["oneuptime-worker-1"]);
     expect(ProcessHealthUtil.getInvalidEnvVars(fleet)).toEqual([
       { name: "DATABASE_MAX_OPEN_CONNECTIONS", roles: ["worker"] },
-      { name: "DATABASE_QUERY_TIMEOUT_MS", roles: ["app", "worker"] },
+      { name: "DATABASE_STATEMENT_TIMEOUT_MS", roles: ["app", "worker"] },
     ]);
   });
 
