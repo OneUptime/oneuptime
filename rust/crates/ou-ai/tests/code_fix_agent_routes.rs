@@ -2402,6 +2402,18 @@ async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_r
     .bind(encrypt(runner_key, secret))
     .execute(&pool)
     .await?;
+    // A project's Runner works for the repositories that pick it.
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', $4)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("repo-{repository_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
     let pipelines =
         Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(secret, None));
     let run_id = Uuid::new_v4();
