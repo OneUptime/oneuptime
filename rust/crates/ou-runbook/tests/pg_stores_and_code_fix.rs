@@ -2045,6 +2045,103 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
     Ok(())
 }
 
+/// A Runner deleted in the Dashboard is turned away at once, also by a server that read it before
+/// and kept it: its key signs in no more, as Node's read of the Runner's row on every request did
+/// (`RunnerAuthorization`).
+#[tokio::test]
+async fn pg_a_deleted_runner_is_turned_away_by_a_server_that_read_it_before() -> TestResult {
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(_err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Deleted runners', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("deleted-runners-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone())
+            .with_encryption_secrets("deleted-runners-encryption-secret", None),
+    );
+    let (runner_id, runner_key) = (Uuid::new_v4(), "deleted-runner-secret-key-1");
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: runner_id,
+            project_id: Some(project_id),
+            key: runner_key.to_string(),
+            is_global_runner: false,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: true,
+                can_run_code_fix_tasks: false,
+                can_run_ai_commands: false,
+            },
+            version: None,
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Disconnected,
+            last_alive: None,
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+    let state = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runner:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = state.router();
+    let heartbeat = json!({
+        "agentId": runner_id,
+        "agentKey": runner_key,
+        "agentVersion": "18.7.0",
+        "hostInfo": { "os": "linux" },
+    });
+
+    // This server reads the Runner, and keeps it, as it signs in.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/heartbeat",
+        &[],
+        heartbeat.clone(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Deleted in the Dashboard: the same key is turned away by this server too.
+    sqlx::query(r#"DELETE FROM "Runner" WHERE "_id" = $1"#)
+        .bind(runner_id)
+        .execute(&pool)
+        .await?;
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/heartbeat",
+        &[],
+        heartbeat,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Invalid agentId or agentKey"));
+    Ok(())
+}
+
 /// A runbook deleted in the Dashboard is started by nothing any more, also by a server that read
 /// it before and kept it: its webhook answers as one that never was, as Node's read of the row
 /// did (`RunbookWebhookAPI`).

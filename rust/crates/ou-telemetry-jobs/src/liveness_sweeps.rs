@@ -1,10 +1,11 @@
 //! Downtime-aware liveness, auto-archive, container-database discovery, and
 //! stale-resource sweeps (`#14440` Finding 4):
 //! - `DatabaseServer:DiscoverContainerDatabases`
-//! - `DatabaseServer:CleanupStaleResources`
 //! - `Cloud:CleanupStaleResources`
-//! - `MessageQueue:CleanupStaleResources`
 //! - `Rum:CleanupStaleResources`
+//!
+//! `DatabaseServer:CleanupStaleResources` and `MessageQueue:CleanupStaleResources` run here too,
+//! from [`crate::database_cleanup`].
 //!
 //! Uses ONE canonical set of lowercase collector statuses (`STATUS_CONNECTED`,
 //! `STATUS_DISCONNECTED`), `ReceivingCoverage` gap math over `"InstanceReceivingPeriod"`
@@ -43,7 +44,6 @@ pub const MESSAGE_QUEUE_CLEANUP_JOB: &str = "MessageQueue:CleanupStaleResources"
 pub const RUM_CLEANUP_JOB: &str = "Rum:CleanupStaleResources";
 
 const DEFAULT_COLLECTOR_STALE_MINUTES: i64 = 15;
-const DATABASE_COLLECTOR_LAG_MINUTES: i64 = 7;
 const DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES: i64 = 60;
 const DEFAULT_AUTO_ARCHIVE_DAYS: i64 = 7;
 /// How many days an app of App Platforms that sends nothing stays listed
@@ -52,7 +52,6 @@ const DEFAULT_APP_RETENTION_DAYS: i64 = 30;
 /// The minutes of an hour in whose run the apps are pruned (`isAppPruneTick`): the job runs
 /// every five.
 const APP_PRUNE_MINUTES: u32 = 5;
-const MANUAL_RESTORE_GRACE_DAYS: i64 = 30;
 const PAGE_LIMIT: i64 = 500;
 const MEMBER_FRESHNESS_MINUTES: i64 = 15;
 
@@ -93,11 +92,11 @@ impl DomainJobExecutor for LivenessSweepsExecutor {
                 discover_container_databases(&self.deps, &ctx.deadline).await?
             }
             DATABASE_SERVER_CLEANUP_JOB => {
-                cleanup_stale_database_servers(&self.deps, &ctx.deadline).await?
+                crate::database_cleanup::cleanup_stale_database_servers(&self.deps).await?
             }
             CLOUD_CLEANUP_JOB => cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?,
             MESSAGE_QUEUE_CLEANUP_JOB => {
-                cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
+                crate::database_cleanup::cleanup_stale_message_queues(&self.deps).await?
             }
             RUM_CLEANUP_JOB => cleanup_stale_rum_applications(&self.deps, &ctx.deadline).await?,
             other => {
@@ -988,108 +987,7 @@ pub async fn discover_container_databases(
     Ok(touched)
 }
 
-// ============================================================================
-// 2. DatabaseServer:CleanupStaleResources
-// ============================================================================
-
-/// Marks quiet `DatabaseServer` collectors `'disconnected'` after
-/// `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` (default 15m) + 7m lag via
-/// `ReceivingCoverage`, AND auto-archives non-manual `DatabaseServer` rows
-/// unseen for `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` (default 7d; respecting
-/// 30-day `manuallyRestoredAt` grace).
-pub async fn cleanup_stale_database_servers(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let collector_stale_mins = read_positive_env_i64(
-        deps,
-        "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
-        DEFAULT_COLLECTOR_STALE_MINUTES,
-    ) + DATABASE_COLLECTOR_LAG_MINUTES;
-    let disconnect_cutoff =
-        compute_receiving_silence_cutoff(&deps.pool, collector_stale_mins, now).await;
-
-    let disconnected = sqlx::query(
-        r#"UPDATE "DatabaseServer"
-           SET "otelCollectorStatus" = $1,
-               "updatedAt" = $3
-           WHERE "deletedAt" IS NULL
-             AND "otelCollectorStatus" = $2
-             AND "collectorLastSeenAt" IS NOT NULL
-             AND "collectorLastSeenAt" < $4"#,
-    )
-    .bind(STATUS_DISCONNECTED)
-    .bind(STATUS_CONNECTED)
-    .bind(now)
-    .bind(disconnect_cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let mut total = disconnected.rows_affected();
-
-    // Auto-archive stale non-manual DatabaseServer rows.
-    if let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "DATABASE_SERVER_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) {
-        let archive_cutoff = now - ChronoDuration::days(archive_days);
-        let restore_grace_cutoff = now - ChronoDuration::days(MANUAL_RESTORE_GRACE_DAYS);
-        loop {
-            if deadline.has_passed() {
-                break;
-            }
-            let archived = sqlx::query(
-                r#"UPDATE "DatabaseServer"
-                   SET "isArchived" = TRUE,
-                       "archivedAt" = $1,
-                       "autoArchivedAt" = $1,
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id"
-                       FROM "DatabaseServer"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND "discoverySource" IS NOT NULL
-                         AND "discoverySource" <> 'manual'
-                         AND COALESCE("otelCollectorStatus", '') <> $2
-                         AND ("manuallyRestoredAt" IS NULL OR "manuallyRestoredAt" < $3)
-                         AND (
-                             "lastSeenAt" IS NOT NULL
-                             OR "collectorLastSeenAt" IS NOT NULL
-                             OR "workloadLastSeenAt" IS NOT NULL
-                         )
-                         AND GREATEST(
-                             COALESCE("lastSeenAt", '1970-01-01T00:00:00Z'::timestamptz),
-                             COALESCE("collectorLastSeenAt", '1970-01-01T00:00:00Z'::timestamptz),
-                             COALESCE("workloadLastSeenAt", '1970-01-01T00:00:00Z'::timestamptz)
-                         ) < $4
-                       ORDER BY "_id" ASC
-                       LIMIT $5
-                   )"#,
-            )
-            .bind(now)
-            .bind(STATUS_CONNECTED)
-            .bind(restore_grace_cutoff)
-            .bind(archive_cutoff)
-            .bind(PAGE_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let n = archived.rows_affected();
-            total = total.saturating_add(n);
-            if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-                break;
-            }
-        }
-    }
-
-    Ok(total)
-}
+// 2. DatabaseServer:CleanupStaleResources: `crate::database_cleanup`.
 
 // ============================================================================
 // 3. Cloud:CleanupStaleResources
@@ -1375,73 +1273,7 @@ pub async fn prune_unseen_apps(
     Ok(total)
 }
 
-// ============================================================================
-// 4. MessageQueue:CleanupStaleResources
-// ============================================================================
-
-/// Auto-archives non-manual `MessageQueue` rows (`discoverySource IS NOT NULL AND
-/// discoverySource <> 'manual'`, matching real values `'traces'` and `'broker-metrics'`)
-/// unseen for `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` (default 7d; respecting 30-day
-/// `manuallyRestoredAt` grace), without a 500-row cap.
-pub async fn cleanup_stale_message_queues(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::days(archive_days);
-    let restore_grace_cutoff = now - ChronoDuration::days(MANUAL_RESTORE_GRACE_DAYS);
-    let mut total = 0u64;
-
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let res = sqlx::query(
-            r#"UPDATE "MessageQueue"
-               SET "isArchived" = TRUE,
-                   "archivedAt" = $1,
-                   "autoArchivedAt" = $1,
-                   "updatedAt" = $1
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "MessageQueue"
-                   WHERE "deletedAt" IS NULL
-                     AND COALESCE("isArchived", FALSE) = FALSE
-                     AND "discoverySource" IS NOT NULL
-                     AND "discoverySource" <> 'manual'
-                     AND ("manuallyRestoredAt" IS NULL OR "manuallyRestoredAt" < $2)
-                     AND "lastSeenAt" IS NOT NULL
-                     AND "lastSeenAt" < $3
-                   ORDER BY "_id" ASC
-                   LIMIT $4
-               )"#,
-        )
-        .bind(now)
-        .bind(restore_grace_cutoff)
-        .bind(cutoff)
-        .bind(PAGE_LIMIT)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        let n = res.rows_affected();
-        total = total.saturating_add(n);
-        if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-            break;
-        }
-    }
-
-    Ok(total)
-}
+// 4. MessageQueue:CleanupStaleResources: `crate::database_cleanup`.
 
 // ============================================================================
 // 5. Rum:CleanupStaleResources

@@ -4595,3 +4595,363 @@ fn the_scrub_rule_matcher_finds_what_the_detectors_find() -> TestResult {
     ));
     Ok(())
 }
+
+// ------------------------------------------------------------------------------------------------
+// An IP Address rule hides exactly what Data Security calls an IP address (Node's
+// `ScrubIpAddress`), and the rules of keys hide a number, a list or a map in an event's or a link's
+// attributes as Node's engine did (#15187).
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn an_ip_address_rule_hides_what_data_security_calls_an_ip_address() {
+    for (text, address) in [
+        ("client 8.8.8.8 sent", "8.8.8.8"),
+        ("remote_addr=81.2.69.142", "81.2.69.142"),
+        ("from 203.0.113.7", "203.0.113.7"),
+        ("via 198.51.100.23", "198.51.100.23"),
+        ("peer 192.0.2.1;", "192.0.2.1"),
+        ("client 2001:4860:4860::8888 sent", "2001:4860:4860::8888"),
+        (
+            "src=2a00:1450:4001:081b:0000:0000:0000:200e",
+            "2a00:1450:4001:081b:0000:0000:0000:200e",
+        ),
+        ("src=2A00:1450:4001:81B::200E", "2A00:1450:4001:81B::200E"),
+        ("peer 2001:db8::1 up", "2001:db8::1"),
+        ("connection from ::ffff:8.8.8.8", "::ffff:8.8.8.8"),
+        ("peer ::ffff:808:808", "::ffff:808:808"),
+        ("peer 0:0:0:0:0:ffff:808:808", "0:0:0:0:0:ffff:808:808"),
+        ("upstream 64:ff9b::192.0.2.1", "64:ff9b::192.0.2.1"),
+        ("client 2001::1 sent", "2001::1"),
+        ("peer 2A00::BEEF up", "2A00::BEEF"),
+        ("upstream 2001::8.8.8.8", "2001::8.8.8.8"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::IpAddress, text),
+            text.replace(address, SCRUB_REDACTED_TEXT),
+            "{text}"
+        );
+        assert_found_hidden(BuiltInFinder::IpAddress, text);
+    }
+    for (text, scrubbed) in [
+        (
+            "dial [2001:db8::1]:443 failed",
+            "dial [[REDACTED]]:443 failed",
+        ),
+        ("from ::ffff:8.8.8.8:52344", "from [REDACTED]:52344"),
+        ("from 8.8.8.8:53", "from [REDACTED]:53"),
+        ("bound to 2001:db8::1%eth0", "bound to [REDACTED]%eth0"),
+        (
+            "route 2606::1/64 via 2001::1.",
+            "route [REDACTED]/64 via [REDACTED].",
+        ),
+        ("GET http://8.8.8.8/health", "GET http://[REDACTED]/health"),
+        ("ssh user@203.0.113.9", "ssh user@[REDACTED]"),
+        (
+            "x-forwarded-for: 203.0.113.7, 10.0.0.1, 2001:db8::5",
+            "x-forwarded-for: [REDACTED], 10.0.0.1, [REDACTED]",
+        ),
+        (
+            "{\"client\":\"2001::1\",\"peer\":\"fe80::1\"}",
+            "{\"client\":\"[REDACTED]\",\"peer\":\"fe80::1\"}",
+        ),
+        ("peer ip:2a00:1450::1 ok", "peer ip:[REDACTED] ok"),
+    ] {
+        assert_eq!(
+            redacted_body(ScrubPatternType::IpAddress, text),
+            scrubbed,
+            "{text}"
+        );
+    }
+    // What is no one's personal data stays: private, loopback, link-local, metadata, multicast.
+    for address in [
+        "10.0.0.12",
+        "172.16.5.4",
+        "192.168.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::1",
+        "fe80::1",
+        "fe80::1%eth0",
+        "fd00::1",
+        "fd00:ec2::254",
+        "ff02::1",
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+    ] {
+        let text = format!("peer {address} ok");
+        assert_eq!(
+            redacted_body(ScrubPatternType::IpAddress, &text),
+            text,
+            "{address}"
+        );
+    }
+    for text in [
+        "at 10:20:30 mac=00:1b:44:11:3a:b7",
+        "release 1.2.3.4.5",
+        "target=http://169.254.169.254/latest/meta-data/",
+    ] {
+        assert_eq!(redacted_body(ScrubPatternType::IpAddress, text), text);
+    }
+}
+
+/// An address is one spelling for every way it is written, for its Hash token, its mask and the
+/// address vault (`ScrubIpAddress.canonicalize`, `ScrubIpAddress.mask`).
+#[test]
+fn an_address_is_one_spelling_however_it_is_written() {
+    for (written, canonical) in [
+        ("203.0.113.7", "203.0.113.7"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("::ffff:cb00:7107", "203.0.113.7"),
+        ("2001:DB8:0:0:0:0:0:1", "2001:db8::1"),
+        ("2001%3Adb8%3A%3A1", "2001:db8::1"),
+        ("１９２．０．２．１", "192.0.2.1"),
+        ("not-an-ip", "not-an-ip"),
+    ] {
+        assert_eq!(canonicalize_ip(written), canonical, "{written}");
+    }
+    assert_eq!(
+        scrub_mask_value("2001%3Adb8%3A%3A1", ScrubPatternType::IpAddress),
+        "****:****:****:****:****:****:****:****"
+    );
+    assert_eq!(
+        scrub_mask_value("::ffff:8.8.8.8", ScrubPatternType::IpAddress),
+        "***.***.***.***"
+    );
+    assert_eq!(
+        scrub_mask_value("１９２．０．２．１", ScrubPatternType::IpAddress),
+        "***.***.***.***"
+    );
+    // A Hash rule's token and the vault's address are those of the address written plainly.
+    let rules = compile_scrub_rules(vec![scrub_rule_of(
+        ScrubPatternType::IpAddress,
+        ScrubActionType::Hash,
+        ScrubFieldsTarget::Both,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log("GET http://[2001%3Adb8%3A%3A1]/a", "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let token = scrub_hash_token("sec", "proj-1", "2001:db8::1");
+    assert_eq!(
+        log.body.as_deref(),
+        Some(format!("GET http://[{token}]/a").as_str())
+    );
+    assert_eq!(
+        sidecars
+            .address_vault
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        ["2001:db8::1"]
+    );
+}
+
+/// A Named Attributes rule hides the whole value of an event's or a link's attribute it names, a
+/// number too, and every text and number of a list or a map, its keys kept (#11383).
+#[test]
+fn a_named_attributes_rule_hides_a_number_a_list_or_a_map_it_names() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        let rules = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::NamedKeys,
+            action,
+            ScrubFieldsTarget::All,
+            &["patient"],
+        )]);
+        let mut span = make_span("visit", "SPAN_KIND_SERVER", &[]);
+        span.events = vec![json!({
+            "name": "admitted",
+            "attributes": {
+                "patient.id": 4711,
+                "patient.contacts": [{"phone": "0201234", "rank": 1}, true],
+                "ward": 12,
+            },
+        })];
+        span.links = vec![json!({"attributes": {"patient.age": 42}})];
+        TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+        let hidden = |value: &str| match action {
+            ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+            ScrubActionType::Mask => scrub_mask_value(value, ScrubPatternType::NamedKeys),
+            ScrubActionType::Hash => scrub_hash_token("sec", "proj-1", value),
+        };
+        assert_eq!(
+            span.events[0]["attributes"],
+            json!({
+                "patient.id": hidden("4711"),
+                "patient.contacts": [{"phone": hidden("0201234"), "rank": hidden("1")}, true],
+                "ward": 12,
+            }),
+            "{action:?}"
+        );
+        assert_eq!(
+            span.links[0]["attributes"],
+            json!({"patient.age": hidden("42")}),
+            "{action:?}"
+        );
+    }
+}
+
+/// A Sensitive Attribute Keys rule hides every text of an event's or a link's attribute under a
+/// key that looks secret, a list's and a map's too, and a number there only where Data Security
+/// finds sensitive data in it (#11565): a card's digits, never an AI call's token count.
+#[test]
+fn a_sensitive_keys_rule_hides_a_number_under_a_secret_key_only_where_its_digits_say_so() {
+    let rules = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::SensitiveKeys,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut span = make_span("charge", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![json!({
+        "name": "charged",
+        "attributes": {
+            "credit_card": 4539148803436467_u64,
+            "gen_ai.usage.input_tokens": 1234,
+            "api_keys": ["sk-one", {"note": "sk-two"}],
+            "card_number_list": [4539148803436467_u64, 7],
+            "region": "eu",
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "credit_card": SCRUB_REDACTED_TEXT,
+            "gen_ai.usage.input_tokens": 1234,
+            "api_keys": [SCRUB_REDACTED_TEXT, {"note": SCRUB_REDACTED_TEXT}],
+            "card_number_list": [SCRUB_REDACTED_TEXT, 7],
+            "region": "eu",
+        })
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
+// A Sensitive Attribute Keys rule reads the keys inside a JSON text a value holds or a log body is
+// (Node's `ScrubJsonKeys`, #8993, #6513): every text under a key that looks secret is hidden, the
+// rest of the text kept as it was written (#15187).
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_sensitive_keys_rule_hides_the_secrets_inside_a_json_text_an_attribute_holds() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        let rules = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::SensitiveKeys,
+            action,
+            ScrubFieldsTarget::Both,
+            &[],
+        )]);
+        let mut log = make_log(
+            "signed in",
+            "INFO",
+            9,
+            &[
+                (
+                    "http.request.body",
+                    r#"{"user":"ada","password":"hunter2","n":1.50}"#,
+                ),
+                (
+                    "otel.attributes",
+                    r#"[{"key":"db.password","value":{"stringValue":"pw"}},{"key":"db.user","value":"u"}]"#,
+                ),
+                ("note", "password=hunter2"),
+            ],
+        );
+        LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+        let hidden = |value: &str| match action {
+            ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+            ScrubActionType::Mask => scrub_mask_value(value, ScrubPatternType::SensitiveKeys),
+            ScrubActionType::Hash => scrub_hash_token("sec", "proj-1", value),
+        };
+        assert_eq!(
+            log_value(&log, "http.request.body"),
+            format!(
+                r#"{{"user":"ada","password":{},"n":1.50}}"#,
+                json!(hidden("hunter2"))
+            ),
+            "{action:?}"
+        );
+        assert_eq!(
+            log_value(&log, "otel.attributes"),
+            format!(
+                r#"[{{"key":"db.password","value":{{"stringValue":{}}}}},{{"key":"db.user","value":"u"}}]"#,
+                json!(hidden("pw"))
+            ),
+            "{action:?}"
+        );
+        // Free text is no JSON text: a pattern rule reads it, this rule does not.
+        assert_eq!(log_value(&log, "note"), "password=hunter2");
+        assert_eq!(log.body.as_deref(), Some("signed in"));
+    }
+}
+
+#[test]
+fn a_sensitive_keys_rule_reads_a_json_body_before_any_rule_changes_it() {
+    // A rule of attributes alone still reads the keys of a structured body (#6513).
+    let rules = compile_scrub_rules(vec![
+        redacting(
+            ScrubPatternType::SensitiveKeys,
+            ScrubFieldsTarget::Attributes,
+            &[],
+        ),
+        redacting(ScrubPatternType::Email, ScrubFieldsTarget::Both, &[]),
+    ]);
+    let mut sidecars = ScrubSidecars::default();
+    let body = serde_json::json!({
+        "msg": "login for ada@acmecorp.io",
+        "credentials": {"api_key": "k-123", "retries": 3},
+        "log": r#"{"token":"t-456","level":"info"}"#,
+    })
+    .to_string();
+    let mut log = make_log(&body, "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let scrubbed: serde_json::Value =
+        serde_json::from_str(log.body.as_deref().unwrap_or_default()).unwrap_or_default();
+    assert_eq!(
+        scrubbed,
+        json!({
+            "msg": "login for [REDACTED]",
+            "credentials": {"api_key": SCRUB_REDACTED_TEXT, "retries": 3},
+            "log": r#"{"token":"[REDACTED]","level":"info"}"#,
+        })
+    );
+}
+
+#[test]
+fn a_sensitive_keys_rule_hides_the_secrets_inside_a_spans_json_texts_lists_and_maps() {
+    let rules = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::SensitiveKeys,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut span = make_span(
+        "POST /login",
+        "SPAN_KIND_SERVER",
+        &[("http.request.body", r#"{"password":"hunter2"}"#)],
+    );
+    span.events = vec![json!({
+        "name": "request",
+        "attributes": {
+            "headers": {"authorization": "Bearer x", "accept": "*/*", "count": 2},
+            "payload": r#"{"client_secret":"s","scope":"read"}"#,
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.attributes.get("http.request.body").map(String::as_str),
+        Some(r#"{"password":"[REDACTED]"}"#)
+    );
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "headers": {"authorization": SCRUB_REDACTED_TEXT, "accept": "*/*", "count": 2},
+            "payload": r#"{"client_secret":"[REDACTED]","scope":"read"}"#,
+        })
+    );
+}

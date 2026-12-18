@@ -469,11 +469,8 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
     insert(&clickhouse, "MetricItemV3", &points).await?;
 
     let result = run_job(&deps, LLM_COST_BUDGETS_JOB_NAME, JobDeadline::none()).await?;
-    assert_eq!(result.records_processed, 3, "{}", result.summary);
-    assert_eq!(
-        result.summary,
-        "evaluated 3 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
-    );
+    assert_eq!(result.records_processed, 4, "{}", result.summary);
+    assert_eq!(result.summary, "evaluated 4 LLM cost budget(s)");
 
     // The chat app's calls (0.5 + 1.0 + 0.25) and the laptop's metrics (4.0 + 0.75).
     let (spend, evaluated_at) = stamp(&pool, everything).await?;
@@ -484,8 +481,13 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
     // The calls on Sonnet (0.5) and the CLI's points on it (0.7).
     let (spend, _) = stamp(&pool, sonnet).await?;
     assert!(close(spend, 1.2), "{spend:?}");
-    // Never a spend nobody measured, nor one of a budget that is off or has no amount.
-    for untouched in [provider_bill, disabled, no_amount] {
+    // The provider accounts billed nothing today: their bill is read, and it is 0. The calls'
+    // own cost metrics are never counted as their bill.
+    let (spend, evaluated_at) = stamp(&pool, provider_bill).await?;
+    assert!(close(spend, 0.0), "{spend:?}");
+    assert!(evaluated_at.is_some_and(|at| at >= now));
+    // Nor one of a budget that is off or has no amount.
+    for untouched in [disabled, no_amount] {
         assert_eq!(stamp(&pool, untouched).await?, (None, None));
     }
 
@@ -514,6 +516,16 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
             LLM_BUDGET_SPEND_METRIC_NAME.to_string(),
             azure_chat.to_string(),
             0.25,
+        ),
+        (
+            LLM_BUDGET_PERCENT_METRIC_NAME.to_string(),
+            provider_bill.to_string(),
+            0.0,
+        ),
+        (
+            LLM_BUDGET_SPEND_METRIC_NAME.to_string(),
+            provider_bill.to_string(),
+            0.0,
         ),
     ];
     by_budget.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -595,7 +607,8 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
     let (deps, _cache) = deps(&pool, Vec::new());
     let project = seed_project(&pool).await?;
 
-    // Only a budget on the provider accounts: nothing to read, and the run says why.
+    // A budget on the provider accounts reads their bill from ClickHouse too: without it,
+    // nothing is stamped, and the run says why.
     let provider_bill = seed_budget(
         &pool,
         project,
@@ -607,13 +620,6 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
         },
     )
     .await?;
-    let result = run_job(&deps, LLM_COST_BUDGETS_JOB_NAME, JobDeadline::none()).await?;
-    assert_eq!(result.records_processed, 0);
-    assert_eq!(
-        result.summary,
-        "evaluated 0 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
-    );
-
     let everything = seed_budget(
         &pool,
         project,
@@ -627,7 +633,7 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
     let refused = run_job_failing(&deps, LLM_COST_BUDGETS_JOB_NAME).await?;
     assert_eq!(
         refused.to_string(),
-        "job failed: Llm:EvaluateLlmCostBudgets reads the LLM telemetry from ClickHouse, which this process was not given; none of the 1 budget(s) was evaluated."
+        "job failed: Llm:EvaluateLlmCostBudgets reads the LLM telemetry from ClickHouse, which this process was not given; none of the 2 budget(s) was evaluated."
     );
     for budget in [provider_bill, everything] {
         assert_eq!(stamp(&pool, budget).await?, (None, None));

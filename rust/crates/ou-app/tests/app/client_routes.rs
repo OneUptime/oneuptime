@@ -60,29 +60,15 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
-    ("GET", "/api/workspace-channel-members/alert-episode/{}", "#14411"),
-    ("POST", "/api/workspace-channel-members/alert-episode/{}/add", "#14411"),
-    ("GET", "/api/workspace-channel-members/alert/{}", "#14411"),
-    ("POST", "/api/workspace-channel-members/alert/{}/add", "#14411"),
-    ("GET", "/api/workspace-channel-members/incident-episode/{}", "#14411"),
-    ("POST", "/api/workspace-channel-members/incident-episode/{}/add", "#14411"),
-    ("GET", "/api/workspace-channel-members/incident/{}", "#14411"),
-    ("POST", "/api/workspace-channel-members/incident/{}/add", "#14411"),
-    ("GET", "/api/workspace-channel-members/scheduled-maintenance/{}", "#14411"),
-    ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
-    ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
-    ("POST", "/api/ai-investigation/create-profile-fix-task", "#14464"),
-    ("POST", "/api/ai-investigation/profile-fix-suggestion", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
+    // #14466: Test connection of the AI provider accounts and company AI tools whose connector
+    // is not ported yet.
     ("POST", "/api/llm-observability-connection/test", "#14466"),
-    ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
     // #15135: Fix with AI on a finding of a telemetry product's AI section.
     ("POST", "/api/telemetry-ai/fix", "#15135"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).

@@ -1,0 +1,14 @@
+//! Data Observability's routes, asked over HTTP by a signed-in person - or a project's API key -
+//! of a platform on a database copied from Node's baseline, running the hooks the server
+//! registers: what each answers the dashboard, and what it leaves behind.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod checks_and_badges;
+mod circuit_breaker;
+mod data_security;
+mod pages;
+mod stores;
+mod support;
+mod table_page;

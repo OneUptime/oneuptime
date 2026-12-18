@@ -7,11 +7,18 @@
 //! its system name, its DNS name, its discovered name, or the name it was registered by, whole
 //! or without its domain. A name two devices share matches neither.
 //!
+//! A message a probe forwards is stored for each device of the probe its address is
+//! ([`attribute_from_source`], `SyslogDeviceMatcher.attribute`), or for the device of their
+//! project the message names instead, the sender kept as its relay; from an address no device of
+//! the probe has, for the one device of the project with that address, else the one it names.
+//!
 //! Syslog arrives by the hundred a second, so each project's devices are read once per
 //! [`PROJECT_DEVICE_INDEX_TTL`] and kept in this process: a device added, renamed or given
 //! another address starts receiving its messages within that long.
 
-use crate::snmp_trap_routing::{canonicalize_ip_or_host, parse_other_addresses};
+use crate::snmp_trap_routing::{
+    canonicalize_ip_or_host, parse_other_addresses, TrapCandidateDevice,
+};
 use ou_network_events::device_vendor::device_vendor_text;
 use ou_network_events::syslog::vendor::SyslogDeviceIdentity;
 use ou_network_events::text::{is_js_whitespace, js_trim};
@@ -85,6 +92,19 @@ impl SyslogDeviceMatchKind {
 pub struct SyslogDeviceAttribution {
     pub device: SyslogDevice,
     pub matched_by: SyslogDeviceMatchKind,
+    /// The device that passed the message on for the one it names; `None` when the device sent
+    /// it itself.
+    pub relay: Option<SyslogDevice>,
+}
+
+/// Where a message a probe forwards goes (`SyslogAttribution`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyslogAttribution {
+    /// The devices it is stored for: one log each.
+    pub devices: Vec<SyslogDeviceAttribution>,
+    /// The project that keeps a message no device claims; `None` when a device does, or when
+    /// there is no project to keep it for.
+    pub unmatched_project_id: Option<Uuid>,
 }
 
 /// One device as the index reads it.
@@ -261,6 +281,7 @@ impl ProjectDeviceIndex {
         let found = |device: &SyslogDevice, matched_by| SyslogDeviceAttribution {
             device: device.clone(),
             matched_by,
+            relay: None,
         };
         if let Some(mac) = normalize_mac(identity.mac_address.as_deref()) {
             if let Some(device) = self.only_device(&self.by_mac, &mac) {
@@ -309,6 +330,7 @@ impl ProjectDeviceIndex {
                 return Some(SyslogDeviceAttribution {
                     device: device.clone(),
                     matched_by: SyslogDeviceMatchKind::Hostname,
+                    relay: None,
                 });
             }
         }
@@ -325,6 +347,120 @@ impl ProjectDeviceIndex {
     ) -> Option<SyslogDeviceAttribution> {
         self.find_by_what_cannot_be_mistaken(identity, header_hostname)
             .or_else(|| self.find_by_name([identity.hostname.as_deref(), header_hostname]))
+    }
+
+    /// The one device of the project at `address`, or `None` when none or several are: sites
+    /// that reuse the same private addresses each have a device at 192.168.1.1, and a message
+    /// from that address is not known to be any of theirs.
+    pub fn only_device_at(&self, address: &str) -> Option<SyslogDeviceAttribution> {
+        let address = js_trim(address);
+        if !is_ip_address(address) {
+            return None;
+        }
+        self.only_device(&self.by_address, &canonicalize_ip_or_host(address))
+            .map(|device| SyslogDeviceAttribution {
+                device: device.clone(),
+                matched_by: SyslogDeviceMatchKind::SourceAddress,
+                relay: None,
+            })
+    }
+
+    /// Whom a message from `source`, a device of this project its address is, is stored for
+    /// (one step of `attributeFromSource`): the device of the project it names by what cannot
+    /// be mistaken, or by the name a controller gives a device it manages (never its header's),
+    /// with `source` as its relay; else `source` itself.
+    pub fn attribute_from(
+        &self,
+        source: SyslogDevice,
+        identity: &SyslogDeviceIdentity,
+        header_hostname: Option<&str>,
+    ) -> SyslogDeviceAttribution {
+        let source = self.by_id.get(&source.id).cloned().unwrap_or(source);
+        let named = self
+            .find_by_what_cannot_be_mistaken(identity, header_hostname)
+            .or_else(|| {
+                identity
+                    .managed_device
+                    .then(|| self.find_by_name([identity.hostname.as_deref(), None]))
+                    .flatten()
+            });
+        match named {
+            Some(named) if named.device.id != source.id => SyslogDeviceAttribution {
+                relay: Some(source),
+                ..named
+            },
+            _ => SyslogDeviceAttribution {
+                device: source,
+                matched_by: SyslogDeviceMatchKind::SourceAddress,
+                relay: None,
+            },
+        }
+    }
+}
+
+/// Whom a message a probe forwards is stored for (`SyslogDeviceMatcher.attribute`), given
+/// `source_devices`, the devices of the probe its address is, and `index_of`, each project's
+/// device index:
+///
+/// - Each device of the probe the address is, or the device of its project the message names
+///   instead ([`ProjectDeviceIndex::attribute_from`]); a device named twice is stored once.
+/// - Else, on a project's own probe, the one device of the project at that address, else the
+///   one the message names; else the project keeps it as unmatched.
+/// - Else (a global probe, which has no project to ask) nobody.
+pub fn attribute_from_source(
+    source_devices: &[TrapCandidateDevice],
+    probe_project_id: Option<Uuid>,
+    source_ip: &str,
+    identity: &SyslogDeviceIdentity,
+    header_hostname: Option<&str>,
+    index_of: &dyn Fn(Uuid) -> Option<Arc<ProjectDeviceIndex>>,
+) -> SyslogAttribution {
+    if !source_devices.is_empty() {
+        let mut devices: Vec<SyslogDeviceAttribution> = Vec::new();
+        for candidate in source_devices {
+            let source = SyslogDevice {
+                id: candidate.id,
+                project_id: candidate.project_id,
+                name: js_trim(&candidate.name).to_string(),
+                vendor_text: candidate.vendor_text(),
+            };
+            let attribution = match index_of(candidate.project_id) {
+                Some(index) => index.attribute_from(source, identity, header_hostname),
+                None => SyslogDeviceAttribution {
+                    device: source,
+                    matched_by: SyslogDeviceMatchKind::SourceAddress,
+                    relay: None,
+                },
+            };
+            if !devices
+                .iter()
+                .any(|kept| kept.device.id == attribution.device.id)
+            {
+                devices.push(attribution);
+            }
+        }
+        return SyslogAttribution {
+            devices,
+            unmatched_project_id: None,
+        };
+    }
+    let Some(project_id) = probe_project_id else {
+        return SyslogAttribution::default();
+    };
+    let found = index_of(project_id).and_then(|index| {
+        index
+            .only_device_at(source_ip)
+            .or_else(|| index.find(identity, header_hostname))
+    });
+    match found {
+        Some(found) => SyslogAttribution {
+            devices: vec![found],
+            unmatched_project_id: None,
+        },
+        None => SyslogAttribution {
+            devices: Vec::new(),
+            unmatched_project_id: Some(project_id),
+        },
     }
 }
 
@@ -447,6 +583,188 @@ mod tests {
 
     fn identity() -> SyslogDeviceIdentity {
         SyslogDeviceIdentity::default()
+    }
+
+    /// A device of the probe at `address`, as the probe's lookup gives it.
+    fn polled(row: &ProjectDeviceRow, address: &str) -> TrapCandidateDevice {
+        TrapCandidateDevice {
+            id: row.id,
+            project_id: row.project_id,
+            name: row.name.clone().unwrap_or_default(),
+            hostname: address.to_string(),
+            other_addresses: None,
+            snmp_v3_context_name: None,
+            snmp_engine_id: None,
+            vendor: None,
+            sys_object_id: None,
+            sys_descr: None,
+        }
+    }
+
+    fn ids(attribution: &SyslogAttribution) -> Vec<(Uuid, Option<Uuid>, &'static str)> {
+        attribution
+            .devices
+            .iter()
+            .map(|found| {
+                (
+                    found.device.id,
+                    found.relay.as_ref().map(|relay| relay.id),
+                    found.matched_by.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_relays_line_is_stored_on_the_device_it_names_and_a_devices_own_on_each_device_at_its_address(
+    ) {
+        let project = Uuid::new_v4();
+        let controller = ProjectDeviceRow {
+            project_id: project,
+            hostname: Some("10.1.1.1".to_string()),
+            ..row("UniFi Console")
+        };
+        let ap = ProjectDeviceRow {
+            project_id: project,
+            hostname: Some("10.1.1.20".to_string()),
+            mac_address: Some("00:24:D7:AB:FB:3C".to_string()),
+            sys_name: Some("lobby-ap".to_string()),
+            ..row("Lobby AP")
+        };
+        let twin = ProjectDeviceRow {
+            project_id: project,
+            hostname: Some("10.1.1.1".to_string()),
+            ..row("Console twin")
+        };
+        let index = Arc::new(ProjectDeviceIndex::from_rows(&[
+            controller.clone(),
+            ap.clone(),
+            twin.clone(),
+        ]));
+        let index_of = |id: Uuid| (id == project).then(|| Arc::clone(&index));
+
+        // The console passes on the access point's line: stored on the access point, the console
+        // its relay, found by its MAC address.
+        let names_the_ap = SyslogDeviceIdentity {
+            mac_address: Some("00-24-d7-ab-fb-3c".to_string()),
+            ..identity()
+        };
+        let relayed = attribute_from_source(
+            &[polled(&controller, "10.1.1.1")],
+            Some(project),
+            "10.1.1.1",
+            &names_the_ap,
+            None,
+            &index_of,
+        );
+        assert_eq!(
+            ids(&relayed),
+            vec![(ap.id, Some(controller.id), "mac-address")]
+        );
+        assert_eq!(relayed.unmatched_project_id, None);
+
+        // A controller's name for a device it manages counts; a header's host name never does.
+        let manages = SyslogDeviceIdentity {
+            hostname: Some("lobby-ap".to_string()),
+            managed_device: true,
+            ..identity()
+        };
+        let named = attribute_from_source(
+            &[polled(&controller, "10.1.1.1")],
+            Some(project),
+            "10.1.1.1",
+            &manages,
+            None,
+            &index_of,
+        );
+        assert_eq!(ids(&named), vec![(ap.id, Some(controller.id), "hostname")]);
+        let own = attribute_from_source(
+            &[polled(&controller, "10.1.1.1")],
+            Some(project),
+            "10.1.1.1",
+            &identity(),
+            Some("lobby-ap"),
+            &index_of,
+        );
+        assert_eq!(ids(&own), vec![(controller.id, None, "source-address")]);
+
+        // Two devices of the probe at one address: the line is stored once for each.
+        let both = attribute_from_source(
+            &[polled(&controller, "10.1.1.1"), polled(&twin, "10.1.1.1")],
+            Some(project),
+            "10.1.1.1",
+            &identity(),
+            None,
+            &index_of,
+        );
+        assert_eq!(
+            ids(&both),
+            vec![
+                (controller.id, None, "source-address"),
+                (twin.id, None, "source-address")
+            ]
+        );
+        // Both naming the same device: stored once, on it.
+        let once = attribute_from_source(
+            &[polled(&controller, "10.1.1.1"), polled(&twin, "10.1.1.1")],
+            Some(project),
+            "10.1.1.1",
+            &names_the_ap,
+            None,
+            &index_of,
+        );
+        assert_eq!(once.devices.len(), 1);
+    }
+
+    #[test]
+    fn a_line_from_an_address_no_device_of_the_probe_has_goes_to_the_one_device_it_can_be() {
+        let project = Uuid::new_v4();
+        let site_a = ProjectDeviceRow {
+            project_id: project,
+            hostname: Some("192.168.1.1".to_string()),
+            serial_number: Some("Q2XX-1".to_string()),
+            ..row("Site A router")
+        };
+        let site_b = ProjectDeviceRow {
+            project_id: project,
+            hostname: Some("192.168.1.1".to_string()),
+            ..row("Site B router")
+        };
+        let lone = ProjectDeviceRow {
+            project_id: project,
+            hostname: Some("10.9.9.9".to_string()),
+            ..row("Lone switch")
+        };
+        let index = Arc::new(ProjectDeviceIndex::from_rows(&[
+            site_a.clone(),
+            site_b.clone(),
+            lone.clone(),
+        ]));
+        let index_of = |id: Uuid| (id == project).then(|| Arc::clone(&index));
+        let attribute = |address: &str, identity: &SyslogDeviceIdentity| {
+            attribute_from_source(&[], Some(project), address, identity, None, &index_of)
+        };
+
+        // One device of the project at the address: that one.
+        assert_eq!(
+            ids(&attribute("10.9.9.9", &identity())),
+            vec![(lone.id, None, "source-address")]
+        );
+        // Sites that reuse an address: neither by it, but the one the line names.
+        let shared = attribute("192.168.1.1", &identity());
+        assert!(shared.devices.is_empty());
+        assert_eq!(shared.unmatched_project_id, Some(project));
+        let serial = SyslogDeviceIdentity {
+            serial_number: Some("q2xx-1".to_string()),
+            ..identity()
+        };
+        assert_eq!(
+            ids(&attribute("192.168.1.1", &serial)),
+            vec![(site_a.id, None, "serial-number")]
+        );
+        // A global probe has no project to ask: nobody's.
+        let nobody = attribute_from_source(&[], None, "10.9.9.9", &identity(), None, &index_of);
+        assert_eq!(nobody, SyslogAttribution::default());
     }
 
     #[test]

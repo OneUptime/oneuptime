@@ -15,30 +15,41 @@
 //! - `POST /workspace-ask-to-connect/:workspaceType`: asks every member who
 //!   has not connected to connect, by a direct message from the bot;
 //! - `POST /workspace-notification-summary/test/:id` ("Send Test Now"):
-//!   posts a summary in its channels at once ([`SummarySender`]).
-//!
-//! The rest of these routes are not served yet. Each refuses first as
-//! Node's route refuses a caller it would not let through, then says it is
-//! not served ([`crate::unserved`]): testing a rule, and who is in a
-//! record's channels and adding people to them.
+//!   posts a summary in its channels at once ([`SummarySender`]);
+//! - `POST /workspace-notification-rule/test/:id` ("Test Rule"): posts a
+//!   test message where a rule posts, opening its channel first when it
+//!   opens one for each record ([`ou_notifications::test_rule`]).
+//! - `GET /workspace-channel-members/:recordType/:recordId`: who is in a
+//!   record's own channels, and whether the caller may add people;
+//! - `POST /workspace-channel-members/:recordType/:recordId/add`: adds
+//!   people to one of them ([`ou_notifications::workspace_channel_members`]).
 
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, refusing, Check, Envelope, Permissions, Unserved};
+use crate::unserved::{first_refusal, Check, Envelope, Permissions};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, MethodFilter};
+use axum::routing::{get, post};
 use axum::Router;
 use ou_cache::CacheBackend;
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::workspace_messaging::WorkspaceEventType;
 use ou_db_pg::{find_table, PlanType};
-use ou_notifications::teams::MicrosoftTeamsCloud;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::workspace_ask_to_connect::{AskError, AskWorkspace, WorkspaceAskToConnect};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_channel_links::{
+    is_object_id, matrix_channel_url, mattermost_channel_url, mattermost_team_name_of_channel,
+    slack_channel_url, stored_text, teams_channel_url, teams_web_origin,
+};
+use ou_notifications::workspace_channel_members::{
+    channels_to_json, noun_of, read_channels, AddError, ChannelMembers, ChannelRecord,
+};
+use ou_notifications::{test_rule, RuleTestError};
 use ou_wire::ExceptionCode;
 use ou_workers::workspace_summary::{SummarySendError, SummarySender};
 use serde::Serialize;
@@ -46,7 +57,6 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use url::Url;
 use uuid::Uuid;
 
 /// The routes, relative to `/api`.
@@ -62,7 +72,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/workspace-notification-rule/test/{workspaceNotifcationRuleId}",
-            refusing(MethodFilter::POST, &RULE_TEST),
+            post(rule_test),
         )
         .route(
             "/workspace-notification-summary/test/{workspaceNotificationSummaryId}",
@@ -89,21 +99,6 @@ fn thrown(code: ExceptionCode, message: impl Into<String>) -> Response {
         message: message.into(),
     }
     .into_response()
-}
-
-/// Node's `ObjectID.isValidUUID`: the hyphenated form, in either case.
-fn is_object_id(value: &str) -> bool {
-    value.len() == 36
-        && value.char_indices().all(|(at, c)| match at {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        })
-}
-
-/// What a stored JSON value names as text (`readStoredText`): a string,
-/// trimmed; anything else names nothing.
-fn stored_text(value: Option<&Value>) -> &str {
-    value.and_then(Value::as_str).map_or("", str::trim)
 }
 
 // ============================================================================
@@ -160,6 +155,17 @@ impl ChannelRecordType {
             Self::IncidentEpisode => "IncidentEpisode",
             Self::AlertEpisode => "AlertEpisode",
             Self::ScheduledMaintenance => "ScheduledMaintenance",
+        }
+    }
+
+    /// The kind, as a rule's events and the Notification Logs name it.
+    pub const fn event_type(self) -> WorkspaceEventType {
+        match self {
+            Self::Incident => WorkspaceEventType::Incident,
+            Self::Alert => WorkspaceEventType::Alert,
+            Self::IncidentEpisode => WorkspaceEventType::IncidentEpisode,
+            Self::AlertEpisode => WorkspaceEventType::AlertEpisode,
+            Self::ScheduledMaintenance => WorkspaceEventType::ScheduledMaintenance,
         }
     }
 
@@ -522,307 +528,6 @@ impl Connections {
             }
         }
     }
-}
-
-/// Teams on the web of the Microsoft cloud this server is set up for
-/// (`MicrosoftTeamsHosts.getTeamsWebOrigin`): the commercial cloud's for
-/// none, or for one it does not know.
-fn teams_web_origin() -> &'static str {
-    let setting = std::env::var("MICROSOFT_TEAMS_CLOUD").ok();
-    MicrosoftTeamsCloud::parse(setting.as_deref())
-        .unwrap_or(MicrosoftTeamsCloud::Commercial)
-        .hosts()
-        .teams_web_origin
-}
-
-/// `SLACK_ID_PATTERN`: `^[A-Z0-9]{2,32}$`.
-fn is_slack_id(value: &str) -> bool {
-    (2..=32).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-}
-
-/// A Microsoft Entra id, a team's or a tenant's: a GUID.
-fn is_microsoft_id(value: &str) -> bool {
-    is_object_id(value)
-}
-
-/// A Microsoft Teams channel id: `19:<letters, digits, ., _, ->@thread.tacv2`
-/// (or `.skype` for older teams).
-fn is_teams_channel_id(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("19:") else {
-        return false;
-    };
-    let Some((name, thread)) = rest.rsplit_once('@') else {
-        return false;
-    };
-    (1..=200).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        && (thread == "thread.tacv2" || thread == "thread.skype")
-}
-
-/// A Mattermost team's or channel's name in addresses:
-/// `^[a-z0-9_-]{1,64}$` (`MATTERMOST_NAME_PATTERN`).
-fn is_mattermost_name(value: &str) -> bool {
-    (1..=64).contains(&value.len())
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
-        })
-}
-
-/// A Mattermost id: `^[a-z0-9]{26}$`.
-fn is_mattermost_id(value: &str) -> bool {
-    value.len() == 26
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-}
-
-/// A Matrix server name: `^[A-Za-z0-9.-]+(?::\d{1,5})?$`.
-fn is_matrix_server_name(value: &str) -> bool {
-    let (host, port) = match value.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (value, None),
-    };
-    !host.is_empty()
-        && host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-        && port.is_none_or(|port| {
-            (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
-        })
-}
-
-/// A Matrix room id: `!<opaque localpart>:<server name>`
-/// (`MATRIX_ROOM_ID_PATTERN`).
-fn is_matrix_room_id(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix('!') else {
-        return false;
-    };
-    let Some((local, server)) = rest.split_once(':') else {
-        return false;
-    };
-    (1..=200).contains(&local.len())
-        && local.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'=' | b'-')
-        })
-        && is_matrix_server_name(server)
-}
-
-/// JavaScript's `encodeURIComponent`.
-fn encode_uri_component(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-        {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
-}
-
-/// Slack's own link to a channel, which opens it in the Slack app when it
-/// is installed and in the browser otherwise; none unless both ids have
-/// the shape of a Slack id (`getSlackChannelUrl`).
-pub fn slack_channel_url(team_id: &str, channel_id: &str) -> Option<String> {
-    let (team_id, channel_id) = (team_id.trim(), channel_id.trim());
-    (is_slack_id(team_id) && is_slack_id(channel_id))
-        .then(|| format!("https://slack.com/app_redirect?channel={channel_id}&team={team_id}"))
-}
-
-/// Microsoft Teams' link to a channel, what "Get link to channel" copies,
-/// on Teams on the web of the cloud the team is in; the tenant left out
-/// when it is not known (`getMicrosoftTeamsChannelUrl`).
-pub fn teams_channel_url(
-    tenant_id: &str,
-    team_id: &str,
-    channel_id: &str,
-    channel_name: &str,
-    teams_web_origin: &str,
-) -> Option<String> {
-    let (tenant_id, team_id, channel_id) = (tenant_id.trim(), team_id.trim(), channel_id.trim());
-    let channel_name = match channel_name.trim() {
-        "" => "channel",
-        name => name,
-    };
-    if !is_teams_channel_id(channel_id) || !is_microsoft_id(team_id) {
-        return None;
-    }
-    let mut url = format!(
-        "{teams_web_origin}/l/channel/{}/{}?groupId={team_id}",
-        encode_uri_component(channel_id),
-        encode_uri_component(channel_name)
-    );
-    if is_microsoft_id(tenant_id) {
-        url.push_str(&format!("&tenantId={tenant_id}"));
-    }
-    Some(url)
-}
-
-/// A Mattermost server's address (`parseMattermostAddress`): http or
-/// https, with no user name, query or fragment.
-fn mattermost_address(value: &str) -> Option<Url> {
-    let url = Url::parse(value).ok()?;
-    let is_web = matches!(url.scheme(), "http" | "https");
-    let is_plain = url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none_or(str::is_empty)
-        && url.fragment().is_none_or(str::is_empty);
-    (is_web && is_plain).then_some(url)
-}
-
-/// An address's origin and path, its trailing slashes taken off.
-fn origin_and_path(url: &Url) -> String {
-    format!(
-        "{}{}",
-        url.origin().ascii_serialization(),
-        url.path().trim_end_matches('/')
-    )
-}
-
-/// Mattermost's address of a channel, on the server the project was
-/// connected to: `<server>/<team>/channels/<channel>`
-/// (`getMattermostChannelUrl`).
-pub fn mattermost_channel_url(
-    server_url: &str,
-    team_name: &str,
-    channel_name: &str,
-) -> Option<String> {
-    let server = mattermost_address(server_url.trim())?;
-    let (team_name, channel_name) = (team_name.trim(), channel_name.trim());
-    if !is_mattermost_name(team_name) || !is_mattermost_name(channel_name) {
-        return None;
-    }
-    Some(format!(
-        "{}/{team_name}/channels/{channel_name}",
-        origin_and_path(&server)
-    ))
-}
-
-/// A link to a Matrix room, on the project's Matrix web client when it
-/// names one, else a `matrix.to` permalink (`getMatrixChannelUrl`).
-pub fn matrix_channel_url(
-    room_id: &str,
-    homeserver_url: Option<&str>,
-    web_client_url: Option<&str>,
-) -> Option<String> {
-    let room_id = room_id.trim();
-    if !is_matrix_room_id(room_id) {
-        return None;
-    }
-    let encoded_room_id = encode_uri_component(room_id);
-    let web_client = web_client_url.map_or("", str::trim);
-    if !web_client.is_empty() {
-        if let Some(client) = mattermost_address(web_client) {
-            return Some(format!(
-                "{}/#/room/{encoded_room_id}",
-                origin_and_path(&client)
-            ));
-        }
-    }
-    let mut via_server = room_id
-        .split_once(':')
-        .map(|(_, server)| server)
-        .filter(|server| is_matrix_server_name(server))
-        .unwrap_or_default()
-        .to_string();
-    if via_server.is_empty() {
-        if let Some(homeserver) = homeserver_url
-            .filter(|url| !url.is_empty())
-            .and_then(|url| mattermost_address(url.trim()))
-        {
-            let host = match (homeserver.host_str(), homeserver.port()) {
-                (Some(host), Some(port)) => format!("{host}:{port}"),
-                (Some(host), None) => host.to_string(),
-                _ => String::new(),
-            };
-            if is_matrix_server_name(&host) {
-                via_server = host;
-            }
-        }
-    }
-    Some(if via_server.is_empty() {
-        format!("https://matrix.to/#/{encoded_room_id}")
-    } else {
-        format!(
-            "https://matrix.to/#/{encoded_room_id}?via={}",
-            encode_uri_component(&via_server)
-        )
-    })
-}
-
-/// The name in addresses of the Mattermost team a channel a record holds
-/// is in (`MattermostTeams.getTeamNameOfChannel`): the team the channel
-/// was stored with, or - for one that names none - the team the project
-/// was connected to; empty when the connection does not list that team.
-pub fn mattermost_team_name_of_channel(
-    workspace_project_id: &str,
-    misc_data: &Value,
-    channel_team_id: &str,
-) -> String {
-    let id_of = |value: &str| -> String {
-        if is_mattermost_id(value) {
-            value.to_string()
-        } else {
-            String::new()
-        }
-    };
-    let text_of = |key: &str| stored_text(misc_data.get(key)).to_string();
-    let connected_team_id = id_of(workspace_project_id);
-    let default_team_id = match id_of(
-        misc_data
-            .get("teamId")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    ) {
-        id if id.is_empty() => connected_team_id.clone(),
-        id => id,
-    };
-    if default_team_id.is_empty() {
-        return String::new();
-    }
-    // The teams as stored, each a Mattermost id, each once.
-    let mut teams: Vec<(String, String)> = Vec::new();
-    if let Some(listed) = misc_data.get("teams").and_then(Value::as_array) {
-        for team in listed {
-            let id = id_of(team.get("id").and_then(Value::as_str).unwrap_or_default());
-            if id.is_empty() || teams.iter().any(|(kept, _)| *kept == id) {
-                continue;
-            }
-            teams.push((id, stored_text(team.get("name")).to_string()));
-        }
-    }
-    if !teams.iter().any(|(id, _)| *id == default_team_id) {
-        teams.push((default_team_id.clone(), text_of("teamName")));
-    }
-    let connected_team_id = if connected_team_id.is_empty() {
-        default_team_id.clone()
-    } else {
-        connected_team_id
-    };
-    let team_id = match id_of(channel_team_id) {
-        id if id.is_empty() => connected_team_id,
-        id => id,
-    };
-    let team_id = if team_id.is_empty() {
-        default_team_id
-    } else {
-        team_id
-    };
-    teams
-        .into_iter()
-        .find(|(id, _)| *id == team_id)
-        .map(|(_, name)| name)
-        .unwrap_or_default()
 }
 
 // ============================================================================
@@ -1263,15 +968,6 @@ pub fn ask_run_from_json(value: &Value) -> Option<Map<String, Value>> {
 // GET /workspace-channel-members/:recordType/:recordId and POST .../add
 // ============================================================================
 
-/// What reading who is in a record's channels is refused with here, for a
-/// record that has channels.
-pub const CHANNEL_MEMBERS_NOT_SERVED: &str =
-    "Reading who is in a record's channels is not served by this OneUptime server yet.";
-
-/// What adding people to a record's channel is refused with here.
-pub const CHANNEL_MEMBERS_ADD_NOT_SERVED: &str =
-    "Adding people to a record's channels is not served by this OneUptime server yet.";
-
 /// `WORKSPACE_CHANNEL_ADD_MAX_USERS`.
 const CHANNEL_ADD_MAX_USERS: usize = 50;
 
@@ -1305,34 +1001,68 @@ fn read_record_path(record_type: &str, record_id: &str) -> Result<ChannelRecordT
     Ok(record_type)
 }
 
-/// The channels of a record that people are in (`readChannels`): each an
-/// object naming an id and Slack, Microsoft Teams, Mattermost or Matrix,
-/// each once.
-fn member_channels(channels: &[Value]) -> Vec<&Map<String, Value>> {
-    let mut seen: HashSet<String> = HashSet::new();
-    channels
-        .iter()
-        .filter_map(Value::as_object)
-        .filter(|channel| {
-            let id = channel
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let workspace_type = channel
-                .get("workspaceType")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            !id.is_empty()
-                && LINKED_WORKSPACES.contains(&workspace_type)
-                && seen.insert(format!("{workspace_type}:{id}"))
-        })
-        .collect()
+/// What reads and adds to records' channels, through the projects' bots.
+fn channel_members_of(state: &PlatformDomainState, pool: &PgPool) -> ChannelMembers {
+    let protocol = state.config.http_protocol.trim_end_matches("://");
+    ChannelMembers::new(
+        bot_posts(state, pool),
+        pool.clone(),
+        Arc::clone(&state.workspace_cache),
+        DashboardUrl::new(protocol == "https", state.config.host.trim()),
+    )
 }
 
-/// Who is in a record's channels: `{ canAddPeople, channels }`. A record
-/// with no channel of its own has nobody to show, and is answered as Node
-/// answers it; reading who is in a channel - Slack's, Microsoft Teams',
-/// Mattermost's or Matrix's - is not served here yet.
+/// The record a page asks about, as the channels' reader names it.
+fn channel_record(record: &ReadableRecord<'_>) -> ChannelRecord {
+    ChannelRecord {
+        kind: record.record_type.event_type(),
+        id: record.id,
+        project_id: record.project_id,
+    }
+}
+
+/// Whether an update of the record by the caller would write it
+/// (`DatabaseService.findOneUpdatableById`: the table's update permission,
+/// the labels and owners their grants reach). `Ok(false)` when it would not,
+/// and for a refusal of the caller - one without permission, or on a plan
+/// that does not have it; any other failure is the error.
+async fn may_edit_record(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    record: &ReadableRecord<'_>,
+) -> Result<bool, PlatformError> {
+    let props = headers.props()?;
+    let Some(table) = find_table(record.record_type.table()) else {
+        return Ok(false);
+    };
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    match dashboard_pg_service(record.pool, state)
+        .find_one_updatable_by_id(table, record.id, &select, props)
+        .await
+    {
+        Ok(row) => Ok(row.is_some()),
+        Err(err)
+            if matches!(
+                err.exception_code(),
+                ExceptionCode::NotAuthorizedException | ExceptionCode::PaymentRequiredException
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(PlatformError::Thrown {
+            code: err.exception_code(),
+            message: err.to_string(),
+        }),
+    }
+}
+
+/// Who is in a record's channels: `{ canAddPeople, channels }` - each of
+/// the record's Slack, Microsoft Teams, Mattermost and Matrix channels, the
+/// people in it and whether the caller is one of them. For whoever can read
+/// the record: it is read with their own permissions first, so a private
+/// incident's channel is no easier to find than the incident; its channels
+/// are then read as OneUptime. The caller may add people when they may edit
+/// the record.
 async fn channel_members(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1359,18 +1089,38 @@ async fn channel_members(
         Ok(record) => record,
         Err(refused) => return refused.into_response(),
     };
-    match read_record_channels(record.pool, record.record_type, record.id).await {
-        Ok(channels) if member_channels(&channels).is_empty() => {
-            no_cache_json(json!({ "canAddPeople": false, "channels": [] }))
-        }
-        Ok(_) => thrown(ExceptionCode::BadDataException, CHANNEL_MEMBERS_NOT_SERVED),
-        Err(refused) => refused.into_response(),
+    let channels = match read_record_channels(record.pool, record.record_type, record.id).await {
+        Ok(stored) => read_channels(&Value::Array(stored)),
+        Err(refused) => return refused.into_response(),
+    };
+    if channels.is_empty() {
+        return no_cache_json(channels_to_json(&[], false));
+    }
+    let viewer = headers
+        .props()
+        .ok()
+        .and_then(|props| props.user_id.as_deref())
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    // A person who may edit the record; a refusal is a no, not an error.
+    let can_add_people = viewer.is_some()
+        && may_edit_record(&state, &headers, &record)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::error!(error = %err, "Could not tell whether the caller may add people to a record's channels.");
+                false
+            });
+    match channel_members_of(&state, record.pool)
+        .read(&channel_record(&record), &channels, viewer)
+        .await
+    {
+        Ok(read) => no_cache_json(channels_to_json(&read, can_add_people)),
+        Err(reason) => PlatformError::Internal(reason).into_response(),
     }
 }
 
 /// A list of ids in the body (`readIds`): none when it names none; refused
 /// when it is not a list of ids, or names more than `max`.
-fn read_ids(body: &Map<String, Value>, key: &str, max: usize) -> Result<usize, Response> {
+fn read_ids(body: &Map<String, Value>, key: &str, max: usize) -> Result<Vec<Uuid>, Response> {
     let not_ids = || {
         thrown(
             ExceptionCode::BadDataException,
@@ -1378,7 +1128,7 @@ fn read_ids(body: &Map<String, Value>, key: &str, max: usize) -> Result<usize, R
         )
     };
     let ids = match body.get(key) {
-        None | Some(Value::Null) => return Ok(0),
+        None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(ids)) => ids,
         Some(_) => return Err(not_ids()),
     };
@@ -1388,16 +1138,22 @@ fn read_ids(body: &Map<String, Value>, key: &str, max: usize) -> Result<usize, R
             format!("{key} may name at most {max} at a time."),
         ));
     }
-    if !ids.iter().all(|id| id.as_str().is_some_and(is_object_id)) {
-        return Err(not_ids());
-    }
-    Ok(ids.len())
+    ids.iter()
+        .map(|id| {
+            id.as_str()
+                .filter(|id| is_object_id(id))
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(not_ids)
+        })
+        .collect()
 }
 
-/// Adds people to one of a record's channels. Asks what Node asks - a
-/// signed-in member, while the record's product is on, naming a record,
-/// a channel and people, and a record they can read - then refuses:
-/// adding people to a channel is not served here yet.
+/// Adds people to one of a record's own Slack, Mattermost or Matrix
+/// channels: `{ channelId, userIds?, teamIds? }`, each user and everybody in
+/// each team, members of the project only, answered for each:
+/// `{ channelState?, results: [{ userId, name, outcome }] }`. For a
+/// signed-in member of the project who may edit the record, while its
+/// product is on; only into a channel the record holds.
 async fn channel_members_add(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1425,29 +1181,68 @@ async fn channel_members_add(
         Ok(Value::Object(body)) => body,
         _ => Map::new(),
     };
-    if stored_text(body.get("channelId")).is_empty() {
+    let channel_id = stored_text(body.get("channelId")).to_string();
+    if channel_id.is_empty() {
         return thrown(ExceptionCode::BadDataException, "channelId is required.");
     }
     let named = read_ids(&body, "userIds", CHANNEL_ADD_MAX_USERS).and_then(|users| {
-        read_ids(&body, "teamIds", CHANNEL_ADD_MAX_TEAMS).map(|teams| users + teams)
+        read_ids(&body, "teamIds", CHANNEL_ADD_MAX_TEAMS).map(|teams| (users, teams))
     });
-    match named {
-        Ok(0) => {
+    let (user_ids, team_ids) = match named {
+        Ok((users, teams)) if users.is_empty() && teams.is_empty() => {
             return thrown(
                 ExceptionCode::BadDataException,
                 "Name at least one person or team to add.",
             )
         }
-        Ok(_) => {}
+        Ok(named) => named,
         Err(refused) => return refused,
+    };
+    let record = match read_record_as_caller(&state, &headers, record_type, &record_id).await {
+        Ok(record) => record,
+        Err(refused) => return refused.into_response(),
+    };
+    let noun = noun_of(record_type.event_type());
+    let cannot_add = || {
+        thrown(
+            ExceptionCode::NotAuthorizedException,
+            format!("You do not have permission to add people to this {noun}'s channel: it needs permission to edit the {noun}."),
+        )
+    };
+    // A person adds people: the feed says who.
+    let Some(actor) = headers
+        .props()
+        .ok()
+        .and_then(|props| props.user_id.as_deref())
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+    else {
+        return cannot_add();
+    };
+    match may_edit_record(&state, &headers, &record).await {
+        Ok(true) => {}
+        Ok(false) => return cannot_add(),
+        Err(err) => return err.into_response(),
     }
-    if let Err(refused) = read_record_as_caller(&state, &headers, record_type, &record_id).await {
-        return refused.into_response();
+    let channels = match read_record_channels(record.pool, record.record_type, record.id).await {
+        Ok(stored) => read_channels(&Value::Array(stored)),
+        Err(refused) => return refused.into_response(),
+    };
+    match channel_members_of(&state, record.pool)
+        .add(
+            &channel_record(&record),
+            &channels,
+            &channel_id,
+            actor,
+            &user_ids,
+            &team_ids,
+        )
+        .await
+    {
+        Ok(answer) => no_cache_json(answer.to_json()),
+        Err(AddError::NotFound(message)) => thrown(ExceptionCode::NotFoundException, message),
+        Err(AddError::Refused(message)) => thrown(ExceptionCode::BadDataException, message),
+        Err(AddError::Unavailable(reason)) => PlatformError::Internal(reason).into_response(),
     }
-    thrown(
-        ExceptionCode::BadDataException,
-        CHANNEL_MEMBERS_ADD_NOT_SERVED,
-    )
 }
 
 // ============================================================================
@@ -1599,24 +1394,62 @@ async fn summary_test(
 }
 
 // ============================================================================
-// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
+// POST /workspace-notification-rule/test/:id
 // ============================================================================
 
 /// `TestSendAccess`'s `TEST_NOTIFICATION_PERMISSION_MESSAGE`.
 const TEST_NOTIFICATION_REFUSED: &str =
     "You do not have permission to send test notifications in this project.";
 
-/// `POST /workspace-notification-rule/test/:id` ("Test Rule"):
-/// `TestSendAccess.assertMaySendTest` of a rule.
-static RULE_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::Member,
-        Check::CanWrite,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
-    ],
-    "Testing a workspace notification rule is not served by this OneUptime server yet.",
-);
+/// `TestSendAccess.assertMaySendTest` of a rule, before the rule is read: a
+/// member, on a credential that may make changes, on the plan rules are sold
+/// on, who could create one - whoever could make OneUptime post into these
+/// channels anyway.
+static RULE_TEST_CHECKS: &[Check] = &[
+    Check::Member,
+    Check::CanWrite,
+    Check::OnPlan(PlanType::Growth),
+    Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
+];
+
+/// "Test Rule" (`testRule`): posts a test message where the rule posts, and
+/// for a rule that opens a channel for each record opens one, invites the
+/// person testing and posts there. Answers nothing more; what the rule, a
+/// connection or a workspace refused is a 400 in Node's words.
+async fn rule_test(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(rule_id): Path<String>,
+) -> Response {
+    let no_params = HashMap::new();
+    if let Some(refused) = first_refusal(
+        RULE_TEST_CHECKS,
+        Envelope::Thrown,
+        &state,
+        &headers,
+        &no_params,
+        &Value::Null,
+    )
+    .await
+    {
+        return refused;
+    }
+    let tested =
+        match read_tested_record(&state, &headers, "WorkspaceNotificationRule", &rule_id).await {
+            Ok(tested) => tested,
+            Err(refused) => return refused,
+        };
+    // A member signed in: an API key reaches no rule test (`Check::Member`).
+    let Some(tester) = tested.user_id else {
+        return thrown(ExceptionCode::NotAuthorizedException, NOT_OF_PROJECT);
+    };
+    let posts = bot_posts(&state, tested.pool);
+    match test_rule(&posts, tested.pool, tested.record_id, tester).await {
+        Ok(()) => no_cache_json(json!({})),
+        Err(RuleTestError::Refused(message)) => thrown(ExceptionCode::BadDataException, message),
+        Err(RuleTestError::Unavailable(reason)) => PlatformError::Internal(reason).into_response(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1644,142 +1477,6 @@ mod tests {
         assert_eq!(
             ChannelRecordType::IncidentEpisode.product(),
             ProductKey::Incidents
-        );
-    }
-
-    #[test]
-    fn an_object_id_is_a_hyphenated_uuid() {
-        assert!(is_object_id("5a0dd5f6-1b4b-4e4e-9b8e-6f0e0f7a1c11"));
-        assert!(is_object_id("5A0DD5F6-1B4B-4E4E-9B8E-6F0E0F7A1C11"));
-        assert!(!is_object_id("5a0dd5f61b4b4e4e9b8e6f0e0f7a1c11"));
-        assert!(!is_object_id(" 5a0dd5f6-1b4b-4e4e-9b8e-6f0e0f7a1c11"));
-        assert!(!is_object_id("5a0dd5f6-1b4b-4e4e-9b8e-6f0e0f7a1c1g"));
-    }
-
-    #[test]
-    fn slack_links_are_built_only_from_slack_ids() {
-        assert_eq!(
-            slack_channel_url(" T0123ABC ", "C0456DEF").as_deref(),
-            Some("https://slack.com/app_redirect?channel=C0456DEF&team=T0123ABC")
-        );
-        assert_eq!(slack_channel_url("T0123ABC", "c0456def"), None);
-        assert_eq!(slack_channel_url("T0123ABC", "C0456DEF&team=evil"), None);
-        assert_eq!(slack_channel_url("", "C0456DEF"), None);
-    }
-
-    #[test]
-    fn teams_links_carry_the_team_and_a_known_tenant() {
-        let team = "11111111-2222-3333-4444-555555555555";
-        let tenant = "66666666-7777-8888-9999-000000000000";
-        assert_eq!(
-            teams_channel_url(
-                tenant,
-                team,
-                "19:abc_DEF-1.2@thread.tacv2",
-                "inc 42",
-                "https://teams.microsoft.com"
-            )
-            .as_deref(),
-            Some("https://teams.microsoft.com/l/channel/19%3Aabc_DEF-1.2%40thread.tacv2/inc%2042?groupId=11111111-2222-3333-4444-555555555555&tenantId=66666666-7777-8888-9999-000000000000")
-        );
-        assert_eq!(
-            teams_channel_url("", team, "19:x@thread.skype", "", "https://gov.teams.microsoft.us")
-                .as_deref(),
-            Some("https://gov.teams.microsoft.us/l/channel/19%3Ax%40thread.skype/channel?groupId=11111111-2222-3333-4444-555555555555")
-        );
-        assert_eq!(
-            teams_channel_url(tenant, "not-a-guid", "19:x@thread.tacv2", "a", "https://t"),
-            None
-        );
-        assert_eq!(
-            teams_channel_url(tenant, team, "19:x/y@thread.tacv2", "a", "https://t"),
-            None
-        );
-    }
-
-    #[test]
-    fn mattermost_links_are_on_the_connected_server_only() {
-        assert_eq!(
-            mattermost_channel_url("https://chat.example.com/mm/", "ops", "inc-42").as_deref(),
-            Some("https://chat.example.com/mm/ops/channels/inc-42")
-        );
-        assert_eq!(
-            mattermost_channel_url("http://chat.example.com:8065", "ops", "inc-42").as_deref(),
-            Some("http://chat.example.com:8065/ops/channels/inc-42")
-        );
-        assert_eq!(
-            mattermost_channel_url("https://user@chat.example.com", "ops", "inc-42"),
-            None
-        );
-        assert_eq!(
-            mattermost_channel_url("https://chat.example.com/?a=b", "ops", "inc-42"),
-            None
-        );
-        assert_eq!(
-            mattermost_channel_url("chat.example.com", "ops", "inc-42"),
-            None
-        );
-        assert_eq!(
-            mattermost_channel_url("https://chat.example.com", "Ops", "inc-42"),
-            None
-        );
-        assert_eq!(
-            mattermost_channel_url("ftp://chat.example.com", "ops", "inc-42"),
-            None
-        );
-    }
-
-    #[test]
-    fn matrix_links_open_the_web_client_or_matrix_to() {
-        assert_eq!(
-            matrix_channel_url("!abc:example.org", None, Some("https://app.element.io/"))
-                .as_deref(),
-            Some("https://app.element.io/#/room/!abc%3Aexample.org")
-        );
-        assert_eq!(
-            matrix_channel_url(
-                "!abc:example.org:8448",
-                Some("https://hs.example.org"),
-                None
-            )
-            .as_deref(),
-            Some("https://matrix.to/#/!abc%3Aexample.org%3A8448?via=example.org%3A8448")
-        );
-        assert_eq!(
-            matrix_channel_url("!abc:example.org", None, Some("not an address")).as_deref(),
-            Some("https://matrix.to/#/!abc%3Aexample.org?via=example.org")
-        );
-        assert_eq!(matrix_channel_url("#alias:example.org", None, None), None);
-        assert_eq!(matrix_channel_url("!a b:example.org", None, None), None);
-    }
-
-    #[test]
-    fn a_mattermost_channel_is_in_the_team_it_names_or_the_connected_one() {
-        let connected = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let other = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let misc = json!({
-            "teamId": connected,
-            "teamName": "ops",
-            "teams": [
-                { "id": other, "name": "platform" },
-                { "id": "not-an-id", "name": "ignored" }
-            ]
-        });
-        assert_eq!(mattermost_team_name_of_channel(connected, &misc, ""), "ops");
-        assert_eq!(
-            mattermost_team_name_of_channel(connected, &misc, other),
-            "platform"
-        );
-        assert_eq!(
-            mattermost_team_name_of_channel(connected, &misc, "cccccccccccccccccccccccccc"),
-            ""
-        );
-        assert_eq!(mattermost_team_name_of_channel("", &json!({}), ""), "");
-        // A connection listing the default team takes its name as listed.
-        let renamed = json!({ "teamId": connected, "teamName": "old", "teams": [{ "id": connected, "name": "new" }] });
-        assert_eq!(
-            mattermost_team_name_of_channel(connected, &renamed, ""),
-            "new"
         );
     }
 
@@ -1818,14 +1515,5 @@ mod tests {
             global_cache_key(ASK_RUN_NAMESPACE, "p:Slack"),
             "workspace-ask-to-connect-run-p:Slack"
         );
-    }
-
-    #[test]
-    fn uri_components_are_encoded_as_javascript_encodes_them() {
-        assert_eq!(
-            encode_uri_component("a-b_c.d!e~f*g'h(i)j"),
-            "a-b_c.d!e~f*g'h(i)j"
-        );
-        assert_eq!(encode_uri_component("a b/c:d@é"), "a%20b%2Fc%3Ad%40%C3%A9");
     }
 }

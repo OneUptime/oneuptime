@@ -220,6 +220,14 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         }
     }
 
+    /// Whether one of the project's own daily AI limits stops new AI work now
+    /// (`getReachedProjectDailyLimit`), for automatic work that skips rather than fails on its
+    /// first model call. A limit that cannot be read stops nothing, since the call checks it
+    /// again. Without a budget to read, nothing is reached.
+    async fn reached_project_daily_limit(&self, _project_id: Uuid) -> bool {
+        false
+    }
+
     /// Makes the call (`executeWithLogging`): refused, with an AI Log saying why, when the
     /// project's AI is off, it has no provider, its AI credits are used up or a daily limit or
     /// lane budget is reached; else sent to the provider, logged, and billed when the provider
@@ -1381,6 +1389,12 @@ impl ProjectLlm for AiService {
             Some(picked) => self.decide_rule_llm_provider(project_id, picked).await,
             None => RuleLlmProviderChoice::no_pick(),
         }
+    }
+
+    async fn reached_project_daily_limit(&self, project_id: Uuid) -> bool {
+        AiService::reached_project_daily_limit(self, project_id, Utc::now())
+            .await
+            .is_some()
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {

@@ -55,6 +55,12 @@ pub const EVENT_PLAYBOOK_RUN: &str = "PlaybookRun";
 pub const EVENT_PLAYBOOK_STEP: &str = "PlaybookStep";
 /// A step waits for approval.
 pub const EVENT_APPROVAL_REQUESTED: &str = "ApprovalRequested";
+/// A step told people (`Notification`).
+pub const EVENT_NOTIFICATION: &str = "Notification";
+/// A step looked the case up in threat intel (`ThreatIntel`).
+pub const EVENT_THREAT_INTEL: &str = "ThreatIntel";
+/// A step looked up what the security events said of the case (`EntityActivity`).
+pub const EVENT_ENTITY_ACTIVITY: &str = "EntityActivity";
 
 const INDIGO_500: &str = "#6366f1";
 const GREEN_500: &str = "#22c55e";
@@ -526,6 +532,7 @@ async fn run_step(
         deps,
         run,
         step,
+        number: name.number,
         case: &case,
     };
     let outcome = actions::execute(&context).await;
