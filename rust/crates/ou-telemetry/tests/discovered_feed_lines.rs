@@ -5,8 +5,9 @@
 //! release's schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
 use ou_model_hooks::DashboardUrl;
+use ou_telemetry::discovery::DiscoveredResource;
 use ou_telemetry::service_resolution::{
-    NonServiceResourceKind, NonServiceResourceSpec, PgTelemetryServiceStore, TelemetryServiceStore,
+    NonServiceResourceKind, PgTelemetryServiceStore, TelemetryServiceStore,
 };
 use sqlx::PgPool;
 
@@ -14,18 +15,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const DASHBOARD: &str = "https://oneuptime.example.com/dashboard";
 
-fn spec(kind: NonServiceResourceKind, identifier: &str) -> NonServiceResourceSpec<'_> {
-    NonServiceResourceSpec {
-        kind,
-        identifier,
-        rum_client_kind: None,
-        os_type: None,
-        os_version: None,
-        host_id: None,
-        host_type: None,
-        sdk_language: None,
-        agent_version: None,
-    }
+fn spec(kind: NonServiceResourceKind, identifier: &str) -> DiscoveredResource {
+    DiscoveredResource::new(kind, identifier)
 }
 
 /// A resource's feed lines: (event type, line, more, colour, who).

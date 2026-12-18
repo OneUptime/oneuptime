@@ -17,8 +17,16 @@
 //! What Meraki says a box is - its serial number and Meraki's reading of it - only OneUptime
 //! writes; the person's create carries what they could give Add Device themselves.
 
-use crate::infra_jobs::discovered_inventory::clean_discovered_text;
-use crate::live_clients::{decrypt_secrets_text, meraki_region_spec, MerakiRegionSpec};
+use crate::live_clients::{connection_read_job, NETWORK_CONTROLLER_READ_QUEUE};
+use crate::network_controller::matching::{
+    controller_reading, find_candidates, find_holders, judge_controller_devices,
+    match_controller_devices, to_name_key, to_serial_key, DeviceAddVerdict,
+    ADDABLE_CONTROLLER_PRODUCT_TYPES,
+};
+use crate::network_controller::meraki::{
+    organization_path, read_meraki_settings, read_organization, redact, substring_utf16,
+    ControllerDevice, ListError, MerakiBudget, MerakiClient, MerakiEndpoint, MerakiSettings,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
@@ -32,9 +40,7 @@ use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 use std::time::{Duration as StdDuration, Instant};
-use url::Url;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------------------------
@@ -43,34 +49,6 @@ use uuid::Uuid;
 
 /// The job (`NETWORK_CONTROLLER_DEVICE_ADD_JOB`).
 pub const NETWORK_CONTROLLER_DEVICE_ADD_JOB: &str = "NetworkControllerConnection:AddDevices";
-
-/// The job that reads a connection (`NETWORK_CONTROLLER_READ_JOB`).
-const NETWORK_CONTROLLER_READ_JOB: &str = "NetworkControllerConnection:Read";
-
-/// The kinds of device an ask may add (`ADDABLE_CONTROLLER_PRODUCT_TYPES`), in this order.
-pub const ADDABLE_CONTROLLER_PRODUCT_TYPES: [&str; 7] = [
-    "switch",
-    "wireless",
-    "appliance",
-    "cellularGateway",
-    "wirelessController",
-    "campusGateway",
-    "camera",
-];
-
-/// The product types a Meraki device list names (`NETWORK_CONTROLLER_PRODUCT_TYPES`).
-const NETWORK_CONTROLLER_PRODUCT_TYPES: [&str; 10] = [
-    "appliance",
-    "camera",
-    "campusGateway",
-    "cellularGateway",
-    "secureConnect",
-    "sensor",
-    "switch",
-    "systemsManager",
-    "wireless",
-    "wirelessController",
-];
 
 /// Devices one ask adds, at most (`MAX_DEVICES_PER_CONTROLLER_DEVICE_ADD`).
 pub const MAX_DEVICES_PER_CONTROLLER_DEVICE_ADD: usize = 5000;
@@ -129,18 +107,6 @@ pub fn device_add_columns_left_out_reason(columns: &[String]) -> String {
     )
 }
 
-/// The first `max` UTF-16 units of `text` (`substring(0, max)`), never half a character.
-fn substring_utf16(text: &str, max: usize) -> &str {
-    let mut units = 0usize;
-    for (index, ch) in text.char_indices() {
-        units += ch.len_utf16();
-        if units > max {
-            return &text[..index];
-        }
-    }
-    text
-}
-
 /// `cut`: at most `max` UTF-16 units, the end trimmed when it was cut.
 fn cut(text: &str, max: usize) -> String {
     if text.encode_utf16().count() > max {
@@ -162,14 +128,6 @@ fn read_text(value: Option<&Value>) -> String {
 /// `readShortText`: a string trimmed and cut to `max`.
 fn read_short_text(value: Option<&Value>, max: usize) -> String {
     substring_utf16(&read_text(value), max).to_string()
-}
-
-fn to_serial_key(text: &str) -> String {
-    text.trim().to_uppercase()
-}
-
-fn to_name_key(text: &str) -> String {
-    text.trim().to_lowercase()
 }
 
 fn is_uuid(text: &str) -> bool {
@@ -558,535 +516,6 @@ impl DeviceAddState {
 const DEVICE_ADD_LIST_MAX_REQUESTS: usize = 120;
 /// How long one listing may take (`DEVICE_ADD_LIST_MAX_DURATION_MS`).
 const DEVICE_ADD_LIST_MAX_DURATION: StdDuration = StdDuration::from_secs(5 * 60);
-/// Requests a second (`MERAKI_REQUESTS_PER_SECOND`), and at least (`MERAKI_MIN_...`).
-const MERAKI_REQUESTS_PER_SECOND: f64 = 3.0;
-const MERAKI_MIN_REQUESTS_PER_SECOND: f64 = 1.0;
-const MAX_RATE_LIMIT_RETRIES: u32 = 3;
-const MAX_RETRY_AFTER_SECONDS: u64 = 60;
-const MAX_SERVER_ERROR_RETRIES: u32 = 2;
-const MAX_REDIRECTS: u32 = 3;
-const MERAKI_REQUEST_TIMEOUT: StdDuration = StdDuration::from_secs(60);
-const MAX_ERROR_BODY_LENGTH: usize = 500;
-/// A page's size, and the pages one list reads (`LIST_PAGE_SIZE`, `MAX_LIST_PAGES`).
-const LIST_PAGE_SIZE: usize = 1000;
-const MAX_LIST_PAGES: usize = 50;
-/// The path every Meraki dashboard API address is under (`MERAKI_API_BASE_PATH`).
-const MERAKI_API_BASE_PATH: &str = "/api/v1";
-/// What a secret is shown as (`LlmProviderError.redact`).
-const REDACTED: &str = "[REDACTED]";
-
-/// Meraki's lengths for what it says (`TEXT_LIMITS`, `MAX_CONTROLLER_VALUE_LENGTH`).
-mod limits {
-    pub const NETWORK_NAME: usize = 128;
-    pub const DEVICE_NAME: usize = 128;
-    pub const SERIAL: usize = 32;
-    pub const CLIENT_MAC: usize = 17;
-    pub const NETWORK_ID: usize = 64;
-    pub const MODEL: usize = 32;
-    pub const IP_ADDRESS: usize = 45;
-    pub const FIRMWARE: usize = 100;
-    pub const PRODUCT_TYPE: usize = 32;
-    pub const ADDRESS: usize = 255;
-}
-
-/// `cleanText` (`MerakiUsageRecords`): every control character a space, runs closed up,
-/// trimmed and cut to `limit`.
-fn meraki_text(value: Option<&Value>, limit: usize) -> String {
-    let text = match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Number(number)) => number.to_string(),
-        _ => return String::new(),
-    };
-    let text = substring_utf16(&text, limit * 4);
-    let mut cleaned = String::new();
-    let mut last_was_space = false;
-    for ch in text.chars() {
-        let code = ch as u32;
-        let is_space = code <= 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code);
-        if is_space {
-            if !last_was_space && !cleaned.is_empty() {
-                cleaned.push(' ');
-            }
-            last_was_space = true;
-            continue;
-        }
-        cleaned.push(ch);
-        last_was_space = false;
-    }
-    substring_utf16(cleaned.trim(), limit).trim().to_string()
-}
-
-/// `normalizeMac` (`EndpointAttachmentUtil`): twelve hex digits however written, as
-/// `aa:bb:cc:dd:ee:ff`.
-pub fn normalize_mac(value: &str) -> Option<String> {
-    let mut hex = value.trim().to_lowercase();
-    if let Some(rest) = hex.strip_prefix("0x") {
-        hex = rest.to_string();
-    }
-    let hex: String = hex
-        .chars()
-        .filter(|ch| !matches!(ch, ':' | '-' | '.') && !ch.is_whitespace())
-        .collect();
-    if hex.len() != 12 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(
-        (0..12)
-            .step_by(2)
-            .map(|at| &hex[at..at + 2])
-            .collect::<Vec<_>>()
-            .join(":"),
-    )
-}
-
-/// One of the organization's devices (`NetworkControllerDevice`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ControllerDevice {
-    /// Its serial number, upper case.
-    pub serial: String,
-    /// What Meraki calls it.
-    pub name: String,
-    /// Its model.
-    pub model: String,
-    /// Its MAC, `aa:bb:cc:dd:ee:ff`, or empty.
-    pub mac: String,
-    /// Its LAN address, an IP literal, or empty.
-    pub lan_ip: String,
-    /// Its firmware.
-    pub firmware: String,
-    /// What it is (`switch`, `wireless`, ...), or empty.
-    pub product_type: String,
-    /// Its Meraki network.
-    pub controller_network_id: String,
-    /// That network's name.
-    pub network_name: String,
-    /// Its street address.
-    pub address: String,
-}
-
-/// `readMerakiDevices`: the devices of `/organizations/{id}/devices`, each once by serial,
-/// each in a network.
-pub fn read_meraki_devices(
-    values: &[Value],
-    network_names: &HashMap<String, String>,
-) -> Vec<ControllerDevice> {
-    let mut seen = HashSet::new();
-    let mut devices = Vec::new();
-    for device in values.iter().filter_map(Value::as_object) {
-        let serial = meraki_text(device.get("serial"), limits::SERIAL).to_uppercase();
-        let network_id = meraki_text(device.get("networkId"), limits::NETWORK_ID);
-        if serial.is_empty() || network_id.is_empty() || !seen.insert(serial.clone()) {
-            continue;
-        }
-        let lan_ip = meraki_text(device.get("lanIp"), limits::IP_ADDRESS);
-        let product_type = meraki_text(device.get("productType"), limits::PRODUCT_TYPE);
-        let mac = meraki_text(device.get("mac"), limits::CLIENT_MAC).to_lowercase();
-        devices.push(ControllerDevice {
-            serial,
-            name: meraki_text(device.get("name"), limits::DEVICE_NAME),
-            model: meraki_text(device.get("model"), limits::MODEL),
-            mac: normalize_mac(&mac).unwrap_or_default(),
-            lan_ip: if lan_ip.parse::<IpAddr>().is_ok() {
-                lan_ip
-            } else {
-                String::new()
-            },
-            firmware: meraki_text(device.get("firmware"), limits::FIRMWARE),
-            product_type: if NETWORK_CONTROLLER_PRODUCT_TYPES.contains(&product_type.as_str()) {
-                product_type
-            } else {
-                String::new()
-            },
-            network_name: network_names.get(&network_id).cloned().unwrap_or_default(),
-            controller_network_id: network_id,
-            address: meraki_text(device.get("address"), limits::ADDRESS),
-        });
-    }
-    devices
-}
-
-/// `readNetworks`, as far as a device list needs it: each network's id and name, once.
-fn read_network_names(values: &[Value]) -> HashMap<String, String> {
-    let mut names = HashMap::new();
-    for network in values.iter().filter_map(Value::as_object) {
-        let id = meraki_text(network.get("id"), limits::NETWORK_ID);
-        if id.is_empty() || names.contains_key(&id) {
-            continue;
-        }
-        names.insert(id, meraki_text(network.get("name"), limits::NETWORK_NAME));
-    }
-    names
-}
-
-/// Where a connection's requests go: its region's dashboard API, or a test's own server.
-#[derive(Debug, Clone)]
-pub struct MerakiEndpoint {
-    base_url: String,
-    api_host: String,
-    domain: String,
-    fixed_origin: Option<String>,
-}
-
-impl MerakiEndpoint {
-    /// The region's dashboard API (`getMerakiApiBaseUrl`); an unknown region is the global one
-    /// (`readNetworkControllerConfig`).
-    pub fn of_region(region: &str) -> Self {
-        let spec = meraki_region_spec(region)
-            .or_else(|| meraki_region_spec("global"))
-            .unwrap_or(MerakiRegionSpec {
-                key: "global",
-                api_base_url: "https://api.meraki.com/api/v1",
-                allowed_domain: "meraki.com",
-            });
-        let api_host = Url::parse(spec.api_base_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-            .unwrap_or_default();
-        Self {
-            base_url: spec.api_base_url.to_string(),
-            api_host,
-            domain: spec.allowed_domain.to_string(),
-            fixed_origin: None,
-        }
-    }
-
-    /// Every request to `origin` (`http://127.0.0.1:PORT`), under `/api/v1`: a test's fake
-    /// Meraki.
-    pub fn fixed(origin: &str) -> Self {
-        let origin = origin.trim_end_matches('/').to_string();
-        let api_host = Url::parse(&origin)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-            .unwrap_or_default();
-        Self {
-            base_url: format!("{origin}{MERAKI_API_BASE_PATH}"),
-            api_host,
-            domain: String::new(),
-            fixed_origin: Some(origin),
-        }
-    }
-
-    /// `isAllowedUrl`: an address of the dashboard API, and nothing else.
-    fn is_allowed(&self, value: &str) -> bool {
-        let Ok(url) = Url::parse(value) else {
-            return false;
-        };
-        if !url.username().is_empty() || url.password().is_some() {
-            return false;
-        }
-        if !url.path().starts_with(&format!("{MERAKI_API_BASE_PATH}/")) {
-            return false;
-        }
-        if let Some(origin) = &self.fixed_origin {
-            return url.origin().ascii_serialization() == *origin;
-        }
-        let host = url.host_str().unwrap_or("").trim().to_ascii_lowercase();
-        if url.scheme() != "https" || !matches!(url.port(), None | Some(443)) {
-            return false;
-        }
-        if host.is_empty() || host.ends_with('.') {
-            return false;
-        }
-        if host == self.api_host {
-            return true;
-        }
-        let suffix = format!(".{}", self.domain);
-        host.len() > suffix.len() && host.ends_with(&suffix)
-    }
-}
-
-/// Why a listing stopped (`LlmProviderError`, `MerakiBudgetSpent`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ListError {
-    /// Meraki, or the way to it, answered so: the sentence, no secret in it.
-    Provider(String),
-    /// The listing reached its limit of requests or time (`MerakiBudgetSpent`).
-    BudgetSpent,
-}
-
-fn redact(text: &str, api_key: &str) -> String {
-    if api_key.chars().count() < 4 {
-        return text.to_string();
-    }
-    text.replace(api_key, REDACTED)
-}
-
-/// `readMerakiErrors`: Meraki's `errors`, or the body.
-fn read_meraki_errors(body_json: Option<&Value>, body_text: &str) -> String {
-    if let Some(errors) = body_json
-        .and_then(Value::as_object)
-        .and_then(|body| body.get("errors"))
-        .and_then(Value::as_array)
-    {
-        let messages: Vec<&str> = errors
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|error| !error.is_empty())
-            .collect();
-        if !messages.is_empty() {
-            return substring_utf16(&messages.join(" "), MAX_ERROR_BODY_LENGTH).to_string();
-        }
-    }
-    substring_utf16(body_text.trim(), MAX_ERROR_BODY_LENGTH).to_string()
-}
-
-/// `RetryAfter.parseSeconds`: seconds, or a date.
-fn read_retry_after_seconds(value: Option<&str>, now: DateTime<Utc>) -> Option<u64> {
-    let text = value?.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if let Ok(seconds) = text.parse::<f64>() {
-        return (seconds.is_finite() && seconds >= 0.0).then(|| seconds.ceil() as u64);
-    }
-    let at = DateTime::parse_from_rfc2822(text).ok()?.with_timezone(&Utc);
-    Some(((at - now).num_milliseconds().max(0) as u64).div_ceil(1000))
-}
-
-/// `parseMerakiLinkHeader`: the `next` page of a `Link` header.
-fn next_link(header: Option<&str>) -> Option<String> {
-    header?.split(',').find_map(|part| {
-        let mut pieces = part.split(';').map(str::trim);
-        let target = pieces.next()?;
-        let is_next = pieces.any(|piece| {
-            let piece = piece.to_ascii_lowercase().replace(' ', "");
-            piece == "rel=\"next\"" || piece == "rel=next"
-        });
-        let target = target.strip_prefix('<')?.strip_suffix('>')?;
-        (is_next && !target.is_empty()).then(|| target.to_string())
-    })
-}
-
-struct MerakiPage {
-    status: u16,
-    body: Option<Value>,
-    next_url: Option<String>,
-}
-
-/// `MerakiApiClient`, as a device list uses it.
-struct MerakiClient {
-    http: reqwest::Client,
-    endpoint: MerakiEndpoint,
-    api_key: String,
-    max_requests: usize,
-    deadline: Instant,
-    requests_per_second: f64,
-    last_request_started_at: Option<Instant>,
-    used: usize,
-}
-
-impl MerakiClient {
-    fn new(endpoint: MerakiEndpoint, api_key: &str) -> Result<Self, ListError> {
-        let http = reqwest::Client::builder()
-            .timeout(MERAKI_REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|err| ListError::Provider(format!("Meraki could not be reached: {err}")))?;
-        Ok(Self {
-            http,
-            endpoint,
-            api_key: api_key.to_string(),
-            max_requests: DEVICE_ADD_LIST_MAX_REQUESTS,
-            deadline: Instant::now() + DEVICE_ADD_LIST_MAX_DURATION,
-            requests_per_second: MERAKI_REQUESTS_PER_SECOND,
-            last_request_started_at: None,
-            used: 0,
-        })
-    }
-
-    fn redact(&self, text: &str) -> String {
-        redact(text, &self.api_key)
-    }
-
-    /// `takeTurn`: within the budget, and spaced as the rate allows.
-    async fn take_turn(&mut self) -> Result<(), ListError> {
-        let now = Instant::now();
-        if self.used >= self.max_requests || now >= self.deadline {
-            return Err(ListError::BudgetSpent);
-        }
-        let spacing = StdDuration::from_secs_f64(1.0 / self.requests_per_second);
-        if let Some(last) = self.last_request_started_at {
-            let next = last + spacing;
-            if next > now {
-                tokio::time::sleep(next - now).await;
-            }
-        }
-        let started = Instant::now();
-        self.last_request_started_at = Some(match self.last_request_started_at {
-            Some(last) => started.max(last + spacing),
-            None => started,
-        });
-        self.used += 1;
-        Ok(())
-    }
-
-    /// `send`: a GET, tried again once when it could not be made.
-    async fn send(
-        &mut self,
-        url: &str,
-        step: &str,
-    ) -> Result<(u16, reqwest::header::HeaderMap, String), ListError> {
-        let mut attempts = 0;
-        loop {
-            self.take_turn().await?;
-            attempts += 1;
-            let sent = self
-                .http
-                .get(url)
-                .header("Authorization", format!("Bearer {}", self.api_key))
-                .header("Accept", "application/json")
-                .send()
-                .await;
-            match sent {
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    let headers = response.headers().clone();
-                    let text = response.text().await.unwrap_or_default();
-                    return Ok((status, headers, text));
-                }
-                Err(_) if attempts <= 1 => {
-                    tokio::time::sleep(StdDuration::from_secs(1)).await;
-                }
-                Err(err) => {
-                    return Err(ListError::Provider(
-                        self.redact(&format!("Meraki {step} did not complete: {err}")),
-                    ));
-                }
-            }
-        }
-    }
-
-    /// `getUrl`: one page, following redirects within the API, waiting out rate limits and
-    /// trying a server error again.
-    async fn get_url(&mut self, first_url: &str, step: &str) -> Result<MerakiPage, ListError> {
-        let mut url = first_url.to_string();
-        let (mut redirects, mut rate_limit_retries, mut server_error_retries) = (0, 0, 0);
-        loop {
-            if !self.endpoint.is_allowed(&url) {
-                return Err(ListError::Provider(format!(
-                    "Meraki's {step} pointed OneUptime to an address outside the Meraki dashboard API ({}); nothing was sent there.",
-                    self.endpoint.api_host
-                )));
-            }
-            let (status, headers, text) = self.send(&url, step).await?;
-            let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-            let body_json: Option<Value> = serde_json::from_str(&text).ok();
-            if (200..300).contains(&status) {
-                let next_url = match next_link(header("link")) {
-                    Some(next) => {
-                        let next = resolve(&next, &url);
-                        if !self.endpoint.is_allowed(&next) {
-                            return Err(ListError::Provider(format!(
-                                "Meraki's {step} gave a next page outside the Meraki dashboard API ({}); it was not read.",
-                                self.endpoint.api_host
-                            )));
-                        }
-                        Some(next)
-                    }
-                    None => None,
-                };
-                return Ok(MerakiPage {
-                    status,
-                    body: body_json,
-                    next_url,
-                });
-            }
-            if (300..400).contains(&status) {
-                match header("location") {
-                    Some(location) if redirects < MAX_REDIRECTS => {
-                        redirects += 1;
-                        url = resolve(location, &url);
-                        continue;
-                    }
-                    _ => {
-                        return Err(ListError::Provider(format!(
-                            "Meraki answered the {step} with a redirect OneUptime could not follow (HTTP {status})."
-                        )));
-                    }
-                }
-            }
-            if status == 429 {
-                self.requests_per_second =
-                    (self.requests_per_second / 2.0).max(MERAKI_MIN_REQUESTS_PER_SECOND);
-                let retry_after = read_retry_after_seconds(header("retry-after"), Utc::now());
-                if rate_limit_retries >= MAX_RATE_LIMIT_RETRIES
-                    || retry_after.is_some_and(|seconds| seconds > MAX_RETRY_AFTER_SECONDS)
-                {
-                    return Err(ListError::Provider(self.redact(
-                        format!(
-                            "Meraki asked OneUptime to slow down (HTTP 429) on the {step}: the organization's API budget is in use by other applications too. {}",
-                            read_meraki_errors(body_json.as_ref(), &text)
-                        )
-                        .trim(),
-                    )));
-                }
-                rate_limit_retries += 1;
-                let wait = retry_after.unwrap_or(2u64.pow(rate_limit_retries));
-                tokio::time::sleep(StdDuration::from_secs(wait)).await;
-                continue;
-            }
-            if status >= 500 && server_error_retries < MAX_SERVER_ERROR_RETRIES {
-                server_error_retries += 1;
-                tokio::time::sleep(StdDuration::from_secs(u64::from(server_error_retries))).await;
-                continue;
-            }
-            let errors = read_meraki_errors(body_json.as_ref(), &text);
-            return Err(ListError::Provider(self.redact(&format!(
-                "Meraki answered the {step} with HTTP {status}: {}",
-                if errors.is_empty() {
-                    "no reason given"
-                } else {
-                    errors.as_str()
-                }
-            ))));
-        }
-    }
-
-    async fn get(&mut self, path: &str, step: &str) -> Result<MerakiPage, ListError> {
-        let url = format!("{}{path}", self.endpoint.base_url);
-        self.get_url(&url, step).await
-    }
-
-    /// `getAll`: a list and its following pages, at most `max_pages` of them; whether it was
-    /// cut short.
-    async fn get_all(
-        &mut self,
-        path: &str,
-        step: &str,
-        max_pages: usize,
-    ) -> Result<(Vec<Value>, bool), ListError> {
-        let mut items = Vec::new();
-        let mut url = Some(format!("{}{path}", self.endpoint.base_url));
-        let mut pages = 0;
-        while let Some(next) = url {
-            if pages >= max_pages {
-                return Ok((items, true));
-            }
-            let page = self.get_url(&next, step).await?;
-            pages += 1;
-            match page.body {
-                Some(Value::Array(values)) => items.extend(values),
-                _ => {
-                    return Err(ListError::Provider(self.redact(&format!(
-                        "Meraki answered the {step} with something that is not a list (HTTP {}).",
-                        page.status
-                    ))));
-                }
-            }
-            url = page.next_url;
-        }
-        Ok((items, false))
-    }
-}
-
-fn resolve(location: &str, base: &str) -> String {
-    Url::parse(base)
-        .and_then(|base| base.join(location))
-        .map(|url| url.to_string())
-        .unwrap_or_default()
-}
-
 /// The organization's name and devices (`NetworkControllerDeviceListing`).
 #[derive(Debug, Clone, Default)]
 pub struct DeviceListing {
@@ -1096,523 +525,27 @@ pub struct DeviceListing {
     pub devices: Vec<ControllerDevice>,
 }
 
-/// `MerakiTrafficReader.listDevices` / `readOrganizationDevices`: the organization, its
-/// networks and its devices.
+/// `MerakiTrafficReader.listDevices`: the organization and its devices.
 pub async fn list_meraki_devices(
     endpoint: MerakiEndpoint,
     settings: &MerakiSettings,
 ) -> Result<DeviceListing, ListError> {
-    if settings.organization_id.is_empty() {
-        return Err(ListError::Provider(
-            "The connection names no Meraki organization. Edit it and pick one.".to_string(),
-        ));
-    }
-    let mut client = MerakiClient::new(endpoint, &settings.api_key)?;
-    let org_path = format!(
-        "/organizations/{}",
-        percent_encoding::utf8_percent_encode(
-            &settings.organization_id,
-            percent_encoding::NON_ALPHANUMERIC
-        )
-    );
-    let organization = client.get(&org_path, "organization").await?;
-    let organization_name = meraki_text(
-        organization
-            .body
-            .as_ref()
-            .and_then(Value::as_object)
-            .and_then(|org| org.get("name")),
-        limits::NETWORK_NAME,
-    );
-    let query = format!("?perPage={LIST_PAGE_SIZE}");
-    let (networks, _) = client
-        .get_all(
-            &format!("{org_path}/networks{query}"),
-            "list of networks",
-            MAX_LIST_PAGES,
-        )
-        .await?;
-    let network_names = read_network_names(&networks);
-    let (devices, _) = client
-        .get_all(
-            &format!("{org_path}/devices{query}"),
-            "list of devices",
-            MAX_LIST_PAGES,
-        )
-        .await?;
+    let path = organization_path(settings)?;
+    let budget = MerakiBudget {
+        max_requests: DEVICE_ADD_LIST_MAX_REQUESTS,
+        max_duration: DEVICE_ADD_LIST_MAX_DURATION,
+    };
+    let mut client = MerakiClient::new(endpoint, &settings.api_key, budget)?;
+    let organization = read_organization(&mut client, &path).await?;
     Ok(DeviceListing {
-        organization_name,
-        devices: read_meraki_devices(&devices, &network_names),
-    })
-}
-
-/// A connection's settings (`NetworkControllerSettings`): its key read and checked.
-#[derive(Debug, Clone)]
-pub struct MerakiSettings {
-    /// The dashboard region.
-    pub region: String,
-    /// The organization, or empty.
-    pub organization_id: String,
-    /// The organization's name the connection keeps.
-    pub organization_name: String,
-    /// The API key.
-    pub api_key: String,
-}
-
-/// `readMerakiOrganizationId`, as `readNetworkControllerConfig` reads it: letters, digits, `_`
-/// and `-`, else none.
-fn read_organization_id(value: Option<&Value>) -> String {
-    let id = match value {
-        Some(Value::String(text)) => text.trim().to_string(),
-        Some(Value::Number(number)) => number.to_string(),
-        _ => return String::new(),
-    };
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-    {
-        return String::new();
-    }
-    id
-}
-
-/// `readMerakiApiKey`.
-fn read_api_key(value: Option<&Value>) -> Result<String, String> {
-    let key = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
-    if key.is_empty() {
-        return Err("Enter the Meraki dashboard API key. Make one in the Meraki dashboard under Organization > API & Webhooks.".to_string());
-    }
-    if key.len() < 20 || key.len() > 256 || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
-        return Err("This is not a Meraki dashboard API key: a key is 40 letters and digits, with no spaces. Copy it again from the Meraki dashboard.".to_string());
-    }
-    Ok(key.to_string())
-}
-
-/// `getControllerSettings`: the connection's config read without trusting it, its key
-/// decrypted and checked. `Err` is a sentence for the person.
-pub fn read_meraki_settings(
-    config: Option<&Value>,
-    secrets_text: Option<&str>,
-    env: &EnvSource,
-) -> Result<MerakiSettings, String> {
-    let empty = Map::new();
-    let config = config.and_then(Value::as_object).unwrap_or(&empty);
-    let secret = env
-        .encryption_secret()
-        .unwrap_or_else(|| "secret".to_string());
-    let previous = env.previous_encryption_secret();
-    let secrets = match secrets_text {
-        Some(raw) => decrypt_secrets_text(raw, Some(&secret), previous.as_deref())
-            .map_err(|_| "The connection's credentials could not be read.".to_string())?,
-        None => Map::new(),
-    };
-    Ok(MerakiSettings {
-        region: read_text(config.get("region")),
-        organization_id: read_organization_id(config.get("organizationId")),
-        organization_name: meraki_text(config.get("organizationName"), 100),
-        api_key: read_api_key(secrets.get("apiKey"))?,
+        organization_name: organization.name,
+        devices: organization.devices,
     })
 }
 
 // ---------------------------------------------------------------------------------------------
-// Which are devices here already (`NetworkControllerInventory`, `NetworkControllerDeviceAdd`).
+// Which are added, and as what (`NetworkControllerDeviceAdd`).
 // ---------------------------------------------------------------------------------------------
-
-/// Candidates read, at most (`MAX_INVENTORY_CANDIDATES`).
-const MAX_INVENTORY_CANDIDATES: i64 = 50_000;
-/// The MACs a box's block holds (`MAC_BLOCK_SIZE`).
-const MAC_BLOCK_SIZE: u64 = 64;
-
-/// A network device here a controller's device may be (`ControllerInventoryCandidate`).
-#[derive(Debug, Clone, Default)]
-pub struct InventoryCandidate {
-    /// Its id.
-    pub id: String,
-    /// Its name.
-    pub name: Option<String>,
-    /// Its address.
-    pub hostname: Option<String>,
-    /// Its serial number.
-    pub serial_number: Option<String>,
-    /// Its MAC.
-    pub mac_address: Option<String>,
-    /// Its system name.
-    pub sys_name: Option<String>,
-    /// Whether it is archived.
-    pub is_archived: bool,
-    /// What discovery read about it.
-    pub discovered_details: Option<Value>,
-}
-
-/// The discovered value of `field` (`readNetworkDeviceDiscoveredDetails`).
-fn discovered_value(details: Option<&Value>, field: &str) -> Option<String> {
-    let value = details?.get(field)?.get("value")?.as_str()?;
-    clean_discovered_text(Some(value), 255)
-}
-
-fn discovered_mac(details: Option<&Value>, field: &str) -> String {
-    discovered_value(details, field)
-        .and_then(|mac| normalize_mac(&mac))
-        .unwrap_or_default()
-}
-
-/// `normalizeSystemName` (`DeviceNameRule`): a name, not padding, a placeholder or an address.
-fn normalize_system_name(value: Option<&str>) -> Option<String> {
-    let candidate = value?
-        .trim_end_matches(|ch: char| ch == '\0' || ch.is_whitespace())
-        .trim();
-    if candidate.is_empty()
-        || candidate
-            .chars()
-            .any(|ch| (ch as u32) < 0x20 || (0x7f..=0x9f).contains(&(ch as u32)))
-    {
-        return None;
-    }
-    const PLACEHOLDERS: [&str; 16] = [
-        "localhost",
-        "localhost.localdomain",
-        "localhost4",
-        "localhost4.localdomain4",
-        "localhost6",
-        "localhost6.localdomain6",
-        "ip6-localhost",
-        "ip6-loopback",
-        "(none)",
-        "none",
-        "(unknown)",
-        "unknown",
-        "(null)",
-        "null",
-        "n/a",
-        "-",
-    ];
-    if PLACEHOLDERS.contains(&candidate.to_lowercase().as_str()) || is_address_literal(candidate) {
-        return None;
-    }
-    Some(candidate.to_string())
-}
-
-/// `isAddressLiteral`: an IPv4 address, or something spelled as an IPv6 one.
-fn is_address_literal(value: &str) -> bool {
-    if value.len() > 45 {
-        return false;
-    }
-    let parts: Vec<&str> = value.split('.').collect();
-    if parts.len() == 4
-        && parts
-            .iter()
-            .all(|part| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return true;
-    }
-    if !value
-        .chars()
-        .all(|ch| ch.is_ascii_hexdigit() || ch == ':' || ch == '.')
-    {
-        return false;
-    }
-    value.matches(':').count() >= 2
-}
-
-struct CandidateIdentity {
-    serial: String,
-    macs: Vec<String>,
-    own_mac: String,
-    names: HashSet<String>,
-    address: String,
-}
-
-/// `identityOf`.
-fn identity_of(candidate: &InventoryCandidate) -> CandidateIdentity {
-    let details = candidate.discovered_details.as_ref();
-    let mut macs = Vec::new();
-    for mac in [
-        candidate
-            .mac_address
-            .as_deref()
-            .and_then(normalize_mac)
-            .unwrap_or_default(),
-        discovered_mac(details, "macAddress"),
-    ] {
-        if !mac.is_empty() && !macs.contains(&mac) {
-            macs.push(mac);
-        }
-    }
-    let mut names = HashSet::new();
-    for name in [
-        candidate.name.clone().unwrap_or_default(),
-        normalize_system_name(candidate.sys_name.as_deref()).unwrap_or_default(),
-        discovered_value(details, "sysName").unwrap_or_default(),
-    ] {
-        let key = to_name_key(&name);
-        if !key.is_empty() {
-            names.insert(key);
-        }
-    }
-    let address = candidate
-        .hostname
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let own_mac = Some(discovered_mac(details, "ownMacAddress"))
-        .filter(|mac| !mac.is_empty())
-        .unwrap_or_else(|| discovered_mac(details, "scannedMacAddress"));
-    CandidateIdentity {
-        serial: to_serial_key(candidate.serial_number.as_deref().unwrap_or("")),
-        macs,
-        own_mac,
-        names,
-        address: if address.parse::<IpAddr>().is_ok() {
-            address
-        } else {
-            String::new()
-        },
-    }
-}
-
-fn mac_number(mac: &str) -> Option<u64> {
-    u64::from_str_radix(&mac.replace(':', ""), 16).ok()
-}
-
-/// `isInMacBlock`: `mac` is one of the box's block that starts at `base`.
-fn is_in_mac_block(base: &str, mac: &str) -> bool {
-    match (mac_number(base), mac_number(mac)) {
-        (Some(base), Some(mac)) => mac >= base && mac - base < MAC_BLOCK_SIZE,
-        _ => false,
-    }
-}
-
-fn is_mac_of_box(device: &ControllerDevice, mac: &str) -> bool {
-    !device.mac.is_empty() && is_in_mac_block(&device.mac, mac)
-}
-
-/// `isContradicted`: the device here has another serial, or MACs none of which are the box's.
-fn is_contradicted(identity: &CandidateIdentity, device: &ControllerDevice) -> bool {
-    if !identity.serial.is_empty()
-        && !device.serial.is_empty()
-        && identity.serial != to_serial_key(&device.serial)
-    {
-        return true;
-    }
-    !device.mac.is_empty()
-        && !identity.macs.is_empty()
-        && !identity.macs.iter().any(|mac| is_mac_of_box(device, mac))
-}
-
-fn count_by<'a>(keys: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
-    let mut counts = HashMap::new();
-    for key in keys.filter(|key| !key.is_empty()) {
-        *counts.entry(key).or_insert(0) += 1;
-    }
-    counts
-}
-
-/// `matchControllerDevices`: the controller's device each device here is, by id - by serial,
-/// by MAC, by an address and name both unique, or by a unique name and a MAC of the box.
-pub fn match_controller_devices<'a>(
-    devices: &'a [ControllerDevice],
-    candidates: &[InventoryCandidate],
-) -> HashMap<String, &'a ControllerDevice> {
-    let mut by_serial: HashMap<String, &ControllerDevice> = HashMap::new();
-    let mut by_mac: HashMap<String, &ControllerDevice> = HashMap::new();
-    let mut by_address: HashMap<String, &ControllerDevice> = HashMap::new();
-    let mut by_name: HashMap<String, &ControllerDevice> = HashMap::new();
-    for device in devices {
-        let serial = to_serial_key(&device.serial);
-        if !serial.is_empty() {
-            by_serial.entry(serial).or_insert(device);
-        }
-        if !device.mac.is_empty() {
-            by_mac.entry(device.mac.clone()).or_insert(device);
-        }
-        if !device.lan_ip.is_empty() {
-            by_address.entry(device.lan_ip.clone()).or_insert(device);
-        }
-        let name = to_name_key(&device.name);
-        if !name.is_empty() {
-            by_name.entry(name).or_insert(device);
-        }
-    }
-    let controller_names: Vec<String> = devices.iter().map(|d| to_name_key(&d.name)).collect();
-    let controller_address_counts = count_by(devices.iter().map(|d| d.lan_ip.as_str()));
-    let controller_name_counts = count_by(controller_names.iter().map(String::as_str));
-    let mut seen = HashSet::new();
-    let live: Vec<(&InventoryCandidate, CandidateIdentity)> = candidates
-        .iter()
-        .filter(|c| !c.id.trim().is_empty() && !c.is_archived && seen.insert(c.id.trim()))
-        .map(|candidate| (candidate, identity_of(candidate)))
-        .collect();
-    let device_address_counts = count_by(live.iter().map(|(_, id)| id.address.as_str()));
-    let device_name_counts = count_by(
-        live.iter()
-            .flat_map(|(_, id)| id.names.iter().map(String::as_str)),
-    );
-    let mut matches = HashMap::new();
-    for (candidate, identity) in &live {
-        let id = candidate.id.trim().to_string();
-        if !identity.serial.is_empty() {
-            if let Some(device) = by_serial.get(&identity.serial) {
-                matches.insert(id, *device);
-                continue;
-            }
-        }
-        let by_mac_address = identity
-            .macs
-            .iter()
-            .chain(std::iter::once(&identity.own_mac))
-            .find_map(|mac| by_mac.get(mac));
-        if let Some(device) = by_mac_address {
-            if !is_contradicted(identity, device) {
-                matches.insert(id, *device);
-            }
-            continue;
-        }
-        if !identity.address.is_empty() {
-            if let Some(device) = by_address.get(&identity.address) {
-                if controller_address_counts.get(identity.address.as_str()) == Some(&1)
-                    && device_address_counts.get(identity.address.as_str()) == Some(&1)
-                    && !device.name.is_empty()
-                    && identity.names.contains(&to_name_key(&device.name))
-                    && !is_contradicted(identity, device)
-                {
-                    matches.insert(id, *device);
-                    continue;
-                }
-            }
-        }
-        let macs: Vec<&String> = identity
-            .macs
-            .iter()
-            .chain(std::iter::once(&identity.own_mac))
-            .filter(|mac| !mac.is_empty())
-            .collect();
-        let by_name_and_block = identity.names.iter().find_map(|name| {
-            let device = by_name.get(name)?;
-            (controller_name_counts.get(name.as_str()) == Some(&1)
-                && device_name_counts.get(name.as_str()) == Some(&1)
-                && macs.iter().any(|mac| is_mac_of_box(device, mac))
-                && !is_contradicted(identity, device))
-            .then_some(*device)
-        });
-        if let Some(device) = by_name_and_block {
-            matches.insert(id, device);
-        }
-    }
-    matches
-}
-
-/// What a project's device holds that a controller's device could be (`ControllerIdentityHolder`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct IdentityHolder {
-    /// Its serial number.
-    pub serial_number: Option<String>,
-    /// Its MAC.
-    pub mac_address: Option<String>,
-    /// The MAC discovery learned.
-    pub learned_mac_address: Option<String>,
-    /// Its address.
-    pub hostname: Option<String>,
-    /// Whether it is archived.
-    pub is_archived: bool,
-}
-
-/// How a controller's device can be added (`ControllerDeviceAddVerdict`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceAddVerdict {
-    /// Not a kind an ask may add.
-    NotOffered,
-    /// A device here is it.
-    AlreadyHere,
-    /// An archived device here holds its serial or MAC.
-    Archived,
-    /// It has no LAN address to be polled at.
-    WithoutAddress,
-    /// A device here holds its serial, its MAC or its address, or one added before it does.
-    Taken,
-    /// It can be added.
-    Addable,
-}
-
-#[derive(Default)]
-struct Held {
-    serials: HashSet<String>,
-    macs: HashSet<String>,
-    addresses: HashSet<String>,
-}
-
-impl Held {
-    /// `holdInto`.
-    fn hold(&mut self, holder: &IdentityHolder) {
-        let serial = to_serial_key(holder.serial_number.as_deref().unwrap_or(""));
-        if !serial.is_empty() {
-            self.serials.insert(serial);
-        }
-        for mac in [&holder.mac_address, &holder.learned_mac_address] {
-            if let Some(mac) = mac.as_deref().and_then(normalize_mac) {
-                self.macs.insert(mac);
-            }
-        }
-        let address = holder.hostname.as_deref().unwrap_or("").trim();
-        if !address.is_empty() {
-            self.addresses.insert(address.to_string());
-        }
-    }
-}
-
-fn is_addable_product_type(product_type: &str) -> bool {
-    ADDABLE_CONTROLLER_PRODUCT_TYPES.contains(&product_type)
-}
-
-/// `judgeControllerDevices`: each device's verdict, by serial.
-pub fn judge_controller_devices(
-    devices: &[ControllerDevice],
-    matched_serials: &HashSet<String>,
-    holders: &[IdentityHolder],
-) -> HashMap<String, DeviceAddVerdict> {
-    let (mut live, mut archived) = (Held::default(), Held::default());
-    for holder in holders {
-        if holder.is_archived {
-            archived.hold(holder);
-        } else {
-            live.hold(holder);
-        }
-    }
-    let mut claimed: HashSet<String> = HashSet::new();
-    let mut verdicts = HashMap::new();
-    for device in devices {
-        let serial = to_serial_key(&device.serial);
-        if serial.is_empty() || verdicts.contains_key(&device.serial) {
-            continue;
-        }
-        let holds_mac = |held: &Held| !device.mac.is_empty() && held.macs.contains(&device.mac);
-        let verdict = if !is_addable_product_type(&device.product_type) {
-            DeviceAddVerdict::NotOffered
-        } else if matched_serials.contains(&serial) {
-            DeviceAddVerdict::AlreadyHere
-        } else if archived.serials.contains(&serial) || holds_mac(&archived) {
-            DeviceAddVerdict::Archived
-        } else if device.lan_ip.is_empty() {
-            DeviceAddVerdict::WithoutAddress
-        } else if live.serials.contains(&serial)
-            || holds_mac(&live)
-            || live.addresses.contains(&device.lan_ip)
-            || archived.addresses.contains(&device.lan_ip)
-            || claimed.contains(&device.lan_ip)
-        {
-            DeviceAddVerdict::Taken
-        } else {
-            DeviceAddVerdict::Addable
-        };
-        if verdict == DeviceAddVerdict::Addable {
-            claimed.insert(device.lan_ip.clone());
-        }
-        verdicts.insert(device.serial.clone(), verdict);
-    }
-    verdicts
-}
 
 /// What an ask adds and leaves out (`ControllerDeviceAddPlan`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1818,53 +751,6 @@ pub fn role_key_of(product_type: &str) -> Option<&'static str> {
         "cellularGateway" | "campusGateway" => "router",
         _ => return None,
     })
-}
-
-/// `buildReadingOf` / `buildControllerReading`: what Meraki says the box is, as discovered
-/// details keep it under `controller`.
-pub fn controller_reading(
-    device: &ControllerDevice,
-    connection_id: Uuid,
-    connection_name: &str,
-    read_at: DateTime<Utc>,
-) -> Option<Value> {
-    let mut values = Map::new();
-    for (field, value, max) in [
-        ("name", &device.name, 100),
-        ("model", &device.model, 100),
-        ("serialNumber", &device.serial, 100),
-        ("macAddress", &device.mac, 17),
-        ("ipAddress", &device.lan_ip, 45),
-        ("firmwareVersion", &device.firmware, 100),
-        ("productType", &device.product_type, 32),
-        ("networkName", &device.network_name, 100),
-        ("address", &device.address, 255),
-    ] {
-        let kept = match field {
-            "macAddress" => normalize_mac(substring_utf16(value, 1024)),
-            "ipAddress" => clean_discovered_text(Some(value.as_str()), max)
-                .filter(|text| text.parse::<IpAddr>().is_ok()),
-            "productType" => clean_discovered_text(Some(value.as_str()), max)
-                .filter(|text| NETWORK_CONTROLLER_PRODUCT_TYPES.contains(&text.as_str())),
-            _ => clean_discovered_text(Some(value.as_str()), max),
-        };
-        if let Some(kept) = kept {
-            values.insert(field.to_string(), json!(kept));
-        }
-    }
-    if values.is_empty() {
-        return None;
-    }
-    let mut read_by = json!({ "type": "networkController", "id": connection_id.to_string() });
-    if let Some(name) = clean_discovered_text(Some(connection_name), 100) {
-        read_by["name"] = json!(name);
-    }
-    Some(json!({
-        "provider": "meraki",
-        "readBy": read_by,
-        "readAt": iso(read_at),
-        "values": values,
-    }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2169,7 +1055,7 @@ impl From<sqlx::Error> for Stop {
 impl From<ListError> for Stop {
     fn from(error: ListError) -> Self {
         match error {
-            ListError::Provider(message) => Self::Provider(message),
+            ListError::Provider(failure) => Self::Provider(failure.message),
             ListError::BudgetSpent => {
                 Self::Other("The read reached its limit for this run.".to_string())
             }
@@ -2345,7 +1231,7 @@ impl DeviceAddRunner<'_> {
         state.finished_at = Some(now);
         self.write(connection_id, &state).await;
         if state.added_count > 0 {
-            if let Err(err) = enqueue_read(self.pool, connection_id, now).await {
+            if let Err(err) = enqueue_read(self.pool, connection_id, project_id).await {
                 tracing::error!(
                     "Network controller connection {connection_id}: a read after adding devices could not be queued: {}",
                     to_reason(&err)
@@ -2536,15 +1422,13 @@ impl DeviceAddRunner<'_> {
         devices: &[ControllerDevice],
         request: &DeviceAddRequest,
     ) -> Result<DeviceAddPlan, sqlx::Error> {
-        let candidates = self
-            .find_candidates(project_id, connection_id, devices)
-            .await?;
+        let candidates = find_candidates(self.pool, project_id, connection_id, devices).await?;
         let matched: HashSet<String> = match_controller_devices(devices, &candidates)
             .values()
-            .map(|device| to_serial_key(&device.serial))
+            .map(|matched| to_serial_key(&matched.device.serial))
             .filter(|serial| !serial.is_empty())
             .collect();
-        let holders = self.find_holders(project_id, devices).await?;
+        let holders = find_holders(self.pool, project_id, devices).await?;
         let verdicts = judge_controller_devices(devices, &matched, &holders);
         Ok(plan_device_add(
             devices,
@@ -2552,141 +1436,6 @@ impl DeviceAddRunner<'_> {
             &request.product_types,
             MAX_DEVICES_PER_CONTROLLER_DEVICE_ADD,
         ))
-    }
-
-    /// `NetworkDeviceService.findControllerMatchCandidates`.
-    async fn find_candidates(
-        &self,
-        project_id: Uuid,
-        connection_id: Uuid,
-        devices: &[ControllerDevice],
-    ) -> Result<Vec<InventoryCandidate>, sqlx::Error> {
-        let mut serials: Vec<String> = Vec::new();
-        let mut macs: Vec<String> = Vec::new();
-        let mut addresses: Vec<String> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        for device in devices {
-            let serial = to_serial_key(&device.serial);
-            if !serial.is_empty() && !serials.contains(&serial) {
-                serials.push(serial);
-            }
-            if !device.mac.is_empty() && !macs.contains(&device.mac) {
-                macs.push(device.mac.clone());
-            }
-            if !device.lan_ip.is_empty() && !addresses.contains(&device.lan_ip) {
-                addresses.push(device.lan_ip.clone());
-            }
-            let name = to_name_key(&device.name);
-            if !name.is_empty() && !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        let rows = sqlx::query(
-            r#"SELECT nd."_id"::text AS "id", nd."name", nd."hostname", nd."serialNumber",
-                 nd."macAddress", nd."sysName", COALESCE(nd."isArchived", false) AS "isArchived",
-                 nd."discoveredDetails"
-               FROM "NetworkDevice" AS nd
-               WHERE nd."projectId" = $1 AND nd."deletedAt" IS NULL AND nd."isArchived" = false
-                 AND (
-                   upper(btrim(nd."serialNumber")) = ANY($2::text[])
-                   OR lower(nd."macAddress") = ANY($3::text[])
-                   OR nd."hostname" = ANY($4::text[])
-                   OR (nd."discoveredDetails" -> 'macAddress' ->> 'value') = ANY($3::text[])
-                   OR (nd."discoveredDetails" -> 'ownMacAddress' ->> 'value') = ANY($3::text[])
-                   OR (nd."discoveredDetails" -> 'scannedMacAddress' ->> 'value') = ANY($3::text[])
-                   OR (nd."discoveredDetails" -> 'controller' -> 'readBy' ->> 'id') = $5
-                   OR (nd."discoveredDetails" -> 'controllerLinks' -> 'readBy' ->> 'id') = $5
-                   OR lower(btrim(nd."name")) = ANY($7::text[])
-                   OR lower(btrim(nd."sysName")) = ANY($7::text[])
-                   OR lower(btrim(nd."discoveredDetails" -> 'sysName' ->> 'value')) = ANY($7::text[])
-                 )
-               LIMIT $6"#,
-        )
-        .bind(project_id)
-        .bind(&serials)
-        .bind(&macs)
-        .bind(&addresses)
-        .bind(connection_id.to_string())
-        .bind(MAX_INVENTORY_CANDIDATES)
-        .bind(&names)
-        .fetch_all(self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(InventoryCandidate {
-                    id: row.try_get("id")?,
-                    name: row.try_get("name")?,
-                    hostname: row.try_get("hostname")?,
-                    serial_number: row.try_get("serialNumber")?,
-                    mac_address: row.try_get("macAddress")?,
-                    sys_name: row.try_get("sysName")?,
-                    is_archived: row.try_get("isArchived")?,
-                    discovered_details: row.try_get("discoveredDetails")?,
-                })
-            })
-            .collect()
-    }
-
-    /// `findHolders` (`NetworkDeviceService.findControllerIdentityHolders`): the project's
-    /// devices, archived ones included, holding an addable device's serial, MAC or address.
-    async fn find_holders(
-        &self,
-        project_id: Uuid,
-        devices: &[ControllerDevice],
-    ) -> Result<Vec<IdentityHolder>, sqlx::Error> {
-        let mut serials: Vec<String> = Vec::new();
-        let mut macs: Vec<String> = Vec::new();
-        let mut addresses: Vec<String> = Vec::new();
-        for device in devices
-            .iter()
-            .filter(|device| is_addable_product_type(&device.product_type))
-        {
-            let serial = to_serial_key(&device.serial);
-            if !serial.is_empty() && !serials.contains(&serial) {
-                serials.push(serial);
-            }
-            if !device.mac.is_empty() && !macs.contains(&device.mac) {
-                macs.push(device.mac.clone());
-            }
-            if !device.lan_ip.is_empty() && !addresses.contains(&device.lan_ip) {
-                addresses.push(device.lan_ip.clone());
-            }
-        }
-        if serials.is_empty() && macs.is_empty() && addresses.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows = sqlx::query(
-            r#"SELECT nd."serialNumber", nd."macAddress",
-                 (nd."discoveredDetails" -> 'macAddress' ->> 'value') AS "learnedMacAddress",
-                 nd."hostname", COALESCE(nd."isArchived", false) AS "isArchived"
-               FROM "NetworkDevice" AS nd
-               WHERE nd."projectId" = $1 AND nd."deletedAt" IS NULL
-                 AND (
-                   upper(btrim(nd."serialNumber")) = ANY($2::text[])
-                   OR lower(nd."macAddress") = ANY($3::text[])
-                   OR (nd."discoveredDetails" -> 'macAddress' ->> 'value') = ANY($3::text[])
-                   OR nd."hostname" = ANY($4::text[])
-                 )
-               LIMIT $5"#,
-        )
-        .bind(project_id)
-        .bind(&serials)
-        .bind(&macs)
-        .bind(&addresses)
-        .bind(MAX_INVENTORY_CANDIDATES)
-        .fetch_all(self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(IdentityHolder {
-                    serial_number: row.try_get("serialNumber")?,
-                    mac_address: row.try_get("macAddress")?,
-                    learned_mac_address: row.try_get("learnedMacAddress")?,
-                    hostname: row.try_get("hostname")?,
-                    is_archived: row.try_get("isArchived")?,
-                })
-            })
-            .collect()
     }
 
     /// `findTakenNames`: the names of the project's devices among `names`, lower case.
@@ -3005,23 +1754,13 @@ fn record_id(record: &Map<String, Value>) -> Option<Uuid> {
 }
 
 /// `NetworkControllerScheduler.enqueue`: a read of the connection.
-async fn enqueue_read(
-    pool: &PgPool,
-    connection_id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<(), String> {
-    let mut job = EnqueueJob::new(
-        "Worker",
-        json!({
-            "jobName": NETWORK_CONTROLLER_READ_JOB,
-            "data": { "connectionId": connection_id.to_string() },
-        }),
+async fn enqueue_read(pool: &PgPool, connection_id: Uuid, project_id: Uuid) -> Result<(), String> {
+    let job = connection_read_job(
+        NETWORK_CONTROLLER_READ_QUEUE,
+        "networkControllerConnectionId",
+        &connection_id.to_string(),
+        &project_id.to_string(),
     );
-    job.max_attempts = 1;
-    job.idempotency_key = Some(format!(
-        "network-controller-read-{connection_id}-{}",
-        now.timestamp_millis() / 60_000
-    ));
     PgJobQueue::new(pool.clone())
         .enqueue(&job)
         .await
@@ -3078,97 +1817,6 @@ mod tests {
     }
 
     #[test]
-    fn devices_are_judged_by_what_the_project_holds() {
-        let devices = vec![
-            device("Q1", "switch", "10.0.0.1", "aa:bb:cc:00:00:01", "HQ"),
-            device("Q2", "switch", "10.0.0.2", "", "HQ"),
-            device("Q3", "switch", "", "", "HQ"),
-            device("Q4", "switch", "10.0.0.4", "", "HQ"),
-            device("Q5", "switch", "10.0.0.4", "", "HQ"),
-            device("Q6", "sensor", "10.0.0.6", "", "HQ"),
-            device("Q7", "switch", "10.0.0.7", "aa:bb:cc:00:00:07", "HQ"),
-            device("Q8", "switch", "10.0.0.8", "", "HQ"),
-        ];
-        let matched: HashSet<String> = ["Q1".to_string()].into_iter().collect();
-        let holders = vec![
-            IdentityHolder {
-                hostname: Some("10.0.0.2".to_string()),
-                ..IdentityHolder::default()
-            },
-            IdentityHolder {
-                learned_mac_address: Some("AA-BB-CC-00-00-07".to_string()),
-                is_archived: true,
-                ..IdentityHolder::default()
-            },
-            IdentityHolder {
-                serial_number: Some(" q8 ".to_string()),
-                ..IdentityHolder::default()
-            },
-        ];
-        let verdicts = judge_controller_devices(&devices, &matched, &holders);
-        assert_eq!(verdicts.get("Q1"), Some(&DeviceAddVerdict::AlreadyHere));
-        assert_eq!(verdicts.get("Q2"), Some(&DeviceAddVerdict::Taken));
-        assert_eq!(verdicts.get("Q3"), Some(&DeviceAddVerdict::WithoutAddress));
-        assert_eq!(verdicts.get("Q4"), Some(&DeviceAddVerdict::Addable));
-        assert_eq!(
-            verdicts.get("Q5"),
-            Some(&DeviceAddVerdict::Taken),
-            "Q4 took it"
-        );
-        assert_eq!(verdicts.get("Q6"), Some(&DeviceAddVerdict::NotOffered));
-        assert_eq!(verdicts.get("Q7"), Some(&DeviceAddVerdict::Archived));
-        assert_eq!(
-            verdicts.get("Q8"),
-            Some(&DeviceAddVerdict::Taken),
-            "a live holder"
-        );
-        let plan = plan_device_add(&devices, &verdicts, &["switch".to_string()], 5000);
-        assert_eq!(plan.to_add.len(), 1);
-        assert_eq!((plan.without_address, plan.taken, plan.archived), (1, 3, 1));
-    }
-
-    #[test]
-    fn a_device_here_is_matched_by_serial_mac_or_address_and_name() {
-        let devices = vec![
-            device("Q1", "switch", "10.0.0.1", "aa:bb:cc:00:00:00", "HQ"),
-            device("Q2", "switch", "10.0.0.2", "aa:bb:cc:00:01:00", "HQ"),
-            device("Q3", "switch", "10.0.0.3", "", "HQ"),
-        ];
-        let candidates = vec![
-            InventoryCandidate {
-                id: "a".to_string(),
-                serial_number: Some("q1".to_string()),
-                ..InventoryCandidate::default()
-            },
-            InventoryCandidate {
-                id: "b".to_string(),
-                discovered_details: Some(json!({"ownMacAddress": {"value": "aa:bb:cc:00:01:00"}})),
-                ..InventoryCandidate::default()
-            },
-            InventoryCandidate {
-                id: "c".to_string(),
-                name: Some("DEV-Q3".to_string()),
-                hostname: Some("10.0.0.3".to_string()),
-                ..InventoryCandidate::default()
-            },
-            InventoryCandidate {
-                id: "d".to_string(),
-                hostname: Some("10.0.0.1".to_string()),
-                name: Some("another".to_string()),
-                ..InventoryCandidate::default()
-            },
-        ];
-        let matches = match_controller_devices(&devices, &candidates);
-        assert_eq!(matches.get("a").map(|d| d.serial.as_str()), Some("Q1"));
-        assert_eq!(matches.get("b").map(|d| d.serial.as_str()), Some("Q2"));
-        assert_eq!(matches.get("c").map(|d| d.serial.as_str()), Some("Q3"));
-        assert!(
-            !matches.contains_key("d"),
-            "an address with another name is no match"
-        );
-    }
-
-    #[test]
     fn names_take_the_network_then_the_serial_when_taken() {
         let a = device("Q1", "switch", "10.0.0.1", "", "HQ");
         let mut b = device("Q2", "switch", "10.0.0.2", "", "HQ");
@@ -3201,7 +1849,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_reads_back_what_it_wrote_and_a_former_list_is_counted() -> Result<(), &'static str> {
+    fn a_state_reads_back_what_it_wrote_and_a_former_list_is_counted() {
         let mut state = DeviceAddState::queued(
             DeviceAddRequest {
                 product_types: vec!["switch".to_string()],
@@ -3221,36 +1869,72 @@ mod tests {
             "sw-2",
             DEVICE_ADD_NAME_TAKEN_REASON,
         );
-        let read = DeviceAddState::read(Some(&state.to_json())).ok_or("it reads back")?;
-        assert_eq!(read.failure_reasons[0].count, 2);
-        assert!(read.is_under_way(Utc::now()));
+        let read = DeviceAddState::read(Some(&state.to_json()));
+        let reasons = |state: &Option<DeviceAddState>| {
+            state
+                .as_ref()
+                .map(|state| state.failure_reasons.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            reasons(&read).iter().map(|r| r.count).collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert!(read.is_some_and(|state| state.is_under_way(Utc::now())));
         let mut former = state.to_json();
         former["failureReasons"] = Value::Null;
         former["failures"] = json!([{"name": "a", "reason": "x"}, {"name": "b", "reason": "x"}]);
-        let read = DeviceAddState::read(Some(&former)).ok_or("it reads back")?;
-        assert_eq!(read.failure_reasons[0].names, vec!["a", "b"]);
+        let read = DeviceAddState::read(Some(&former));
         assert_eq!(
-            normalize_mac("0xAABB.CCDD.EEFF").as_deref(),
-            Some("aa:bb:cc:dd:ee:ff")
+            reasons(&read)
+                .iter()
+                .map(|r| r.names.clone())
+                .collect::<Vec<_>>(),
+            vec![vec!["a".to_string(), "b".to_string()]]
         );
-        Ok(())
     }
 
     #[test]
-    fn meraki_text_and_links_are_read_as_node_reads_them() {
-        assert_eq!(meraki_text(Some(&json!("  a\u{7}\n b  ")), 10), "a b");
-        assert_eq!(meraki_text(Some(&json!(12)), 10), "12");
+    fn what_is_added_is_of_the_kinds_asked_and_within_the_limit() {
+        let devices: Vec<ControllerDevice> = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
+            .into_iter()
+            .map(|serial| {
+                let kind = if serial == "Q6" { "camera" } else { "switch" };
+                device(serial, kind, "10.0.0.1", "", "HQ")
+            })
+            .collect();
+        let verdicts: HashMap<String, DeviceAddVerdict> = [
+            ("Q1", DeviceAddVerdict::Addable),
+            ("Q2", DeviceAddVerdict::Addable),
+            ("Q3", DeviceAddVerdict::WithoutAddress),
+            ("Q4", DeviceAddVerdict::Taken),
+            ("Q5", DeviceAddVerdict::Archived),
+            ("Q6", DeviceAddVerdict::Addable),
+        ]
+        .into_iter()
+        .map(|(serial, verdict)| (serial.to_string(), verdict))
+        .collect();
+        let plan = plan_device_add(&devices, &verdicts, &["switch".to_string()], 1);
+        let added: Vec<&str> = plan
+            .to_add
+            .iter()
+            .map(|device| device.serial.as_str())
+            .collect();
+        assert_eq!(added, vec!["Q1"]);
         assert_eq!(
-            next_link(Some(
-                r#"<https://api.meraki.com/api/v1/x?startingAfter=1>; rel="next""#
-            ))
-            .as_deref(),
-            Some("https://api.meraki.com/api/v1/x?startingAfter=1")
+            (
+                plan.without_address,
+                plan.taken,
+                plan.archived,
+                plan.remaining
+            ),
+            (1, 1, 1, 1)
         );
-        let global = MerakiEndpoint::of_region("global");
-        assert!(global.is_allowed("https://n123.meraki.com/api/v1/organizations"));
-        assert!(!global.is_allowed("https://evil.example/api/v1/organizations"));
-        assert!(!global.is_allowed("http://api.meraki.com/api/v1/organizations"));
+    }
+
+    #[test]
+    fn a_kind_of_device_has_its_role() {
         assert_eq!(role_key_of("wireless"), Some("wirelessAccessPoint"));
+        assert_eq!(role_key_of("sensor"), None);
     }
 }
