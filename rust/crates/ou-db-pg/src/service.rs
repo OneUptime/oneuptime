@@ -41,7 +41,7 @@ use crate::session_audit::SessionAuditEvent;
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
-    unique_when_required_spec,
+    unique_when_required_spec, UniqueColumnBySpec,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -4717,6 +4717,7 @@ impl PgService {
                     &on_create.create_by.data,
                     &on_create.create_by.props,
                     None,
+                    None,
                 )
             })
             .await?;
@@ -7038,12 +7039,17 @@ impl PgService {
         data: &PgRow,
         props: &InteractionProps,
         exclude_id: Option<Uuid>,
+        unique_by_columns: Option<&[&str]>,
     ) -> Result<(), DbError> {
         let singular = table.singular_name;
         let has_archived = find_column(table, "isArchived").is_some();
 
-        // 1. @UniqueColumnBy
+        // 1. @UniqueColumnBy: every column of a create; an update's changes, as
+        //    `check_unique_constraints_on_update` picks them.
         for spec in unique_column_by_specs(table.table_name) {
+            if unique_by_columns.is_some_and(|columns| !columns.contains(&spec.column)) {
+                continue;
+            }
             let Some(col_desc) = find_column(table, spec.column) else {
                 continue;
             };
@@ -7197,13 +7203,24 @@ impl PgService {
         if row_ids.is_empty() || written_scalars.is_empty() {
             return Ok(());
         }
-        let touches_unique_by = unique_column_by_specs(table.table_name).any(|spec| {
-            written_scalars.contains_key(spec.column)
-                || spec
-                    .scope_columns
-                    .iter()
-                    .any(|sc| written_scalars.contains_key(*sc))
-        });
+        // @UniqueColumnBy, as Node's `checkUniqueColumnByOnUpdate` holds it: OneUptime's own
+        // writes are trusted, a column the table's hooks hold unique themselves is left to them
+        // (`getUniqueColumnsCheckedOnUpdate`), and only a written value counts.
+        let checked_by_hooks: Vec<&'static str> = self
+            .hooks_for(table.table_name)
+            .map(|hooks| hooks.unique_columns_checked_on_update())
+            .unwrap_or_default();
+        let unique_by_written: Vec<(&'static UniqueColumnBySpec, &Value)> = if props.is_root {
+            Vec::new()
+        } else {
+            unique_column_by_specs(table.table_name)
+                .filter(|spec| !checked_by_hooks.contains(&spec.column))
+                .filter_map(|spec| {
+                    let value = written_scalars.get(spec.column)?;
+                    is_unique_write_value(value).then_some((spec, value))
+                })
+                .collect()
+        };
         let touches_together = unique_columns_together_specs(table.table_name).any(|spec| {
             spec.columns
                 .iter()
@@ -7212,31 +7229,21 @@ impl PgService {
         let touches_when_required = !props.is_root
             && unique_when_required_spec(table.table_name)
                 .is_some_and(|spec| written_scalars.contains_key(spec.column));
-        if !touches_unique_by && !touches_together && !touches_when_required {
+        if unique_by_written.is_empty() && !touches_together && !touches_when_required {
             return Ok(());
         }
 
         // A multi-row update cannot assign the same unique value to >1 rows simultaneously.
-        if row_ids.len() > 1 {
-            if touches_when_required {
-                if let Some(req_spec) = unique_when_required_spec(table.table_name) {
-                    if let Some(pid) = props.normalized_tenant_id() {
-                        if written_scalars.contains_key(req_spec.column)
-                            && self.project_requires_unique_names(&pid).await?
-                        {
-                            return Err(DbError::BadData(
-                                "You cannot give multiple records the same name.".to_string(),
-                            ));
-                        }
+        if row_ids.len() > 1 && touches_when_required {
+            if let Some(req_spec) = unique_when_required_spec(table.table_name) {
+                if let Some(pid) = props.normalized_tenant_id() {
+                    if written_scalars.contains_key(req_spec.column)
+                        && self.project_requires_unique_names(&pid).await?
+                    {
+                        return Err(DbError::BadData(
+                            "You cannot give multiple records the same name.".to_string(),
+                        ));
                     }
-                }
-            }
-            for spec in unique_column_by_specs(table.table_name) {
-                if written_scalars.contains_key(spec.column) {
-                    return Err(DbError::BadData(format!(
-                        "You cannot give multiple records the same {}.",
-                        spec.column
-                    )));
                 }
             }
         }
@@ -7262,20 +7269,65 @@ impl PgService {
             .filter(|c| find_column(table, c).is_some())
             .collect();
 
+        let mut rows: Vec<(Uuid, PgRow)> = Vec::with_capacity(row_ids.len());
         for &row_id in row_ids {
-            let mut merged = self
+            let snapshot = self
                 .executor
                 .snapshot_row_for_diff(table, row_id, &snapshot_cols)
                 .await
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            rows.push((row_id, snapshot));
+        }
+
+        // A row given its own value again, perhaps in another case, is no change and is never
+        // refused; two changed rows of one scope would share the value the moment it was
+        // written (`refuseUniqueColumnClashOnUpdate`).
+        let mut changed_columns: Vec<Vec<&'static str>> = vec![Vec::new(); rows.len()];
+        for (spec, value) in &unique_by_written {
+            let mut scopes_seen: BTreeSet<String> = BTreeSet::new();
+            for (index, (_, snapshot)) in rows.iter().enumerate() {
+                if is_same_unique_value(snapshot.get(spec.column), value) {
+                    continue;
+                }
+                let scope_key = spec
+                    .scope_columns
+                    .iter()
+                    .map(|scope_col| {
+                        read_unique_scope_value(written_scalars, scope_col)
+                            .or_else(|| read_unique_scope_value(snapshot, scope_col))
+                            .unwrap_or_default()
+                            .to_lowercase()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\u{0}");
+                if !scopes_seen.insert(scope_key) {
+                    return Err(DbError::BadData(several_given_one_value(
+                        table,
+                        spec.column,
+                    )));
+                }
+                if let Some(columns) = changed_columns.get_mut(index) {
+                    columns.push(spec.column);
+                }
+            }
+        }
+
+        for ((row_id, snapshot), columns) in rows.into_iter().zip(changed_columns) {
+            let mut merged = snapshot;
             for (k, v) in written_scalars {
                 merged.insert(k.clone(), v.clone());
             }
             // Only validate constraints whose columns are touched by this update
-            self.check_unique_constraints_for_row(table, &merged, props, Some(row_id))
-                .await?;
+            self.check_unique_constraints_for_row(
+                table,
+                &merged,
+                props,
+                Some(row_id),
+                Some(&columns),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -9842,6 +9894,62 @@ fn extract_m2m_writes_with_names(
         }
     }
     Ok((writes, names))
+}
+
+/// Whether an update writes a value a unique column is held to (`toUniqueValue`): text that is
+/// not blank, or a finite number. No value is the column's own checks' to answer.
+fn is_unique_write_value(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+        Value::Object(_) => {
+            unique_scalar_to_string(value).is_some_and(|text| !text.trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// Whether a stored value is the value written, as the unique check compares them
+/// (`isSameUniqueValue`): a number as a number, text whatever its case and the spaces around it.
+fn is_same_unique_value(stored: Option<&Value>, written: &Value) -> bool {
+    match written {
+        Value::Number(number) => {
+            let stored_number = match stored {
+                Some(Value::Number(stored)) => stored.as_f64(),
+                Some(Value::String(stored)) => stored.trim().parse::<f64>().ok(),
+                _ => None,
+            };
+            stored_number.is_some() && stored_number == number.as_f64()
+        }
+        _ => {
+            let (Some(stored), Some(written)) = (
+                stored.and_then(unique_scalar_to_string),
+                unique_scalar_to_string(written),
+            ) else {
+                return false;
+            };
+            !stored.trim().is_empty()
+                && stored.trim().to_lowercase() == written.trim().to_lowercase()
+        }
+    }
+}
+
+/// The refusal of one update that would give several records of one scope one value
+/// (`getSeveralGivenOneValueRefusal`): "Several Incident Severities cannot be given one name.
+/// Rename one at a time."
+fn several_given_one_value(table: &PgTableDescriptor, column: &str) -> String {
+    let records = if !table.plural_name.is_empty() {
+        table.plural_name
+    } else if !table.singular_name.is_empty() {
+        table.singular_name
+    } else {
+        "records"
+    };
+    if column == "name" {
+        format!("Several {records} cannot be given one name. Rename one at a time.")
+    } else {
+        format!("Several {records} cannot be given one {column}. Change one at a time.")
+    }
 }
 
 fn unique_scalar_to_string(value: &Value) -> Option<String> {

@@ -203,6 +203,11 @@ impl WorkflowVariableHooks {
 
 #[async_trait]
 impl ModelHooks for WorkflowVariableHooks {
+    /// A variable's name is held unique here, in these words (`getUniqueColumnsCheckedOnUpdate`).
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        vec!["name"]
+    }
+
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,

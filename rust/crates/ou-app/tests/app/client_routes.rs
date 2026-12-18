@@ -71,7 +71,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/workspace-channel-members/incident/{}/add", "#14411"),
     ("GET", "/api/workspace-channel-members/scheduled-maintenance/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
-    ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),

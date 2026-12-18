@@ -499,12 +499,12 @@ pub fn extract_registry_entities(
             link_only: false,
         });
     }
-    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.hostname") {
+    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.name") {
         let mut id = BTreeMap::new();
         if let Some(cloud) = os_cloud {
             id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         }
-        id.insert("openstack.hypervisor.hostname".to_string(), hv.to_string());
+        id.insert("openstack.hypervisor.name".to_string(), hv.to_string());
         push(ExtractedRegistryEntity {
             entity_type: EntityType::OpenStackHypervisor,
             entity_key: entity_key(project_id, EntityType::OpenStackHypervisor, &id),

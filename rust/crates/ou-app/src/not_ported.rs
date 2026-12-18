@@ -419,13 +419,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a rule of this kind is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/rule-run/:ruleType/:ruleId/run",
-        ],
-        issue: 14664,
-    },
-    NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/detection-rule/retrohunt",
@@ -440,25 +433,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Testing AI connections is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/llm-observability-connection/test",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Testing a workspace notification rule is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",
-        ],
-        issue: 14411,
     },
     NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",

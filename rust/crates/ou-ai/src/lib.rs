@@ -69,12 +69,14 @@ pub mod investigation;
 pub mod investigation_card;
 pub(crate) mod investigation_engine;
 pub mod investigation_fix;
+pub mod investigation_grading;
 pub mod investigation_impact;
 pub mod investigation_references;
 pub mod investigation_report;
 pub mod investigation_start;
 pub mod investigation_thread;
 pub mod llm;
+pub mod llm_connections;
 pub mod llm_provider_choice;
 pub mod meaning;
 pub mod notifications;
@@ -221,9 +223,9 @@ pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
-    ConfidenceSignal, GlobalLlmEntry, InvestigationGrade, InvestigationGrader, InvestigationRecord,
-    InvestigationSubjectLock, InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap,
-    PostmortemMemoryExtractor, RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
