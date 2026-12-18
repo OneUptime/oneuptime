@@ -3,10 +3,12 @@
 //! - `/status`, `/status/live`, `/status/ready`, `/health`, `/ready`, `/app-name`, `/version`
 //! - Prometheus `/metrics` exposition
 //! - Tracing initialization and graceful shutdown drain coordination
-//! - OneUptime's metrics about itself ([`app_metrics`]), served at `/metrics` and sent over OTLP
+//! - OneUptime's metrics about itself ([`app_metrics`]), served at `/metrics` and sent over OTLP,
+//!   with the requests telemetry arrives by ([`ingest_metrics`])
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
 
 pub mod app_metrics;
+pub mod ingest_metrics;
 pub mod log_level;
 pub mod own_telemetry;
 

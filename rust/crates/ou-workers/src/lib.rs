@@ -18,6 +18,7 @@ pub mod job_failures;
 mod job_metrics;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
+pub mod network_settings;
 pub mod node_dates;
 pub mod not_ported;
 pub mod owner_dispatch;
@@ -82,6 +83,7 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_app_health;
     pub mod workspace_reaction_notes;
     pub mod workspace_summaries;
     pub mod workspace_user_groups;

@@ -60,10 +60,14 @@ pub mod instance_changes;
 pub mod instance_health_log;
 pub mod master_admin_auth;
 pub mod migration_status;
+pub mod network_check;
+pub mod network_page;
+pub mod network_targets;
 pub mod own_work;
 pub mod postgres_health;
 pub mod probe_fleet;
 pub mod probe_scheduling;
+pub mod probe_work_refusals;
 pub mod process_health;
 pub mod process_registry;
 pub mod raised_log_level_audit;
@@ -78,6 +82,7 @@ pub mod twilio_callbacks;
 pub mod update_available;
 pub mod valkey_health;
 pub mod version_util;
+pub mod workspace_apps;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -139,13 +144,22 @@ pub struct AdminState {
     monitored_queues: Vec<String>,
     self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
+    /// What the Delivery page's counts are kept under in Valkey: "" for the
+    /// Node release's keys, a test's own prefix otherwise.
+    delivery_ledger_prefix: Arc<str>,
     clock: Clock,
     started_at: Instant,
     telemetry_env_endpoint_set: bool,
     telemetry_ingestion_disabled: bool,
     host_checks: Arc<RwLock<HashMap<String, Value>>>,
     last_backup_run: Arc<RwLock<Option<Value>>>,
-    last_network_check: Arc<RwLock<Option<Value>>>,
+    /// What the last Network check found, kept for a day: in Valkey once one is
+    /// attached, and in this process.
+    network_check: network_check::NetworkCheckStore,
+    /// How the Network check reaches each host: the server's outbound proxies.
+    network_check_options: Arc<network_check::NetworkCheckOptions>,
+    /// The server's settings the Network check builds its targets from.
+    network_settings: Option<Arc<dyn network_targets::NetworkSettingsSource>>,
     app_version: Arc<str>,
     health_settings: HealthSettings,
     encryption: EncryptionSecrets,
@@ -157,6 +171,7 @@ pub struct AdminState {
     updates: Option<Arc<dyn update_available::UpdateSource>>,
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
+    workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
@@ -208,6 +223,9 @@ pub struct HealthSettings {
     /// How the server was installed, as the Capacity plan reads it: what the
     /// Helm chart told the app, or how `npm start` ran it (#12915).
     pub plan_install: capacity_plan::PlanInstall,
+    /// `TRUSTED_PROXY_HOPS`: how many proxies in front of OneUptime it trusts
+    /// to say a visitor's address, which Network & domains shows.
+    pub trusted_proxy_hops: u32,
 }
 
 /// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
@@ -233,6 +251,7 @@ impl Default for HealthSettings {
             are_queue_workers_off: false,
             critical_worker_queues: Vec::new(),
             plan_install: capacity_plan::PlanInstall::default(),
+            trusted_proxy_hops: 1,
         }
     }
 }
@@ -283,6 +302,10 @@ impl HealthSettings {
             ),
             critical_worker_queues: capacity_plan::left_to_critical_workers(env),
             plan_install: capacity_plan::PlanInstall::from_env(env),
+            trusted_proxy_hops: u32::try_from(
+                ou_security::client_ip::ClientIpResolver::from_env(env).trusted_proxy_hops,
+            )
+            .unwrap_or(u32::MAX),
         }
     }
 }
@@ -430,13 +453,16 @@ impl AdminState {
             monitored_queues: Vec::new(),
             self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
+            delivery_ledger_prefix: Arc::from(""),
             clock,
             started_at: Instant::now(),
             telemetry_env_endpoint_set: false,
             telemetry_ingestion_disabled: false,
             host_checks: Arc::new(RwLock::new(HashMap::new())),
             last_backup_run: Arc::new(RwLock::new(None)),
-            last_network_check: Arc::new(RwLock::new(None)),
+            network_check: network_check::NetworkCheckStore::new(None),
+            network_check_options: Arc::new(network_check::NetworkCheckOptions::default()),
+            network_settings: None,
             app_version: Arc::from(ou_config::BUILD_VERSION),
             health_settings: HealthSettings::default(),
             encryption: EncryptionSecrets::new(String::new(), None),
@@ -448,6 +474,7 @@ impl AdminState {
             updates: None,
             license: None,
             extended_channels: None,
+            workspace_apps: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
@@ -561,6 +588,16 @@ impl AdminState {
         self
     }
 
+    /// Where the server's Slack and Microsoft Teams apps stand: OneUptime
+    /// Health says each problem of either. Without one, the check is not made.
+    pub fn with_workspace_app_source(
+        mut self,
+        apps: Arc<dyn workspace_apps::WorkspaceAppSource>,
+    ) -> Self {
+        self.workspace_apps = Some(apps);
+        self
+    }
+
     /// Where the server's processes keep their record: the Node release's
     /// keys, or a test's own, so a test reads no process another one left.
     pub fn with_process_registry_keys(
@@ -622,6 +659,7 @@ impl AdminState {
     /// Attaches a Valkey/cache backend for live health checks, raised log levels, and
     /// fleet probe-scheduling metrics.
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.network_check = self.network_check.with_cache(Arc::clone(&cache));
         self.cache = Some(cache);
         self
     }
@@ -704,6 +742,22 @@ impl AdminState {
         self
     }
 
+    /// Reads the Delivery page's counts under keys that start with `prefix`
+    /// (for isolated tests).
+    pub fn with_delivery_ledger_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.delivery_ledger_prefix = Arc::from(prefix.into());
+        self
+    }
+
+    /// The Delivery page's counts in the attached Valkey, if any.
+    pub fn delivery_ledger(&self) -> Option<delivery_ledger::DeliveryLedger> {
+        let valkey = self.cache.as_ref()?.as_valkey()?;
+        Some(
+            delivery_ledger::DeliveryLedger::new(Arc::new(valkey.clone()))
+                .with_prefix(&self.delivery_ledger_prefix),
+        )
+    }
+
     /// Returns the attached PostgreSQL pool, if any.
     pub fn postgres_pool(&self) -> Option<&PgPool> {
         self.postgres.as_ref()
@@ -739,12 +793,45 @@ impl AdminState {
         self.last_backup_run.read().clone()
     }
 
-    pub(crate) fn set_last_network_check(&self, report: Value) {
-        *self.last_network_check.write() = Some(report);
+    /// What the last Network check found, kept for a day.
+    pub fn network_check_store(&self) -> &network_check::NetworkCheckStore {
+        &self.network_check
     }
 
-    pub(crate) fn last_network_check(&self) -> Option<Value> {
-        self.last_network_check.read().clone()
+    /// How the Network check reaches each host.
+    pub fn network_check_options(&self) -> &Arc<network_check::NetworkCheckOptions> {
+        &self.network_check_options
+    }
+
+    /// The server's settings the Network check builds its targets from, if attached.
+    pub fn network_settings(&self) -> Option<&Arc<dyn network_targets::NetworkSettingsSource>> {
+        self.network_settings.as_ref()
+    }
+
+    /// Reaches each host the Network check asks about as `options` say: the
+    /// server's outbound proxies, read from its environment.
+    pub fn with_network_check_options(
+        mut self,
+        options: network_check::NetworkCheckOptions,
+    ) -> Self {
+        self.network_check_options = Arc::new(options);
+        self
+    }
+
+    /// Reads the server's settings the Network check builds its targets from
+    /// (the Workers' reader of the server's sending settings).
+    pub fn with_network_settings(
+        mut self,
+        source: Arc<dyn network_targets::NetworkSettingsSource>,
+    ) -> Self {
+        self.network_settings = Some(source);
+        self
+    }
+
+    /// Keeps the last Network check under `key`: a test's own.
+    pub fn with_network_check_key(mut self, key: &str) -> Self {
+        self.network_check = self.network_check.with_key(key);
+        self
     }
 
     /// Returns the attached Valkey/cache backend, if any.
@@ -800,6 +887,8 @@ impl AdminState {
             .with_license_source(self.license.clone())
             .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
+            .with_workspace_app_source(self.workspace_apps.clone())
+            .with_probe_scheduling_key(self.probe_scheduling_cache_key())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));

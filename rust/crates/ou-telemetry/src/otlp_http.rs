@@ -42,6 +42,7 @@ use crate::exception_store::{
 use crate::host_readings::{
     run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
 };
+use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
@@ -55,10 +56,10 @@ use crate::otlp_codec::{
     TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
-    is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
-    LogPipelineService, LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService,
-    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService,
-    TracePipeline, TracePipelineService, TraceScrubRuleService,
+    is_reserved_metric_name, CompiledDropFilter, DropFilterRule, LlmModelPrice,
+    LogDropFilterService, LogPipeline, LogPipelineService, LogScrubRuleService, MetricPipelineRule,
+    MetricPipelineRuleService, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
+    TraceDropFilterService, TracePipeline, TracePipelineService, TraceScrubRuleService,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
@@ -78,6 +79,10 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_db_ch::change_events::{build_change_event_db_row, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{
+    ingest_metrics_middleware, route_ending, IngestRoutes, IngestionSwitchedOff,
+};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -265,6 +270,41 @@ pub struct IngestResultStats {
     pub dropped_rows: usize,
     /// Exception rows extracted and written.
     pub exception_rows: usize,
+}
+
+/// Counts the records a batch of `signal` stored (Node's `telemetry.ingest.records`, the rows
+/// each `Otel*IngestService` processed): the rows kept, once drop filters had their say.
+fn count_records(signal: BudgetSignal, stored: &Result<IngestResultStats, IngestProcessError>) {
+    if let Ok(stats) = stored {
+        if stats.accepted_rows > 0 {
+            telemetry_ingest::RECORDS.add(
+                stats.accepted_rows as f64,
+                &[("telemetry.signal", signal.slug())],
+            );
+        }
+    }
+}
+
+/// Counts a payload of `signal` decoded: its size once decompressed (Node's
+/// `telemetry.ingest.decoded.bytes` and `.size`, recorded as each OTLP job was decoded).
+fn count_decoded(signal: BudgetSignal, bytes: usize) {
+    let attributes = [("telemetry.signal", signal.slug())];
+    telemetry_ingest::DECODED_BYTES.add(bytes as f64, &attributes);
+    telemetry_ingest::DECODED_SIZE.record(bytes as f64, &attributes);
+}
+
+/// Counts one record a project's drop filter discarded, by the filter and its action (Node's
+/// `DropFilterDropRecorder`).
+fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFilter) {
+    telemetry_ingest::DROPPED_COUNT.add(
+        1.0,
+        &[
+            ("telemetry.signal", signal.slug()),
+            ("oneuptime.drop_filter.action", filter.rule.action.as_str()),
+            ("oneuptime.project.id", project_id),
+            ("oneuptime.drop_filter.id", filter.rule.id.as_str()),
+        ],
+    );
 }
 
 /// Adds what a batch says of a metric to the catalogue: what was said of it first stays.
@@ -549,6 +589,7 @@ impl OtlpIngestService {
             .store_logs(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Logs, &stored);
         stored
     }
 
@@ -580,6 +621,7 @@ impl OtlpIngestService {
         let extract_exceptions = is_log_exception_extraction_enabled();
         let snapshot_dedup = k8s_snapshot_dedup_cache();
         let mut log_inventory = LogInventoryBatch::new();
+        let mut openstack_events = EventBuffer::new();
 
         let mut log_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
@@ -597,6 +639,10 @@ impl OtlpIngestService {
                 stats.dropped_rows += records;
                 continue;
             };
+            let openstack_cloud = resolved
+                .infra_ids
+                .get(&NonServiceResourceKind::OpenStackCloud)
+                .cloned();
 
             for sl in &rl.scope_logs {
                 for rec in &sl.log_records {
@@ -606,7 +652,8 @@ impl OtlpIngestService {
                     // Special log parsers (K8s Events, OpenShift status, Proxmox notifications,
                     // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
-                    apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+                    let openstack_event =
+                        apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
 
                     // The inventories read every record an agent's snapshot sends, before
                     // the unchanged-snapshot skip and the drop filters (Node's inventory
@@ -628,9 +675,22 @@ impl OtlpIngestService {
                         }
                     }
 
-                    if LogDropFilterService::should_drop_log(&row, &drop_filters, rand::random) {
+                    if let Some(filter) =
+                        LogDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
+                    {
                         stats.dropped_rows += 1;
+                        count_dropped(BudgetSignal::Logs, project_id, filter);
                         continue;
+                    }
+                    // What an OpenStack notification the filters kept says happened, for its
+                    // cloud's feed, change events and parts (`bufferOpenStackEvent`).
+                    if let (Some(cloud_id), Some(event)) =
+                        (openstack_cloud.as_deref(), openstack_event)
+                    {
+                        let at = i64::try_from(row.time_unix_nano)
+                            .map(DateTime::<Utc>::from_timestamp_nanos)
+                            .unwrap_or(now);
+                        openstack_events.push(cloud_id, &row.attributes, event, at);
                     }
                     let pre_scrub = row.clone();
                     LogScrubRuleService::scrub_log(
@@ -703,6 +763,16 @@ impl OtlpIngestService {
                 }
             }
         }
+        // Once the logs are stored: what each cloud's notifications say happened goes to its
+        // feed, its change events and its parts (`OpenStackEventRecorder.record`).
+        if !openstack_events.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                let recorder = EventRecorder::new(pool, &self.wal_writer);
+                for (cloud_id, entry) in openstack_events.into_entries() {
+                    recorder.record(project_id, &cloud_id, entry, now).await;
+                }
+            }
+        }
         // Once the batch's log rows are stored, as Node wrote its inventories.
         if !log_inventory.is_empty() {
             if let Some(pool) = self.service_resolver.pg_pool() {
@@ -726,6 +796,7 @@ impl OtlpIngestService {
             .store_traces(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Traces, &stored);
         stored
     }
 
@@ -787,8 +858,11 @@ impl OtlpIngestService {
                         continue;
                     }
 
-                    if TraceDropFilterService::should_drop_span(&row, &drop_filters, rand::random) {
+                    if let Some(filter) =
+                        TraceDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
+                    {
                         stats.dropped_rows += 1;
+                        count_dropped(BudgetSignal::Traces, project_id, filter);
                         continue;
                     }
                     let pre_scrub_events = row.events.clone();
@@ -883,6 +957,7 @@ impl OtlpIngestService {
             .store_metrics(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Metrics, &stored);
         stored
     }
 
@@ -1334,6 +1409,7 @@ impl OtlpIngestService {
             .store_profiles(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Profiles, &stored);
         stored
     }
 
@@ -1441,6 +1517,7 @@ impl OtlpIngestService {
                 } else {
                     decode_logs_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Logs, decompressed.len());
                 self.ingest_typed_logs(authorized, &req, service_name_header)
                     .await
             }
@@ -1450,6 +1527,7 @@ impl OtlpIngestService {
                 } else {
                     decode_traces_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Traces, decompressed.len());
                 self.ingest_typed_traces(authorized, &req, service_name_header)
                     .await
             }
@@ -1459,6 +1537,7 @@ impl OtlpIngestService {
                 } else {
                     decode_metrics_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Metrics, decompressed.len());
                 self.ingest_typed_metrics(authorized, &req, service_name_header)
                     .await
             }
@@ -1468,6 +1547,7 @@ impl OtlpIngestService {
                 } else {
                     decode_profiles_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Profiles, decompressed.len());
                 self.ingest_typed_profiles(authorized, &req, service_name_header)
                     .await
             }
@@ -1490,6 +1570,40 @@ pub fn build_otlp_http_router(service: Arc<OtlpIngestService>) -> Router {
         .merge(sub.clone())
         .nest("/telemetry", sub)
         .with_state(service)
+        .layer(axum::middleware::from_fn_with_state(
+            otlp_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
+}
+
+/// What each OTLP/HTTP route's requests are counted under in the telemetry ingestion metrics:
+/// its signal, arriving by its own surface (Node's `ingestMetricsMiddleware(signal)`).
+fn otlp_ingest_route(method: &axum::http::Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != axum::http::Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[
+            (
+                "/otlp/v1/traces",
+                IngestRoute::new("traces", S::OtelTraces.as_slug()),
+            ),
+            (
+                "/otlp/v1/metrics",
+                IngestRoute::new("metrics", S::OtelMetrics.as_slug()),
+            ),
+            (
+                "/otlp/v1/logs",
+                IngestRoute::new("logs", S::OtelLogs.as_slug()),
+            ),
+            (
+                "/otlp/v1/profiles",
+                IngestRoute::new("profiles", S::OtelProfiles.as_slug()),
+            ),
+        ],
+    )
 }
 
 /// Records that the key was used, after its request was taken, without
@@ -1589,14 +1703,17 @@ async fn handle_otlp_post(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}
+    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}, given before Node's metrics were
+    // mounted, so not counted as a request taken in.
     if svc.switch.is_disabled() {
-        return build_response(
+        let mut response = build_response(
             StatusCode::OK,
             "application/json",
             Vec::new(),
             b"{}".to_vec(),
         );
+        response.extensions_mut().insert(IngestionSwitchedOff);
+        return response;
     }
 
     // Steps 1..10: Auth, key policy, origin allowlist, RPM, queue shedding BEFORE reading body

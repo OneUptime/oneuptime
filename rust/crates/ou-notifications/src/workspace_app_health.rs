@@ -605,18 +605,6 @@ impl MicrosoftTeamsAppSettings {
             self.client_id.as_deref(),
         )
     }
-
-    /// Where the app stands, from its entry as stored, without what the bot's
-    /// posts and the tokens Teams sends it noted
-    /// ([`MicrosoftTeamsAppHealthEntry::as_learned_here`]): what the Outage
-    /// Notifications tell of until they tell of those too (#14998).
-    pub fn status_learned_here(&self, stored: Option<&Value>) -> WorkspaceAppStatus {
-        microsoft_teams_status(
-            &self.settings(),
-            &self.current_entry(stored).as_learned_here(),
-            self.client_id.as_deref(),
-        )
-    }
 }
 
 /// The Slack and Microsoft Teams apps a server runs with (`WorkspaceApp`).
@@ -819,20 +807,6 @@ impl MicrosoftTeamsAppHealthEntry {
         self.incoming_refused_since.is_some()
             && self.incoming_problem.is_some()
             && self.incoming_refused_count >= MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT
-    }
-
-    /// The entry without the Bot Framework's refusals of the bot's posts and
-    /// the refusals of the tokens Teams sends the bot: what Microsoft Entra ID
-    /// answers the bot's token requests and the server's own check
-    /// (`MicrosoftTeams:CheckApp`).
-    pub fn as_learned_here(&self) -> Self {
-        Self {
-            bot_refused_since: None,
-            last_bot_refused_at: None,
-            bot_refusal: None,
-            ..self.clone()
-        }
-        .without_incoming_refusals()
     }
 }
 
@@ -2306,23 +2280,10 @@ mod tests {
         assert_eq!(three.failures[1].code.as_deref(), Some("other-app"));
         entry.incoming_problem = Some(WorkspaceAppProblem::BotCloudMismatch);
         assert_eq!(teams_status(&settings, &entry).failures[1].app_id, None);
-
-        // This release learns neither the bot's posts nor Teams' tokens: what
-        // a Node release noted of them is not read.
-        let learned = entry.as_learned_here();
-        assert_eq!(learned.bot_refused_since, None);
-        assert_eq!(learned.bot_refusal, None);
-        assert_eq!(learned.incoming_refused_since, None);
-        assert_eq!(learned.incoming_refused_count, 0);
-        assert_eq!(learned.last_signed_in_at, entry.last_signed_in_at);
-        assert_eq!(
-            teams_status(&settings, &learned).state,
-            WorkspaceAppState::Working
-        );
     }
 
     #[test]
-    fn the_status_learned_here_reads_the_entry_of_the_settings_now() {
+    fn the_status_reads_the_whole_entry_of_the_settings_now() {
         let settings = MicrosoftTeamsAppSettings {
             encryption_secret: Some("key".to_string()),
             ..teams_settings("app", "secret", "tenant")
@@ -2337,7 +2298,7 @@ mod tests {
             "botRefusedSince": "2026-12-16T11:00:00.000Z",
             "botRefusal": "401 Unauthorized",
         });
-        let status = settings.status_learned_here(Some(&stored));
+        let status = settings.status(Some(&stored));
         assert_eq!(status.state, WorkspaceAppState::Failing);
         assert_eq!(
             status
@@ -2345,7 +2306,10 @@ mod tests {
                 .iter()
                 .map(|failure| failure.problem)
                 .collect::<Vec<_>>(),
-            vec![WorkspaceAppProblem::SecretExpired]
+            vec![
+                WorkspaceAppProblem::SecretExpired,
+                WorkspaceAppProblem::BotRefused
+            ]
         );
         // Learned with another secret: nothing known.
         let moved = MicrosoftTeamsAppSettings {
@@ -2353,13 +2317,11 @@ mod tests {
             ..settings.clone()
         };
         assert_eq!(
-            moved.status_learned_here(Some(&stored)).state,
+            moved.status(Some(&stored)).state,
             WorkspaceAppState::Untested
         );
         assert_eq!(
-            teams_settings("", "", "")
-                .status_learned_here(Some(&stored))
-                .state,
+            teams_settings("", "", "").status(Some(&stored)).state,
             WorkspaceAppState::NotSetUp
         );
     }

@@ -769,7 +769,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-destination/test",
-            refusing(MethodFilter::POST, &DESTINATION_TEST),
+            post(crate::security_event_forward::destination_test::post_test),
         )
         .route(
             "/security-protected-entity/automatic",
@@ -800,10 +800,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         // -- DataObservabilityAPI --
         .merge(crate::data_observability::store_routes::routes())
-        .route(
-            "/data-observability/data-products/{id}/sync",
-            refusing(MethodFilter::POST, &DO_OPERATE),
-        )
         .route(
             "/data-observability/alerts/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
@@ -4188,23 +4184,6 @@ static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
         ),
     ],
     "Turning blocking on and off is not served by this OneUptime server yet.",
-);
-
-/// `SecurityEventDestinationAPI`'s `/test`.
-static DESTINATION_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Of(
-                Model::Table("SecurityEventDestination"),
-                DatabaseRequestType::Update,
-            ),
-            "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
-        ),
-    ],
-    "Testing a destination is not served by this OneUptime server yet.",
 );
 
 /// `SecurityProtectedEntityAPI`'s `/automatic`.

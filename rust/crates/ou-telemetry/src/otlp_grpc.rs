@@ -40,10 +40,11 @@ use hyper::body::Incoming;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 /// Default OTLP/gRPC listening port.
@@ -237,7 +238,9 @@ fn grpc_ok_response() -> Response<BoxBody<Bytes, Infallible>> {
     response
 }
 
-/// Handles a single OTLP/gRPC HTTP/2 request against `OtlpIngestService`.
+/// Handles a single OTLP/gRPC HTTP/2 request against `OtlpIngestService`, counted in the
+/// telemetry ingestion metrics as Node counted each export (`handleExport`): by its signal and
+/// outcome, with its message's size once it is read.
 pub async fn handle_grpc_request(
     svc: Arc<OtlpIngestService>,
     req: Request<Incoming>,
@@ -250,7 +253,43 @@ pub async fn handle_grpc_request(
             None,
         );
     };
+    let started = Instant::now();
+    let mut message_bytes = 0u64;
+    let response = answer_grpc_export(svc, signal, req, &mut message_bytes).await;
+    telemetry_ingest::record_request(
+        IngestRoute::new(signal.slug(), TelemetryIngestSurface::Grpc.as_slug()),
+        grpc_outcome(&response),
+        started.elapsed().as_secs_f64() * 1000.0,
+        message_bytes,
+    );
+    response
+}
 
+/// What a gRPC answer says of the export (`outcome`): OK is `accepted` (also while ingestion is
+/// switched off, as Node answered it), a status the exporter retries (`UNAVAILABLE`, `INTERNAL`,
+/// `UNKNOWN`, `DEADLINE_EXCEEDED`) an `error`, and any other refusal `rejected`.
+fn grpc_outcome(response: &Response<BoxBody<Bytes, Infallible>>) -> &'static str {
+    let status = response
+        .headers()
+        .get("grpc-status")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(GRPC_STATUS_OK);
+    match status {
+        GRPC_STATUS_OK => "accepted",
+        2 | 4 | 13 | GRPC_STATUS_UNAVAILABLE => "error",
+        _ => "rejected",
+    }
+}
+
+/// The answer to an export of `signal`; `message_bytes` is set to the size of its protobuf
+/// message once it is read and its coding undone (what Node's raw deserializer was handed).
+async fn answer_grpc_export(
+    svc: Arc<OtlpIngestService>,
+    signal: BudgetSignal,
+    req: Request<Incoming>,
+    message_bytes: &mut u64,
+) -> Response<BoxBody<Bytes, Infallible>> {
     // Global kill switch -> gRPC OK with empty ExportResponse
     if svc.switch.is_disabled() {
         return grpc_ok_response();
@@ -335,6 +374,7 @@ pub async fn handle_grpc_request(
         let _ = ContentEncoding::Identity;
         msg_slice.to_vec()
     };
+    *message_bytes = payload.len() as u64;
 
     // Step 12: Ingestion budget gate (counted at uncompressed protobuf size,
     // and settled to what is stored once the batch is)

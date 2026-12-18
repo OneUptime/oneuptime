@@ -31,6 +31,7 @@ use serde_json::{json, Map, Value};
 pub mod code;
 pub mod conversation;
 pub mod failing_checks;
+pub mod pull_request_lessons;
 pub mod pull_request_sync;
 pub mod replies;
 pub mod reviewers;

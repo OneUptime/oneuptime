@@ -83,7 +83,17 @@ impl ProjectRollupLock {
             .fetch_one(&mut *conn)
             .await
             .map_err(|err| DbError::Database(err.to_string()))?;
-        Ok(taken.then_some(Self { conn, project_id }))
+        if !taken {
+            return Ok(None);
+        }
+        // Idle while the rollup works: PostgreSQL must not end the session, and free the
+        // lock, before the rollup is done (#14725).
+        if let Err(err) = ou_db_pg::session::keep_while_idle(&mut conn).await {
+            // Not back to the pool with the lock: closed, it frees it.
+            conn.close_on_drop();
+            return Err(DbError::Database(err.to_string()));
+        }
+        Ok(Some(Self { conn, project_id }))
     }
 
     /// Frees the lock. A lock that cannot be freed is freed with its session.
@@ -93,8 +103,13 @@ impl ProjectRollupLock {
             .bind(self.project_id.to_string())
             .execute(&mut *self.conn)
             .await;
-        if freed.is_err() {
-            // The session holds the lock: a connection closed frees it.
+        if freed.is_err()
+            || ou_db_pg::session::stop_keeping_while_idle(&mut self.conn)
+                .await
+                .is_err()
+        {
+            // The session holds the lock, or the settings it kept it with: a connection
+            // closed frees it.
             self.conn.close_on_drop();
         }
     }
