@@ -11,10 +11,10 @@ use crate::hooks::{
 };
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, is_replaced_on_create,
-    is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
-    list_relation_columns, operational_wildcard_for, target_table_of, ListOrderSpec,
-    OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, is_count_by_group_column,
+    is_replaced_on_create, is_server_owned_on_create, is_server_owned_on_update,
+    join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
+    target_table_of, ListOrderSpec, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -5357,10 +5357,20 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        // A column grouped by that the caller reads on fewer of the records than the count
-        // reaches counts only the records it is read on: its groups say what it holds (Node's
-        // `aggregateBy`, narrowed by the columns it reads).
         let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        // Nor by a column the caller reads only on the records they or their teams own: its groups
+        // would say what it holds on every other record, where a list leaves it out of them and an
+        // order by it is refused (Node's `countByGroup`, after the columns are found groupable).
+        let grouped = group_by
+            .iter()
+            .filter_map(|name| find_column(table, name))
+            .filter(|column| is_count_by_group_column(column));
+        if let Some(refusal) = crate::kept_columns::group_refusal(table, grouped, props, &held) {
+            return Err(DbError::NotAuthorized(refusal));
+        }
+        // A column grouped by that the caller reads on fewer of the records than the count
+        // reaches by labels counts only the records it is read on: its groups say what it holds
+        // (Node's `aggregateBy`, narrowed by the columns it reads).
         let mut narrowed_by = count_by.narrowed_by.clone();
         narrowed_by.extend(crate::kept_columns::query_narrowing(
             table,
