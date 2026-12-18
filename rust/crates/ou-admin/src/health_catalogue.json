@@ -1367,6 +1367,13 @@
     "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the queue's Valkey lost what it held, as when it restarts without keeping its data.",
     "telemetryLost.scrub-rules-unreadable": "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
     "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
+    "twilioCallbacksNotReaching.both": "{{sms}} and {{calls}} sent in the last day got no status from Twilio, the newest sent on {{time}}. SMS stay at Sending, OneUptime cannot tell whether calls were answered, and pressing 1 to acknowledge an on-call call does not work.",
+    "twilioCallbacksNotReaching.calls": "{{calls}} placed in the last day got no status from Twilio, the newest placed on {{time}}. OneUptime cannot tell whether calls were answered, and pressing 1 to acknowledge an on-call call does not work.",
+    "twilioCallbacksNotReaching.sms": "{{sms}} sent in the last day got no delivery status from Twilio, the newest sent on {{time}}. SMS stay at Sending, and pressing 1 to acknowledge an on-call call does not work.",
+    "twilioCallbacksRefused.call-answering-machine": "OneUptime refused {{refused}} from Twilio in the last day, the last on {{time}}, so it cannot tell when voicemail answered an on-call call. It said: {{reason}}",
+    "twilioCallbacksRefused.call-status": "OneUptime refused {{refused}} from Twilio in the last day, the last on {{time}}, so it cannot tell whether those calls were answered. It said: {{reason}}",
+    "twilioCallbacksRefused.keypad": "OneUptime refused {{refused}} from Twilio in the last day, the last on {{time}}, so responders who pressed 1 were not recorded as acknowledging and their pages went on escalating. It said: {{reason}}",
+    "twilioCallbacksRefused.sms-status": "OneUptime refused {{refused}} from Twilio in the last day, the last on {{time}}, so those SMS stay at Sending. It said: {{reason}}",
     "update.behind": "This server runs OneUptime {{current}}, more than 30 days behind: a newer release came out on {{time}}. {{latest}} is the latest.",
     "update.breakingChanges": "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
     "update.routine": "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
@@ -1780,6 +1787,30 @@
     "severalScheduledJobs": {
       "one": "{{count}} scheduled job",
       "other": "{{count}} scheduled jobs"
+    },
+    "twilioRefusedCallAnsweringMachine": {
+      "one": "{{count}} answering machine report",
+      "other": "{{count}} answering machine reports"
+    },
+    "twilioRefusedCallStatus": {
+      "one": "{{count}} call status",
+      "other": "{{count}} call statuses"
+    },
+    "twilioRefusedKeypad": {
+      "one": "{{count}} keypad press",
+      "other": "{{count}} keypad presses"
+    },
+    "twilioRefusedSmsStatus": {
+      "one": "{{count}} SMS delivery status",
+      "other": "{{count}} SMS delivery statuses"
+    },
+    "twilioUnansweredCalls": {
+      "one": "{{count}} call",
+      "other": "{{count}} calls"
+    },
+    "twilioUnansweredSms": {
+      "one": "{{count}} SMS",
+      "other": "{{count}} SMS"
     }
   },
   "presetTitles": {
