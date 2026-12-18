@@ -2217,6 +2217,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
  "ou-db-ch",

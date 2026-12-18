@@ -16,8 +16,9 @@ use crate::framework::{
 };
 use crate::otlp::OtlpExporter;
 use crate::proxmox::{parse_pve_candidates, ProxmoxClient, ProxmoxClientConfig};
-use crate::redact::{is_credential_key, redact_command_output};
+use crate::redact::is_credential_key;
 use crate::spawn_sandbox::{self, JobPaths, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
+use ou_command_redaction::redact_resource_command_output;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
@@ -1127,9 +1128,25 @@ pub fn host_command_environment() -> Vec<(String, String)> {
     .collect()
 }
 
+/// A tool's text with the credentials in it masked before it leaves the agent (Node's
+/// `SpawnSandbox.redactOutput`, which every executor's own `redact` goes through): the program's
+/// own rules for this resource type, then the generic ones, with U+0000 replaced first. Text the
+/// rules cannot read is withheld, never sent unread.
+pub fn redact_output(resource_type: AiResourceType, program: &str, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    redact_resource_command_output(
+        resource_type,
+        program,
+        &spawn_sandbox::replace_nul_characters(text),
+    )
+}
+
 /// What one sandboxed program did, as the job result OneUptime stores: stdout and stderr each
 /// redacted, the exit code, and why it failed (Node's `SpawnSandbox.toExecResult`).
 pub fn exec_result_from_capture(
+    resource_type: AiResourceType,
     program: &str,
     binary: &str,
     timeout: Duration,
@@ -1155,12 +1172,10 @@ pub fn exec_result_from_capture(
             format!("Could not start {program}: {message}")
         });
     }
-    let redacted_stdout = redact_command_output(&captured.stdout, Some(program));
-    let redacted_stderr = redact_command_output(&captured.stderr, Some(program));
-    let (stdout, stdout_capped) =
-        cap_output_bytes(&redacted_stdout.text, MAX_RESOURCE_OUTPUT_BYTES);
-    let (stderr, stderr_capped) =
-        cap_output_bytes(&redacted_stderr.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let redacted_stdout = redact_output(resource_type, program, &captured.stdout);
+    let redacted_stderr = redact_output(resource_type, program, &captured.stderr);
+    let (stdout, stdout_capped) = cap_output_bytes(&redacted_stdout, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, stderr_capped) = cap_output_bytes(&redacted_stderr, MAX_RESOURCE_OUTPUT_BYTES);
     let truncated =
         captured.stdout_truncated || captured.stderr_truncated || stdout_capped || stderr_capped;
     let produced_output = !stdout.trim().is_empty() || !stderr.trim().is_empty();
@@ -1213,8 +1228,10 @@ pub fn exec_result_from_capture(
 
 /// Run `binary` with `args` in the sandbox (Node's `SpawnSandbox.run`): the environment exactly
 /// as `build_env` builds it for this one command, a private job directory, no stdin, capped
-/// output, and the whole process group killed at the timeout. Output redacted as `program`'s.
+/// output, and the whole process group killed at the timeout. Output redacted as `program`'s on
+/// a `resource_type`.
 pub async fn run_sandboxed(
+    resource_type: AiResourceType,
     program: &str,
     binary: &str,
     args: &[String],
@@ -1230,7 +1247,7 @@ pub async fn run_sandboxed(
         max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
     };
     let captured = spawn_sandbox::capture(&request, build_env).await;
-    exec_result_from_capture(program, binary, timeout, captured)
+    exec_result_from_capture(resource_type, program, binary, timeout, captured)
 }
 
 /// Execute a verified `GuardedCommand` directly (no shell) in the sandbox, with a host's closed
@@ -1241,9 +1258,15 @@ pub async fn execute_guarded_command(
 ) -> ResourceCommandExecutionResult {
     let binary = program_override.unwrap_or(cmd.program.as_str());
     let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    run_sandboxed(&cmd.program, binary, &cmd.args, &[], timeout, |_| {
-        host_command_environment()
-    })
+    run_sandboxed(
+        cmd.resource_type,
+        &cmd.program,
+        binary,
+        &cmd.args,
+        &[],
+        timeout,
+        |_| host_command_environment(),
+    )
     .await
 }
 
@@ -2171,7 +2194,11 @@ pub async fn poll_proxmox_guest_power_tasks_round_robin(
 // Native Multi-Resource Executors (All 13 AiResourceType Variants)
 // ---------------------------------------------------------------------------
 
+/// An API executor's answer as the job result OneUptime stores: stdout, stderr and the error
+/// message each redacted as `program`'s on a `resource_type` (the message quotes the API), then
+/// capped (Node's executors' `finish`).
 fn redacted_exec_result(
+    resource_type: AiResourceType,
     program: &str,
     success: bool,
     exit_code: i32,
@@ -2179,17 +2206,17 @@ fn redacted_exec_result(
     raw_stderr: &str,
     error: Option<String>,
 ) -> ResourceCommandExecutionResult {
-    let redacted_stdout = redact_command_output(raw_stdout, Some(program));
-    let redacted_stderr = redact_command_output(raw_stderr, Some(program));
-    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout.text, MAX_RESOURCE_OUTPUT_BYTES);
-    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let redacted_stdout = redact_output(resource_type, program, raw_stdout);
+    let redacted_stderr = redact_output(resource_type, program, raw_stderr);
+    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr, MAX_RESOURCE_OUTPUT_BYTES);
     ResourceCommandExecutionResult {
         success,
         exit_code,
         stdout,
         stderr,
         truncated: out_trunc || err_trunc,
-        error,
+        error: error.map(|message| redact_output(resource_type, program, &message)),
     }
 }
 
@@ -2238,13 +2265,14 @@ const CLOUD_CLI_VARIABLES: &[&str] = &[
 /// Run a CLI in the sandbox with PATH, a private HOME and exactly the variables the executor
 /// names for it (`extra_env`): nothing else of the agent's environment.
 async fn run_command_with_env(
+    resource_type: AiResourceType,
     bin: &str,
     args: &[String],
     extra_env: &[(String, String)],
     timeout: Duration,
     redaction_program: &str,
 ) -> ResourceCommandExecutionResult {
-    run_sandboxed(redaction_program, bin, args, &[], timeout, |paths| {
+    run_sandboxed(resource_type, redaction_program, bin, args, &[], timeout, |paths| {
         let mut env = vec![
             ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
             ("HOME".to_string(), paths.job.home().display().to_string()),
@@ -2386,9 +2414,10 @@ pub async fn execute_proxmox_api_command(
             } else {
                 serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string())
             };
-            redacted_exec_result("pvesh", true, 0, &text, "", None)
+            redacted_exec_result(cmd.resource_type, "pvesh", true, 0, &text, "", None)
         }
         Err(err) => redacted_exec_result(
+            cmd.resource_type,
             "pvesh",
             false,
             1,
@@ -2514,13 +2543,22 @@ pub async fn execute_xcpng_api_command(
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if status.is_success() {
-                redacted_exec_result("xo-cli", true, 0, &text, "", None)
+                redacted_exec_result(cmd.resource_type, "xo-cli", true, 0, &text, "", None)
             } else {
                 let err = format!("Xen Orchestra HTTP {}", status.as_u16());
-                redacted_exec_result("xo-cli", false, 1, "", &text, Some(err))
+                redacted_exec_result(
+                    cmd.resource_type,
+                    "xo-cli",
+                    false,
+                    1,
+                    "",
+                    &text,
+                    Some(err),
+                )
             }
         }
         Err(err) => redacted_exec_result(
+            cmd.resource_type,
             "xo-cli",
             false,
             1,
@@ -2623,7 +2661,15 @@ pub async fn execute_database_command(
             extra_env.push(("PGSSLROOTCERT".to_string(), ca));
         }
         let args = vec!["-X".to_string(), "-c".to_string(), sql.to_string()];
-        return run_command_with_env("psql", &args, &extra_env, timeout, "db").await;
+        return run_command_with_env(
+            AiResourceType::DatabaseServer,
+            "psql",
+            &args,
+            &extra_env,
+            timeout,
+            "db",
+        )
+        .await;
     }
 
     if matches!(engine.as_str(), "mysql" | "mariadb" | "percona") {
@@ -2651,7 +2697,15 @@ pub async fn execute_database_command(
         if !password.is_empty() {
             extra_env.push(("MYSQL_PWD".to_string(), password));
         }
-        return run_command_with_env("mysql", &args, &extra_env, timeout, "db").await;
+        return run_command_with_env(
+            AiResourceType::DatabaseServer,
+            "mysql",
+            &args,
+            &extra_env,
+            timeout,
+            "db",
+        )
+        .await;
     }
 
     if matches!(engine.as_str(), "mongodb" | "mongo") {
@@ -2679,7 +2733,15 @@ pub async fn execute_database_command(
             args.push("--tlsCAFile".to_string());
             args.push(ca);
         }
-        return run_command_with_env("mongosh", &args, &[], timeout, "db").await;
+        return run_command_with_env(
+            AiResourceType::DatabaseServer,
+            "mongosh",
+            &args,
+            &[],
+            timeout,
+            "db",
+        )
+        .await;
     }
 
     ResourceCommandExecutionResult {
@@ -2747,10 +2809,26 @@ async fn execute_redis_resp_command(
     .await;
 
     match res {
-        Ok(Ok(text)) => redacted_exec_result("db", true, 0, &text, "", None),
+        Ok(Ok(text)) => redacted_exec_result(
+            AiResourceType::DatabaseServer,
+            "db",
+            true,
+            0,
+            &text,
+            "",
+            None,
+        ),
         Ok(Err(err)) => {
             let err_copy = err.clone();
-            redacted_exec_result("db", false, 1, "", &err_copy, Some(err))
+            redacted_exec_result(
+                AiResourceType::DatabaseServer,
+                "db",
+                false,
+                1,
+                "",
+                &err_copy,
+                Some(err),
+            )
         }
         Err(_) => ResourceCommandExecutionResult {
             success: false,
@@ -2817,9 +2895,15 @@ pub async fn execute_resource_guarded_command(
                     guarded.program.clone(),
                 ];
                 ns_args.extend(guarded.args.iter().cloned());
-                run_sandboxed(&guarded.program, "nsenter", &ns_args, &[], timeout, |_| {
-                    host_command_environment()
-                })
+                run_sandboxed(
+                    guarded.resource_type,
+                    &guarded.program,
+                    "nsenter",
+                    &ns_args,
+                    &[],
+                    timeout,
+                    |_| host_command_environment(),
+                )
                 .await
             } else {
                 execute_guarded_command(guarded, program_override).await
@@ -2841,6 +2925,7 @@ pub async fn execute_resource_guarded_command(
                 };
             }
             run_sandboxed(
+                guarded.resource_type,
                 "govc",
                 binary,
                 &guarded.args,
@@ -2870,7 +2955,7 @@ pub async fn execute_resource_guarded_command(
                 args.push(cid);
             }
             args.extend(guarded.args.iter().cloned());
-            run_command_with_env(binary, &args, &[], timeout, "ceph").await
+            run_command_with_env(guarded.resource_type, binary, &args, &[], timeout, "ceph").await
         }
         AiResourceType::DockerHost
         | AiResourceType::PodmanHost
@@ -2915,6 +3000,7 @@ pub async fn execute_resource_guarded_command(
                 });
             let api_version = env.get_non_empty("DOCKER_API_VERSION");
             run_sandboxed(
+                guarded.resource_type,
                 &guarded.program,
                 binary,
                 &guarded.args,
@@ -2985,7 +3071,7 @@ pub async fn execute_resource_guarded_command(
                     extra.push(((*key).to_string(), value));
                 }
             }
-            run_command_with_env(bin, &args, &extra, timeout, bin).await
+            run_command_with_env(guarded.resource_type, bin, &args, &extra, timeout, bin).await
         }
     }
 }
@@ -5779,6 +5865,172 @@ mod tests {
                 // A private home, made for this command and removed once it ended.
                 assert!(home.contains(spawn_sandbox::JOB_DIR_PARENT_NAME), "{home}");
                 assert!(!Path::new(home).exists(), "{home} was left behind");
+            }
+        }
+        Ok(())
+    }
+
+    /// A program that prints `stdout` and `stderr` exactly and exits with `exit_code`.
+    #[cfg(unix)]
+    fn printing_canary(
+        dir: &Path,
+        name: &str,
+        stdout: &str,
+        stderr: &str,
+        exit_code: i32,
+    ) -> Result<String, std::io::Error> {
+        use std::os::unix::fs::PermissionsExt;
+        let printed = dir.join(format!("{name}.stdout"));
+        let complained = dir.join(format!("{name}.stderr"));
+        fs::write(&printed, stdout)?;
+        fs::write(&complained, stderr)?;
+        let canary = dir.join(name);
+        fs::write(
+            &canary,
+            format!(
+                "#!/bin/sh\ncat '{}'\ncat '{}' >&2\nexit {exit_code}\n",
+                printed.display(),
+                complained.display()
+            ),
+        )?;
+        fs::set_permissions(&canary, fs::Permissions::from_mode(0o755))?;
+        Ok(canary.to_string_lossy().to_string())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let (base, results) = result_recording_server().await?;
+        let client = ResourceAiIngestClient::new(
+            &base,
+            "ingestion-key",
+            build_http_client(None, Duration::from_secs(5), true)?,
+        );
+        let agent_env = EnvSource::from_pairs([
+            ("VCENTER_ENDPOINT", "vcsa.example.com"),
+            ("VCENTER_USERNAME", "reader@vsphere.local"),
+            ("VCENTER_PASSWORD", "vcenter-password-value"),
+            ("ONEUPTIME_HOST_NSENTER", "false"),
+        ]);
+        // What each program printed, and what Node's ResourceOutputRedactor made of it: each
+        // program's own rules mask what the generic rules alone leave (a container's whole Env
+        // list, a process's user:password argument) or mark differently (a Ceph key, guest info).
+        struct Case {
+            resource_type: &'static str,
+            identifier: &'static str,
+            command: &'static str,
+            stdout: &'static str,
+            sent_stdout: &'static str,
+            stderr: &'static str,
+            sent_stderr: &'static str,
+            sent_error: Option<&'static str>,
+        }
+        let cases = [
+            Case {
+                resource_type: "DockerHost",
+                identifier: "docker-01",
+                command: "docker ps",
+                stdout: r#"[{"Id":"4f1c","Config":{"Env":["POSTGRES_PASSWORD=hunter2","APP_MODE=prod"],"Image":"postgres:16"}}]"#,
+                sent_stdout: r#"[{"Id":"4f1c","Config":{"Env":["POSTGRES_PASSWORD=[redacted]","APP_MODE=[redacted]"],"Image":"postgres:16"}}]"#,
+                stderr: "Error: login failed --password hunter2\n",
+                sent_stderr: "Error: login failed --password [redacted]\n",
+                sent_error: Some("Exit code 1: Error: login failed --password [redacted]"),
+            },
+            Case {
+                resource_type: "Host",
+                identifier: "web-01",
+                command: "ps aux",
+                stdout: "root 1 app --user bob:pw -u 1000:1000 PASSWORD=y sshpass -p hunter2 ssh x\n",
+                sent_stdout: "root 1 app --user bob:[redacted] -u 1000:1000 PASSWORD=[redacted] sshpass -p [redacted] ssh x\n",
+                stderr: "",
+                sent_stderr: "",
+                sent_error: None,
+            },
+            Case {
+                resource_type: "CephCluster",
+                identifier: "ceph-prod",
+                command: "ceph status",
+                stdout: "[client.admin]\n\tkey = AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA==\n\tcaps mon = \"allow *\"\n",
+                sent_stdout: "[client.admin]\n\tkey = [redacted]\n\tcaps mon = \"allow *\"\n",
+                stderr: "",
+                sent_stderr: "",
+                sent_error: None,
+            },
+            Case {
+                resource_type: "VMwareVCenter",
+                identifier: "vcenter-prod",
+                command: "govc about",
+                stdout: "Name: web-1\n  guestinfo.userdata:  I2Nsb3VkLWNvbmZpZw==\n  Power state: poweredOn\n",
+                sent_stdout: "Name: web-1\n  guestinfo.userdata:  [redacted]\n  Power state: poweredOn\n",
+                stderr: "",
+                sent_stderr: "",
+                sent_error: None,
+            },
+        ];
+        for (index, case) in cases.iter().enumerate() {
+            let Some(parsed) = AiResourceType::parse(case.resource_type) else {
+                return Err(format!("{} is not a resource type", case.resource_type).into());
+            };
+            let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(parsed));
+            cfg.resource_identifier = case.identifier.to_string();
+            cfg.agent_id = "agent-1".to_string();
+            let exit_code = if case.sent_error.is_some() { 1 } else { 0 };
+            let canary = printing_canary(
+                dir.path(),
+                &format!("program-{index}"),
+                case.stdout,
+                case.stderr,
+                exit_code,
+            )?;
+            let job_id = format!("print-{}", case.resource_type);
+            let job = resource_job(
+                &job_id,
+                "AiInvestigation",
+                case.resource_type,
+                case.identifier,
+                case.command,
+                "Read",
+            )?;
+            handle_resource_command_job_with_env(
+                &cfg,
+                &agent_env,
+                &client,
+                &job,
+                None,
+                &[],
+                Some(&canary),
+                Duration::from_secs(10),
+            )
+            .await?;
+            let sent = results
+                .lock()
+                .iter()
+                .find(|(id, _)| *id == job_id)
+                .map(|(_, body)| body.clone())
+                .ok_or_else(|| format!("{}: no result was sent", case.resource_type))?;
+            assert_eq!(sent["stdout"], case.sent_stdout, "{}", case.resource_type);
+            assert_eq!(sent["stderr"], case.sent_stderr, "{}", case.resource_type);
+            assert_eq!(
+                sent["errorMessage"].as_str(),
+                case.sent_error,
+                "{}",
+                case.resource_type
+            );
+            let everything = sent.to_string();
+            for secret in [
+                "hunter2",
+                "bob:pw",
+                "APP_MODE=prod",
+                "AQBv5pRkAAAAABAAIbnP0fYNy9LQYUcxJXAtdA",
+                "I2Nsb3VkLWNvbmZpZw",
+            ] {
+                assert!(
+                    !everything.contains(secret),
+                    "{}: {secret} left the agent in {everything}",
+                    case.resource_type
+                );
             }
         }
         Ok(())
