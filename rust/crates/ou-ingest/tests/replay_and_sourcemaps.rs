@@ -1916,3 +1916,61 @@ async fn source_map_uploads_are_held_to_the_source_map_settings() -> TestResult 
     assert!(refusal(&body)?.contains("past the limit of 2 per release"));
     Ok(())
 }
+
+/// A source map upload is read only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication.readUpload`): with no key, a key nobody holds or a key
+/// switched off, the upload - larger than the route takes - is refused in the guard's words
+/// unread; with the project's key the route reads it, and refuses it as too large.
+#[tokio::test]
+async fn a_source_map_upload_is_read_only_once_its_key_is_accepted() -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-open", "proj-1", "open-key"));
+    let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
+    off.enabled = false;
+    keys.upsert_key(off);
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let app = source_maps::router(SourceMapState::new(keys, blob));
+    let oversized = bytes::Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
+    for path in ["/source-maps/v1/upload", "/telemetry/source-maps/v1/upload"] {
+        for (key, status, message) in [
+            (
+                None,
+                StatusCode::UNAUTHORIZED,
+                Some(ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE),
+            ),
+            (
+                Some("nobody-holds-this-key"),
+                StatusCode::UNAUTHORIZED,
+                Some(ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE),
+            ),
+            (
+                Some("off-key"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE),
+            ),
+            (Some("open-key"), StatusCode::PAYLOAD_TOO_LARGE, None),
+        ] {
+            let mut req = Request::builder().method(Method::POST).uri(path);
+            if let Some(key) = key {
+                req = req.header("authorization", format!("Bearer {key}"));
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(oversized.clone()))?)
+                .await?;
+            let got = resp.status();
+            let body = resp.into_body().collect().await?.to_bytes();
+            assert_eq!(
+                got,
+                status,
+                "{path} {key:?}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            if let Some(message) = message {
+                let answer: Value = serde_json::from_slice(&body)?;
+                assert_eq!(answer["message"], message, "{path} {key:?}");
+            }
+        }
+    }
+    Ok(())
+}

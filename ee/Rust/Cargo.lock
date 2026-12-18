@@ -2633,6 +2633,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",

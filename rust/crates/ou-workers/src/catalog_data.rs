@@ -1072,7 +1072,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::DataSecurity,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // A scan's turn may take eight minutes (`DATA_SECURITY_TURN_TIME_LIMIT_IN_MS`), and a
+        // minute more to write what it read.
+        timeout_ms: 540000,
         allow_overlap: false,
         is_enterprise: false,
     },
