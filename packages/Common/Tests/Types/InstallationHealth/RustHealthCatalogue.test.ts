@@ -70,6 +70,13 @@ import {
 } from "../../../Types/InstallationHealth/ProcessHealth";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
+import { HOST_CHECKS_EVERY } from "../../../Types/InstallationHealth/HostChecks";
+import {
+  TWILIO_CALLBACK_KEYS,
+  TWILIO_CALLBACKS_NOT_REACHING_WORDS,
+  TWILIO_CALLBACKS_REFUSED_WORDS,
+  TwilioCallbackKey,
+} from "../../../Types/InstallationHealth/TwilioCallbacks";
 import {
   INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX,
   INSTALLATION_HEALTH_CUSTOM_PROBE_FIX,
@@ -505,6 +512,19 @@ const catalogue: () => Record<string, unknown> = (): Record<
           clockSkewAhead: PROBE_CLOCK_SKEW_AHEAD_WORDS,
           egressLostNotHolding: PROBE_EGRESS_LOST_NOT_HOLDING_WORDS,
         },
+        // Twilio's callbacks (twilio_callbacks.rs): each kind refused, and not arriving.
+        twilioCallbacksRefused: Object.fromEntries(
+          TWILIO_CALLBACK_KEYS.map(
+            (key: TwilioCallbackKey): [string, string] => {
+              return [key, TWILIO_CALLBACKS_REFUSED_WORDS[key].words];
+            },
+          ),
+        ),
+        twilioCallbacksNotReaching: {
+          sms: TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms,
+          calls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls,
+          both: TWILIO_CALLBACKS_NOT_REACHING_WORDS.both,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -703,6 +723,21 @@ const catalogue: () => Record<string, unknown> = (): Record<
         breakingChanges: INSTALLATION_HEALTH_BREAKING_CHANGES,
         processRestarts: PROCESS_RESTART_TIMES,
         onCallPages: INSTALLATION_HEALTH_ON_CALL_PAGES,
+        twilioRefusedKeypad:
+          TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.Keypad],
+        twilioRefusedCallStatus:
+          TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.CallStatus],
+        twilioRefusedCallAnsweringMachine:
+          TWILIO_CALLBACKS_REFUSED_WORDS[
+            TwilioCallbackKey.CallAnsweringMachine
+          ],
+        twilioRefusedSmsStatus:
+          TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.SmsStatus],
+        twilioUnansweredSms: TWILIO_CALLBACKS_NOT_REACHING_WORDS.smsCount,
+        twilioUnansweredCalls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.callsCount,
+        // How often a scheduled doctor runs (host_checks.rs, HostChecksUtil.getEvery).
+        hostChecksEveryMinute: HOST_CHECKS_EVERY.minute,
+        hostChecksEveryHour: HOST_CHECKS_EVERY.hour,
         probeDroppedResults: PROBE_REPLICA_DROPPED_RESULTS,
         monitors: INSTALLATION_HEALTH_MONITORS,
       }).map(

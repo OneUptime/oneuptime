@@ -8,6 +8,11 @@ use crate::ai_activity::{
     build_insights_response, build_logs_response, build_outcomes_records_response,
     build_outcomes_response, AiActivityAccess, ReadableSubject, AI_INSIGHTS_WINDOW_DAYS,
 };
+use crate::call_transcripts::providers::TranscriptRead;
+use crate::call_transcripts::reading::ReadingStart;
+use crate::call_transcripts::{
+    text as transcript_text, CallTranscripts, TranscriptToSave, PROVIDER_SOURCE, UPLOAD_SOURCE,
+};
 use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext, WhoIsToldResult};
 use crate::owner_rule_preview::{
@@ -23,10 +28,10 @@ use crate::state::{
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
     json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus,
-    DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState,
-    MonitorSummary, NoteAudience, NoteKind, OnCallPolicyRecord, OnCallRuleKind,
-    PostmortemActionItemRecord, PrivacyScope, ProviderTranscriptResult, RootCauseSuggestionStatus,
-    StateTimelineRecordKind, WhoWasToldEntry,
+    DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
+    OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
+    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind, WhoWasToldEntry,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -3003,7 +3008,7 @@ async fn load_authorized_call(
     props: &InteractionProps,
     project_id: &str,
     call_id_raw: &str,
-) -> Result<crate::state::IncidentVideoCallRecord, DomainError> {
+) -> Result<IncidentVideoCallRecord, DomainError> {
     // `IncidentVideoCallAPI.getCall`: an ID as `ObjectID.isValidUUID` reads one, then the call
     // read with the caller's props - refused without a permission to read calls.
     if !is_uuid_text(call_id_raw) {
@@ -3071,9 +3076,28 @@ async fn add_video_call_transcript(
                     .to_string(),
             )
         })?;
+    if let Some(transcripts) = state.call_transcripts() {
+        let file_name = body_map.get("fileName").and_then(Value::as_str);
+        let prepared = transcript_text::prepare(text, file_name).map_err(DomainError::BadData)?;
+        let save = TranscriptToSave {
+            prepared: &prepared,
+            source: UPLOAD_SOURCE,
+            user_id: props.user_id.as_deref(),
+            sign_in_account_id: None,
+        };
+        let kept = keep_call_transcript(&transcripts, &call, &save).await?;
+        return Ok(json_no_cache(&Value::Object(kept)));
+    }
     call.transcript = Some(text.to_string());
     call.transcript_source = Some("Upload".to_string());
-    read_call_transcript(&state, &project_id, &mut call, text).await;
+    read_call_transcript(
+        &state,
+        &project_id,
+        &mut call,
+        text,
+        props.user_id.as_deref(),
+    )
+    .await;
     state
         .incidents_store
         .upsert_video_call(call.clone())
@@ -3096,12 +3120,13 @@ async fn add_video_call_transcript(
 async fn read_call_transcript(
     state: &IncidentsDomainState,
     project_id: &str,
-    call: &mut crate::state::IncidentVideoCallRecord,
+    call: &mut IncidentVideoCallRecord,
     transcript: &str,
+    user_id: Option<&str>,
 ) {
     match state
         .ai_provider
-        .summarize_call_transcript(project_id, &call.id, transcript)
+        .summarize_call_transcript(project_id, &call.id, transcript, user_id)
         .await
     {
         Ok(out) => {
@@ -3124,6 +3149,65 @@ async fn read_call_transcript(
     }
 }
 
+fn id_of_call(call: &IncidentVideoCallRecord) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(&call.id)
+        .map_err(|_| DomainError::BadData("A valid video call ID is required.".to_string()))
+}
+
+/// What OneUptime AI's reading of a transcript answers with
+/// (`IncidentVideoCallAPI.describeStart`).
+fn describe_reading(started: &ReadingStart) -> Map<String, Value> {
+    let mut described = Map::new();
+    described.insert("callSummaryStatus".to_string(), json!(started.status));
+    if let Some(message) = &started.message {
+        described.insert("callSummaryStatusMessage".to_string(), json!(message));
+    }
+    described
+}
+
+/// Keeps a transcript on a call, and answers with it (`IncidentVideoCallAPI.saveTranscript`).
+async fn keep_call_transcript(
+    transcripts: &CallTranscripts,
+    call: &IncidentVideoCallRecord,
+    save: &TranscriptToSave<'_>,
+) -> Result<Map<String, Value>, DomainError> {
+    let started = transcripts.save(id_of_call(call)?, save).await?;
+    let mut answer = describe_reading(&started);
+    answer.insert("transcriptSource".to_string(), json!(save.source));
+    answer.insert("transcriptInfo".to_string(), save.prepared.info.to_json());
+    Ok(answer)
+}
+
+/// Asks a call's provider for its transcript, and keeps the one it gives.
+async fn read_call_transcript_from_provider(
+    transcripts: &CallTranscripts,
+    call: &IncidentVideoCallRecord,
+    user_id: Option<&str>,
+) -> Result<Response, DomainError> {
+    let answer = transcripts
+        .ask_provider(id_of_call(call)?, Utc::now())
+        .await?;
+    let (lines, format) = match answer.read {
+        TranscriptRead::Found { lines, format } => (lines, format),
+        TranscriptRead::Unavailable { reason, message } => {
+            return Ok(json_no_cache(&json!({
+                "added": false, "reason": reason.as_str(), "message": message
+            })));
+        }
+    };
+    let prepared =
+        transcript_text::prepare_lines(&lines, format, None).map_err(DomainError::BadData)?;
+    let save = TranscriptToSave {
+        prepared: &prepared,
+        source: PROVIDER_SOURCE,
+        user_id,
+        sign_in_account_id: answer.sign_in_account_id.as_deref(),
+    };
+    let mut kept = keep_call_transcript(transcripts, call, &save).await?;
+    kept.insert("added".to_string(), json!(true));
+    Ok(json_no_cache(&Value::Object(kept)))
+}
+
 async fn read_video_call_transcript_from_provider(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -3144,6 +3228,10 @@ async fn read_video_call_transcript_from_provider(
     assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    if let Some(transcripts) = state.call_transcripts() {
+        return read_call_transcript_from_provider(&transcripts, &call, props.user_id.as_deref())
+            .await;
+    }
     match state
         .transcript_provider
         .fetch_from_provider(&project_id, &call)
@@ -3157,7 +3245,14 @@ async fn read_video_call_transcript_from_provider(
         ProviderTranscriptResult::Found { text, format } => {
             call.transcript = Some(text.clone());
             call.transcript_source = Some("Provider".to_string());
-            read_call_transcript(&state, &project_id, &mut call, &text).await;
+            read_call_transcript(
+                &state,
+                &project_id,
+                &mut call,
+                &text,
+                props.user_id.as_deref(),
+            )
+            .await;
             state
                 .incidents_store
                 .upsert_video_call(call.clone())
@@ -3196,6 +3291,16 @@ async fn remove_video_call_transcript(
     assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    if let Some(transcripts) = state.call_transcripts() {
+        let outcome = transcripts
+            .remove_by_person(id_of_call(&call)?, props.user_id.as_deref())
+            .await?;
+        return Ok(json_no_cache(&json!({
+            "removed": outcome.removed,
+            "messagesLeftIn": outcome.messages_left_in,
+            "mayHaveMessagesLeft": outcome.may_have_messages_left,
+        })));
+    }
     let had_transcript = call.transcript.is_some();
     let messages_left_in = call.undeletable_channel_names.clone();
     call.transcript = None;
@@ -3243,7 +3348,20 @@ async fn regenerate_video_call_summary(
             DomainError::BadData("This call has no transcript to read. Add one first.".to_string())
         })?;
 
-    read_call_transcript(&state, &project_id, &mut call, &transcript).await;
+    if let Some(transcripts) = state.call_transcripts() {
+        let started = transcripts
+            .start_reading(id_of_call(&call)?, props.user_id.as_deref())
+            .await?;
+        return Ok(json_no_cache(&Value::Object(describe_reading(&started))));
+    }
+    read_call_transcript(
+        &state,
+        &project_id,
+        &mut call,
+        &transcript,
+        props.user_id.as_deref(),
+    )
+    .await;
     state
         .incidents_store
         .upsert_video_call(call.clone())

@@ -1313,6 +1313,130 @@ async fn label_owner_and_runbook_rules_execute_with_inheritance() -> TestResult 
 }
 
 // ============================================================================
+// Privacy rules hide a new incident or alert before anything is said of it
+// ============================================================================
+
+/// A new incident or alert that one of the project's enabled privacy rules matches is private at
+/// once - read only by its owners, Project Admins and Project Owners - and its feed names the
+/// rule (`IncidentPrivacyRuleEngineService`, `AlertPrivacyRuleEngineService`). Others stay
+/// public, and a disabled rule hides nothing.
+#[tokio::test]
+async fn privacy_rules_make_new_incidents_and_alerts_private_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    for (table_name, rule_name, title_column, is_enabled) in [
+        (
+            "IncidentPrivacyRule",
+            "Payroll stays private",
+            "incidentTitlePattern",
+            true,
+        ),
+        (
+            "IncidentPrivacyRule",
+            "Switched off",
+            "incidentTitlePattern",
+            false,
+        ),
+        (
+            "AlertPrivacyRule",
+            "Payroll alerts",
+            "alertTitlePattern",
+            true,
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table_name}"
+               ("_id", "version", "projectId", "name", "isEnabled", "{title_column}",
+                "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#
+        )))
+        .bind(Uuid::new_v4())
+        .bind(p.project_id)
+        .bind(rule_name)
+        .bind(is_enabled)
+        .bind(if is_enabled { "Payroll.*" } else { ".*" })
+        .execute(pool)
+        .await?;
+    }
+
+    let mut made = Vec::new();
+    for (title, record_table) in [
+        ("Payroll export failed", "Incident"),
+        ("Disk almost full", "Incident"),
+        ("Payroll batch is late", "Alert"),
+        ("CPU high", "Alert"),
+    ] {
+        let mut data = json!({ "projectId": p.project_id, "title": title });
+        if record_table == "Incident" {
+            data["incidentSeverityId"] = json!(p.sev_high);
+        } else {
+            data["alertSeverityId"] = json!(p.alert_sev_high);
+        }
+        let record = service
+            .create(
+                table(record_table)?,
+                obj(data),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record;
+        made.push((title, record_table, id_of(&record)?, record));
+    }
+
+    for (title, record_table, id, answered) in &made {
+        let expected = title.starts_with("Payroll");
+        let stored: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "isPrivate" FROM "{record_table}" WHERE "_id" = $1"#
+        )))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(stored.unwrap_or(false), expected, "{title}");
+        if expected {
+            assert_eq!(answered.get("isPrivate"), Some(&json!(true)), "{title}");
+        }
+        let feed_table = format!("{record_table}Feed");
+        let feed_fk = if *record_table == "Incident" {
+            "incidentId"
+        } else {
+            "alertId"
+        };
+        let event_column = if *record_table == "Incident" {
+            "incidentFeedEventType"
+        } else {
+            "alertFeedEventType"
+        };
+        let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "{feed_table}"
+               WHERE "{feed_fk}" = $1 AND "{event_column}" = 'PrivacyRuleExecuted'"#
+        )))
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        if expected {
+            assert_eq!(lines.len(), 1, "{title}: {lines:?}");
+            let rule = if *record_table == "Incident" {
+                "Incident Privacy Rule executed:** **Payroll stays private**"
+            } else {
+                "Alert Privacy Rule executed:** **Payroll alerts**"
+            };
+            assert!(lines[0].contains(rule), "{title}: {}", lines[0]);
+            assert!(lines[0].contains("marked **private**"), "{}", lines[0]);
+        } else {
+            assert!(lines.is_empty(), "{title}: {lines:?}");
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
 // #14419: AlertIncidentRule immediate, grouping, and delayed wait
 // ============================================================================
 

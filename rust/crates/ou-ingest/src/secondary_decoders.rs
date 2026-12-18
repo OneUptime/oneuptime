@@ -6,7 +6,6 @@
 //!   CloudWatch Logs subscription batches)
 //! - Security Events (OCSF, Chronicle UDM, CrowdSec, NeuVector, generic -> `SecurityEventItemV1`)
 //! - Kubernetes Cost (`KubernetesCostAllocationV1` + 4 `oneuptime.kubernetes.cost.*` metrics)
-//! - Product Analytics (`RumProductAnalyticsEventV1` + custom `metrics[]`)
 //! - Probe Network Flows (`NetworkFlowV1`)
 
 use crate::otlp_bridge::{
@@ -16,6 +15,7 @@ use crate::otlp_bridge::{
 use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, decode_metrics_protobuf, log_severity_number_from_text,
     AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
@@ -1671,8 +1671,31 @@ pub async fn resolve_kubernetes_cluster_id(
         .bind(&slug)
         .execute(pool)
         .await;
-        if inserted.is_ok() {
-            return new_id.to_string();
+        match inserted {
+            Ok(done) if done.rows_affected() > 0 => {
+                let id = new_id.to_string();
+                // Its feed says how it came, as `KubernetesClusterService` wrote it.
+                write_discovered_line_in(pool, "KubernetesCluster", &id).await;
+                return id;
+            }
+            // Another request added it first: its row is the cluster.
+            Ok(_) => {
+                if let Ok(Some(id)) = sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "_id" FROM "KubernetesCluster"
+                       WHERE "projectId" = $1::uuid
+                         AND LOWER("clusterIdentifier") = LOWER($2)
+                         AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(project_id)
+                .bind(cluster_name)
+                .fetch_optional(pool)
+                .await
+                {
+                    return id.to_string();
+                }
+            }
+            Err(_) => {}
         }
     }
     let mut hasher = Sha256::new();
@@ -2121,182 +2144,7 @@ pub fn build_kubernetes_cost_rows_and_metrics(
 }
 
 // ============================================================================
-// 6. Product Analytics (`RumProductAnalyticsEventV1` full ClickHouse schema)
-// ============================================================================
-
-/// Translates a `/session-replay/v1/events` batch into schema-valid
-/// `RumProductAnalyticsEventV1` ClickHouse rows plus any custom `metrics[]`.
-pub fn build_product_analytics_rows(
-    project_id: &str,
-    rum_application_id: &str,
-    batch: &Map<String, Value>,
-    now: DateTime<Utc>,
-) -> (Vec<Value>, OtlpMetricsRequest) {
-    let session_id = batch
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let visitor_id = batch
-        .get("visitorId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let identified_user_key = batch
-        .get("identifiedUserKey")
-        .or_else(|| batch.get("userRef"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let device_type = batch
-        .get("deviceType")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let browser_name = batch
-        .get("browserName")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let os_name = batch
-        .get("osName")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let country_code = batch
-        .get("countryCode")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let app_version = batch
-        .get("appVersion")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let batch_user_props = batch
-        .get("userProperties")
-        .and_then(Value::as_object)
-        .map(flatten_json_to_string_map)
-        .unwrap_or_default();
-
-    let mut rows = Vec::new();
-    if let Some(events) = batch.get("events").and_then(Value::as_array) {
-        for ev in events {
-            let Some(obj) = ev.as_object() else { continue };
-            let name = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("event");
-            let kind = obj
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("custom");
-            let ev_time = parse_event_time(obj.get("time").or_else(|| obj.get("timestamp")), now);
-            let props = obj
-                .get("properties")
-                .and_then(Value::as_object)
-                .map(flatten_json_to_string_map)
-                .unwrap_or_default();
-            let user_props = obj
-                .get("userProperties")
-                .and_then(Value::as_object)
-                .map(flatten_json_to_string_map)
-                .unwrap_or_else(|| batch_user_props.clone());
-
-            rows.push(json!({
-                "projectId": project_id,
-                "rumApplicationId": rum_application_id,
-                "kind": kind,
-                "name": name,
-                "time": format_ch_datetime64(ev_time),
-                "sessionId": obj.get("sessionId").and_then(Value::as_str).unwrap_or(&session_id),
-                "visitorId": obj.get("visitorId").and_then(Value::as_str).unwrap_or(&visitor_id),
-                "identifiedUserKey": obj.get("identifiedUserKey").and_then(Value::as_str).unwrap_or(&identified_user_key),
-                "page": obj.get("page").and_then(Value::as_str).unwrap_or(""),
-                "deviceType": obj.get("deviceType").and_then(Value::as_str).unwrap_or(&device_type),
-                "browserName": obj.get("browserName").and_then(Value::as_str).unwrap_or(&browser_name),
-                "osName": obj.get("osName").and_then(Value::as_str).unwrap_or(&os_name),
-                "countryCode": obj.get("countryCode").and_then(Value::as_str).unwrap_or(&country_code),
-                "appVersion": obj.get("appVersion").and_then(Value::as_str).unwrap_or(&app_version),
-                "properties": props,
-                "userProperties": user_props,
-            }));
-        }
-    }
-
-    // Optional `metrics[]` array in the product analytics batch
-    let mut metrics = Vec::new();
-    if let Some(m_list) = batch.get("metrics").and_then(Value::as_array) {
-        for m in m_list {
-            let Some(obj) = m.as_object() else { continue };
-            let Some(name) = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            else {
-                continue;
-            };
-            let Some(val) = obj.get("value").and_then(json_to_finite_f64) else {
-                continue;
-            };
-            let ts = parse_event_time(obj.get("time").or_else(|| obj.get("timestamp")), now);
-            let mut attrs = vec![kv_str("rum.application.id", rum_application_id)];
-            if let Some(props) = obj.get("properties").and_then(Value::as_object) {
-                for (k, v) in flatten_json_to_string_map(props) {
-                    attrs.push(kv_str(k, v));
-                }
-            }
-            metrics.push(OtlpMetric {
-                name: name.to_string(),
-                description: String::new(),
-                unit: obj
-                    .get("unit")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                data: OtlpMetricData::Gauge(vec![NumberDataPoint {
-                    attributes: attrs,
-                    start_time_unix_nano: 0,
-                    time_unix_nano: datetime_to_unix_nano(ts),
-                    value: Some(NumberValue::Double(val)),
-                    exemplars: Vec::new(),
-                    flags: 0,
-                }]),
-            });
-        }
-    }
-
-    let metrics_req = if metrics.is_empty() {
-        OtlpMetricsRequest::default()
-    } else {
-        OtlpMetricsRequest {
-            resource_metrics: vec![ResourceMetrics {
-                resource: Some(OtlpResource {
-                    attributes: vec![kv_str("service.name", "RUM Application")],
-                    dropped_attributes_count: 0,
-                }),
-                scope_metrics: vec![ScopeMetrics {
-                    scope: Some(InstrumentationScope {
-                        name: "oneuptime-product-analytics".to_string(),
-                        ..InstrumentationScope::default()
-                    }),
-                    metrics,
-                    schema_url: String::new(),
-                }],
-                schema_url: String::new(),
-            }],
-        }
-    };
-
-    (rows, metrics_req)
-}
-
-// ============================================================================
-// 7. Probe Network Flow (`NetworkFlowV1` full ClickHouse schema)
+// 6. Probe Network Flow (`NetworkFlowV1` full ClickHouse schema)
 // ============================================================================
 
 /// Translates probe `flowRecords` into schema-valid `NetworkFlowV1` ClickHouse rows

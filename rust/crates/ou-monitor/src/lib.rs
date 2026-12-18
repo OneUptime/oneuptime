@@ -22,6 +22,7 @@
 //!   (`ServerProcessWatch`).
 
 pub mod active_hours;
+pub mod check_secret_values;
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod criteria_types;

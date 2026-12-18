@@ -1,7 +1,8 @@
-//! Whether a label or owner rule of a data asset matches it, as Node's data asset rule engines'
-//! `doesMatchLegacyRule` decides it: by the rule's conditions when it has any, each asked of the
-//! column it names ([`RuleQuestions`]), else by its columns - the labels it matches, and
-//! patterns on the table's name, store and schema, matched case-insensitively in linear time.
+//! Whether a label or owner rule of a record matches it, as Node's rule engines'
+//! `doesMatchLegacyRule` decide it: by the rule's conditions when it has any, each asked of the
+//! column it names ([`RuleQuestions`]), else by its columns - the labels it matches, and the
+//! patterns on the record's own values ([`RuleFacts::values`]), matched case-insensitively in
+//! linear time.
 
 use ou_db_pg::{relation_id, PgRow};
 use ou_model_hooks::js::is_falsy;
@@ -9,39 +10,48 @@ use ou_model_hooks::rule_matching::RuleQuestions;
 use ou_model_hooks::rule_patterns::test_regex;
 use serde_json::Value;
 
-/// The legacy columns of a data asset's label and owner rules, which criteria name.
-pub const DATA_ASSET_RULE_LEGACY_FIELDS: [&str; 4] = [
-    "matchLabels",
-    "nameRegexPattern",
-    "databaseRegexPattern",
-    "schemaRegexPattern",
-];
+/// The legacy column every rule matches a record's labels by.
+pub const MATCH_LABELS: &str = "matchLabels";
 
-/// What a rule reads of a data asset.
+/// What a rule reads of a record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DataAssetFacts {
-    /// Its name.
-    pub name: Option<String>,
-    /// Its schema's.
-    pub schema_name: Option<String>,
-    /// Its store's.
-    pub data_store_name: Option<String>,
+pub struct RuleFacts {
     /// Its labels' ids.
     pub label_ids: Vec<String>,
+    /// What each pattern column of its rules is asked of - `nameRegexPattern` of its name,
+    /// `cloudTagPattern` of each of its tags - where any one matching is enough. The rules
+    /// have these columns and no other.
+    pub values: Vec<(&'static str, Vec<String>)>,
 }
 
-/// `doesMatchLegacyRule`: none where JavaScript throws - labels to match that are no list.
-fn matches_legacy(asset: &DataAssetFacts, rule: &PgRow) -> Option<bool> {
-    match rule.get("matchLabels") {
+impl RuleFacts {
+    /// The facts of a record with `label_ids`, its rules' pattern `columns` each asked of the
+    /// one value it names.
+    pub fn new(label_ids: Vec<String>, columns: &[(&'static str, Option<String>)]) -> Self {
+        Self {
+            label_ids,
+            values: columns
+                .iter()
+                .map(|(column, value)| (*column, value.iter().cloned().collect()))
+                .collect(),
+        }
+    }
+}
+
+/// `doesMatchLegacyRule`, of the legacy columns `rule` holds - a rule's own, or what one
+/// condition of its criteria put there: none where JavaScript throws - labels to match that
+/// are no list.
+fn matches_legacy(record: &RuleFacts, rule: &PgRow) -> Option<bool> {
+    match rule.get(MATCH_LABELS) {
         Some(Value::Array(labels)) if !labels.is_empty() => {
-            if asset.label_ids.is_empty() {
+            if record.label_ids.is_empty() {
                 return Some(false);
             }
             let wanted: Vec<String> = labels
                 .iter()
                 .map(|label| relation_id::read(label).unwrap_or_default())
                 .collect();
-            if !wanted.iter().any(|id| asset.label_ids.contains(id)) {
+            if !wanted.iter().any(|id| record.label_ids.contains(id)) {
                 return Some(false);
             }
         }
@@ -49,23 +59,20 @@ fn matches_legacy(asset: &DataAssetFacts, rule: &PgRow) -> Option<bool> {
         Some(Value::String(text)) if !text.is_empty() => return None,
         _ => {}
     }
-    for (column, value) in [
-        ("nameRegexPattern", &asset.name),
-        ("databaseRegexPattern", &asset.data_store_name),
-        ("schemaRegexPattern", &asset.schema_name),
-    ] {
-        let pattern = rule.get(column);
+    for (column, values) in &record.values {
+        let pattern = rule.get(*column);
         if is_falsy(pattern) {
             continue;
         }
-        let matched = match (pattern.and_then(Value::as_str), value) {
-            (Some(pattern), Some(value)) if !value.is_empty() => test_regex(pattern, value)
-                .unwrap_or_else(|| {
-                    tracing::warn!("Invalid regex in table rule: {pattern}");
-                    false
-                }),
-            _ => false,
-        };
+        let matched = pattern.and_then(Value::as_str).is_some_and(|pattern| {
+            values.iter().any(|value| {
+                !value.is_empty()
+                    && test_regex(pattern, value).unwrap_or_else(|| {
+                        tracing::warn!("Invalid regex in a label or owner rule: {pattern}");
+                        false
+                    })
+            })
+        });
         if !matched {
             return Some(false);
         }
@@ -73,11 +80,14 @@ fn matches_legacy(asset: &DataAssetFacts, rule: &PgRow) -> Option<bool> {
     Some(true)
 }
 
-/// `matchesWithLegacySync`, as a data asset's rules ask it: valid conditions that are an empty
-/// list match. None where JavaScript throws on the legacy columns themselves.
-pub fn data_asset_rule_matches(asset: &DataAssetFacts, rule: &PgRow) -> Option<bool> {
-    RuleQuestions::of(rule, &DATA_ASSET_RULE_LEGACY_FIELDS, true)
-        .matches(&|rule| matches_legacy(asset, rule))
+/// `matchesWithLegacySync`, as a label or owner rule engine asks it: the rule's conditions when
+/// it has any - valid conditions that are an empty list match - else its legacy columns. None
+/// where JavaScript throws on the legacy columns themselves.
+pub fn rule_matches(record: &RuleFacts, rule: &PgRow) -> Option<bool> {
+    let columns: Vec<&str> = std::iter::once(MATCH_LABELS)
+        .chain(record.values.iter().map(|(column, _)| *column))
+        .collect();
+    RuleQuestions::of(rule, &columns, true).matches(&|rule| matches_legacy(record, rule))
 }
 
 #[cfg(test)]
@@ -85,13 +95,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn asset() -> DataAssetFacts {
-        DataAssetFacts {
-            name: Some("orders".to_string()),
-            schema_name: Some("billing".to_string()),
-            data_store_name: Some("Warehouse".to_string()),
-            label_ids: vec!["l1".to_string()],
-        }
+    fn asset() -> RuleFacts {
+        RuleFacts::new(
+            vec!["l1".to_string()],
+            &[
+                ("nameRegexPattern", Some("orders".to_string())),
+                ("databaseRegexPattern", Some("Warehouse".to_string())),
+                ("schemaRegexPattern", Some("billing".to_string())),
+            ],
+        )
     }
 
     fn rule(value: Value) -> PgRow {
@@ -101,34 +113,58 @@ mod tests {
     #[test]
     fn a_legacy_rule_matches_on_every_column_it_sets() {
         let asset = asset();
+        assert_eq!(rule_matches(&asset, &rule(json!({}))), Some(true));
         assert_eq!(
-            data_asset_rule_matches(&asset, &rule(json!({}))),
+            rule_matches(&asset, &rule(json!({"nameRegexPattern": "^ORD"}))),
             Some(true)
         );
         assert_eq!(
-            data_asset_rule_matches(&asset, &rule(json!({"nameRegexPattern": "^ORD"}))),
-            Some(true)
-        );
-        assert_eq!(
-            data_asset_rule_matches(
+            rule_matches(
                 &asset,
                 &rule(json!({"nameRegexPattern": "^ord", "schemaRegexPattern": "^hr$"}))
             ),
             Some(false)
         );
         assert_eq!(
-            data_asset_rule_matches(&asset, &rule(json!({"matchLabels": [{"_id": "l1"}]}))),
+            rule_matches(&asset, &rule(json!({"matchLabels": [{"_id": "l1"}]}))),
             Some(true)
         );
         assert_eq!(
-            data_asset_rule_matches(&asset, &rule(json!({"matchLabels": [{"_id": "l2"}]}))),
+            rule_matches(&asset, &rule(json!({"matchLabels": [{"_id": "l2"}]}))),
             Some(false)
         );
         // A pattern the matcher cannot run matches nothing.
         assert_eq!(
-            data_asset_rule_matches(&asset, &rule(json!({"databaseRegexPattern": "(a)\\1"}))),
+            rule_matches(&asset, &rule(json!({"databaseRegexPattern": "(a)\\1"}))),
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_pattern_on_many_values_matches_when_any_of_them_does() {
+        let store = RuleFacts {
+            label_ids: Vec::new(),
+            values: vec![
+                ("nameRegexPattern", vec!["customers".to_string()]),
+                ("descriptionRegexPattern", Vec::new()),
+                (
+                    "cloudTagPattern",
+                    vec!["env=production".to_string(), "team=payments".to_string()],
+                ),
+            ],
+        };
+        let matches = |value: Value| rule_matches(&store, &rule(value));
+        assert_eq!(matches(json!({"cloudTagPattern": "^team="})), Some(true));
+        assert_eq!(
+            matches(json!({"cloudTagPattern": "=staging$"})),
+            Some(false)
+        );
+        // Nothing to match a pattern with: no match, but for a rule that asks nothing of it.
+        assert_eq!(
+            matches(json!({"descriptionRegexPattern": "a"})),
+            Some(false)
+        );
+        assert_eq!(matches(json!({"descriptionRegexPattern": ""})), Some(true));
     }
 
     #[test]
@@ -144,45 +180,45 @@ mod tests {
         let schema =
             json!({"field": "schemaRegexPattern", "operator": "StartsWith", "value": "hr"});
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("All", json!([equals]))),
+            rule_matches(&asset, &criteria("All", json!([equals]))),
             Some(true)
         );
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("All", json!([equals, schema]))),
+            rule_matches(&asset, &criteria("All", json!([equals, schema]))),
             Some(false)
         );
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("Any", json!([equals, schema]))),
+            rule_matches(&asset, &criteria("Any", json!([equals, schema]))),
             Some(true)
         );
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("All", json!([]))),
+            rule_matches(&asset, &criteria("All", json!([]))),
             Some(true)
         );
         let none_of = json!({"field": "matchLabels", "operator": "HasNoneOf", "value": ["l1"]});
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("All", json!([none_of]))),
+            rule_matches(&asset, &criteria("All", json!([none_of]))),
             Some(false)
         );
         let glob = json!({"field": "databaseRegexPattern", "operator": "MatchesPattern", "value": "ware*"});
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("All", json!([glob]))),
+            rule_matches(&asset, &criteria("All", json!([glob]))),
             Some(true)
         );
         let not_contains =
             json!({"field": "nameRegexPattern", "operator": "DoesNotContain", "value": "der"});
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("All", json!([not_contains]))),
+            rule_matches(&asset, &criteria("All", json!([not_contains]))),
             Some(false)
         );
         // A column the rules have not, and criteria that are not valid, match nothing.
         let unknown = json!({"field": "owner", "operator": "Equals", "value": "x"});
         assert_eq!(
-            data_asset_rule_matches(&asset, &criteria("Any", json!([unknown]))),
+            rule_matches(&asset, &criteria("Any", json!([unknown]))),
             Some(false)
         );
         assert_eq!(
-            data_asset_rule_matches(
+            rule_matches(
                 &asset,
                 &rule(
                     json!({"criteria": {"schemaVersion": 2, "filterCondition": "All", "filters": []}})

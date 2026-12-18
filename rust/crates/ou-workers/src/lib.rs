@@ -80,6 +80,7 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_reaction_notes;
     pub mod workspace_summaries;
     pub mod workspace_user_groups;
 }

@@ -233,6 +233,7 @@ async fn build_stateless_docs_server(
         workers: None,
         realtime: None,
         otlp: None,
+        rum_metrics: None,
         mcp_broadcaster: None,
         email_event_secrets: Default::default(),
         log_levels: &log_levels,
@@ -609,15 +610,32 @@ pub async fn serve_with_shutdown(
     shutdown_signal: ou_runtime::ShutdownSignal,
     enterprise: Enterprise,
 ) -> Result<String, String> {
+    let drain_timeout = handler_drain_timeout(config, env);
     serve_with_shutdown_and_drain(
         config,
         env,
         state,
         shutdown_signal,
         enterprise,
-        HTTP_DRAIN_TIMEOUT,
+        drain_timeout,
     )
     .await
+}
+
+/// How long one part of the shutdown - the open HTTP connections, the
+/// OTLP/gRPC and MQTT listeners - may take: `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`,
+/// never past the whole shutdown's deadline, else [`HTTP_DRAIN_TIMEOUT`] (#14400).
+fn handler_drain_timeout(config: &AppConfig, env: &EnvSource) -> Duration {
+    let mut warnings = Vec::new();
+    let ms = ou_config::graceful_shutdown_handler_timeout_ms(
+        env,
+        config.graceful_shutdown_timeout_ms,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    ms.map_or(HTTP_DRAIN_TIMEOUT, Duration::from_millis)
 }
 
 /// `GRPC_MAX_CONCURRENT_STREAMS`: the streams one OTLP/gRPC connection may
