@@ -129,6 +129,60 @@ impl fmt::Debug for ClickHouseSettings {
     }
 }
 
+/// The ClickHouse endpoint the server's reads go to, beside the primary
+/// that takes every other statement (`CLICKHOUSE_READ_*`, the Node release's
+/// `readDataSourceOptions`, #14692).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClickHouseReadEndpoint {
+    /// `CLICKHOUSE_READ_HOST` and `CLICKHOUSE_READ_PORT` (default the
+    /// primary's port), over HTTP or HTTPS as the primary is.
+    pub url: String,
+    /// `CLICKHOUSE_READ_USERNAME`, or `CLICKHOUSE_READ_USER` (default the
+    /// primary's user).
+    pub username: String,
+    /// `CLICKHOUSE_READ_PASSWORD` (default the primary's).
+    pub password: String,
+}
+
+impl fmt::Debug for ClickHouseReadEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClickHouseReadEndpoint")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl ClickHouseSettings {
+    /// The endpoint reads go to, when `CLICKHOUSE_READ_HOST` names one, as
+    /// the Node release read it: the primary's port, user and password where
+    /// the read endpoint has none of its own. A port that is none is a
+    /// warning, and the primary's.
+    pub fn read_endpoint(
+        &self,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Option<ClickHouseReadEndpoint> {
+        let host = env.get_non_empty("CLICKHOUSE_READ_HOST")?;
+        let scheme = self.url.split("://").next().unwrap_or("http");
+        // `from_env` says what is wrong with the primary's port.
+        let primary_port = env.parse_port("CLICKHOUSE_PORT", 8123, &mut Vec::new());
+        let port = env.parse_port("CLICKHOUSE_READ_PORT", primary_port, warnings);
+        Some(ClickHouseReadEndpoint {
+            url: format!("{scheme}://{host}:{port}"),
+            username: env
+                .get_non_empty("CLICKHOUSE_READ_USERNAME")
+                .or_else(|| env.get_non_empty("CLICKHOUSE_READ_USER"))
+                .unwrap_or_else(|| self.username.clone()),
+            password: env
+                .get("CLICKHOUSE_READ_PASSWORD")
+                .filter(|value| !value.is_empty())
+                .map_or_else(|| self.password.clone(), ToString::to_string),
+        })
+    }
+}
+
 /// Where the datastores are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -439,6 +493,69 @@ mod tests {
         assert_eq!(config.clickhouse.database, "telemetry");
         assert_eq!(config.clickhouse.cluster, "prod");
         assert_eq!(config.clickhouse.sharding_key.as_deref(), Some("rand()"));
+    }
+
+    #[test]
+    fn clickhouse_reads_go_to_the_endpoint_clickhouse_read_host_names() {
+        let endpoint_of = |pairs: &[(&str, &str)]| {
+            let mut all = vec![
+                ("CLICKHOUSE_HOST", "ch.internal"),
+                ("CLICKHOUSE_PORT", "8443"),
+                ("CLICKHOUSE_IS_HOST_HTTPS", "true"),
+                ("CLICKHOUSE_USER", "writer"),
+                ("CLICKHOUSE_PASSWORD", "t0ken"),
+            ];
+            all.extend_from_slice(pairs);
+            let env = env(&all);
+            let mut warnings = Vec::new();
+            let endpoint = DatastoreConfig::from_env(&env)
+                .clickhouse
+                .read_endpoint(&env, &mut warnings);
+            (
+                endpoint.map(|at| (at.url, at.username, at.password)),
+                warnings.len(),
+            )
+        };
+        let at = |url: &str, user: &str, password: &str| {
+            Some((url.to_string(), user.to_string(), password.to_string()))
+        };
+        // No host, or a blank one: none, whatever else is set.
+        assert_eq!(endpoint_of(&[("CLICKHOUSE_READ_PORT", "9000")]), (None, 0));
+        assert_eq!(endpoint_of(&[("CLICKHOUSE_READ_HOST", "  ")]), (None, 0));
+        // Only a host: the primary's scheme, port, user and password.
+        assert_eq!(
+            endpoint_of(&[("CLICKHOUSE_READ_HOST", " reads.internal ")]),
+            (at("https://reads.internal:8443", "writer", "t0ken"), 0)
+        );
+        assert_eq!(
+            endpoint_of(&[
+                ("CLICKHOUSE_READ_HOST", "reads.internal"),
+                ("CLICKHOUSE_READ_PORT", "9443"),
+                ("CLICKHOUSE_READ_USER", "older-name"),
+                ("CLICKHOUSE_READ_PASSWORD", "r3ad"),
+            ]),
+            (at("https://reads.internal:9443", "older-name", "r3ad"), 0)
+        );
+        // CLICKHOUSE_READ_USERNAME wins over CLICKHOUSE_READ_USER, as in Node; a
+        // port that is none warns and is the primary's.
+        assert_eq!(
+            endpoint_of(&[
+                ("CLICKHOUSE_READ_HOST", "reads.internal"),
+                ("CLICKHOUSE_READ_USER", "older-name"),
+                ("CLICKHOUSE_READ_USERNAME", "reader"),
+                ("CLICKHOUSE_READ_PORT", "0"),
+            ]),
+            (at("https://reads.internal:8443", "reader", "t0ken"), 1)
+        );
+        // The password is never in what is logged.
+        let env = env(&[
+            ("CLICKHOUSE_READ_HOST", "reads.internal"),
+            ("CLICKHOUSE_READ_PASSWORD", "r3ad-secret"),
+        ]);
+        let endpoint = DatastoreConfig::from_env(&env)
+            .clickhouse
+            .read_endpoint(&env, &mut Vec::new());
+        assert!(!format!("{endpoint:?}").contains("r3ad-secret"));
     }
 
     #[test]

@@ -431,8 +431,15 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
                 check_security_case_response_steps(&self.deps, &ctx.deadline).await?
             }
+            // The pull requests linked to security cases are read from their code hosts by
+            // `ou_domain_platform`'s follower, which the server registers over this one.
+            "SecurityCases:FollowLinkedPullRequests" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the follower of linked pull requests (ou_domain_platform), which this process did not register.",
+                    spec.name
+                )));
+            }
             "SecurityCases:CloseSourceAlerts"
-            | "SecurityCases:FollowLinkedPullRequests"
             | "SecurityCases:SendAiWeeklyDigest"
             | "SecurityCases:SendNotification"
             | "SecurityCases:WorkCasesWithAi" => {

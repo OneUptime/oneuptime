@@ -110,7 +110,7 @@ use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
-    RequestBodyLimit, WrongClusterKeyLimit,
+    RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -1465,6 +1465,23 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
         ),
     ));
+    // The Network check: the hosts the server's settings use, reached as its
+    // own requests reach them, through its outbound proxies (#14868).
+    let state = state
+        .with_network_check_options(ou_admin::network_check::NetworkCheckOptions::from_env(env))
+        .with_network_settings(Arc::new(
+            ou_workers::network_settings::HealthNetworkSettings::new(
+                context.datastores.postgres.clone(),
+                Arc::new(env.clone()),
+                Some(Arc::new(crate::mail::mail_service(
+                    context.config,
+                    env,
+                    context.database,
+                    Some(context.datastores.cache_backend()),
+                ))),
+                context.edition.is_enterprise(),
+            ),
+        ));
     // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
     let state = state.with_workspace_app_source(Arc::new(
         ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
@@ -2200,7 +2217,20 @@ fn ai(
     state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
         keeps_connection_tokens_off_global_runners(context),
     );
+    // The different wrong keys each client sends for an AI agent or a Runner on the code-fix
+    // routes, counted in Valkey with the Runner routes' count.
+    state_builder = state_builder.with_wrong_component_keys(
+        Arc::new(WrongComponentKeyLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            context.signing_key.active_key(),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     let pipeline_state = Arc::new(state_builder);
+    let pipeline_wiring = vec![(
+        "counts_wrong_agent_keys_together",
+        pipeline_state.counts_wrong_agent_keys_together(),
+    )];
     // The approval inbox, each kind of approval decided through its own engine (#14411).
     let inbox_parts = approval_inbox_parts(context);
     let products = inbox_parts.products.clone();
@@ -2238,6 +2268,7 @@ fn ai(
                 .merge(closed_loop),
         ),
     );
+    builder.wired(AI_PIPELINES_ROUTER, pipeline_wiring);
     if !ai_core.has_charger {
         builder.lacks(
             feature_set,
@@ -3016,7 +3047,12 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
-        probes::router(context.env, context.datastores, context.database),
+        probes::router(
+            context.env,
+            context.datastores,
+            context.database,
+            context.signing_key.active_key(),
+        ),
     );
     builder.mount(
         feature_set,
@@ -3383,10 +3419,18 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         step_executor,
         security,
         Some(context.auth.clone()),
-        Some(limits),
+        Some(Arc::clone(&limits)),
         "runbook:",
         context.datastores.cache_backend(),
     );
+    // The different wrong Runner keys each client sends, counted in Valkey with every other
+    // route that takes a Runner's or an AI agent's key.
+    pg_runbook
+        .server_state()
+        .set_wrong_component_keys(Arc::new(WrongComponentKeyLimit::new(
+            limits,
+            context.signing_key.active_key(),
+        )));
     // A Database Agent's databases, handed out and their collections recorded (#11148).
     pg_runbook.server_state().set_data_observability(Arc::new(
         crate::data_observability_desk::DataObservabilityDesk::new(

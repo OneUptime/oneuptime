@@ -218,6 +218,25 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
         sort_order: 1,
     };
     assert!(is_openstack_default_drop_filter(&os_rule));
+    // Each of the three Node's OpenStackLogDefaults made, as it wrote their queries.
+    for (name, query) in [
+        ("OpenStack: DEBUG lines", "openstack.log.level = 'DEBUG'"),
+        (
+            "OpenStack: health checks",
+            "openstack.log.noise = 'health-check'",
+        ),
+        (
+            "OpenStack: routine notifications",
+            "openstack.event.importance = 'routine'",
+        ),
+    ] {
+        let rule = DropFilterRule {
+            name: name.to_string(),
+            filter_query: query.to_string(),
+            ..os_rule.clone()
+        };
+        assert!(is_openstack_default_drop_filter(&rule), "{name}");
+    }
     assert!(matches_security_log_prefilter(
         "sshd[12]: Failed password for root"
     ));
