@@ -3649,6 +3649,7 @@ dependencies = [
  "chrono",
  "futures",
  "http",
+ "ou-admin",
  "ou-auth",
  "ou-base-api",
  "ou-cache",
