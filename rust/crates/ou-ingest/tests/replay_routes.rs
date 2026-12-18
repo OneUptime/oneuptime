@@ -31,7 +31,8 @@ use ou_ingest::replay_policy::{
     PolicyReadError, RumApplicationRow, SessionReplayGate, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
-    daily_project_byte_key, monthly_application_byte_key, target_key, ReplayValkey, ValkeyReplay,
+    daily_project_byte_key, monthly_application_byte_key, target_key, InMemoryReplayValkey,
+    ReplayValkey, ValkeyReplay,
 };
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
@@ -242,7 +243,7 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
         storage,
         SessionReplayGate::new(source, replay_valkey.clone(), Arc::new(SystemClock)),
         liveness,
-        replay_valkey,
+        replay_valkey.or_else(|| Some(Arc::new(InMemoryReplayValkey::default()))),
         RecorderArtifacts::new(dist.path()),
         options.settings,
     );

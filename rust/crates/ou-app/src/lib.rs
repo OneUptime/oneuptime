@@ -26,6 +26,7 @@ pub mod approval_inbox;
 pub mod assets;
 pub mod auth;
 pub mod boot;
+pub mod call_transcripts;
 pub mod code_task_telemetry;
 pub mod code_webhooks;
 pub mod core_domain;
@@ -59,6 +60,7 @@ pub mod realtime;
 pub mod receiving;
 pub mod remediation_jobs;
 pub mod rule_runs;
+mod trial_features;
 pub mod workers;
 pub mod workflow;
 

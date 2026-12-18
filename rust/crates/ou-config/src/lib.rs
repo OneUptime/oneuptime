@@ -2,15 +2,17 @@
 //! parity, and `APP_ROLE` / `ENABLED_FEATURES` resolution for OneUptime Rust
 //! binaries.
 
+pub mod connection_shares;
 pub mod datastores;
 pub mod js;
 pub mod limits;
 pub mod settings_read;
 pub mod setup;
 
+pub use connection_shares::ConnectionShares;
 pub use datastores::{
-    postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings,
-    PostgresTls,
+    postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig,
+    PostgresSessionSettings, PostgresSettings, PostgresTls,
 };
 pub use limits::{FreePlanLimits, SourceMapLimits};
 pub use settings_read::{
@@ -632,6 +634,41 @@ pub fn free_plan_active_monitor_limit(env: &EnvSource, warnings: &mut Vec<Config
     )
 }
 
+/// The shortest wait for one part of the shutdown Node takes
+/// (`MIN_GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`); a shorter one is raised to it.
+const MIN_SHUTDOWN_HANDLER_TIMEOUT_MS: u64 = 1_000;
+
+/// The longest wait for one part of the shutdown Node takes
+/// (`MAX_GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`); a longer one is lowered to it.
+const MAX_SHUTDOWN_HANDLER_TIMEOUT_MS: u64 = 120_000;
+
+/// `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`: how long one part of the
+/// shutdown - the open HTTP connections, the OTLP/gRPC and MQTT listeners -
+/// may take, as Node's `GracefulShutdown` read it: clamped to 1 to 120
+/// seconds and never past the whole shutdown's `overall_ms`. `None` when it
+/// is unset or not a number (with Node's warning), where the server keeps
+/// its own 5 seconds.
+pub fn graceful_shutdown_handler_timeout_ms(
+    env: &EnvSource,
+    overall_ms: u64,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<u64> {
+    let key = "GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS";
+    let before = warnings.len();
+    let unset = u64::MAX;
+    let ms = shutdown_timeout_ms(
+        env,
+        key,
+        unset,
+        (
+            MIN_SHUTDOWN_HANDLER_TIMEOUT_MS,
+            MAX_SHUTDOWN_HANDLER_TIMEOUT_MS,
+        ),
+        warnings,
+    );
+    (ms != unset && warnings.len() == before).then(|| ms.min(overall_ms))
+}
+
 /// Supported `oneuptime` process roles (`APP_ROLE` / `--role`), matching
 /// `packages/App/Utils/AppRole.ts` plus Rust multi-role binary extensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1093,6 +1130,28 @@ mod tests {
         let config = AppConfig::from_env(&EnvSource::from_pairs(pairs), None, None)?;
         let warnings = config.warnings.into_iter().map(|w| w.message).collect();
         Ok((config.graceful_shutdown_timeout_ms, warnings))
+    }
+
+    #[test]
+    fn graceful_shutdown_handler_timeout_ms_bounds_each_part_of_the_shutdown() {
+        let read = |raw: Option<&str>, overall: u64| {
+            let env =
+                EnvSource::from_pairs(raw.map(|raw| ("GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS", raw)));
+            let mut warnings = Vec::new();
+            (
+                graceful_shutdown_handler_timeout_ms(&env, overall, &mut warnings),
+                warnings.len(),
+            )
+        };
+        assert_eq!(read(None, 45_000), (None, 0));
+        assert_eq!(read(Some(""), 45_000), (None, 0));
+        assert_eq!(read(Some("15000"), 45_000), (Some(15_000), 0));
+        // Clamped to 1 to 120 seconds, and never past the whole shutdown.
+        assert_eq!(read(Some("10"), 45_000), (Some(1_000), 0));
+        assert_eq!(read(Some("300000"), 300_000), (Some(120_000), 0));
+        assert_eq!(read(Some("60000"), 45_000), (Some(45_000), 0));
+        // Not a number: Node's warning, and the server's own wait.
+        assert_eq!(read(Some("15s"), 45_000), (None, 1));
     }
 
     /// `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` reads as Node's
