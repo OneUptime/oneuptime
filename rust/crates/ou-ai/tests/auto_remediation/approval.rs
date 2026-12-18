@@ -485,30 +485,6 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
         assert_eq!(status, StatusCode::OK, "{path}: {answer}");
     }
 
-    // Trying a fix's round again: who reads the fix and may change its incident.
-    let before = runs(&world).await?;
-    let (status, _, answer) = server
-        .post(
-            "/api/auto-remediation/round-try-again",
-            on_fix.clone(),
-            &edits_incidents,
-        )
-        .await?;
-    assert_eq!(
-        (status, answer["message"].clone()),
-        (StatusCode::BAD_REQUEST, fix_not_found.clone())
-    );
-    assert_eq!(runs(&world).await?, before);
-    let (status, _, answer) = server
-        .post(
-            "/api/auto-remediation/round-try-again",
-            on_fix.clone(),
-            &member,
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(runs(&world).await?, before + 1);
-
     // A dry run: the bar of an approval, beginning with reading the fix.
     let (status, _, answer) = server
         .post(
@@ -536,6 +512,31 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
         .fetch_one(&world.pool)
         .await?;
     assert_eq!(runbooks, 0);
+
+    // Trying a fix's round again (after the dry run, which needs the fix as it was suggested):
+    // who reads the fix and may change its incident.
+    let before = runs(&world).await?;
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            on_fix.clone(),
+            &edits_incidents,
+        )
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (StatusCode::BAD_REQUEST, fix_not_found.clone())
+    );
+    assert_eq!(runs(&world).await?, before);
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            on_fix.clone(),
+            &member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(runs(&world).await?, before + 1);
 
     // Try again on an incident: who reads it and may change it.
     let on_incident = json!({ "incidentId": world.incident_id });
