@@ -5,7 +5,7 @@ use crate::api::{id_of, message_of, Api, Res};
 use axum::http::StatusCode;
 use ou_domain_core::network_rules::register_network_rule_hooks;
 use ou_testkit::or_skip;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -178,27 +178,47 @@ async fn an_auto_import_rule_needs_a_condition_an_interval_and_a_template_that_f
         assert_eq!(message_of(&body), message, "{data}");
     }
 
-    // A template no device's monitor can be made from, and one an alert policy provisions from.
-    let dns_template = Uuid::new_v4();
-    let ping_template = Uuid::new_v4();
-    for (id, kind) in [(dns_template, "DNS"), (ping_template, "Ping")] {
-        sqlx::query(r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType", "version") VALUES ($1, $2, $3, $4, $5, 1)"#)
-            .bind(id)
-            .bind(api.project)
-            .bind(format!("{kind} template"))
-            .bind(format!("template-{id}"))
-            .bind(kind)
-            .execute(&api.pool)
-            .await?;
-    }
-    let (status, body) = api
-        .create(path, json!({ "name": "DNS", "ipMatchTarget": "10.0.0.0/8", "monitorTemplateId": dns_template }))
+    // A template no device's monitor can be made from: of another kind, or with steps that would
+    // make every monitor of the rule fail.
+    let ping =
+        json!({ "data": { "monitorDestination": { "_type": "Hostname", "value": "device" } } });
+    let mut ping_template = Uuid::nil();
+    for (kind, step, message) in [
+        ("DNS", Some(ping.clone()), Some("Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device.")),
+        ("Ping", None, Some("This monitor template has no steps, so a monitor made from it would check nothing. Add a step to the template, then pick it again.")),
+        ("Port", Some(ping.clone()), Some("Every step of a Port monitor template must name the port it checks. Add the port to the template, then pick it again.")),
+        (
+            "Website",
+            Some(json!({ "data": { "monitorDestination": { "_type": "URL", "value": "https://{{monitorSecrets.host}}/" } } })),
+            Some("This template's URL names its host with a variable, which is read when the check runs, so each device's address cannot take its place. Write a host into the URL, such as https://device/, then pick it again."),
+        ),
+        ("Network Device", Some(ping.clone()), Some("Monitor template contains a Network Device step without Network Device configuration.")),
+        ("Ping", Some(ping), None),
+    ] {
+        let id = Uuid::new_v4();
+        let steps: Vec<Value> = step.into_iter().collect();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
+               VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+        )
+        .bind(id)
+        .bind(api.project)
+        .bind(format!("{kind} template"))
+        .bind(format!("template-{id}"))
+        .bind(kind)
+        .bind(json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": steps } }))
+        .execute(&api.pool)
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-        message_of(&body),
-        "Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device."
-    );
+        let Some(message) = message else {
+            ping_template = id;
+            continue;
+        };
+        let (status, body) = api
+            .create(path, json!({ "name": kind, "ipMatchTarget": "10.0.0.0/8", "monitorTemplateId": id }))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {body}");
+        assert_eq!(message_of(&body), message, "{kind}");
+    }
 
     // A rule that can import hands the project's recent scan results back to the sweep.
     let probe = Uuid::new_v4();

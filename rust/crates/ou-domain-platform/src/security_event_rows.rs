@@ -142,6 +142,30 @@ pub async fn telemetry_service_from_name(
         .map_err(|e| format!("The service {name} has no id: {e}"))?;
     let service_days: Option<i64> = row.try_get("days").ok().flatten();
     let service_config: Option<Value> = row.try_get("telemetryRetentionConfig").ok().flatten();
+    Ok(TelemetryServiceMetadata {
+        service_id,
+        entity_type: "OpenTelemetry",
+        retention_days: retention_days_of(pool, project_id, service_config.as_ref(), service_days)
+            .await?,
+    })
+}
+
+/// The days a project keeps security events no service of its own keeps otherwise
+/// (`SecurityEventRetention.getRetentionInDays`).
+///
+/// # Errors
+///
+/// When PostgreSQL cannot be read.
+pub async fn project_retention_days(pool: &PgPool, project_id: Uuid) -> Result<i64, String> {
+    retention_days_of(pool, project_id, None, None).await
+}
+
+async fn retention_days_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_config: Option<&Value>,
+    service_days: Option<i64>,
+) -> Result<i64, String> {
     let project = sqlx::query(
         r#"SELECT "defaultTelemetryRetentionInDays"::bigint AS "days", "telemetryRetentionConfig",
                   "maxTelemetryRetentionInDays"::bigint AS "maxDays"
@@ -151,27 +175,22 @@ pub async fn telemetry_service_from_name(
     .fetch_optional(pool)
     .await
     .map_err(|e| format!("The project's retention could not be read: {e}"))?;
-    let (project_days, project_config, project_max) = match &project {
-        Some(row) => (
-            row.try_get::<Option<i64>, _>("days").ok().flatten(),
-            row.try_get::<Option<Value>, _>("telemetryRetentionConfig")
-                .ok()
-                .flatten(),
-            row.try_get::<Option<i64>, _>("maxDays").ok().flatten(),
-        ),
-        None => (None, None, None),
+    let days = |column: &str| {
+        let row = project.as_ref()?;
+        row.try_get::<Option<i64>, _>(column).ok().flatten()
     };
-    Ok(TelemetryServiceMetadata {
-        service_id,
-        entity_type: "OpenTelemetry",
-        retention_days: security_events_retention_days(
-            service_config.as_ref(),
-            service_days,
-            project_config.as_ref(),
-            project_days,
-            project_max,
-        ),
-    })
+    let config = project.as_ref().and_then(|row| {
+        row.try_get::<Option<Value>, _>("telemetryRetentionConfig")
+            .ok()
+            .flatten()
+    });
+    Ok(security_events_retention_days(
+        service_config,
+        service_days,
+        config.as_ref(),
+        days("days"),
+        days("maxDays"),
+    ))
 }
 
 /// Whether a row keeps `time`, or is stamped with when it is stored instead: a time older than

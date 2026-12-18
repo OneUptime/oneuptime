@@ -120,7 +120,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "MetricRecordingRule",
     "LogRecordingRule",
     "TraceRecordingRule",
-    "HostCredentialProfile",
     "DataStore",
     "IncidentCustomField",
     "AlertCustomField",
@@ -143,7 +142,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "DetectionRule",
     "SecurityEventDestination",
     "ThreatIntelFeed",
     "SecurityWatchlist",
@@ -203,10 +201,6 @@ pub fn register_wave4_hooks(
     for &table in RECORDING_RULE_TABLES {
         registry.register_additional(table, Arc::new(RecordingRuleHooks))?;
     }
-    registry.register_additional(
-        "HostCredentialProfile",
-        Arc::new(HostCredentialProfileHooks),
-    )?;
     registry.register_additional("DataStore", Arc::new(DataStoreKeyDefaultHooks))?;
 
     for &(field_table, target_table) in CUSTOM_FIELD_TARGET_TABLES {
@@ -237,7 +231,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional("DetectionRule", Arc::new(DetectionRuleHooks))?;
     registry.register_additional(
         "SecurityEventDestination",
         Arc::new(SecurityEventDestinationHooks),
@@ -913,34 +906,6 @@ async fn recording_rule_output_names(
 }
 
 #[derive(Debug, Default)]
-struct HostCredentialProfileHooks;
-
-#[async_trait]
-impl ModelHooks for HostCredentialProfileHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("authMethod")) {
-            let protocol = extract_str(create_by.data.get("protocol"))
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let default_method = if protocol.contains("ssh") {
-                "privateKey"
-            } else {
-                "password"
-            };
-            create_by.data.insert(
-                "authMethod".to_string(),
-                Value::String(default_method.to_string()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
 struct DataStoreKeyDefaultHooks;
 
 #[async_trait]
@@ -1605,45 +1570,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct DetectionRuleHooks;
-
-#[async_trait]
-impl ModelHooks for DetectionRuleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("sigmaRuleYaml")) {
-            return Err(DbError::BadData("Sigma rule YAML is required.".to_string()));
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if update_by.data.contains_key("sigmaRuleYaml")
-            && is_missing_str(update_by.data.get("sigmaRuleYaml"))
-        {
-            return Err(DbError::BadData("Sigma rule YAML is required.".to_string()));
-        }
-        if update_by.data.get("isEnabled") == Some(&Value::Bool(true))
-            && ou_db_pg::find_column(ctx.table, "lastEvaluatedAt").is_some()
-            && !update_by.data.contains_key("lastEvaluatedAt")
-        {
-            update_by.data.insert(
-                "lastEvaluatedAt".to_string(),
-                Value::String(Utc::now().to_rfc3339()),
-            );
-        }
         Ok(OnUpdate::new(update_by))
     }
 }
