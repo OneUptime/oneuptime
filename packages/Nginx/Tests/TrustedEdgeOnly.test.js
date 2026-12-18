@@ -507,12 +507,9 @@ describe("HOST only through a trusted edge (NGINX_TRUSTED_EDGE_ONLY)", () => {
         "192.0.2.10:443",
         "10.0.0.0/33",
       ]) {
-        assert.match(
-          stderr,
-          new RegExp(
-            `WARNING: NGINX_TRUSTED_EDGE_ADDRESSES names "${left.replace(/[.]/g, "\\.")}", which is no IP address or CIDR range, so it is left out\\.`,
-          ),
-        );
+        const warning = `WARNING: NGINX_TRUSTED_EDGE_ADDRESSES names "${left}", which is no IP address or CIDR range, so it is left out.`;
+
+        assert.ok(stderr.includes(warning), `${warning}\n\nnot in:\n${stderr}`);
       }
 
       assert.match(

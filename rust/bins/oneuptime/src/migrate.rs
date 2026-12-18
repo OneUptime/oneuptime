@@ -27,7 +27,7 @@
 //! release's does; a startup migration that fails is recorded, and the run
 //! goes on.
 
-use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend};
+use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend, ValkeyTimeouts};
 use ou_config::setup::SetupConfig;
 use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::{
@@ -41,8 +41,8 @@ use ou_db_pg::baseline::{
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{
     plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
-    validate_online_ddl, AdvisoryLockPolicy, Baseline, BaselineStep, BeforeApplying, DatabaseState,
-    MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
+    validate_online_ddl, Baseline, BaselineStep, BeforeApplying, DatabaseState, MigrationOptions,
+    PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration, StatementLockPolicy,
     SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_http_kit::process_extra_certificates_pem;
@@ -306,13 +306,65 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
 
 /// A client of the ClickHouse in `settings`, patient enough for `ON CLUSTER` DDL.
 pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClient, String> {
+    migration_clickhouse_client(settings, None)
+}
+
+/// The key of how long an `ON CLUSTER` DDL statement waits for every host.
+const DISTRIBUTED_DDL_TASK_TIMEOUT_KEY: &str = "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS";
+
+/// `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS`: how long the initiator
+/// of an `ON CLUSTER` DDL statement waits for every host to apply it
+/// (ClickHouse's `distributed_ddl_task_timeout`), any whole number as Node
+/// read it: 0 queues the task and answers at once, a negative one sets no
+/// server-side limit. Unset, none is sent and ClickHouse's own 180 seconds
+/// hold, as before; a value that is no whole number is a warning, and unset.
+pub fn distributed_ddl_task_timeout(env: &EnvSource) -> Option<i64> {
+    env.get_non_empty(DISTRIBUTED_DDL_TASK_TIMEOUT_KEY)?;
+    let mut warnings = Vec::new();
+    let seconds = env.parse_int(
+        DISTRIBUTED_DDL_TASK_TIMEOUT_KEY,
+        0,
+        None,
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    warnings.is_empty().then_some(seconds)
+}
+
+/// How long the migrations' client waits for an answer: 10 minutes, or with
+/// a DDL wait of `ddl_task_timeout` seconds set, at least 30 minutes and that
+/// wait with two minutes to spare, as Node's migration pool waited (an
+/// `ON CLUSTER` statement sends nothing while it waits).
+pub fn migration_request_timeout(ddl_task_timeout: Option<i64>) -> Duration {
+    match ddl_task_timeout {
+        None => Duration::from_secs(600),
+        Some(seconds) => {
+            let wait = u64::try_from(seconds.saturating_add(120)).unwrap_or(0);
+            Duration::from_secs(wait.max(30 * 60))
+        }
+    }
+}
+
+/// [`clickhouse_client`], sending `distributed_ddl_task_timeout` with every
+/// statement when `ddl_task_timeout` is set, and waiting for its answers as
+/// long as [`migration_request_timeout`] says.
+pub fn migration_clickhouse_client(
+    settings: &ClickHouseSettings,
+    ddl_task_timeout: Option<i64>,
+) -> Result<ClickHouseClient, String> {
     let mut config = ClickHouseConfig::new(settings.url.clone());
     config.database = settings.database.clone();
     config.username = settings.username.clone();
     config.password = settings.password.clone();
-    config.request_timeout = Duration::from_secs(600);
+    config.request_timeout = migration_request_timeout(ddl_task_timeout);
     config.tls_ca_pem = settings.tls.as_ref().map(|tls| tls.ca_pem.clone());
     config.tls_client_pem = settings.tls.as_ref().and_then(|tls| tls.client_pem.clone());
+    if let Some(seconds) = ddl_task_timeout {
+        config.statement_settings = vec![("distributed_ddl_task_timeout", seconds.to_string())];
+    }
     ClickHouseClient::new(config).map_err(say)
 }
 
@@ -368,7 +420,8 @@ impl Prepared {
             .map(|migration| migration.name.clone())
             .collect();
         let settings = &run.config.clickhouse;
-        let clickhouse = clickhouse_client(settings)?;
+        let clickhouse =
+            migration_clickhouse_client(settings, distributed_ddl_task_timeout(run.env))?;
         let target = ClusterTarget::new(
             &settings.database,
             &settings.cluster,
@@ -432,11 +485,12 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
     if !configured_wait.is_zero() {
         migration_options.lock_policy.wait_timeout = configured_wait;
     }
+    migration_options.statement_lock = migration_statement_lock_policy(run.env);
     let (bridged, backup_taken) = apply_pending_bridge_migrations(
         pool,
         &prepared.baseline,
         run.schema_migrations,
-        migration_options.lock_policy,
+        migration_options,
         &take_backup,
     )
     .await
@@ -627,13 +681,58 @@ async fn applied_rust_migrations(conn: &mut PgConnection) -> Result<BTreeSet<Str
     Ok(names.into_iter().collect())
 }
 
+/// How the statements of a schema migration wait for a table's lock
+/// (`DATABASE_MIGRATION_LOCK_TIMEOUT_MS`, a whole number of milliseconds, 0
+/// waiting as long as it takes) and how long a migration that ran out is
+/// tried again (`DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS`, 0 never), as the
+/// Node release's `SchemaMigrationRunner` held them. Unset, a migration
+/// waits as long as it takes, as before; with a lock wait set and the retry
+/// unset, Node's ten minutes of retries.
+pub fn migration_statement_lock_policy(env: &EnvSource) -> StatementLockPolicy {
+    let mut warnings = Vec::new();
+    let lock_timeout_ms = env.parse_int(
+        "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
+        0,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    let retry_ms = env.parse_int(
+        "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
+        DEFAULT_MIGRATION_LOCK_RETRY_MS,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let lock_timeout = u64::try_from(lock_timeout_ms)
+        .ok()
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis);
+    StatementLockPolicy {
+        lock_timeout,
+        retry_for: match lock_timeout {
+            Some(_) => Duration::from_millis(u64::try_from(retry_ms).unwrap_or(0)),
+            None => Duration::ZERO,
+        },
+        ..StatementLockPolicy::default()
+    }
+}
+
+/// How long a migration that runs out of its lock wait is tried again when
+/// `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` does not say (Node's ten minutes).
+const DEFAULT_MIGRATION_LOCK_RETRY_MS: i64 = 10 * 60 * 1000;
+
 async fn apply_pending_bridge_migrations(
     pool: &PgPool,
     baseline: &Baseline,
     schema_migrations: &[SqlMigration],
-    lock_policy: AdvisoryLockPolicy,
+    options: MigrationOptions,
     before_applying: BeforeApplying<'_, '_>,
 ) -> Result<(Vec<String>, bool), PgError> {
+    let lock_policy = options.lock_policy;
     {
         let mut conn = pool.acquire().await?;
         let state = inspect_database(&mut conn).await?;
@@ -670,7 +769,8 @@ async fn apply_pending_bridge_migrations(
         before_applying(all_pending)
             .await
             .map_err(PgError::BeforeApplying)?;
-        let applied = apply_bridge_migrations(&mut lock_conn, baseline).await?;
+        let applied =
+            apply_bridge_migrations(&mut lock_conn, baseline, options.statement_lock).await?;
         Ok((applied, true))
     }
     .await;
@@ -1109,10 +1209,16 @@ async fn known_setup_token(
 /// none set, as then no sign-up runs meanwhile.
 async fn connect_valkey(env: &EnvSource) -> Result<Option<ValkeyCacheBackend>, String> {
     match CacheMode::from_env(env).map_err(say)? {
-        CacheMode::Valkey { url, tls } => ValkeyCacheBackend::connect_with_tls(&url, &tls)
-            .await
-            .map(Some)
-            .map_err(|err| format!("could not connect to Valkey (REDIS_HOST, REDIS_PORT): {err}")),
+        CacheMode::Valkey { url, tls } => {
+            // The server says what is wrong with these settings.
+            let timeouts = ValkeyTimeouts::from_env(env, &mut Vec::new());
+            ValkeyCacheBackend::connect_with(&url, &tls, timeouts)
+                .await
+                .map(Some)
+                .map_err(|err| {
+                    format!("could not connect to Valkey (REDIS_HOST, REDIS_PORT): {err}")
+                })
+        }
         CacheMode::InProcess { .. } => Ok(None),
     }
 }
@@ -1537,6 +1643,65 @@ mod tests {
             Ok::<(), std::io::Error>(())
         });
         Ok(url)
+    }
+
+    #[tokio::test]
+    async fn on_cluster_ddl_carries_clickhouse_distributed_ddl_task_timeout_seconds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Unset: nothing sent, and the client's ten minutes.
+        assert_eq!(distributed_ddl_task_timeout(&EnvSource::new()), None);
+        assert_eq!(migration_request_timeout(None), Duration::from_secs(600));
+        let set =
+            EnvSource::from_pairs([("CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS", "3600")]);
+        assert_eq!(distributed_ddl_task_timeout(&set), Some(3600));
+        // At least 30 minutes, and the wait with two to spare.
+        assert_eq!(
+            migration_request_timeout(Some(3600)),
+            Duration::from_secs(3720)
+        );
+        assert_eq!(
+            migration_request_timeout(Some(180)),
+            Duration::from_secs(1800)
+        );
+        assert_eq!(
+            migration_request_timeout(Some(-1)),
+            Duration::from_secs(1800)
+        );
+        let bad =
+            EnvSource::from_pairs([("CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS", "3m")]);
+        assert_eq!(distributed_ddl_task_timeout(&bad), None);
+
+        // A statement sent through the migrations' client carries the setting.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !request_is_whole(&request) {
+                let read = socket.read(&mut chunk).await?;
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let line = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+                line.len()
+            );
+            socket.write_all(response.as_bytes()).await?;
+            socket.shutdown().await?;
+            Ok::<(), std::io::Error>(())
+        });
+        let client = migration_clickhouse_client(&fake_settings(url), Some(3600))?;
+        let sent = client
+            .execute("CREATE TABLE t ON CLUSTER 'oneuptime' (a UInt8) ENGINE = Memory")
+            .await?;
+        server.await??;
+        assert!(sent.contains("distributed_ddl_task_timeout=3600"), "{sent}");
+        Ok(())
     }
 
     fn fake_settings(url: String) -> ClickHouseSettings {

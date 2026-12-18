@@ -6,9 +6,11 @@
 
 mod bi_connection;
 mod data_assets;
+mod data_security_issues;
 mod data_security_records;
 mod data_security_rules;
 mod data_source;
+mod data_stores;
 mod products_and_reports;
 mod settings;
 mod support;
