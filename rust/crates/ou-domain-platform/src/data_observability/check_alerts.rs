@@ -360,6 +360,15 @@ async fn read_table_key(
 /// `readSeed`: the project's first operational and offline monitor statuses, and its first
 /// incident and alert severities.
 pub async fn read_project_seed(pool: &PgPool, project_id: Uuid) -> Result<ProjectSeed, DbError> {
+    read_project_seed_or(pool, project_id, MISSING_SEED_MESSAGE).await
+}
+
+/// [`read_project_seed`], refused in `missing`'s words when the project lacks one of them.
+pub async fn read_project_seed_or(
+    pool: &PgPool,
+    project_id: Uuid,
+    missing: &str,
+) -> Result<ProjectSeed, DbError> {
     let first = |sql: &'static str| async move {
         sqlx::query_scalar::<_, Uuid>(sql)
             .bind(project_id)
@@ -398,7 +407,7 @@ pub async fn read_project_seed(pool: &PgPool, project_id: Uuid) -> Result<Projec
             incident_severity_id: incident.to_string(),
             alert_severity_id: alert.to_string(),
         }),
-        _ => Err(DbError::BadData(MISSING_SEED_MESSAGE.to_string())),
+        _ => Err(DbError::BadData(missing.to_string())),
     }
 }
 

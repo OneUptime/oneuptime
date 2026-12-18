@@ -98,7 +98,7 @@ pub struct MarketplacePurchase {
 
 /// What a marketplace says of a purchase, to be written onto its record
 /// (`MarketplacePurchaseFacts`): only what it said.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MarketplacePurchaseFacts {
     pub external_customer_id: Option<String>,
     pub external_entitlement_id: Option<String>,
@@ -118,6 +118,26 @@ pub struct MarketplaceStatus {
     pub status: PurchaseStatus,
     pub facts: MarketplacePurchaseFacts,
 }
+
+/// Why a marketplace did not make a purchase active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivationRefusal {
+    /// It will not have the purchase yet, in words the buyer can act on, carrying nothing
+    /// secret: shown on the purchase page as written (`MarketplaceActivationError`).
+    Refused(&'static str),
+    /// It could not be asked.
+    Unreachable(MarketplaceApiError),
+}
+
+impl From<MarketplaceApiError> for ActivationRefusal {
+    fn from(err: MarketplaceApiError) -> Self {
+        Self::Unreachable(err)
+    }
+}
+
+/// AWS has not finished setting the purchase up.
+const AWS_STILL_SETTING_UP: &str =
+    "AWS is still setting up your subscription. Wait a minute, then reload this page.";
 
 /// One report of usage, as written down before it is sent (`MarketplaceUsageRecord`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +228,15 @@ pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
     fn keeps_one_report_per_hour(&self) -> bool {
         self.marketplace().keeps_one_report_per_hour()
     }
+
+    /// The buyer has chosen the project the purchase pays for: makes the purchase active
+    /// on the marketplace (`activate`) - Microsoft: activate the subscription, which is
+    /// when it starts billing; Google Cloud: approve the account and its orders; AWS:
+    /// confirm the agreement is active - and answers what the marketplace says of it.
+    async fn activate(
+        &self,
+        purchase: &MarketplacePurchase,
+    ) -> Result<MarketplaceStatus, ActivationRefusal>;
 
     /// The purchase as the marketplace has it now, `None` when there is nothing to
     /// read it by yet.
@@ -350,6 +379,29 @@ impl AwsMarketplaceAdapter {
 impl MarketplaceAdapter for AwsMarketplaceAdapter {
     fn marketplace(&self) -> CloudMarketplaceKind {
         CloudMarketplaceKind::Aws
+    }
+
+    /// The agreement must be active: AWS activates a purchase itself, and says so in the
+    /// agreement it is read back by.
+    async fn activate(
+        &self,
+        purchase: &MarketplacePurchase,
+    ) -> Result<MarketplaceStatus, ActivationRefusal> {
+        let Some(agreement_id) = &purchase.external_entitlement_id else {
+            return Err(ActivationRefusal::Refused(AWS_STILL_SETTING_UP));
+        };
+        let Some(agreement) = self.api.describe_agreement(agreement_id).await? else {
+            return Err(ActivationRefusal::Refused(AWS_STILL_SETTING_UP));
+        };
+        if aws_agreement_status(&agreement.status) != Some(PurchaseStatus::Active) {
+            return Err(ActivationRefusal::Refused(
+                "This AWS Marketplace subscription is no longer active. Subscribe to OneUptime on AWS Marketplace again to continue.",
+            ));
+        }
+        Ok(MarketplaceStatus {
+            status: PurchaseStatus::Active,
+            facts: aws_agreement_facts(&agreement),
+        })
     }
 
     async fn fetch_status(
@@ -505,6 +557,44 @@ impl AzureMarketplaceAdapter {
 impl MarketplaceAdapter for AzureMarketplaceAdapter {
     fn marketplace(&self) -> CloudMarketplaceKind {
         CloudMarketplaceKind::Azure
+    }
+
+    /// A subscription waiting for its buyer to set it up is activated: Microsoft starts
+    /// billing it then. One Microsoft suspended or cancelled is refused, saying why.
+    async fn activate(
+        &self,
+        purchase: &MarketplacePurchase,
+    ) -> Result<MarketplaceStatus, ActivationRefusal> {
+        let Some(current) = self
+            .api
+            .get_subscription(&purchase.external_subscription_id)
+            .await?
+        else {
+            return Err(ActivationRefusal::Refused(
+                "Microsoft no longer has this purchase. Open OneUptime from the Azure portal and select Configure account again.",
+            ));
+        };
+        match azure_subscription_status(&current.status) {
+            Some(PurchaseStatus::Suspended) => Err(ActivationRefusal::Refused(
+                "Microsoft has suspended this subscription, usually because a payment did not go through. Resolve it in the Azure portal, then try again.",
+            )),
+            Some(PurchaseStatus::Cancelled) => Err(ActivationRefusal::Refused(
+                "This subscription has been cancelled. Buy OneUptime again on Microsoft Marketplace to continue.",
+            )),
+            status => {
+                if status == Some(PurchaseStatus::Pending) {
+                    self.api
+                        .activate(&current.id, current.plan_id.as_deref(), current.quantity)
+                        .await?;
+                }
+                let mut facts = azure_subscription_facts(&current);
+                facts.external_state = Some("Subscribed".to_string());
+                Ok(MarketplaceStatus {
+                    status: PurchaseStatus::Active,
+                    facts,
+                })
+            }
+        }
     }
 
     async fn fetch_status(
@@ -741,6 +831,26 @@ impl GoogleCloudMarketplaceAdapter {
         Ok(entitlements)
     }
 
+    /// Approves an entitlement waiting for it (`approveEntitlement`). Google refuses one
+    /// that is not waiting any more with a 400: approved meanwhile, it needs nothing.
+    async fn approve_entitlement(&self, entitlement_id: &str) -> Result<(), MarketplaceApiError> {
+        let Err(err) = self
+            .api
+            .approve_entitlement(entitlement_id, Utc::now())
+            .await
+        else {
+            return Ok(());
+        };
+        if err.status != Some(400) {
+            return Err(err);
+        }
+        let entitlement = self.api.get_entitlement(entitlement_id, Utc::now()).await?;
+        match entitlement {
+            Some(entitlement) if entitlement.state != "ENTITLEMENT_ACTIVATION_REQUESTED" => Ok(()),
+            _ => Err(err),
+        }
+    }
+
     /// The check, then the report, of one operation: `Err` when a call did not succeed.
     async fn check_and_report(
         &self,
@@ -774,6 +884,45 @@ impl GoogleCloudMarketplaceAdapter {
 impl MarketplaceAdapter for GoogleCloudMarketplaceAdapter {
     fn marketplace(&self) -> CloudMarketplaceKind {
         CloudMarketplaceKind::GoogleCloud
+    }
+
+    /// The account's sign-up is approved, and every order of this product waiting for
+    /// approval with it: approval is what activates an order, and Google confirms with
+    /// `ENTITLEMENT_ACTIVE`. The order in force then bills the purchase.
+    async fn activate(
+        &self,
+        purchase: &MarketplacePurchase,
+    ) -> Result<MarketplaceStatus, ActivationRefusal> {
+        let account_id = &purchase.external_subscription_id;
+        let Some(account) = self.api.get_account(account_id, Utc::now()).await? else {
+            return Err(ActivationRefusal::Refused(
+                "Google Cloud no longer has this purchase. Open OneUptime from Google Cloud Marketplace again.",
+            ));
+        };
+        if account.approvals.get("signup").map(String::as_str) != Some("APPROVED") {
+            self.api.approve_account(account_id, Utc::now()).await?;
+        }
+        let mut entitlements = self.product_entitlements(account_id).await?;
+        for entitlement in &mut entitlements {
+            if entitlement.state == "ENTITLEMENT_ACTIVATION_REQUESTED" {
+                self.approve_entitlement(&entitlement.id).await?;
+                entitlement.state = "ENTITLEMENT_ACTIVE".to_string();
+            }
+        }
+        let Some(current) = current_google_entitlement(entitlements) else {
+            return Err(ActivationRefusal::Refused(
+                "Google Cloud has not finished creating your order yet. Wait a minute, then reload this page.",
+            ));
+        };
+        if google_entitlement_status(&current.state) != Some(PurchaseStatus::Active) {
+            return Err(ActivationRefusal::Refused(
+                "This Google Cloud Marketplace order is no longer active. Buy OneUptime again on Google Cloud Marketplace to continue.",
+            ));
+        }
+        Ok(MarketplaceStatus {
+            status: PurchaseStatus::Active,
+            facts: google_entitlement_facts(&current),
+        })
     }
 
     async fn fetch_status(
@@ -839,6 +988,17 @@ pub struct VercelMarketplaceAdapter;
 impl MarketplaceAdapter for VercelMarketplaceAdapter {
     fn marketplace(&self) -> CloudMarketplaceKind {
         CloudMarketplaceKind::Vercel
+    }
+
+    /// A Vercel resource is active from the moment Vercel provisions it.
+    async fn activate(
+        &self,
+        _purchase: &MarketplacePurchase,
+    ) -> Result<MarketplaceStatus, ActivationRefusal> {
+        Ok(MarketplaceStatus {
+            status: PurchaseStatus::Active,
+            facts: MarketplacePurchaseFacts::default(),
+        })
     }
 
     async fn fetch_status(

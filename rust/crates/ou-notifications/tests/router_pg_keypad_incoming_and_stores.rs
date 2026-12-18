@@ -1693,3 +1693,123 @@ async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> T
     assert_eq!(checks.checked()?.len(), 5);
     Ok(())
 }
+
+/// What the providers report later is counted for OneUptime Health > Delivery
+/// (#14868, the Node release's `recordDelivery` in its callbacks): an SMS that
+/// never arrived, on the project's own account its callback's address names,
+/// with Twilio's code, once however often Twilio says it; a call answered, on
+/// the server's own. Keys of this test's own in the Valkey every test shares,
+/// taken out after.
+#[tokio::test]
+async fn what_the_providers_report_later_is_counted_once() -> TestResult {
+    use ou_cache::{CacheBackend, ValkeyCacheBackend};
+    use ou_delivery_ledger::{install, DeliveryConfig, DeliveryLedger, LedgerRead};
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-notifications-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    install(ledger.clone());
+    let project_id = Uuid::new_v4();
+    seed_project(&pool, project_id, "Reports Project").await?;
+    let (sms_log_id, sms_token) = (Uuid::new_v4(), "sms-report-token-0123456789abcdef");
+    sqlx::query(
+        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "status", "statusCallbackToken")
+           VALUES ($1, 1, $2, '+14155550999', 'Sent', $3)"#,
+    )
+    .bind(sms_log_id)
+    .bind(project_id)
+    .bind(sms_token)
+    .execute(&pool)
+    .await?;
+    let (call_log_id, call_token) = (Uuid::new_v4(), "call-report-token-0123456789abcdef");
+    sqlx::query(
+        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "callData", "status", "statusCallbackToken")
+           VALUES ($1, 1, $2, '+14155550999', '{}'::jsonb, 'Calling', $3)"#,
+    )
+    .bind(call_log_id)
+    .bind(project_id)
+    .bind(call_token)
+    .execute(&pool)
+    .await?;
+    let checks = Arc::new(RecordingChecks {
+        answer: Mutex::new(Ok(true)),
+        checked: Mutex::new(Vec::new()),
+    });
+    let app = router(
+        NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_status_callback_checks: Some(Arc::clone(&checks) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let sms_path = format!(
+        "/api/notification/sms/status-callback/{sms_log_id}/{sms_token}?providerConfig=project"
+    );
+    let undelivered = "MessageStatus=undelivered&ErrorCode=30003";
+    for _ in 0..2 {
+        let answered = send(&app, twilio_callback(&sms_path, undelivered)?).await?;
+        assert_eq!(answered.status, StatusCode::OK);
+    }
+    assert_eq!(
+        log_status(&pool, "SmsLog", sms_log_id).await?,
+        "Undelivered"
+    );
+    let call_path = format!("/call/status-callback/{call_log_id}/{call_token}");
+    let completed = send(&app, twilio_callback(&call_path, "CallStatus=completed")?).await?;
+    assert_eq!(completed.status, StatusCode::OK);
+
+    let mut read = LedgerRead::default();
+    for _ in 0..50 {
+        read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // Counted without being waited for: a second report would have come by now.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let read_again = ledger.read(Utc::now()).await?;
+    let hour_ms = Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+    for hour in [hour_ms - 3_600_000, hour_ms] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in ou_delivery_ledger::NOTIFICATION_DELIVERY_CHANNELS {
+        for config in DeliveryConfig::ALL {
+            valkey
+                .delete(&ledger.failed_projects_key(channel, config))
+                .await?;
+        }
+    }
+    let fields = |read: &LedgerRead| -> Vec<(String, u64)> {
+        read.hours
+            .iter()
+            .map(|count| (count.key.to_field(), count.count))
+            .collect()
+    };
+    assert_eq!(
+        fields(&read_again),
+        vec![
+            ("call|server|0|answered|".to_string(), 1),
+            ("sms|project|0|undelivered|twilio:30003".to_string(), 1),
+        ],
+        "{read:?}"
+    );
+    let projects = read_again
+        .projects
+        .iter()
+        .find(|projects| {
+            projects.channel == ou_delivery_ledger::DeliveryChannel::Sms
+                && projects.config == DeliveryConfig::Project
+        })
+        .ok_or("no projects read for SMS")?;
+    assert_eq!(projects.last_day, 1);
+    Ok(())
+}
