@@ -25,6 +25,7 @@ ou-http-kit.workspace = true
 ou-network-events.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
+regex-automata.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

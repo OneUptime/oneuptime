@@ -620,6 +620,13 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert!(unchecked
         .iter()
         .all(|u| !checked.contains(&u["check"].as_str().unwrap_or_default())));
+    // The queues are in PostgreSQL (#14694): there is no queue Valkey, so it is
+    // neither said to be checked nor listed as a check this release does not make.
+    assert!(!checked.contains(&"queue-valkey"), "{ah_body}");
+    assert!(
+        unchecked.iter().all(|u| u["check"] != "queue-valkey"),
+        "{ah_body}"
+    );
     assert_eq!(ah_body["version"]["current"], ou_config::BUILD_VERSION);
     assert_eq!(ah_body["installKind"], "unknown");
     assert!(ah_body["products"]["switchableCount"].as_u64().unwrap_or(0) > 0);

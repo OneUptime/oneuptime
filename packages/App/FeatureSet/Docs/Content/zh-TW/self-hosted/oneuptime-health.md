@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey 沒有回應
 
-Valkey 保存背景工作佇列和即時更新。在它沒有回應期間，背景工作和即時更新都會停止。當佇列在專屬的 Valkey 上執行時（`VALKEY_QUEUE_HOST`，或 Helm values 中的 `valkey.queue.enabled`），發現會顯示 **佇列 Valkey**，而遙測擷取和探測器更新也會停止。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
+Valkey 存放 OneUptime 的快取、速率限制計數器和鎖定，並傳遞即時更新。在它沒有回應期間，即時更新以及需要計數器或鎖定的操作都會停止。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Valkey 正常運作時，最後一個指令會回應 `PONG`。執行 `npm start` 重新啟動它。使用你自己的 Valkey 時，請確認 `config.env` 中的 `VALKEY_HOST` 和 `VALKEY_QUEUE_HOST` 指向它，且伺服器能連線到它。
+Valkey 正常運作時，最後一個指令會回應 `PONG`。執行 `npm start` 重新啟動它。如果使用您自己的 Valkey，請檢查 `config.env` 中的 `VALKEY_HOST` 是否指向它，以及伺服器能否連線到它。
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-只有在設定 `valkey.queue.enabled` 時才會有 `my-oneuptime-valkey-queue-0` Pod。`kubectl describe pod` 中出現 `OOMKilled`：調高 `valkey.master.resources.limits.memory`（佇列 Valkey 則為 `valkey.queue.master.resources.limits.memory`），然後執行 `helm upgrade`。
+`kubectl describe pod` 中出現 `OOMKilled`：調高 `valkey.master.resources.limits.memory`，然後執行 `helm upgrade`。
 :::
 
 ## PostgreSQL 健康狀態
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-調高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或設定 `valkey.maxmemory`。若要把佇列與快取分開，請設定 `valkey.queue.enabled: true`。然後執行 `helm upgrade`。
+調高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或設定 `valkey.maxmemory`。然後執行 `helm upgrade`。
 :::
 
 ### Valkey 鍵值淘汰
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey 已重新啟動
 
-保存 OneUptime 佇列的 Valkey 在最近一天內重新啟動過：它的容器或 Pod 被重新啟動、因記憶體而被終止或被移到另一個節點，或它的伺服器重新開機。Valkey 預設不在磁碟上保存任何內容，因此它回來時是空的，而在其中等待的每項工作都會遺失：尚未傳送的通知（例如剛開啟之事件的電子郵件、簡訊和電話）、工作流程執行、等待輪到它們的重試，以及尚未處理的監測器結果和遙測資料。排程工作不會遺失：Valkey 恢復後，每台 OneUptime 伺服器都會重新新增它們。
+Valkey 在過去一天內重新啟動過：其容器或 Pod 被重新啟動、因記憶體被終止或被移到另一個節點，或者其伺服器重新開機過。預設情況下，Valkey 不會在磁碟上保存任何內容，因此恢復後是空的。佇列中的工作不會遺失，因為 OneUptime 的佇列存放在 PostgreSQL 中。Valkey 存放的快取、速率限制計數器和鎖定，OneUptime 會在運作中重新建立，所以要做的是找出它重新啟動的原因。
 
-該發現會在一天內說明 Valkey 重新啟動的時間。當 Valkey 保存了 append-only 檔案時，它會說明排入佇列的工作已保留。當 Valkey 在 OneUptime 執行時遺失了它所保存的內容，OneUptime 也會記錄哪些佇列有工作以及數量，而遺失遙測資料的發現和「停機和遺失的遙測資料」卡片會列出它們。
-
-當佇列在自己的 Valkey 上執行時（`VALKEY_QUEUE_HOST`，或 Kubernetes 上的 `valkey.queue.enabled`），每個 Valkey 都在自己的發現下檢查：主 Valkey 為 `valkey-restarted`，佇列 Valkey 為 `valkey-restarted-queue`。此時主 Valkey 不保存佇列中的工作，因此它重新啟動後為空時，它的發現會改為說明遺失了什麼：OneUptime 尚未確認送達的推播通知、防止兩台伺服器同時做同一項工作的鎖定、例如錯誤雙重驗證碼次數之類的計數，以及快取。OneUptime 會在運作中重新建立這些內容，因此修正方法是查明它重新啟動的原因。佇列 Valkey 只有在有自己的 append-only 檔案時才會保留它的工作，見下文。
-
-保留工作是有代價的：Valkey 會把每個變更寫入磁碟，寫入每秒同步一次的 append-only 檔案，這會佔用磁碟空間，並在慢速磁碟上增加一點延遲。在 Kubernetes 上，它的記憶體上限也會設得較低，以便為重寫檔案留出空間。
+Valkey 可以在重新啟動後保留其內容，但有代價：它把每次變更都寫入磁碟上一個每秒同步的僅附加檔案，這會占用磁碟空間，並在較慢的磁碟上增加少許延遲。在 Kubernetes 上，其記憶體上限也會設定得更低，以便為重寫該檔案留出空間。
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-若要在重新啟動後保留排入佇列的工作，請在 `config.env` 中設定 `VALKEY_APPEND_ONLY=yes`，然後執行 `npm start`。Valkey 會重新啟動一次以開啟此功能，而這次重新啟動不會保留它所保存的內容。
-
-對於自有的佇列 Valkey（`VALKEY_QUEUE_HOST`），請改為在它的設定中設定 `appendonly yes`：`VALKEY_APPEND_ONLY` 只作用於 Docker Compose 執行的 Valkey。
+若要在重新啟動後保留 Valkey 的內容，請在 `config.env` 中設定 `VALKEY_APPEND_ONLY=yes`，然後執行 `npm start`。Valkey 會重新啟動一次以啟用它，而這次重新啟動不會保留其內容。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-若要在重新啟動後保留排入佇列的工作，請讓佇列在一個獨立、保存在磁碟上的 Valkey 上執行（`valkey.queue.enabled: true`），或在快速的磁碟上設定 `valkey.master.persistence.enabled: true`，然後執行 `helm upgrade`。Kubernetes 不允許升級為 Valkey StatefulSet 新增磁碟區，因此在那之前，請刪除 StatefulSet 並讓它的 Pod 繼續執行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
-
-佇列 Valkey（`valkey.queue.enabled`）會保有 append-only 檔案，除非 `valkey.queue.master.persistence.enabled` 為 `false`：將它設為 `true`，並以同樣的方式先刪除它的 StatefulSet（`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`），然後執行 `helm upgrade`。對於自有的佇列 Valkey（`externalValkey.queue`），請在它的設定中設定 `appendonly yes`。
+若要在重新啟動後保留 Valkey 的內容，請在快速磁碟上設定 `valkey.master.persistence.enabled: true`，然後執行 `helm upgrade`。Kubernetes 不允許升級為 Valkey StatefulSet 新增磁碟區，因此在那之前，請刪除 StatefulSet 並讓它的 Pod 繼續執行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse 健康狀態
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### 遙測資料被拒絕
 
-OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當佇列 Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料；當某個專案的某類遙測資料有超過 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 個批次在等待時，它會拒絕該專案的這類遙測資料。無論哪種情況，監測器都會繼續檢查。
+OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料；當某個專案的某類遙測資料有超過 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 個批次在等待時，它會拒絕該專案的這類遙測資料。無論哪種情況，監測器都會繼續檢查。
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-對所有專案：調高 `valkey.master.resources.limits.memory`（若佇列有自己的 Valkey，則為 `valkey.queue.master.resources.limits.memory`），然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `telemetry.projectQueueLimit`。然後執行 `helm upgrade`。
+對所有專案：調高 `valkey.master.resources.limits.memory`，然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `telemetry.projectQueueLimit`。然後執行 `helm upgrade`。
 :::
 
 ### 時鐘不一致

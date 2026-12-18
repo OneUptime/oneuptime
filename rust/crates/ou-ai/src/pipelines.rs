@@ -690,6 +690,9 @@ pub struct AiState {
     /// behind a Runner is reached with, for `POST /external-mcp-server/test`; without them no
     /// server is found.
     external_mcp_store: Option<Arc<dyn ExternalMcpServerStore>>,
+    /// What an AI provider account's API is asked through (`DataSourceHttpFetch`): the guarded
+    /// transport on a server, a fake provider in tests. Without it no connection is tested.
+    llm_connector_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
     /// What a connection to a project's MCP server is made with; host names are looked up
     /// with [`AiState::with_dns_lookup`]'s resolver.
     external_mcp_settings: ExternalMcpSettings,
@@ -831,6 +834,7 @@ impl AiState {
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
             external_mcp_store: None,
+            llm_connector_transport: None,
             external_mcp_settings: ExternalMcpSettings::default(),
             suggested_fixes: None,
             trial_gate: Arc::new(NothingHeldBack),
@@ -842,6 +846,23 @@ impl AiState {
     pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
         self.trial_gate = gate;
         self
+    }
+
+    /// Asks AI provider accounts' APIs through `transport` (the guarded one on a server).
+    #[must_use]
+    pub fn with_llm_connector_transport(
+        mut self,
+        transport: Arc<dyn ou_security_connectors::ConnectorTransport>,
+    ) -> Self {
+        self.llm_connector_transport = Some(transport);
+        self
+    }
+
+    /// What AI provider accounts' APIs are asked through, when the server set it.
+    pub(crate) fn llm_connector_transport(
+        &self,
+    ) -> Option<Arc<dyn ou_security_connectors::ConnectorTransport>> {
+        self.llm_connector_transport.clone()
     }
 
     /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
