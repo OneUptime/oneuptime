@@ -8,6 +8,7 @@ pub mod archivable_usage;
 pub mod auth;
 mod js;
 pub mod markdown_files;
+pub mod method_adds;
 pub mod permission_snapshot;
 pub mod pg_auth;
 pub mod record_ownership;
@@ -37,7 +38,8 @@ pub use pg_auth::{
     AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver, PgAuthSettings,
     SubscriptionPlan, SystemClock, ACCESS_CHANGES_CHANNEL,
 };
+pub use method_adds::{NotificationMethodAddLimit, TABLES_WHOSE_ADDS_ARE_COUNTED};
 pub use router::{
-    render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, MarkdownFileEntry,
-    MarkdownFilesResolver, MountedRouteSummary, NoopMarkdownFilesResolver,
+    render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, CreateGate, CreateRefusal,
+    MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary, NoopMarkdownFilesResolver,
 };

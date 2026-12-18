@@ -236,6 +236,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
+    // Each add of a notification method that sends a code is counted before it is made.
+    assert_eq!(
+        has(
+            "ou_base_api::BaseApiRouter",
+            "limits_notification_method_adds"
+        ),
+        Some(true)
+    );
     // Each project's Prometheus- and Loki-compatible queries a minute are counted.
     assert_eq!(
         has(
