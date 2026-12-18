@@ -251,7 +251,20 @@ async fn measurements_are_worked_out_for_the_records_a_project_has() -> TestResu
                    GROUP BY name, metricPointId) \
              WHERE NOT isDeleted ORDER BY name"
         );
-        clickhouse.query_readonly_json_rows::<Value>(&sql, 60).await
+        clickhouse
+            .query_readonly_json_rows::<Value>(&sql, 60)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|mut row| {
+                        // ClickHouse writes a whole value without its point: compare it as a number.
+                        if let Some(value) = row.get("value").and_then(Value::as_f64) {
+                            row["value"] = json!(value);
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()
+            })
     };
     let metric = |name: &str, value: f64| {
         json!({
