@@ -849,7 +849,15 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let now = Utc::now();
     // A server with no global probe has nothing to say of them.
-    let signals = read_subject_signals(&pool, None, "", ServerSendingStates::default(), now).await;
+    let signals = read_subject_signals(
+        &pool,
+        None,
+        None,
+        &EnvSource::new(),
+        ServerSendingStates::default(),
+        now,
+    )
+    .await;
     assert_eq!(signals.global_probes, None);
     assert_eq!(signals.clickhouse_disk, None);
     for (connected, name) in [("disconnected", "Probe A"), ("connected", "Probe B")] {
@@ -880,7 +888,15 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
-    let signals = read_subject_signals(&pool, None, "", ServerSendingStates::default(), now).await;
+    let signals = read_subject_signals(
+        &pool,
+        None,
+        None,
+        &EnvSource::new(),
+        ServerSendingStates::default(),
+        now,
+    )
+    .await;
     assert_eq!(
         signals.global_probes,
         Some(GlobalProbesCount {
@@ -918,7 +934,15 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         .execute(&pool)
         .await?;
     }
-    let signals = read_subject_signals(&pool, None, "", ServerSendingStates::default(), now).await;
+    let signals = read_subject_signals(
+        &pool,
+        None,
+        None,
+        &EnvSource::new(),
+        ServerSendingStates::default(),
+        now,
+    )
+    .await;
     assert_eq!(
         signals.background_work.map(|work| work.is_failing),
         Some(false)
@@ -1345,7 +1369,8 @@ async fn global_runners_are_read_from_their_offline_marks() -> TestResult {
     let read = |products: &'static str| {
         let pool = pool.clone();
         async move {
-            read_subject_signals(&pool, None, products, ServerSendingStates::default(), now)
+            let env = EnvSource::from_pairs([("SERVER_PRODUCTS", products)]);
+            read_subject_signals(&pool, None, None, &env, ServerSendingStates::default(), now)
                 .await
                 .global_runners
         }
@@ -1464,6 +1489,87 @@ async fn a_global_runner_marked_offline_is_told_to_each_destination() -> TestRes
     assert_eq!(
         server_alert_state(&pool).await?["globalRunners"]["told"],
         "working"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_under_pressure_is_told_to_each_destination_with_why() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    // One look of the job, Valkey judged from what its INFO said.
+    let tell = |info: &'static str, now: chrono::DateTime<Utc>| {
+        let deps = &deps;
+        let sender = &sender;
+        async move {
+            let pressure = ou_admin::valkey_health::valkey_pressure(
+                &ou_admin::valkey_health::ValkeyInfo::parse(info),
+                None,
+                85,
+            );
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.valkey_pressure = pressure.clone();
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let healthy = "# Memory\r\nused_memory:100\r\nmaxmemory:1000\r\nmaxmemory_policy:noeviction\r\n# Server\r\nuptime_in_seconds:864000\r\n# Stats\r\nevicted_keys:0\r\n";
+    let lru = "# Memory\r\nused_memory:100\r\nmaxmemory:1000\r\nmaxmemory_policy:allkeys-lru\r\n# Server\r\nuptime_in_seconds:864000\r\n# Stats\r\nevicted_keys:0\r\n";
+    let now = Utc::now();
+
+    // Healthy at the first look: noted, nothing told.
+    assert_eq!(tell(healthy, now).await?, (0, Vec::new()));
+    assert!(receiver.take().is_empty());
+    assert_eq!(
+        server_alert_state(&pool).await?["valkeyPressure"]["told"],
+        "working"
+    );
+
+    // Its eviction policy changed: told by push and to the destination, with why.
+    assert_eq!(
+        tell(lru, now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["Valkey on status.example.com is under pressure".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:valkeyPressure");
+    assert!(received[0].body["words"].as_str().is_some_and(|words| words.starts_with(
+        "Valkey on status.example.com is under pressure (maxmemory-policy is allkeys-lru, not noeviction), risking lost background jobs and locks. See OneUptime Health"
+    )));
+    assert_eq!(
+        server_alert_state(&pool).await?["valkeyPressure"]["told"],
+        "failing"
+    );
+
+    // Put back: the all-clear goes out on the next look.
+    assert_eq!(
+        tell(healthy, now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["Valkey on status.example.com is healthy again".to_string()]
+        )
     );
     Ok(())
 }
