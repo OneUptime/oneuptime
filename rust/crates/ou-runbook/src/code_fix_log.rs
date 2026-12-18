@@ -72,6 +72,17 @@ enum OutgoingInner {
     Flush(oneshot::Sender<()>),
 }
 
+impl OutgoingLine {
+    /// The line it carries, for a caller that reads the log itself; none for the log's own
+    /// marks.
+    pub fn line(&self) -> Option<&TaskLogLine> {
+        match &self.0 {
+            OutgoingInner::Line(line) => Some(line),
+            OutgoingInner::Flush(_) => None,
+        }
+    }
+}
+
 impl CodeFixTaskLog {
     /// A log whose lines go to `tx` (for a caller that reads them itself, as a test does).
     pub fn to_channel(
