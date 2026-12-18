@@ -91,11 +91,12 @@ async fn project(pool: &PgPool) -> TestResult {
         sqlx::query(
             r#"INSERT INTO "Domain" ("_id", "version", "projectId", "domain", "domainVerificationText",
                    "isVerified", "slug")
-               VALUES ($1, 1, $2, $3, 'verify', $4, $5)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
         )
         .bind(domain)
         .bind(project)
         .bind(name)
+        .bind(format!("verify-{}", domain.simple()))
         .bind(is_verified)
         .bind(format!("domain-{}", domain.simple()))
         .execute(pool)
