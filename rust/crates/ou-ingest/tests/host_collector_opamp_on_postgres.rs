@@ -18,6 +18,7 @@ use ou_ingest::host_collector::opamp::HOST_COLLECTOR_OPAMP_SETTINGS_YAML;
 use ou_ingest::host_collector::HostCollectorOsType;
 use ou_ingest::secondary;
 use ou_ingest::wire::ProtoWriter;
+use ou_model_hooks::resource_rules::testing::{link, ruled, seed};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -1066,5 +1067,69 @@ async fn a_picked_config_wins_until_it_is_deleted_and_unplaceable_messages_are_a
         .fetch_one(&host.pool)
         .await?;
     assert_eq!(hosts, 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rules of a host the collector adds.
+// ---------------------------------------------------------------------------------------------
+
+/// A host the collector adds takes its project's label rules, then its owner rules - one that
+/// matches a label a label rule gave it among them - as Node's `HostService` applied them to the
+/// host it created, and its feed says which rules did it after saying how it came.
+#[tokio::test]
+async fn a_host_the_collector_adds_takes_its_projects_rules() -> TestResult {
+    let Some((_db, host)) = Host::new().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&host.pool, host.project_id.to_string());
+    let project = project.as_str();
+    let ada = seed(
+        pool,
+        project,
+        "User",
+        json!({ "name": "Ada Lovelace", "email": "ada@example.com" }),
+    )
+    .await?;
+    let team = seed(pool, project, "Team", json!({ "name": "SRE" })).await?;
+    let member = json!({ "teamId": team, "userId": ada, "hasAcceptedInvitation": true });
+    seed(pool, project, "TeamMember", member).await?;
+    let web = json!({ "name": "Web", "color": "#000000" });
+    let label = seed(pool, project, "Label", web).await?;
+    let rules = json!({ "name": "Web hosts", "hostNamePattern": "^web" });
+    let rule = seed(pool, project, "HostLabelRule", rules).await?;
+    link(pool, ("HostLabelRule", &rule), "labelsToAdd", &label).await?;
+    let owners = json!({ "name": "Web owners" });
+    let rule = seed(pool, project, "HostOwnerRule", owners).await?;
+    link(pool, ("HostOwnerRule", &rule), "hostLabels", &label).await?;
+    link(pool, ("HostOwnerRule", &rule), "ownerUsers", &ada).await?;
+
+    host.send(json!({
+        "instance_uid": hex::encode(Uuid::new_v4().as_bytes()),
+        "sequence_num": 0,
+        "capabilities": SUPERVISOR_CAPABILITIES,
+        "agent_description": description(&[("host.name", "web-02"), ("os.type", "linux")]),
+    }))
+    .await?;
+
+    let host_id: Uuid = host.host("web-02").await?.try_get("_id")?;
+    assert_eq!(
+        ruled(pool, "Host", &host_id.to_string()).await?,
+        (vec![label], vec![(ada, false)])
+    );
+    let told: Vec<String> = feed_of(pool, host_id)
+        .await?
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect();
+    assert_eq!(
+        told,
+        vec![
+            "HostCreated",
+            "LabelRuleExecuted",
+            "OwnerUserAdded",
+            "OwnerRuleExecuted"
+        ]
+    );
     Ok(())
 }

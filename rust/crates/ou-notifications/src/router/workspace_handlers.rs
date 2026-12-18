@@ -42,6 +42,8 @@ use crate::playbook_approval::{
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
+use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
+use crate::workspace_app_outcomes;
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
 
@@ -1765,6 +1767,47 @@ async fn reply_in_teams(
     }
 }
 
+/// The tenant an activity names: Teams writes it in its channel data, and on
+/// its conversation (`BotFrameworkIncomingTokens.getTenantId`).
+fn activity_tenant_id(activity: &Value) -> Option<String> {
+    [
+        activity.pointer("/channelData/tenant/id"),
+        activity.pointer("/conversation/tenantId"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|id| !id.is_empty())
+    .map(str::to_string)
+}
+
+/// Reads again a token the bot refused, once Teams has its answer - never
+/// holding Teams up - and tells it when the Bot Framework signed it and it
+/// says the bot's settings do not match the Azure Bot (#13057,
+/// `BotFrameworkIncomingTokens.tellRefusal`), with the tenant its activity
+/// names. Read only while something would write it down.
+fn tell_refused_token(
+    verifier: &Arc<crate::teams::BotFrameworkTokenVerifier>,
+    auth: &str,
+    channel_id: &str,
+    activity: &Value,
+    now: i64,
+) {
+    if !workspace_app_outcomes::is_registered() {
+        return;
+    }
+    let verifier = Arc::clone(verifier);
+    let auth = auth.to_owned();
+    let channel_id = channel_id.to_owned();
+    let tenant_id = activity_tenant_id(activity);
+    tokio::spawn(async move {
+        if let Some(outcome) = verifier.read_refusal(&auth, &channel_id, now).await {
+            let _ = workspace_app_outcomes::microsoft_teams_incoming(outcome, tenant_id);
+        }
+    });
+}
+
 /// `POST /api/microsoft-bot/messages`
 pub(crate) async fn handle_microsoft_bot_messages(
     State(state): State<Arc<NotificationRouterState>>,
@@ -1787,12 +1830,20 @@ pub(crate) async fn handle_microsoft_bot_messages(
         .get("channelId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let claims = match verifier
-        .verify_request(auth, channel_id, Utc::now().timestamp())
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => return json_error(StatusCode::UNAUTHORIZED, e.to_string()),
+    let now = Utc::now().timestamp();
+    let claims = match verifier.verify_request(auth, channel_id, now).await {
+        Ok(c) => {
+            // The bot takes what Teams sends it (#13057).
+            let _ = workspace_app_outcomes::microsoft_teams_incoming(
+                MicrosoftTeamsIncomingOutcome::Accepted,
+                None,
+            );
+            c
+        }
+        Err(e) => {
+            tell_refused_token(verifier, auth, channel_id, &activity, now);
+            return json_error(StatusCode::UNAUTHORIZED, e.to_string());
+        }
     };
 
     let Some((pool, service)) = database_of(&state) else {

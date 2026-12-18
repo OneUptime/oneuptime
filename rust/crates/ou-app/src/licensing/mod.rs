@@ -28,7 +28,7 @@ use ou_db_pg::DbError;
 pub use edition_gate::{
     AppEditionWriteGate, LicensingRelay, COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE,
 };
-pub use features::{is_feature_active, LicensedFeatures};
+pub use features::{is_feature_active, server_features, LicensedFeatures};
 pub use marketplace::EnterpriseMarketplaceBillingState;
 pub use release::{is_update_available, ReleaseChannel};
 pub use response::{

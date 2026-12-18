@@ -45,7 +45,7 @@ mod routes;
 pub(crate) mod runner;
 mod runners;
 mod source_links;
-mod stack_repository;
+pub(crate) mod stack_repository;
 pub mod task_list;
 pub mod telemetry;
 pub mod telemetry_ai;
@@ -102,14 +102,17 @@ pub use gate::{
     CODE_TASK_PLAN_REQUIRED_MESSAGE, CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE,
     CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
 };
+pub use pull_requests::FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE;
 pub use routes::{
     CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
     CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
 };
 pub use writes::{
     read_task_branch, read_task_message, AgentTaskStarted, PreparedTask,
-    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
-    CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
+    CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
+    CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE,
+    CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
     CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
@@ -383,11 +386,27 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
         .route("/code-task/retry/{taskId}", post(writes::retry))
         .route("/code-task/retry-many", post(writes::retry_many))
         .route("/code-task/stop/{taskId}", post(writes::stop))
+        .route(
+            "/code-task/review-again/{taskId}",
+            post(writes::review_again),
+        )
+        .route(
+            "/code-task/review-pull-request/{repositoryId}",
+            post(writes::review_pull_request),
+        )
         .route("/code-fix-run/get/{runId}", post(fix_runs::get_run))
         .route("/code-fix-run/logs/{runId}", post(fix_runs::get_logs))
         .route(
             "/ai-agent-task-pull-request/outcome-stats",
             get(pull_requests::outcome_stats),
+        )
+        .route(
+            "/ai-agent-task-pull-request/revert-pull-request",
+            post(pull_requests::revert_pull_request),
+        )
+        .route(
+            "/ai-agent-task-pull-request/retry-regressed-fix",
+            post(pull_requests::retry_regressed_fix),
         )
         .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
         .route("/telemetry-ai/logs", post(telemetry_ai::logs))
