@@ -1,12 +1,9 @@
 //! The lessons a merged or closed pull request of OneUptime AI teaches (Node's
 //! `CodeRepositoryLessonExtractor`): pure and deterministic over what its host says of it - its
 //! commits, the files a person changed after OneUptime AI's last commit, and its review
-//! comments - with no model asked, so lessons are fast, cheap, reproducible, redacted and
-//! fenced against words that try to command a model.
-//!
-//! Not here yet: the lesson of a merged fix that regressed in production
-//! (`extractFromProductionRegression`), which waits for production to be watched
-//! (`AIAgent:VerifyFixesInProduction`).
+//! comments - and over what production showed of a merged fix that regressed
+//! ([`extract_from_production_regression`]), with no model asked, so lessons are fast, cheap,
+//! reproducible, redacted and fenced against words that try to command a model.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -221,6 +218,12 @@ static CATEGORY_CONVENTION: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compiled(
         r"(?i)\b(?:convention|style|import|helper|util|naming|lint|eslint|type|typescript|use\s+|prefer\s+|always\s+)\b",
     )
+});
+// Matched against a regression's verdict in lower case, as Node's are.
+static REGRESSION_PERFORMANCE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compiled(r"\b(?:p99|p95|latency|slower|cpu|memory)\b"));
+static REGRESSION_DOMAIN_INVARIANT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compiled(r"\b(?:side[- ]effect|slo\s+burn|leak|sensitive\s+data|error\s+rate\s+spike)\b")
 });
 static CONVENTIONAL_COMMIT_PREFIX: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compiled(r"(?i)^(?:feat|fix|chore|refactor|test|docs|perf|style|ci|build)(?:\([^)]+\))?!?:\s*")
@@ -1264,6 +1267,136 @@ fn classify_text_category(text: &str) -> LessonCategory {
     .into_iter()
     .find(|(regex, _)| matches(regex, text))
     .map_or(LessonCategory::Other, |(_, category)| category)
+}
+
+/// A merged fix of OneUptime AI's that production showed made things worse
+/// (`ProductionRegressionInput`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProductionRegression<'a> {
+    /// Its pull request's number.
+    pub pull_request_number: Option<i64>,
+    /// Its pull request's address.
+    pub pull_request_url: Option<&'a str>,
+    /// Its pull request's title.
+    pub pull_request_title: Option<&'a str>,
+    /// The check it was watched with, as stored (`productionCheck`): an exception's when none.
+    pub production_check: Option<&'a str>,
+    /// What production showed (`productionSummary`).
+    pub production_summary: &'a str,
+    /// The files OneUptime AI changed in it.
+    pub changed_file_paths: &'a [String],
+    /// The version it was deployed in.
+    pub deployed_version: Option<&'a str>,
+    /// The exception seen after it, when known.
+    pub exception_type: Option<&'a str>,
+    /// What that exception said.
+    pub exception_message: Option<&'a str>,
+}
+
+/// What a regression's lesson is about (`classifyRegressionCategory`): performance for a slow
+/// operation's or a profile's fix, or a verdict about latency, CPU or memory; a domain
+/// invariant for a telemetry leak's, a store's configuration's or an AI app's quality fix, or a
+/// verdict about side effects, SLO burn, leaks or error-rate spikes; else error handling.
+fn classify_regression_category(check_label: &str, summary: &str) -> LessonCategory {
+    let check = check_label.to_lowercase();
+    let summary = summary.to_lowercase();
+    if ["performance", "profile"].contains(&check.as_str())
+        || matches(&REGRESSION_PERFORMANCE, &summary)
+    {
+        return LessonCategory::Performance;
+    }
+    if ["telemetryleak", "storeconfiguration", "llmquality"].contains(&check.as_str())
+        || matches(&REGRESSION_DOMAIN_INVARIANT, &summary)
+    {
+        return LessonCategory::DomainInvariant;
+    }
+    LessonCategory::ErrorHandling
+}
+
+/// The lesson of a merged fix that regressed in production (`extractFromProductionRegression`):
+/// not to repeat it - what was watched, what production showed, the version it shipped in, and
+/// the files it changed, with their folders, to check the root cause and add coverage in before
+/// touching them again. None for a fix with neither a verdict nor a title.
+pub fn extract_from_production_regression(
+    input: &ProductionRegression<'_>,
+) -> Vec<LessonCandidate> {
+    let raw_summary = input.production_summary.trim();
+    let raw_title = input.pull_request_title.unwrap_or_default().trim();
+    if raw_summary.is_empty() && raw_title.is_empty() {
+        return Vec::new();
+    }
+    let safe_summary = sanitize_untrusted_text(raw_summary, 350);
+    let safe_title = sanitize_untrusted_text(raw_title, 120);
+    let safe_exception_type = sanitize_untrusted_text(input.exception_type.unwrap_or_default(), 80);
+    let safe_exception_message =
+        sanitize_untrusted_text(input.exception_message.unwrap_or_default(), 160);
+    let safe_version = sanitize_untrusted_text(input.deployed_version.unwrap_or_default(), 64);
+    let file_patterns = patterns(input.changed_file_paths);
+    let file_scopes = directory_scopes(file_patterns.iter().map(String::as_str));
+    let check_label = input
+        .production_check
+        .map(str::trim)
+        .filter(|check| !check.is_empty())
+        .unwrap_or("Exception");
+    let category = classify_regression_category(check_label, &safe_summary);
+    let subject = [&safe_title, &safe_exception_type]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .cloned()
+        .or_else(|| file_patterns.first().cloned())
+        .unwrap_or_else(|| format!("{check_label} fix"));
+    let summary = sanitize_lesson_text(
+        &format!("Avoid repeating regressed {check_label} fix: {subject}"),
+        MAX_LESSON_SUMMARY_LENGTH,
+    );
+    let mut guidance_parts = vec![format!(
+        "A previously merged AI fix regressed in production ({check_label})."
+    )];
+    if !safe_summary.is_empty() {
+        guidance_parts.push(format!("Production verdict: {safe_summary}."));
+    }
+    let failure: Vec<&str> = [
+        safe_exception_type.as_str(),
+        safe_exception_message.as_str(),
+    ]
+    .into_iter()
+    .filter(|text| !text.is_empty())
+    .collect();
+    if !failure.is_empty() {
+        guidance_parts.push(format!("Observed failure: {}.", failure.join(": ")));
+    }
+    if !safe_version.is_empty() {
+        guidance_parts.push(format!("Deployed version: {safe_version}."));
+    }
+    if file_patterns.is_empty() {
+        guidance_parts.push(
+            "Verify the underlying root cause and add regression coverage before proposing another fix."
+                .to_string(),
+        );
+    } else {
+        let files: Vec<&str> = file_patterns.iter().take(4).map(String::as_str).collect();
+        guidance_parts.push(format!(
+            "Regressed files: {}. Verify root-cause fix and add regression coverage before modifying these files.",
+            files.join(", ")
+        ));
+    }
+    let guidance = sanitize_lesson_text(&guidance_parts.join(" "), MAX_LESSON_GUIDANCE_LENGTH);
+    if summary.is_empty() || guidance.is_empty() {
+        return Vec::new();
+    }
+    let meta = (
+        input.pull_request_number,
+        input.pull_request_url.and_then(sanitize_pull_request_url),
+    );
+    vec![candidate(
+        LessonSource::ProductionRegression,
+        category,
+        summary,
+        guidance,
+        patterns(file_patterns.iter().chain(file_scopes.iter())),
+        0.85,
+        &meta,
+    )]
 }
 
 /// The folder a file is in, none at the root (`directoryOf`).

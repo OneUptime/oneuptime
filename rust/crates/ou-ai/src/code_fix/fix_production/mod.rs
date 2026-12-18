@@ -5,6 +5,7 @@
 //!   `Types/AI/FixProductionStatus`).
 //! - [`picker`]: which check a fix is watched with when it merges (`FixProductionCheckPicker`).
 //! - [`verdict`]: the pure decisions, every threshold pinned by tests (`FixProductionVerdict`).
+//! - [`performance_verdict`]: the Performance check's decisions (`PerformanceFixVerdict`).
 //! - [`telemetry`]: what the checks read of a service's telemetry (`FixProductionTelemetry`).
 //! - [`side_effect_guard`]: a fix that broke something else is not verified
 //!   (`FixProductionSideEffectGuard`).
@@ -12,6 +13,7 @@
 //!   (`FixProductionVerifier`).
 
 pub mod check;
+pub mod performance_verdict;
 pub mod picker;
 pub mod side_effect_guard;
 pub mod telemetry;

@@ -10,7 +10,7 @@
 
 use crate::cron::HandlerError;
 use async_trait::async_trait;
-use ou_admin::health_findings::PgInstallationHealthFindings;
+use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::health_history::HealthCheck;
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -63,12 +63,23 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
 pub trait InstallationHealthSource: Send + Sync + fmt::Debug {
     /// Makes every check of OneUptime Health this release makes.
     async fn evaluate(&self) -> HealthCheck;
+
+    /// Makes every check in detail, for the answer the Admin Dashboard is
+    /// served while it is young (`storeInstallationHealthAnswer`): none from
+    /// a source that keeps no detail, whose check is recorded alone.
+    async fn evaluate_report(&self) -> Option<InstallationHealthReport> {
+        None
+    }
 }
 
 #[async_trait]
 impl InstallationHealthSource for PgInstallationHealthFindings {
     async fn evaluate(&self) -> HealthCheck {
         HealthCheck::of_report(&self.evaluate_detailed().await)
+    }
+
+    async fn evaluate_report(&self) -> Option<InstallationHealthReport> {
+        Some(self.evaluate_detailed().await)
     }
 }
 

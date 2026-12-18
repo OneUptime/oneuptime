@@ -3,6 +3,7 @@
 //! under every signal (`all`), the surface it came by and why. The counters are this process's,
 //! and nextest runs each test in a process of its own.
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_runtime::app_metrics::telemetry_ingest::REJECTED_COUNT;
@@ -12,6 +13,9 @@ use ou_telemetry::auth::{
     KeyLookupOutcome, TelemetryIngestSurface, TelemetryIngestionKeyPolicy,
     TelemetryIngestionKeyType, HEADER_ONEUPTIME_TOKEN,
 };
+use ou_telemetry::key_refusals::{self, KeyRefusalBatch, KeyRefusalRecorder, KeyRefusalWriter};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -320,5 +324,110 @@ async fn the_queue_counts_under_its_signals_surface_and_a_budget_under_the_sende
     .is_err());
     assert_eq!(rejected("otel-traces", "project-daily-budget"), 1.0);
     assert_eq!(rejected("grpc", "key-ingestion-rate"), 1.0);
+    Ok(())
+}
+
+/// The rows a recorder wrote.
+#[derive(Default)]
+struct Rows(Mutex<Vec<KeyRefusalBatch>>);
+
+#[async_trait]
+impl KeyRefusalWriter for Rows {
+    async fn add_refusals(&self, batches: Vec<KeyRefusalBatch>) -> Result<(), String> {
+        self.0.lock().extend(batches);
+        Ok(())
+    }
+}
+
+/// Each refusal of a key the guard knows is counted against it, for its row of
+/// `TelemetryIngestionKeyRefusal` (`TelemetryIngestRefusalRecorder`): a billing refusal against
+/// the key the lookup refused; a missing or unknown key against none.
+#[tokio::test]
+async fn each_refusal_of_a_known_key_is_written_against_it() -> TestResult {
+    let rows = Arc::new(Rows::default());
+    let recorder = KeyRefusalRecorder::new(rows.clone());
+    key_refusals::install(Some(Arc::clone(&recorder)));
+    let guard = Guard {
+        keys: InMemoryKeyStore::new(),
+        rpm: InMemoryRpmLimiter::new(),
+        shedder: InMemoryQueueShedder::new(),
+    };
+    let logs = TelemetryIngestSurface::OtelLogs;
+    let mut off = key("k-off", TelemetryIngestionKeyType::Server);
+    off.is_enabled = false;
+    guard.keys.insert_policy("off", off);
+    guard.keys.insert_refused_key(
+        "unpaid",
+        KeyLookupOutcome::PaymentRequired("Payment required".to_string()),
+        "project-1",
+        "k-unpaid",
+    );
+    guard
+        .keys
+        .insert_policy("server", key("k-server", TelemetryIngestionKeyType::Server));
+    guard
+        .shedder
+        .shed_project("project-1", BudgetSignal::Logs, 5);
+
+    assert!(guard.refuses(&[], logs).await?);
+    assert!(
+        guard
+            .refuses(&[(HEADER_ONEUPTIME_TOKEN, "nobody")], logs)
+            .await?
+    );
+    for _ in 0..2 {
+        assert!(
+            guard
+                .refuses(&[(HEADER_ONEUPTIME_TOKEN, "off")], logs)
+                .await?
+        );
+    }
+    assert!(
+        guard
+            .refuses(&[(HEADER_ONEUPTIME_TOKEN, "unpaid")], logs)
+            .await?
+    );
+    assert!(
+        guard
+            .refuses(
+                &[(HEADER_ONEUPTIME_TOKEN, "server")],
+                TelemetryIngestSurface::Fluent
+            )
+            .await?
+    );
+    recorder.flush_all().await;
+    let mut written: Vec<(String, String, &str, &str, i64)> = rows
+        .0
+        .lock()
+        .iter()
+        .map(|row| {
+            (
+                row.project_id.clone(),
+                row.ingestion_key_id.clone(),
+                row.reason.as_str(),
+                row.surface,
+                row.count,
+            )
+        })
+        .collect();
+    written.sort();
+    let row = |key: &str, reason, surface, count| {
+        (
+            "project-1".to_string(),
+            key.to_string(),
+            reason,
+            surface,
+            count,
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            row("k-off", "key-disabled", "otel-logs", 2),
+            // The queue's refusal, under the logs' own surface.
+            row("k-server", "queue-backlogged", "otel-logs", 1),
+            row("k-unpaid", "payment-required", "otel-logs", 1),
+        ]
+    );
     Ok(())
 }

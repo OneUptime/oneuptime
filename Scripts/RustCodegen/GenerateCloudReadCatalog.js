@@ -21,10 +21,17 @@
  * dimension it alone is split by - the deprecated ones still read, and the
  * dimension every metric of the type is split by.
  *
+ * And what a read of a Google Cloud project reads from Cloud Monitoring: every
+ * metric it may ask a project for (getGcpReadMetrics), once by the name it is
+ * stored under, with its aligner, unit, labels, who reports it and the
+ * resource types it is listed under; and each resource type's first metric,
+ * the one asked of every project.
+ *
  *   node Scripts/RustCodegen/GenerateCloudReadCatalog.js
  *
  * writes rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json,
- * rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.json and
+ * rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.json,
+ * rust/crates/ou-domain-core/src/cloud_reads/gcp_catalog.json and
  * rust/crates/ou-domain-core/src/cloud_streams/azure_streamed_metrics.json.
  *
  * Run it after changing the TypeScript catalog.
@@ -58,6 +65,10 @@ Module._extensions[".ts"] = (module, filename) => {
 const AZURE_CATALOG_OUT = path.join(
   REPO_ROOT,
   "rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.json",
+);
+const GCP_CATALOG_OUT = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-domain-core/src/cloud_reads/gcp_catalog.json",
 );
 const STREAMED_OUT = path.join(
   REPO_ROOT,
@@ -127,6 +138,33 @@ function writeAzureCatalog() {
   };
 }
 
+function writeGcpCatalog() {
+  return {
+    alignmentPeriodSeconds: keyMetrics.GCP_ALIGNMENT_PERIOD_SECONDS,
+    opsAgent: keyMetrics.GCP_OPS_AGENT,
+    resourceTypes: keyMetrics.GCP_KEY_METRICS.map((entry) => {
+      return entry.resourceType;
+    }),
+    probeMetrics: keyMetrics.GCP_KEY_METRICS.map((entry) => {
+      return keyMetrics.getGcpStoredMetricName(entry.metrics[0]);
+    }),
+    readMetrics: keyMetrics.getGcpReadMetrics().map((metric) => {
+      return {
+        metricType: metric.metricType,
+        aligner: metric.aligner,
+        unit: metric.unit,
+        group: metric.group,
+        ...(metric.readAs ? { readAs: metric.readAs } : {}),
+        ...(metric.metricLabels ? { metricLabels: metric.metricLabels } : {}),
+        ...(metric.reportedBy ? { reportedBy: metric.reportedBy } : {}),
+        storedName: metric.storedName,
+        resourceTypes: metric.resourceTypes,
+        ...(metric.isRetired ? { isRetired: true } : {}),
+      };
+    }),
+  };
+}
+
 function writeStreamedMetrics() {
   return keyMetrics.AZURE_KEY_METRICS.map((entry) => {
     return {
@@ -150,6 +188,10 @@ fs.writeFileSync(
   AZURE_CATALOG_OUT,
   `${JSON.stringify(writeAzureCatalog(), null, 1)}\n`,
 );
+fs.writeFileSync(
+  GCP_CATALOG_OUT,
+  `${JSON.stringify(writeGcpCatalog(), null, 1)}\n`,
+);
 fs.mkdirSync(path.dirname(STREAMED_OUT), { recursive: true });
 fs.writeFileSync(
   STREAMED_OUT,
@@ -158,5 +200,5 @@ fs.writeFileSync(
 
 // eslint-disable-next-line no-console
 console.log(
-  `Wrote ${path.relative(REPO_ROOT, CATALOG_OUT)}, ${path.relative(REPO_ROOT, AZURE_CATALOG_OUT)} and ${path.relative(REPO_ROOT, STREAMED_OUT)}`,
+  `Wrote ${path.relative(REPO_ROOT, CATALOG_OUT)}, ${path.relative(REPO_ROOT, AZURE_CATALOG_OUT)}, ${path.relative(REPO_ROOT, GCP_CATALOG_OUT)} and ${path.relative(REPO_ROOT, STREAMED_OUT)}`,
 );

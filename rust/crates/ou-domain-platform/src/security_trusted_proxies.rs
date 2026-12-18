@@ -146,7 +146,10 @@ pub async fn cloudflare_ranges(policy: &SsrfPolicy) -> Vec<NetworkAddressBlock> 
 
 /// Whether the project connected Cloudflare, turned on or off
 /// (`SecurityEdgeRanges.findConnectedEdges`).
-async fn is_behind_cloudflare(pool: &PgPool, project_id: Uuid) -> Result<bool, sqlx::Error> {
+pub(crate) async fn is_behind_cloudflare(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM "SecurityEventConnection"
            WHERE "projectId" = $1 AND "provider" = 'Cloudflare' AND "deletedAt" IS NULL)"#,

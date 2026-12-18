@@ -1,0 +1,499 @@
+[
+ {
+  "templateId": "service-error-burst",
+  "recommendationId": "Service:service-error-burst",
+  "name": "Error Burst",
+  "description": "Alert when error-status spans exceed 25 in five minutes — a failure rate well past routine noise.",
+  "monitorType": "Traces",
+  "monitor": {
+   "name": "{{service}} - Error Burst",
+   "description": "Alert when error-status spans exceed 25 in five minutes — a failure rate well past routine noise.",
+   "monitorType": "Traces",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{offline}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Span Count",
+               "filterType": "Greater Than",
+               "value": 25
+              }
+             ],
+             "incidents": [
+              {
+               "title": "[Service] Error Burst - {{service}}",
+               "description": "The service is failing at a rate well above routine noise. Group the failing spans by operation and by downstream dependency to find the common factor, and check what deployed recently.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{incidentSeverity}}"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "[Service] Error Burst - {{service}}",
+               "description": "The service is failing at a rate well above routine noise. Group the failing spans by operation and by downstream dependency to find the common factor, and check what deployed recently.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{alertSeverity}}"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Error spans above 25 in five minutes",
+             "description": "Triggers when more than 25 error-status spans are reported in five minutes."
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{online}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Span Count",
+               "filterType": "Less Than Or Equal To",
+               "value": 25
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Healthy",
+             "description": "{{service}} is within its recommended threshold."
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "traceMonitor": {
+         "attributes": {},
+         "spanName": "",
+         "spanStatuses": [
+          2
+         ],
+         "telemetryServiceIds": [
+          {
+           "_type": "ObjectID",
+           "value": "{{serviceId}}"
+          }
+         ],
+         "entityKeys": [],
+         "lastXSecondsOfSpans": 300
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "{{online}}"
+    }
+   }
+  }
+ },
+ {
+  "templateId": "service-latency-p95",
+  "recommendationId": "Service:service-latency-p95",
+  "name": "High Request Latency (p95)",
+  "description": "Alert when the 95th-percentile server request duration stays at or above one second. Reads http.server.request.duration; older SDKs report this as http.server.duration.",
+  "monitorType": "Metrics",
+  "monitor": {
+   "name": "{{service}} - High Request Latency (p95)",
+   "description": "Alert when the 95th-percentile server request duration stays at or above one second. Reads http.server.request.duration; older SDKs report this as http.server.duration.",
+   "monitorType": "Metrics",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{offline}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Metric Value",
+               "filterType": "Greater Than Or Equal To",
+               "value": 1000,
+               "metricMonitorOptions": {
+                "metricAggregationType": "All Values",
+                "metricAlias": "service_latency_p95",
+                "thresholdUnit": "ms"
+               }
+              }
+             ],
+             "incidents": [
+              {
+               "title": "[Service] High Request Latency (p95) - {{service}}",
+               "description": "One in twenty requests is now taking a second or more. Break the latency down by route and by downstream call to find where the time is going.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{incidentSeverity}}"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "[Service] High Request Latency (p95) - {{service}}",
+               "description": "One in twenty requests is now taking a second or more. Break the latency down by route and by downstream call to find where the time is going.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{alertSeverity}}"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "High Request Latency (p95) - 1,000 ms or worse",
+             "description": "Triggers when http.server.request.duration stays at 1,000 ms or worse for the whole evaluation window."
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{online}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Metric Value",
+               "filterType": "Less Than",
+               "value": 1000,
+               "metricMonitorOptions": {
+                "metricAggregationType": "All Values",
+                "metricAlias": "service_latency_p95",
+                "thresholdUnit": "ms"
+               }
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Healthy",
+             "description": "{{service}} is within its recommended threshold."
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "metricMonitor": {
+         "telemetryServiceIds": [
+          {
+           "_type": "ObjectID",
+           "value": "{{serviceId}}"
+          }
+         ],
+         "rollingTime": "Past 5 Minutes",
+         "metricViewConfig": {
+          "queryConfigs": [
+           {
+            "metricAliasData": {
+             "metricVariable": "service_latency_p95",
+             "title": "High Request Latency (p95)",
+             "description": "High Request Latency (p95)",
+             "legend": "High Request Latency (p95)",
+             "legendUnit": "ms"
+            },
+            "metricQueryData": {
+             "filterData": {
+              "metricName": "http.server.request.duration",
+              "attributes": {},
+              "aggegationType": "P95",
+              "aggregateBy": {}
+             }
+            }
+           }
+          ],
+          "formulaConfigs": []
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "{{online}}"
+    }
+   }
+  }
+ },
+ {
+  "templateId": "service-unhandled-exceptions",
+  "recommendationId": "Service:service-unhandled-exceptions",
+  "name": "Unhandled Exceptions",
+  "description": "Alert when the service reports any unresolved exception in ten minutes. Exceptions already marked resolved or archived are excluded, so acknowledging one closes the alert.",
+  "monitorType": "Exceptions",
+  "monitor": {
+   "name": "{{service}} - Unhandled Exceptions",
+   "description": "Alert when the service reports any unresolved exception in ten minutes. Exceptions already marked resolved or archived are excluded, so acknowledging one closes the alert.",
+   "monitorType": "Exceptions",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{offline}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Exception Count",
+               "filterType": "Greater Than",
+               "value": 0
+              }
+             ],
+             "incidents": [
+              {
+               "title": "[Service] Unhandled exception - {{service}}",
+               "description": "The service reported an unresolved exception. Inspect the exception group, its stack trace, the release it appeared in, and how many distinct requests it affected.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{incidentSeverity}}"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "[Service] Unhandled exception - {{service}}",
+               "description": "The service reported an unresolved exception. Inspect the exception group, its stack trace, the release it appeared in, and how many distinct requests it affected.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{alertSeverity}}"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Unhandled exception detected",
+             "description": "Triggers when at least one unresolved exception is reported in ten minutes."
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{online}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Exception Count",
+               "filterType": "Less Than Or Equal To",
+               "value": 0
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Healthy",
+             "description": "{{service}} is within its recommended threshold."
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "exceptionMonitor": {
+         "telemetryServiceIds": [
+          {
+           "_type": "ObjectID",
+           "value": "{{serviceId}}"
+          }
+         ],
+         "entityKeys": [],
+         "environments": [],
+         "exceptionTypes": [],
+         "message": "",
+         "includeResolved": false,
+         "includeArchived": false,
+         "lastXSecondsOfExceptions": 600
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "{{online}}"
+    }
+   }
+  }
+ },
+ {
+  "templateId": "service-error-log-spike",
+  "recommendationId": "Service:service-error-log-spike",
+  "name": "Error Log Spike",
+  "description": "Alert when the service writes more than 25 error or fatal logs in five minutes, far more than a handled failure now and then.",
+  "monitorType": "Logs",
+  "monitor": {
+   "name": "{{service}} - Error Log Spike",
+   "description": "Alert when the service writes more than 25 error or fatal logs in five minutes, far more than a handled failure now and then.",
+   "monitorType": "Logs",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{offline}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Log Count",
+               "filterType": "Greater Than",
+               "value": 25
+              }
+             ],
+             "incidents": [
+              {
+               "title": "[Service] Error Log Spike - {{service}}",
+               "description": "The service is writing error logs far faster than usual. Open its Logs filtered to Error and Fatal to see which message rose, and check what deployed recently.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{incidentSeverity}}"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "[Service] Error Log Spike - {{service}}",
+               "description": "The service is writing error logs far faster than usual. Open its Logs filtered to Error and Fatal to see which message rose, and check what deployed recently.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "{{alertSeverity}}"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Error logs above 25 in five minutes",
+             "description": "Triggers when the service writes more than 25 error or fatal logs in five minutes."
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "{{online}}",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Log Count",
+               "filterType": "Less Than Or Equal To",
+               "value": 25
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Healthy",
+             "description": "{{service}} is within its recommended threshold."
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "logMonitor": {
+         "attributes": {},
+         "body": "",
+         "severityTexts": [
+          "Error",
+          "Fatal"
+         ],
+         "telemetryServiceIds": [
+          {
+           "_type": "ObjectID",
+           "value": "{{serviceId}}"
+          }
+         ],
+         "entityKeys": [],
+         "lastXSecondsOfLogs": 300,
+         "groupByAttributes": [],
+         "resolvedByAttributes": {}
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "{{online}}"
+    }
+   }
+  }
+ }
+]
