@@ -17,6 +17,7 @@ use axum::routing::post;
 use axum::Router;
 use ou_auth::account_mail::AccountMailKind;
 use ou_auth::router::IdentityStore;
+use ou_auth::server_sending::ServerEmailConfig;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_security::CaptchaVerifier;
 use parking_lot::Mutex;
@@ -228,6 +229,15 @@ async fn asking_for_a_sign_in_link_asks_for_the_captcha() -> TestResult {
 async fn asking_for_sso_sign_in_links_asks_for_the_captcha() -> TestResult {
     let hcaptcha = FakeHCaptcha::start().await?;
     let app = cloud(&hcaptcha)?;
+    // A server that can send email: one that cannot refuses the links whatever the captcha.
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
     let uri = "/api/identity/send-sso-sign-in-links";
     let ask =
         |misc: Value| json!({ "data": { "email": "ada@example.com" }, "miscDataProps": misc });
