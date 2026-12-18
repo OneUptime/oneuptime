@@ -1053,7 +1053,9 @@ async fn the_slos_of_the_services_and_their_monitors_are_read_held_to_the_projec
            INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" ("_id", "version", "projectId", "serviceLevelObjectiveId", "name", "thresholdPercentage", "whatWeDo", "freezesDeployments")
            VALUES ('{TIER_EXHAUSTED}', 1, '{PROJECT}', '{LATENCY}', 'Budget exhausted', 0, 'Freeze releases.', true);"#
     );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await?;
 
     let options = SloBudgetCheckQueryOptions::default();
     let result = check_for_services(&pool, PROJECT, &[CHECKOUT.to_string()], &options).await;
@@ -1104,23 +1106,32 @@ async fn the_slos_of_the_services_and_their_monitors_are_read_held_to_the_projec
     assert!(no_ids.checked_service_ids.is_empty() && !no_ids.evaluation.has_configured_slos);
 
     // The repository's services come from its scope.
-    let checks = SloBudgetPolicyCheck::new(
-        pool.clone(),
-        Arc::new(ProductionReviewScope::new(Arc::new(Scope { fails: false }))),
-    );
+    let checks = SloBudgetPolicyCheck::new(pool.clone()).with_scope(Arc::new(
+        ProductionReviewScope::new(Arc::new(Scope { fails: false })),
+    ));
     let by_repository = checks
         .check_for_repository(PROJECT, REPOSITORY, &options)
         .await;
     assert_eq!(by_repository.checked_service_ids, [CHECKOUT.to_string()]);
     assert!(by_repository.evaluation.is_frozen);
-    let failing = SloBudgetPolicyCheck::new(
-        pool.clone(),
-        Arc::new(ProductionReviewScope::new(Arc::new(Scope { fails: true }))),
-    );
+    let failing = SloBudgetPolicyCheck::new(pool.clone()).with_scope(Arc::new(
+        ProductionReviewScope::new(Arc::new(Scope { fails: true })),
+    ));
     let unresolved = failing
         .check_for_repository(PROJECT, REPOSITORY, &options)
         .await;
     assert!(!unresolved.evaluation.is_frozen && unresolved.check_error.is_some());
+    // Without a scope a repository's services are not worked out, and it says so.
+    let unscoped = SloBudgetPolicyCheck::new(pool.clone())
+        .check_for_repository(PROJECT, REPOSITORY, &options)
+        .await;
+    assert_eq!(
+        (
+            unscoped.evaluation.is_frozen,
+            unscoped.check_error.as_deref()
+        ),
+        (false, Some(NO_REPOSITORY_SCOPE_MESSAGE))
+    );
 
     // A policy request: a feature is held, a fix is told it is exempt, and the freeze names
     // the service only when the request targets it.

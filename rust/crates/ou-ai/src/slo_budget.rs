@@ -1660,12 +1660,17 @@ fn metadata_strings<'a>(metadata: Option<&'a Map<String, Value>>, key: &str) -> 
         .unwrap_or_default()
 }
 
+/// Why a repository's SLOs were not read by a check that has no way to work out which services
+/// the repository serves.
+pub const NO_REPOSITORY_SCOPE_MESSAGE: &str =
+    "The services a repository serves are not worked out by this check.";
+
 /// The SLO error budget of the services and repositories changes are made to, read live
 /// (Node's `SloBudgetPolicyCheck` class): of services ([`check_for_services`]), of the services
 /// a repository serves, and for a policy gateway request.
 pub struct SloBudgetPolicyCheck {
     pool: PgPool,
-    scope: Arc<ProductionReviewScope>,
+    scope: Option<Arc<ProductionReviewScope>>,
 }
 
 /// Nothing of the stores is printed.
@@ -1677,9 +1682,17 @@ impl std::fmt::Debug for SloBudgetPolicyCheck {
 }
 
 impl SloBudgetPolicyCheck {
-    /// Reads on `pool`, a repository's services through `scope`.
-    pub fn new(pool: PgPool, scope: Arc<ProductionReviewScope>) -> Self {
-        Self { pool, scope }
+    /// Reads on `pool`. A repository's services are worked out only once a scope is given
+    /// ([`Self::with_scope`]).
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool, scope: None }
+    }
+
+    /// Works out the services a repository serves through `scope`.
+    #[must_use]
+    pub fn with_scope(mut self, scope: Arc<ProductionReviewScope>) -> Self {
+        self.scope = Some(scope);
+        self
     }
 
     /// The services and the repository `request` names (`extractPolicyRequestTargets`): its
@@ -1740,7 +1753,8 @@ impl SloBudgetPolicyCheck {
 
     /// The live error budget state of the SLOs on the services `code_repository_id` serves
     /// ([`ProductionReviewScope`], `checkForRepository`). Fails safe as [`check_for_services`]
-    /// does, and when the repository's services cannot be worked out.
+    /// does, and when the repository's services cannot be worked out - with no scope, too
+    /// ([`NO_REPOSITORY_SCOPE_MESSAGE`]).
     pub async fn check_for_repository(
         &self,
         project_id: &str,
@@ -1758,7 +1772,13 @@ impl SloBudgetPolicyCheck {
         let Some((project_uuid, repository_uuid)) = ids else {
             return SloErrorBudgetCheckResult::empty(Vec::new(), None);
         };
-        match self.scope.get(project_uuid, repository_uuid).await {
+        let Some(scope) = &self.scope else {
+            return SloErrorBudgetCheckResult::empty(
+                Vec::new(),
+                Some(NO_REPOSITORY_SCOPE_MESSAGE.to_string()),
+            );
+        };
+        match scope.get(project_uuid, repository_uuid).await {
             Ok(scope) => {
                 let service_ids: Vec<String> = scope
                     .services
