@@ -57,6 +57,10 @@ use super::{
 };
 use crate::code_fix::on_its_way::{FixesOnTheirWay, Problem, RunFacts};
 use crate::code_fix::task_number::next_task_number;
+use crate::production_review::ask::{
+    pull_request_number_refused_message, read_pull_request_number,
+    PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE, PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE,
+};
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -67,6 +71,16 @@ pub const CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE: &str = "A production review
 
 /// What a task asked in no repository is told when it is continued.
 pub const CODE_TASK_NOT_LINKED_MESSAGE: &str = "This task is not linked to a repository, so AI cannot continue it. Start a new task from a repository in Code.";
+
+/// `CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE`.
+pub const CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE: &str = "Reviewing a pull request again takes permission to edit its repository - ask a Project Admin for it.";
+
+/// `CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE`.
+pub const CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE: &str = "Asking for a production review takes permission to edit the repository - ask a Project Admin for it.";
+
+/// `CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE`.
+pub const CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE: &str =
+    "Only a pull request's production review can be reviewed again.";
 
 /// `CODE_TASK_STOP_REFUSED_MESSAGE`.
 pub const CODE_TASK_STOP_REFUSED_MESSAGE: &str =
@@ -1015,6 +1029,92 @@ pub(crate) async fn stop(
         .stop(&task, &stopped_by)
         .await?;
         Ok(json!({ "stopped": stopped }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/review-again/:taskId` (`reviewAgain`): a pull request's production review
+/// asked for again, by whoever may ask AI in its repository. This server reviews no pull
+/// request yet: past Node's checks, it says so (#14464).
+pub(crate) async fn review_again(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("taskId", &task_id);
+    let (props, project_id, _) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result: Result<Value, DbError> = async {
+        let (task, repository) = readable_task(&state, &props, project_id, &task_id).await?;
+        if !CodeFixTaskType::is_production_review(task.code_fix_task_type.as_deref()) {
+            return Err(DbError::BadData(
+                CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE.to_string(),
+            ));
+        }
+        let may_ask = match &repository {
+            Some(repository) => {
+                state
+                    .access(&props, project_id)
+                    .can_ask(repository.id)
+                    .await?
+            }
+            None => false,
+        };
+        if !may_ask {
+            return Err(DbError::NotAuthorized(
+                CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        Err(DbError::BadData(
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
+        ))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/review-pull-request/:repositoryId` (`reviewPullRequest`): one of a
+/// repository's pull requests reviewed against production now, by its number, asked by whoever
+/// may ask AI in the repository. This server reviews no pull request yet: past Node's checks,
+/// it says so (#14464).
+pub(crate) async fn review_pull_request(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(repository_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("repositoryId", &repository_id);
+    let (props, project_id, body) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result: Result<Value, DbError> = async {
+        let repository_id = read_id(Some(&json!(repository_id)), "repository")?;
+        let access = state.access(&props, project_id);
+        let repository = access.get_readable_repository(repository_id).await?;
+        if !access.can_ask(repository_id).await? {
+            return Err(DbError::NotAuthorized(
+                CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        let provider = repository.provider();
+        if read_pull_request_number(body.get("number")).is_none() {
+            return Err(DbError::BadData(pull_request_number_refused_message(
+                provider,
+            )));
+        }
+        if !provider.has_production_review() {
+            return Err(DbError::BadData(
+                PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE.to_string(),
+            ));
+        }
+        Err(DbError::BadData(
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
+        ))
     }
     .await;
     answer(result, &props)
