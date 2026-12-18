@@ -48,6 +48,16 @@ struct TestFixture {
     member_jwt: String,
 }
 
+/// An Enterprise server whose license includes custom channels.
+#[derive(Debug)]
+struct CustomChannelsLicensed;
+
+impl ou_domain_core::EnterpriseFeatures for CustomChannelsLicensed {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "custom-notification-channels"
+    }
+}
+
 fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
     let resolver = Arc::new(InMemoryAuthResolver::new("core-test-jwt-secret"));
     resolver.add_project(ProjectAuthState {
@@ -241,12 +251,14 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
         ip_whitelist_csv: "10.0.0.1,192.168.1.0/24".to_string(),
         ..Default::default()
     };
-    let state = Arc::new(CoreDomainState::with_in_memory_providers(
+    let mut state = CoreDomainState::with_in_memory_providers(
         cfg,
         resolver,
         Arc::clone(&store) as Arc<dyn ou_domain_core::CoreStore>,
-    ));
-    let app = build_router(state);
+    );
+    // An Enterprise server whose license includes custom channels, which may then be tried.
+    state.enterprise_features = Arc::new(CustomChannelsLicensed);
+    let app = build_router(Arc::new(state));
 
     Ok(TestFixture {
         app,
