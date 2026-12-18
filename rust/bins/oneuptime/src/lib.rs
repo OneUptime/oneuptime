@@ -6,6 +6,7 @@ mod migrate;
 mod ops;
 
 use axum::Router;
+use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use ou_app::datastore_wait::DatastoreWait;
 use ou_app::EnterpriseModule;
@@ -1011,7 +1012,18 @@ async fn run_args(
     enterprise: Enterprise,
 ) -> Result<String, String> {
     let (args, legacy_npm_migrate) = normalize_legacy_npm_migrate_args(args);
-    let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(asked)
+            if matches!(
+                asked.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            return Ok(asked.to_string().trim_end().to_string());
+        }
+        Err(refused) => return Err(refused.to_string()),
+    };
     if cli.command.as_ref().is_some_and(ops::is_ops_command) {
         return Err(ops::refused());
     }
