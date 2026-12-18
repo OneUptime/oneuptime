@@ -705,21 +705,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "Running a rule on past events is not served by this OneUptime server yet.",
         ),
         for_members(
-            "/api/detection-rule/late-arrivals",
-            Some("Seeing the events your rules did not check takes a role that can read detection rules."),
-            "Reading the events your rules did not check is not served by this OneUptime server yet.",
-        ),
-        for_members(
-            "/api/detection-rule/uncounted",
-            Some("Seeing what your rules could not count takes a role that can read detection rules."),
-            "Reading what your rules could not count is not served by this OneUptime server yet.",
-        ),
-        for_members(
-            "/api/detection-rule/retention",
-            None,
-            "Reading how long security events are kept is not served by this OneUptime server yet.",
-        ),
-        for_members(
             "/api/security-case/incident-security",
             Some("Reading security cases takes a Security role, or Project Owner or Project Admin."),
             "Reading an incident's security cases is not served by this OneUptime server yet.",
@@ -790,11 +775,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "/api/security-trusted-proxies/automatic",
             None,
             "Finding your trusted proxies is not served by this OneUptime server yet.",
-        ),
-        for_members(
-            "/api/security-log-lines/check",
-            Some("Checking a log line takes a role that can read security events."),
-            "Checking a log line is not served by this OneUptime server yet.",
         ),
         for_principals(
             "/api/security-user-erasure-request/progress",
@@ -1273,8 +1253,9 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             "/api/workspace-notification-summary/test/{}",
             Uuid::new_v4()
         ))
+        // Served: a summary that is not the project's is nobody's to test.
         .answers(
-            not_served("Testing a workspace summary is not served by this OneUptime server yet."),
+            not_a_member(),
             credentials_required(),
             test_refused(),
             not_a_member(),

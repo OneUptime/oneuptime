@@ -575,6 +575,18 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             MethodFilter::POST,
             &DETECTION_RULE_ACTIONS,
         ))
+        .route(
+            "/detection-rule/retention",
+            post(crate::detection_rule_routes::post_retention),
+        )
+        .route(
+            "/detection-rule/late-arrivals",
+            post(crate::detection_rule_routes::post_late_arrivals),
+        )
+        .route(
+            "/detection-rule/uncounted",
+            post(crate::detection_rule_routes::post_uncounted),
+        )
         // -- SecurityCaseAPI --
         .route("/security-case/overview", post(security_case_overview))
         .route(
@@ -764,7 +776,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-log-lines/check",
-            refusing(MethodFilter::POST, &LOG_LINE_CHECK),
+            post(crate::security_log_line_check::post_check),
         )
         .route(
             "/security-user-erasure-request/progress",
@@ -3806,7 +3818,7 @@ async fn data_source_query(
 // ============================================================================
 
 /// A security event read: `new SecurityEvent().getReadPermissions()`.
-const SECURITY_EVENT_READ: Permissions = Permissions::Of(
+pub(crate) const SECURITY_EVENT_READ: Permissions = Permissions::Of(
     Model::Analytics("SecurityEventItemV1"),
     DatabaseRequestType::Read,
 );
@@ -3828,7 +3840,7 @@ const SECURITY_EVENT_READER: &[Check] = &[
 
 /// `DetectionRuleAPI`'s routes: a signed-in member who may use the rules,
 /// and, to run them over events, read those events.
-static DETECTION_RULE_ACTIONS: [(&str, Unserved); 5] = [
+static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
     (
         "draft-with-ai",
         Unserved::thrown(
@@ -3859,49 +3871,6 @@ static DETECTION_RULE_ACTIONS: [(&str, Unserved); 5] = [
                 ),
             ],
             "Running a rule on past events is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "late-arrivals",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Seeing the events your rules did not check takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Seeing the events your rules did not check takes a role that can read security events.",
-                ),
-            ],
-            "Reading the events your rules did not check is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "uncounted",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Seeing what your rules could not count takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Seeing what your rules could not count takes a role that can read security events.",
-                ),
-            ],
-            "Reading what your rules could not count is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "retention",
-        Unserved::thrown(
-            &[Check::SignedIn, Check::Member],
-            "Reading how long security events are kept is not served by this OneUptime server yet.",
         ),
     ),
 ];
@@ -4234,20 +4203,6 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
         Check::Member,
     ],
     "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
-
-/// `SecurityTrustedProxiesAPI`'s `/security-log-lines/check`.
-static LOG_LINE_CHECK: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            SECURITY_EVENT_READ,
-            "Checking a log line takes a role that can read security events.",
-        ),
-    ],
-    "Checking a log line is not served by this OneUptime server yet.",
 );
 
 /// `SecurityUserErasureRequestAPI`'s `/progress`.

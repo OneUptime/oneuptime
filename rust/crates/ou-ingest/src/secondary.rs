@@ -15,9 +15,9 @@ use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_ME
 use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
-    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
+    budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json,
+    materialize_otlp_metrics_to_json, OverBudget,
 };
 use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, build_product_analytics_rows,
@@ -54,16 +54,19 @@ use ou_db_ch::IngestBuffer;
 use ou_monitor::probe_flow_syslog::{
     syslog_message_to_log_item_v3_row, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
-use ou_network_events::mark_network_event;
+use ou_monitor::syslog_device_matcher::{find_syslog_device_in_project, SyslogDeviceAttribution};
 use ou_network_events::syslog::normalizer::{
     normalize as normalize_syslog, NormalizedSyslogMessage,
 };
-use ou_network_events::syslog::vendor::SyslogParseInput;
+use ou_network_events::syslog::vendor::{SyslogParseInput, SyslogParserId};
+use ou_network_events::text::is_js_whitespace;
+use ou_network_events::{mark_network_event, network_event_name, NetworkEventAttribute};
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
 use ou_telemetry::auth::{BudgetSignal, RpmDecision};
+use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
@@ -76,6 +79,7 @@ use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -294,7 +298,15 @@ async fn fluent_ingest(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused,
+        )
+        .await?;
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total_records }))).into_response())
@@ -504,6 +516,12 @@ pub struct ParsedSyslogMessage {
     pub raw: String,
     /// Message text (after header / structured data / BOM stripped).
     pub message: String,
+    /// Everything after an RFC 3164 header, as the device wrote it: the text after the host
+    /// name, with its tag still on it (Node's `content`). A vendor's own format often starts
+    /// where a tag would be (`login failure for user ...`, `Client [mac] connected ...`), so
+    /// this, not `message`, is what vendor parsers read. `None` when it would be `message`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
     /// Raw PRI value (`0..=191`).
     pub priority: Option<u16>,
     /// Syslog facility (`priority / 8`).
@@ -546,6 +564,7 @@ pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
     Some(ParsedSyslogMessage {
         raw: trimmed.to_string(),
         message: strip_bom(rest.trim()).to_string(),
+        content: None,
         priority,
         facility,
         severity,
@@ -559,8 +578,15 @@ pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
     })
 }
 
+/// A message without the byte order mark RFC 5424 allows before it (`stripBom`): the
+/// character, then the letters `BOM` that the RFC's own examples, and the devices that copied
+/// them, write in its place, then the white space after it.
 fn strip_bom(s: &str) -> &str {
-    s.strip_prefix('\u{feff}').unwrap_or(s)
+    let without_mark = s.strip_prefix('\u{feff}').unwrap_or(s);
+    without_mark
+        .strip_prefix("BOM")
+        .unwrap_or(without_mark)
+        .trim_start_matches(is_js_whitespace)
 }
 
 /// The priority as Node's PRIORITY (`/^<(\d{1,3})>/`) reads it: one to three
@@ -630,6 +656,7 @@ fn parse_rfc5424(
     Some(ParsedSyslogMessage {
         raw: raw.to_string(),
         message: strip_bom(msg).to_string(),
+        content: None,
         priority,
         facility,
         severity,
@@ -787,6 +814,7 @@ fn parse_rfc3164(
         return Some(ParsedSyslogMessage {
             raw: raw.to_string(),
             message: after_time.to_string(),
+            content: None,
             priority,
             facility,
             severity,
@@ -802,9 +830,12 @@ fn parse_rfc3164(
 
     if let Some(tag_no_colon) = host_or_tag.strip_suffix(':') {
         let (app_name, proc_id) = split_syslog_tag(tag_no_colon);
+        let message = strip_bom(remainder);
         return Some(ParsedSyslogMessage {
             raw: raw.to_string(),
-            message: strip_bom(remainder).to_string(),
+            message: message.to_string(),
+            // No host name: the tag stands in its place, and the content starts at the tag.
+            content: content_unless_message(after_time.trim(), message),
             priority,
             facility,
             severity,
@@ -823,6 +854,7 @@ fn parse_rfc3164(
         return Some(ParsedSyslogMessage {
             raw: raw.to_string(),
             message: remainder.to_string(),
+            content: None,
             priority,
             facility,
             severity,
@@ -860,9 +892,12 @@ fn parse_rfc3164(
             (None, None, remainder)
         };
 
+    let message = strip_bom(msg);
     Some(ParsedSyslogMessage {
         raw: raw.to_string(),
-        message: strip_bom(msg).to_string(),
+        message: message.to_string(),
+        // The text after the host name, its tag still on it.
+        content: content_unless_message(remainder.trim(), message),
         priority,
         facility,
         severity,
@@ -874,6 +909,11 @@ fn parse_rfc3164(
         msg_id: None,
         structured_data: HashMap::new(),
     })
+}
+
+/// Node's `content`, kept only where it is not the message itself.
+fn content_unless_message(content: &str, message: &str) -> Option<String> {
+    (content != message).then(|| content.to_string())
 }
 
 fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
@@ -896,15 +936,24 @@ fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
 
 /// What a syslog message says beyond its header (`SyslogEventNormalizer.normalizeParsed`): its
 /// vendor's fields and the network event it is. An RFC 3164 tag is part of many vendors' own
-/// format, so the content read is the tag and the message.
-fn normalize_parsed_syslog(msg: &ParsedSyslogMessage) -> NormalizedSyslogMessage {
-    let content = match (&msg.version, msg.app_name.as_deref()) {
-        (None, Some(app)) if !app.is_empty() => Some(match msg.proc_id.as_deref() {
-            Some(pid) if !pid.is_empty() => format!("{app}[{pid}]: {}", msg.message),
-            _ => format!("{app}: {}", msg.message),
-        }),
-        _ => None,
-    };
+/// format, so the content read is the tag and the message. `device_vendor` is the maker of the
+/// network device the message is from, when it is known.
+fn normalize_parsed_syslog(
+    msg: &ParsedSyslogMessage,
+    device_vendor: Option<&str>,
+) -> NormalizedSyslogMessage {
+    // The text after the header as the line wrote it; a message read from a probe's own fields
+    // has its tag put back in front of it, as Node's probe ingest did.
+    let content = msg
+        .content
+        .clone()
+        .or_else(|| match (&msg.version, msg.app_name.as_deref()) {
+            (None, Some(app)) if !app.is_empty() => Some(match msg.proc_id.as_deref() {
+                Some(pid) if !pid.is_empty() => format!("{app}[{pid}]: {}", msg.message),
+                _ => format!("{app}: {}", msg.message),
+            }),
+            _ => None,
+        });
     normalize_syslog(
         &SyslogParseInput {
             message: &msg.message,
@@ -912,8 +961,78 @@ fn normalize_parsed_syslog(msg: &ParsedSyslogMessage) -> NormalizedSyslogMessage
             hostname: msg.hostname.as_deref(),
             app_name: msg.app_name.as_deref(),
         },
-        None,
+        device_vendor,
     )
+}
+
+/// What a syslog line posted to `/syslog/v1/logs` says, and the network device of the project it
+/// names (`SyslogIngestService.readVendorMessage`).
+#[derive(Debug, Clone)]
+struct SyslogReading {
+    normalized: NormalizedSyslogMessage,
+    device: Option<SyslogDeviceAttribution>,
+}
+
+impl SyslogReading {
+    /// A line read with no device to go by.
+    #[cfg(test)]
+    fn without_device(msg: &ParsedSyslogMessage) -> Self {
+        Self::with_device(msg, normalize_parsed_syslog(msg, None), None)
+    }
+
+    /// A line read, once the device it names is known. A format with no mark of its own is read
+    /// again with the device's maker. And this endpoint is also where servers send their syslog:
+    /// a server writes the same sshd and kernel lines an access point does, so such a line is a
+    /// network event only on the log of a network device. From any other host it keeps its
+    /// fields and the event's name, without the domain that would list a server's failed logins
+    /// among what happened on the network. A line in a network vendor's own format can only have
+    /// come from network equipment, and is an event wherever it came from.
+    fn with_device(
+        msg: &ParsedSyslogMessage,
+        mut normalized: NormalizedSyslogMessage,
+        device: Option<SyslogDeviceAttribution>,
+    ) -> Self {
+        match &device {
+            Some(found)
+                if normalized.parser_id.is_none() && !found.device.vendor_text.is_empty() =>
+            {
+                normalized = normalize_parsed_syslog(msg, Some(found.device.vendor_text.as_str()));
+            }
+            None if normalized.parser_id == Some(SyslogParserId::Linux) => {
+                normalized
+                    .attributes
+                    .remove(NetworkEventAttribute::Domain.key());
+            }
+            _ => {}
+        }
+        Self { normalized, device }
+    }
+}
+
+/// A line read with the device of the project it names, found by what it says: a relay posts for
+/// many devices from one address. Nothing here may fail a message: a lookup that errors leaves it
+/// without a device.
+async fn read_syslog_message(
+    pool: Option<&PgPool>,
+    project_id: Option<Uuid>,
+    msg: &ParsedSyslogMessage,
+) -> SyslogReading {
+    let normalized = normalize_parsed_syslog(msg, None);
+    let device = match (pool, project_id) {
+        (Some(pool), Some(project_id)) => find_syslog_device_in_project(
+            pool,
+            project_id,
+            &normalized.identity,
+            normalized.header_hostname.as_deref(),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "syslog ingest could not match a message to a network device");
+            None
+        }),
+        _ => None,
+    };
+    SyslogReading::with_device(msg, normalized, device)
 }
 
 /// The severity a syslog line is stored with: its priority's, else what its vendor's format
@@ -941,16 +1060,34 @@ fn syslog_event_device(normalized: &NormalizedSyslogMessage) -> Option<String> {
 
 fn syslog_to_otlp_record(
     msg: &ParsedSyslogMessage,
+    reading: &SyslogReading,
     now_ns: u64,
 ) -> (String, String, OtlpLogRecord) {
     let time_ns = msg.timestamp.map(datetime_to_unix_nano).unwrap_or(now_ns);
-    let normalized = normalize_parsed_syslog(msg);
-    let severity = effective_syslog_severity(msg, &normalized);
+    let normalized = &reading.normalized;
+    let severity = effective_syslog_severity(msg, normalized);
     let (sev_text, sev_num) = syslog_severity_to_otel(severity);
 
-    // What the message says goes in first (its vendor's fields, `cef.*`, the event), and what
-    // ingest read of the header over it.
+    // What the message says goes in first (its vendor's fields, `cef.*`, the event), then the
+    // network device it names, and what ingest read of the header over both.
     let mut attributes = normalized.attributes.clone();
+    if let Some(found) = &reading.device {
+        // The attributes that put a log on its network device's pages.
+        attributes.insert(
+            "networkDevice.id".to_string(),
+            Value::String(found.device.id.to_string()),
+        );
+        attributes.insert(
+            "syslog.matchedBy".to_string(),
+            Value::String(found.matched_by.as_str().to_string()),
+        );
+        if !found.device.name.is_empty() {
+            attributes.insert(
+                "networkDevice.name".to_string(),
+                Value::String(found.device.name.clone()),
+            );
+        }
+    }
     let mut own = |key: String, value: String| {
         attributes.insert(key, Value::String(value));
     };
@@ -977,7 +1114,18 @@ fn syslog_to_otlp_record(
             own(format!("syslog.sd.{sd_id}.{k}"), v.clone());
         }
     }
-    mark_network_event(&mut attributes, syslog_event_device(&normalized).as_deref());
+    // Which device an event is about, in words: its name here, else the name it gives itself.
+    // Only on what already is a network event: a server's sshd line carries an event's name
+    // without being one (see `SyslogReading::with_device`), and must stay that way.
+    if network_event_name(&attributes).is_some() {
+        let event_device = reading
+            .device
+            .as_ref()
+            .map(|found| found.device.name.clone())
+            .filter(|name| !name.is_empty())
+            .or_else(|| syslog_event_device(normalized));
+        mark_network_event(&mut attributes, event_device.as_deref());
+    }
     let attrs: Vec<KeyValue> = attributes
         .into_iter()
         .filter_map(|(key, value)| match value {
@@ -1011,7 +1159,7 @@ fn syslog_to_otlp_record(
 /// via `ou_monitor::probe_flow_syslog::syslog_message_to_log_item_v3_row` (`#14428`).
 pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     let time = msg.timestamp.unwrap_or_else(Utc::now);
-    let normalized = normalize_parsed_syslog(msg);
+    let normalized = normalize_parsed_syslog(msg, None);
     let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
     let severity =
         u8::try_from(effective_syslog_severity(msg, &normalized).unwrap_or(6)).unwrap_or(6);
@@ -1113,6 +1261,7 @@ async fn syslog_http_ingest(
     let now_ns = datetime_to_unix_nano(Utc::now());
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
     let mut total = 0usize;
+    let mut parsed_lines: Vec<ParsedSyslogMessage> = Vec::new();
 
     // Accept either JSON array/object carrying syslog lines or raw newline-delimited syslog lines
     if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(text.trim()) {
@@ -1128,19 +1277,20 @@ async fn syslog_http_ingest(
                 })
                 .unwrap_or_else(|| item.to_string());
             if let Some(parsed) = parse_syslog_message(&line) {
-                let (svc, host, rec) = syslog_to_otlp_record(&parsed, now_ns);
-                grouped.entry((svc, host)).or_default().push(rec);
-                total += 1;
+                parsed_lines.push(parsed);
             }
         }
     } else {
-        for line in text.lines() {
-            if let Some(parsed) = parse_syslog_message(line) {
-                let (svc, host, rec) = syslog_to_otlp_record(&parsed, now_ns);
-                grouped.entry((svc, host)).or_default().push(rec);
-                total += 1;
-            }
-        }
+        parsed_lines.extend(text.lines().filter_map(parse_syslog_message));
+    }
+
+    // Each line with the network device of the project it names, if the project has it.
+    let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
+    for parsed in &parsed_lines {
+        let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
+        let (svc, host, rec) = syslog_to_otlp_record(parsed, &reading, now_ns);
+        grouped.entry((svc, host)).or_default().push(rec);
+        total += 1;
     }
 
     let resource_logs: Vec<ResourceLogs> = grouped
@@ -1173,7 +1323,15 @@ async fn syslog_http_ingest(
 
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused,
+        )
+        .await?;
     }
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
@@ -2160,6 +2318,7 @@ impl MqttBroker {
             None,
             &otlp_req,
             false,
+            payload.len() as u64,
         )
         .await
         .is_ok();
@@ -3089,6 +3248,7 @@ async fn handle_firehose(
             (!service_name.is_empty()).then_some(service_name.as_str()),
             &req,
             false,
+            total_decoded as u64,
         )
         .await
         {
@@ -3114,6 +3274,7 @@ async fn handle_firehose(
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name.as_str()),
             &req,
+            total_decoded as u64,
         )
         .await
         {
@@ -3537,6 +3698,7 @@ async fn gcp_pubsub_ingest(
         &conn.connection_id,
         (!service_name.is_empty()).then_some(service_name.as_str()),
         &req,
+        decoded_data.len() as u64,
     )
     .await
     .is_err()
@@ -3899,7 +4061,15 @@ async fn vercel_log_drain_ingest(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused,
+        )
+        .await?;
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
@@ -4027,6 +4197,7 @@ async fn pyroscope_ingest(
         &headers,
         &otlp_profiles,
         raw_profile.len() as u64,
+        OverBudget::Refused,
     )
     .await?;
 
@@ -4084,6 +4255,7 @@ async fn pyroscope_push_ingest(
                 &headers,
                 &otlp_req,
                 raw_profile.len() as u64,
+                OverBudget::Refused,
             )
             .await?;
         }
@@ -4388,12 +4560,13 @@ async fn security_events_ingest(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    check_ingestion_budget(
-        &state,
+    let counted = count_batch(
+        budget_gate(&state),
         &policy.project_id,
         &policy.id,
-        BudgetSignal::Logs,
+        BudgetSignal::SecurityEvents,
         decoded.len() as u64,
+        OverBudget::Refused,
     )
     .await?;
     let explicit_format_raw = query
@@ -4442,7 +4615,26 @@ async fn security_events_ingest(
         })
         .collect();
 
-    write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
+    let written = write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await;
+    // Counted at the rows it stored, as Security Events usage is; a batch that
+    // could not be stored, and is sent again, counts nothing.
+    if let (Some(gate), Some(charge)) = (
+        budget_gate(&state),
+        counted.and_then(|counted| counted.charge),
+    ) {
+        let stored_bytes = if written.is_ok() {
+            rows.iter().map(estimate_row_bytes).sum::<u64>()
+        } else {
+            0
+        };
+        gate.settle_charge(&charge, stored_bytes).await;
+    }
+    written?;
+
+    // The rules that run in real time judge them once they can be read.
+    if let (Some(pool), Ok(project)) = (&state.pg_pool, Uuid::parse_str(&policy.project_id)) {
+        ou_security_rules::real_time::screen(pool, project, &rows).await;
+    }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
 }
@@ -4749,6 +4941,7 @@ async fn kubernetes_cost_ingest(
             None,
             &metrics_req,
             true,
+            0,
         )
         .await
         .map_err(map_wire_codec_error)?;
@@ -4931,6 +5124,7 @@ async fn product_analytics_events_ingest(
             None,
             &metrics_req,
             false,
+            body.len() as u64,
         )
         .await;
     }
@@ -5480,7 +5674,7 @@ mod tests {
             "<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
         ).ok_or("the line is read")?;
         let row = syslog_to_log_row("project-1", &msg);
-        let (_, _, record) = syslog_to_otlp_record(&msg, 1);
+        let (_, _, record) = syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), 1);
         for (key, value) in [
             ("event.domain", "network"),
             ("event.name", "interface.down"),
@@ -5541,7 +5735,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let bare = parse_syslog_message("CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4")
             .ok_or("the line is read")?;
-        let (_, _, record) = syslog_to_otlp_record(&bare, 1);
+        let (_, _, record) = syslog_to_otlp_record(&bare, &SyslogReading::without_device(&bare), 1);
         // CEF 8 is an error (syslog 3).
         assert_eq!(record.severity_number, 17);
         assert_eq!(
@@ -5565,7 +5759,11 @@ mod tests {
 
         // The priority says informational: the line's own CEF severity does not change it.
         let with_priority = parse_syslog_message("<134>1 2026-12-11T22:00:00Z fw1 auth - - - CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4").ok_or("the line is read")?;
-        let (_, _, record) = syslog_to_otlp_record(&with_priority, 1);
+        let (_, _, record) = syslog_to_otlp_record(
+            &with_priority,
+            &SyslogReading::without_device(&with_priority),
+            1,
+        );
         assert_eq!(record.severity_number, 9);
         Ok(())
     }

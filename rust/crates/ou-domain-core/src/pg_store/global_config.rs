@@ -533,7 +533,8 @@ impl GlobalConfigStore for PgCoreStore {
                "callAndSmsProvider", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret",
                "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig",
                "serverSendingHealth", "serverSetupChoices",
-               "serverAlertDestinations", "serverProducts"
+               "serverAlertDestinations", "serverProducts",
+               "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
@@ -615,6 +616,14 @@ impl GlobalConfigStore for PgCoreStore {
             config.sms_set_up_problem = sms_problem;
             config.call_set_up_problem = call_problem;
             config.twilio_configured = twilio_ok;
+            // `ServerChannelSetup.getExtendedSetUpProblem`: set, whether or not it decrypts.
+            let has_text = |column: &str| -> Result<bool, sqlx::Error> {
+                let value: Option<String> = row.try_get(column)?;
+                Ok(value.is_some_and(|value| !value.trim().is_empty()))
+            };
+            config.whatsapp_set_up =
+                has_text("metaWhatsAppAccessToken")? && has_text("metaWhatsAppPhoneNumberId")?;
+            config.telegram_set_up = has_text("telegramBotToken")?;
 
             let setup_choices_raw: Option<Value> = row.try_get("serverSetupChoices")?;
             let (choices_map, hidden) = parse_setup_choices_json(setup_choices_raw.as_ref());

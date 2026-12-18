@@ -406,7 +406,7 @@ fn is_granted_any(
 
 /// `HeldPermissionsUtil.holdsAnyOf`: granted one of `accepted` (or the
 /// wildcard), and blocked from none of them.
-fn holds_any_of(
+pub(crate) fn holds_any_of(
     props: &InteractionProps,
     accepted: &[&str],
     wildcard: Option<&str>,

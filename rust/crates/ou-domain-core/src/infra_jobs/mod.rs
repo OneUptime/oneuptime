@@ -31,6 +31,7 @@ pub mod alert_policies;
 pub mod auto_import;
 pub mod connection_reads;
 pub mod connection_tests;
+pub mod controller_device_add;
 pub mod discovered_device_age_out;
 pub mod discovered_inventory;
 pub mod discovery_imports;
@@ -52,6 +53,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     auto_import::register_executors(registry, deps);
     connection_reads::register_executors(registry, deps);
     connection_tests::register_executors(registry, deps);
+    controller_device_add::register_executors(registry, deps);
     discovered_device_age_out::register_executors(registry, deps);
     discovered_inventory::register_executors(registry, deps);
     discovery_imports::register_executors(registry, deps);

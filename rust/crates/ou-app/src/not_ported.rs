@@ -132,13 +132,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking a log line is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-log-lines/check",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Checking an address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block/check",
@@ -294,16 +287,10 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
+        answer: "OneUptime AI's fixes from a profile are not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/ai-investigation/code-fix-suggestion",
-            "POST /api/ai-investigation/create-fix-task",
-            "POST /api/ai-investigation/create-performance-fix-task",
             "POST /api/ai-investigation/create-profile-fix-task",
-            "POST /api/ai-investigation/create-telemetry-improvement-task",
-            "POST /api/ai-investigation/performance-fix-suggestion",
             "POST /api/ai-investigation/profile-fix-suggestion",
-            "POST /api/ai-investigation/telemetry-improvement-suggestion",
         ],
         issue: 14464,
     },
@@ -312,7 +299,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/cloud-savings/fix-in-code",
         ],
-        issue: 14468,
+        issue: 14929,
     },
     NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
@@ -357,13 +344,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading how long security events are kept is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/retention",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",
@@ -385,23 +365,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading the events your rules did not check is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/late-arrivals",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading what OneUptime protects is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-protected-entity/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading what your rules could not count is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/uncounted",
         ],
         issue: 14511,
     },
@@ -478,13 +444,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14510,
     },
     NotPortedRoute {
-        answer: "Testing a workspace summary is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-notification-summary/test/:workspaceNotificationSummaryId",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -532,11 +491,18 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
     },
     NotPortedHook {
-        table: "CloudAccount",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
+        table: "CephCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "CloudResource",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and named one after its identifier, stored trimmed.",
     },
     NotPortedHook {
         table: "DashboardOIDC",
@@ -560,6 +526,27 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
     },
     NotPortedHook {
+        table: "DatabaseServer",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "DockerHost",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "DockerSwarmCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "FormOIDC",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -574,11 +561,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
     },
     NotPortedHook {
-        table: "HostConnectionTest",
-        when: &[When::Create],
+        table: "Host",
+        when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked protocol, address, fingerprint and credentials, and filled them from a saved host or its credential profile.",
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "Incident",
@@ -602,6 +589,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
     },
     NotPortedHook {
+        table: "KubernetesCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "Monitor",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -609,39 +603,32 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
     },
     NotPortedHook {
-        table: "NetworkDeviceAutoImportRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked that a picked monitor template's steps make a device's monitor: a Network Device template's steps, a Port template's ports, and a web template's URL with a host a device's address can take.",
-    },
-    NotPortedHook {
         table: "OnCallDutyPolicy",
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules, owners or overrides changed.",
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules or owners changed.",
     },
     NotPortedHook {
-        table: "OnCallDutyPolicyUserOverride",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Checked override times, people and team permissions, refused overlapping overrides, protected past ones, posted feed and Slack or Teams messages and refreshed the roster at once.",
-    },
-    NotPortedHook {
-        table: "OpenStackCloudCheck",
+        table: "OpenStackCloud",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14523,
-        missing: "Allowed one check per cloud, validated settings against the cloud's credentials, regions and lifecycle, filled secret-saved flags and due times, bumped the settings version and logged who changed what.",
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
-        table: "OpenStackCloudConnectionTest",
-        when: &[When::Create],
+        table: "PodmanHost",
+        when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14523,
-        missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "ProxmoxCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ResourceAiAgent",
@@ -649,6 +636,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
+    },
+    NotPortedHook {
+        table: "RumApplication",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
     },
     NotPortedHook {
         table: "ScheduledMaintenance",
@@ -665,6 +659,20 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
+        table: "ServerlessFunction",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
+    },
+    NotPortedHook {
+        table: "Service",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored.",
+    },
+    NotPortedHook {
         table: "StatusPagePrivateUserSession",
         when: &[When::Update],
         gap: Gap::NotRun,
@@ -672,32 +680,25 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
     },
     NotPortedHook {
-        table: "StorageArrayConnection",
+        table: "StorageArray",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked and normalized platform, address and credentials, named unnamed connections, marked the password set, and collected again with a probe wake-up after an edit.",
-    },
-    NotPortedHook {
-        table: "StorageArrayConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored.",
     },
     NotPortedHook {
         table: "TelemetryIngestionTeamLabelBudget",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Held a team's or a label's telemetry to its daily budget at ingest, and told ingest of a changed budget at once: ingest reads none of these budgets.",
+        missing: "Told ingest of a changed budget at once on the server that saved it; ingest reads a changed budget again within a minute.",
     },
     NotPortedHook {
         table: "UserOnCallLogTimeline",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Looked again at a level once one of its notifications was reported undelivered, and moved its run on at once when none of the level's pages could reach anybody; an answer an alternative provider's keypad or a custom channel's button writes straight to the table redraws neither the run's chat message nor the step's channel list.",
+        missing: "Drew the run's chat message and the step's channel list again when a page was answered on an alternative phone provider's keypad or by a custom channel's button: those answers are written straight to the table.",
     },
     NotPortedHook {
         table: "UserSession",
@@ -707,11 +708,18 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
-        table: "XcpNgConnectionTest",
-        when: &[When::Create],
+        table: "VMwareVCenter",
+        when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "XcpNgPool",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 

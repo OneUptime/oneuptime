@@ -20,6 +20,7 @@ use ou_db_pg::{
     UpdateBy,
 };
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 
 /// Maximum number of dashboards allowed per project on the Free plan.
 pub const ALLOWED_DASHBOARD_COUNT_IN_FREE_PLAN: u64 = 1;
@@ -238,6 +239,95 @@ fn unwrap_component_entry(entry: Value) -> Value {
     current
 }
 
+/// The stored widget list of an unwrapped config, each entry read as the widget it holds
+/// (`StoredDashboardViewConfig.getComponentEntries`): junk entries included, in order.
+pub fn dashboard_component_entries(config: &Map<String, Value>) -> Vec<Value> {
+    get_component_list(config)
+        .into_iter()
+        .map(unwrap_component_entry)
+        .collect()
+}
+
+/// The id a stored `componentId` names (`StoredDashboardViewConfig.getComponentIdString`): a text,
+/// a finite number, or the `{_type: "ObjectID", value}` an ObjectID is stored as.
+pub fn dashboard_component_id(component_id: &Value) -> Option<String> {
+    match component_id {
+        Value::String(text) => Some(js::trim(text).to_string()).filter(|id| !id.is_empty()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Object(record) => {
+            let is_object_id = record
+                .get("_type")
+                .is_none_or(|kind| kind.as_str() == Some("ObjectID"));
+            record
+                .get("value")
+                .and_then(Value::as_str)
+                .map(js::trim)
+                .filter(|id| is_object_id && !id.is_empty())
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+/// The namespace of the ids derived for widgets stored without one (`COMPONENT_ID_NAMESPACE`).
+const COMPONENT_ID_NAMESPACE: &str = "8000";
+
+/// Every id given a usable one (`assignIds`): the first holder of an id keeps it, and a missing id
+/// or one an earlier entry took gets a derived one that no entry holds.
+fn assign_ids(ids: &[Option<String>], namespace: &str) -> Vec<String> {
+    let held: HashSet<&str> = ids.iter().flatten().map(String::as_str).collect();
+    let mut claimed: HashSet<String> = HashSet::new();
+    let mut sequence: u64 = 0;
+    ids.iter()
+        .map(|id| {
+            if let Some(id) = id.as_ref().filter(|id| !claimed.contains(*id)) {
+                claimed.insert(id.clone());
+                return id.clone();
+            }
+            loop {
+                sequence += 1;
+                let derived = format!("00000000-0000-4000-{namespace}-{sequence:012x}");
+                if !held.contains(derived.as_str()) && claimed.insert(derived.clone()) {
+                    return derived;
+                }
+            }
+        })
+        .collect()
+}
+
+/// The id each stored entry is drawn under, in order (`StoredDashboardViewConfig.getComponentIds`):
+/// none for an entry no widget is read from.
+pub fn dashboard_component_ids(entries: &[Value]) -> Vec<Option<String>> {
+    let own: Vec<Option<String>> = entries
+        .iter()
+        .filter(|entry| entry.is_object())
+        .map(|entry| entry.get("componentId").and_then(dashboard_component_id))
+        .collect();
+    let mut assigned = assign_ids(&own, COMPONENT_ID_NAMESPACE).into_iter();
+    entries
+        .iter()
+        .map(|entry| {
+            if entry.is_object() {
+                assigned.next()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// A stored widget entry with its `arguments` written as JSON text read as the object that text
+/// says (`StoredDashboardViewConfig.withArgumentsRead`); any other entry as it is.
+pub fn with_dashboard_arguments_read(entry: &Map<String, Value>) -> Map<String, Value> {
+    let mut read = entry.clone();
+    if let Some(text @ Value::String(_)) = entry.get("arguments") {
+        if let Some(arguments @ Value::Object(_)) = read_json_text(text) {
+            read.insert("arguments".to_string(), arguments);
+        }
+    }
+    read
+}
+
 /// Counts valid widget entries inside a stored `dashboardViewConfig`, matching
 /// `StoredDashboardViewConfig.read(value).components.length`.
 pub fn count_dashboard_components(value: &Value) -> usize {
@@ -370,6 +460,60 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn widgets_are_read_from_their_entries_and_drawn_under_their_ids() {
+        let config = unwrap_dashboard_view_config(&json!({
+            "_type": "DashboardViewConfig",
+            "value": {
+                "components": [
+                    { "componentType": "LogStream", "componentId": " ABC " },
+                    "junk",
+                    { "_type": "DashboardComponent", "value": "{\"componentType\":\"TraceChart\"}" },
+                    { "componentType": "Text", "componentId": "ABC" },
+                    { "componentType": "Text", "componentId": { "_type": "ObjectID", "value": "00000000-0000-4000-8000-000000000001" } },
+                    { "componentType": "Text", "componentId": 7 },
+                ],
+            },
+        }));
+        let entries = dashboard_component_entries(&config);
+        assert_eq!(entries.len(), 6);
+        assert_eq!(entries[1], json!("junk"));
+        assert_eq!(entries[2], json!({ "componentType": "TraceChart" }));
+        // The first holder keeps an id; a widget with none or a taken one gets a derived one no
+        // widget holds.
+        assert_eq!(
+            dashboard_component_ids(&entries),
+            vec![
+                Some("ABC".to_string()),
+                None,
+                Some("00000000-0000-4000-8000-000000000002".to_string()),
+                Some("00000000-0000-4000-8000-000000000003".to_string()),
+                Some("00000000-0000-4000-8000-000000000001".to_string()),
+                Some("7".to_string()),
+            ]
+        );
+        assert_eq!(
+            dashboard_component_id(&json!({ "_type": "Text", "value": "x" })),
+            None
+        );
+
+        let entry = |arguments: Value| {
+            let Value::Object(entry) =
+                json!({ "componentType": "LogChart", "arguments": arguments })
+            else {
+                return Map::new();
+            };
+            with_dashboard_arguments_read(&entry)
+        };
+        assert_eq!(
+            entry(json!("{\"bodyContains\":\"timeout\"}"))["arguments"],
+            json!({ "bodyContains": "timeout" })
+        );
+        // Text that says no object is left as it is.
+        assert_eq!(entry(json!("[1]"))["arguments"], json!("[1]"));
+        assert_eq!(entry(json!({ "a": 1 }))["arguments"], json!({ "a": 1 }));
+    }
 
     #[test]
     fn unwrap_and_count_components_across_shapes() -> TestResult {
