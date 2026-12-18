@@ -44,6 +44,29 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 const TENANT: &str = "11111111-2222-4333-8444-555555555555";
 const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
@@ -755,8 +778,12 @@ async fn a_role_given_on_an_incident_is_told_in_its_channel() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_card() -> TestResult {
+#[test]
+fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_card() -> TestResult {
+    on_a_deep_stack(an_episode_a_grouping_rule_opens_opening_its_channel)
+}
+
+async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
     let Some(world) = World::new().await? else {
         return Ok(());
     };

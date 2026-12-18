@@ -64,6 +64,29 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
     find_table(name).ok_or_else(|| format!("missing table {name}").into())
 }
@@ -604,8 +627,12 @@ async fn active_incidents_list_and_count_live_pg_parity() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestResult {
+#[test]
+fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestResult {
+    on_a_deep_stack(activity_feeds_follow_up_queues_and_internal_notes)
+}
+
+async fn activity_feeds_follow_up_queues_and_internal_notes() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     ensure_ou_jobs_table(&pool).await?;
     let (project_id, user_a, user_b) = seed_project_and_users(&pool).await?;
