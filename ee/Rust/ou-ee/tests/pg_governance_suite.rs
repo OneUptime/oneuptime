@@ -1,7 +1,6 @@
 //! Comprehensive PostgreSQL, ClickHouse, Valkey & HTTP tests for `pg_governance`:
 //! `PgAuditLogRecorder` (`AuditEmitter` + `AuditLog:EndSessionsThatRanOut`),
-//! `PostgresToolSet` (`pg_dump`/`pg_restore`), branding, help & support,
-//! team compliance, session-length preview, audit log export, backups,
+//! branding, help & support, team compliance, session-length preview, audit log export,
 //! custom notification channels, and live AdminHealth cluster/query console.
 
 #[path = "support/clickhouse.rs"]
@@ -9,17 +8,12 @@ mod clickhouse;
 #[path = "support/identity.rs"]
 mod identity;
 
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
-use axum::body::{Body, Bytes};
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -29,37 +23,28 @@ use identity::{tenant, Header, Identities};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_config::{EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
 use ou_db_pg::{find_table, AuditEmitter, AuditEvent, SignInSettingsClearedAudit};
-use ou_ee::audit_export::SessionAuditDetails;
-use ou_ee::backup_scheduler::BackupScheduler;
 use ou_ee::governance::{
-    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
-    build_pg_custom_channel_router, build_pg_help_and_support_router,
-    build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
-    build_postgres_tool_env, candidate_postgres_bin_dirs, find_postgres_tool_sets,
-    format_pg_active_query, format_pg_blocked_session, format_pg_vacuum_progress,
-    get_postgres_major, map_pg_statements_result, parse_postgres_tool_version,
-    pick_postgres_tool_set, resolve_backup_storage_dir, run_postgres_tool, summarize_tool_error,
-    verify_safe_artifact_path, PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
-    ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE, BACKUP_POSTGRES_BIN_DIR_ENV,
-    BACKUP_STORAGE_DIR_ENV,
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
+    build_pg_help_and_support_router, build_pg_session_length_router,
+    build_pg_team_compliance_router, build_pg_white_label_router, format_pg_active_query,
+    format_pg_blocked_session, format_pg_vacuum_progress, map_pg_statements_result,
+    PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore, ACTIVITY_QUERY_TEXT_LENGTH,
+    AUDIT_LOG_CH_TABLE,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
     LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
-use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_governance::{
-    build_redacted_audit_changes, resolve_audit_resource_metadata,
-    resolve_safe_backup_artifact_path, AuditLogExportRunOptions,
+    build_redacted_audit_changes, resolve_audit_resource_metadata, AuditLogExportRunOptions,
 };
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
 };
-use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -148,25 +133,6 @@ async fn send(
     let bytes = resp.into_body().collect().await?.to_bytes();
     let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok((status, val))
-}
-
-/// Runs what `Backup:RunBackups` runs until nothing more starts: each tick, and the run it
-/// started, which goes on after the tick returned, to its end. How many things the ticks did.
-async fn run_backups(
-    store: &Arc<PgGovernanceStore>,
-    env: &EnvSource,
-    now: chrono::DateTime<Utc>,
-) -> Result<u64, Box<dyn std::error::Error>> {
-    let scheduler = BackupScheduler::new(Arc::clone(store), Arc::new(Semaphore::in_process()));
-    let mut done = 0u64;
-    loop {
-        let tick = scheduler.tick(env, true, now).await?;
-        done += tick.count();
-        if tick.started.is_none() {
-            return Ok(done);
-        }
-        scheduler.wait_for_current_run().await;
-    }
 }
 
 async fn closed_pool() -> PgPool {
@@ -521,110 +487,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
 }
 
 #[tokio::test]
-async fn postgres_backup_tools_discovery_selection_and_execution() -> TestResult {
-    assert_eq!(
-        parse_postgres_tool_version("pg_dump (PostgreSQL) 16.4 (Debian 16.4-1)"),
-        Some((16, "16.4".to_string()))
-    );
-    assert_eq!(parse_postgres_tool_version("not postgres"), None);
-    assert_eq!(get_postgres_major(160_004), 16);
-
-    let dir = tempfile::TempDir::new()?;
-    let dump_path = dir.path().join("pg_dump");
-    let restore_path = dir.path().join("pg_restore");
-    let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"pg_dump (PostgreSQL) 16.4\"; exit 0; fi\nif [ \"$1\" = \"--fail\" ]; then echo \"pg_dump: error: simulated boom\" >&2; exit 2; fi\necho \"DUMP_OK\"\n";
-    std::fs::write(&dump_path, script)?;
-    std::fs::write(&restore_path, script)?;
-    std::fs::set_permissions(&dump_path, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::set_permissions(&restore_path, std::fs::Permissions::from_mode(0o755))?;
-
-    // Also test PATH scanning (duplicate entries, empty entry, unparseable binary, non-executable binary)
-    // and nonexistent tool execution error.
-    let bad_dir = tempfile::TempDir::new()?;
-    let bad_ver = bad_dir.path().join("pg_dump");
-    let bad_rest = bad_dir.path().join("pg_restore");
-    std::fs::write(&bad_ver, "#!/bin/sh\necho \"not a version\"\n")?;
-    std::fs::write(&bad_rest, "#!/bin/sh\necho ok\n")?;
-    std::fs::set_permissions(&bad_ver, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::set_permissions(&bad_rest, std::fs::Permissions::from_mode(0o755))?;
-
-    let unexec_dir = tempfile::TempDir::new()?;
-    let unexec_dump = unexec_dir.path().join("pg_dump");
-    let unexec_rest = unexec_dir.path().join("pg_restore");
-    std::fs::write(&unexec_dump, "#!/nonexistent/interp\n")?;
-    std::fs::write(&unexec_rest, "#!/bin/sh\n")?;
-    std::fs::set_permissions(&unexec_dump, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::set_permissions(&unexec_rest, std::fs::Permissions::from_mode(0o755))?;
-
-    let path_str = format!(
-        "{}:::{}:{}:{}",
-        dir.path().display(),
-        dir.path().display(),
-        bad_dir.path().display(),
-        unexec_dir.path().display(),
-    );
-    // 0. Empty env (neither BACKUP_POSTGRES_BIN_DIR nor PATH) scans default system dirs only.
-    let empty_env = EnvSource::from_pairs(std::iter::empty::<(&str, &str)>());
-    assert!(!candidate_postgres_bin_dirs(&empty_env).is_empty());
-
-    // 1. Default + PATH scan (without BACKUP_POSTGRES_BIN_DIR) covers system dirs, PATH dedup,
-    //    empty entries, unparseable binary, and non-executable binary.
-    let path_env = EnvSource::from_pairs([("PATH", path_str.as_str())]);
-    assert!(!candidate_postgres_bin_dirs(&path_env).is_empty());
-    let path_sets = find_postgres_tool_sets(&path_env);
-    assert!(path_sets.iter().any(|s| s.major == 16));
-
-    // 2. Explicit BACKUP_POSTGRES_BIN_DIR honors the operator's override exclusively, so
-    //    host-installed PostgreSQL binaries never shadow or break version selection.
-    let custom_env = EnvSource::from_pairs([
-        (
-            BACKUP_POSTGRES_BIN_DIR_ENV,
-            dir.path().to_str().ok_or("non-utf8 temp dir")?,
-        ),
-        ("PATH", path_str.as_str()),
-    ]);
-    assert_eq!(
-        candidate_postgres_bin_dirs(&custom_env),
-        vec![dir.path().to_path_buf()]
-    );
-    let sets = find_postgres_tool_sets(&custom_env);
-    assert_eq!(sets.len(), 1);
-    let picked = pick_postgres_tool_set(&sets, 16, 15)?;
-    assert_eq!(picked.major, 16);
-    assert!(pick_postgres_tool_set(&sets, 17, 15).is_err());
-    assert!(pick_postgres_tool_set(&[], 16, 15).is_err());
-
-    let pg_settings = PostgresSettings {
-        host: "127.0.0.1".to_string(),
-        port: 5432,
-        username: "postgres".to_string(),
-        password: "pw".to_string(),
-        database: "oneuptime".to_string(),
-        connect_timeout_ms: 5000,
-        tls: None,
-    };
-    let tool_env = build_postgres_tool_env(&pg_settings);
-    assert!(tool_env.iter().any(|(k, _)| *k == "PGHOST"));
-
-    let out = run_postgres_tool(&picked.pg_dump, &[], &tool_env).await?;
-    assert!(String::from_utf8_lossy(&out).contains("DUMP_OK"));
-    assert!(
-        run_postgres_tool(Path::new("/nonexistent/pg_dump_xyz"), &[], &tool_env)
-            .await
-            .is_err()
-    );
-    let err = run_postgres_tool(&picked.pg_dump, &["--fail"], &tool_env)
-        .await
-        .err()
-        .ok_or("expected failure")?;
-    assert!(err.contains("simulated boom"));
-    assert_eq!(summarize_tool_error(""), "");
-    assert_eq!(summarize_tool_error("line 1\nline 2"), "line 2");
-    Ok(())
-}
-
-#[tokio::test]
-async fn pg_governance_store_and_all_8_routers() -> TestResult {
+async fn pg_governance_store_and_its_routers() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1267,432 +1130,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     assert_eq!(links["helpLink"]["choice"], "link");
     assert_eq!(links["helpLink"]["value"], "https://support.acme.test");
 
-    // ---- 6. Backup Router + Real pg_dump/pg_restore Execution & Path Safety ----
-    let bk_storage = tempfile::TempDir::new()?;
-    let bk_storage_str = bk_storage.path().to_str().ok_or("bad storage tmp dir")?;
-    let empty_bin_dir = tempfile::TempDir::new()?;
-    let empty_bin_str = empty_bin_dir.path().to_str().ok_or("bad empty bin dir")?;
-    let bk_env_no_tools = EnvSource::from_pairs([
-        (BACKUP_STORAGE_DIR_ENV, bk_storage_str),
-        (BACKUP_POSTGRES_BIN_DIR_ENV, empty_bin_str),
-    ]);
-    store.set_backup_env(bk_env_no_tools.clone());
-
-    // Safe path helpers reject traversal, NUL bytes, escaping absolute paths, symlinks escaping
-    // the backup root, and directories, and default to temp_dir when env is unset.
-    let default_dir = resolve_backup_storage_dir(None, &EnvSource::new())?;
-    assert!(default_dir.is_dir());
-    assert!(resolve_backup_storage_dir(Some("../escape"), &bk_env_no_tools).is_err());
-    assert!(resolve_backup_storage_dir(Some("bad\0path"), &bk_env_no_tools).is_err());
-    assert!(resolve_backup_storage_dir(Some("/etc"), &bk_env_no_tools).is_err());
-    let outside_dir = tempfile::TempDir::new()?;
-    let symlink_escape = bk_storage.path().join("escape_link");
-    std::os::unix::fs::symlink(outside_dir.path(), &symlink_escape)?;
-    assert!(resolve_backup_storage_dir(Some("escape_link"), &bk_env_no_tools).is_err());
-    assert!(resolve_backup_storage_dir(Some("escape_link/nested"), &bk_env_no_tools).is_err());
-    assert!(!outside_dir.path().join("nested").exists());
-    assert!(resolve_backup_storage_dir(
-        Some(symlink_escape.to_str().ok_or("bad symlink path")?),
-        &bk_env_no_tools,
-    )
-    .is_err());
-    let sub_dir = resolve_backup_storage_dir(Some("nightly"), &bk_env_no_tools)?;
-    assert!(sub_dir.starts_with(std::fs::canonicalize(bk_storage.path())?));
-    let abs_inside = bk_storage.path().join("daily");
-    let abs_resolved = resolve_backup_storage_dir(
-        Some(abs_inside.to_str().ok_or("bad path")?),
-        &bk_env_no_tools,
-    )?;
-    assert!(abs_resolved.starts_with(std::fs::canonicalize(bk_storage.path())?));
-    assert!(verify_safe_artifact_path("", bk_storage.path()).is_err());
-    assert!(verify_safe_artifact_path("../outside", bk_storage.path()).is_err());
-    assert!(verify_safe_artifact_path("/etc/hosts", bk_storage.path()).is_err());
-    assert!(
-        verify_safe_artifact_path(sub_dir.to_str().ok_or("bad dir")?, bk_storage.path()).is_err()
-    );
-
-    let bk = build_pg_backup_router(state.clone(), ids.auth());
-    assert_eq!(
-        send(&bk, "GET", "/backup/overview", &[user], None).await?.0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        send(&bk, "GET", "/backup/overview", &[admin], None)
-            .await?
-            .0,
-        StatusCode::OK
-    );
-    let (st_run1, run1_body) =
-        send(&bk, "POST", "/backup/run-now", &[admin], Some(json!({}))).await?;
-    assert_eq!(st_run1, StatusCode::OK);
-    let cancel_run_id = run1_body["id"]
-        .as_str()
-        .ok_or("missing run id")?
-        .to_string();
-    assert_eq!(
-        send(&bk, "POST", "/backup/find", &[admin], Some(json!({})))
-            .await?
-            .0,
-        StatusCode::OK
-    );
-    // /backup/test fails cleanly when pg_dump/pg_restore are missing OR traversal path is passed.
-    assert_eq!(
-        send(&bk, "POST", "/backup/test", &[admin], Some(json!({})))
-            .await?
-            .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/test",
-            &[admin],
-            Some(json!({"config": {"path": "../../../etc"}}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    // /backup/cancel transitions a queued run to 'cancelled' and rejects already-cancelled runs.
-    assert_eq!(
-        send(&bk, "POST", "/backup/cancel", &[admin], Some(json!({})))
-            .await?
-            .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/cancel",
-            &[admin],
-            Some(json!({"backupRunId": Uuid::new_v4().to_string()}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    let (st_cancel, cancel_res) = send(
-        &bk,
-        "POST",
-        "/backup/cancel",
-        &[admin],
-        Some(json!({"backupRunId": cancel_run_id})),
-    )
-    .await?;
-    assert_eq!(st_cancel, StatusCode::OK);
-    assert_eq!(cancel_res["status"], "cancelled");
-    assert_eq!(cancel_res["isCancelled"], true);
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/cancel",
-            &[admin],
-            Some(json!({"backupRunId": cancel_run_id}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    // /backup/delete soft-deletes the cancelled run (no artifact on disk).
-    let (st_del_cancel, del_cancel) = send(
-        &bk,
-        "POST",
-        "/backup/delete",
-        &[admin],
-        Some(json!({"backupRunId": cancel_run_id})),
-    )
-    .await?;
-    assert_eq!(st_del_cancel, StatusCode::OK);
-    assert_eq!(del_cancel["deleted"], true);
-    assert_eq!(del_cancel["artifactDeleted"], false);
-
-    // Scheduled backup without tools transitions queued run through running -> failed.
-    sqlx::query(
-        r#"INSERT INTO "BackupSetting" (_id, version, "destinationType", "isEnabled", "nextBackupAt")
-           VALUES ($1, 1, 'local', true, $2)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(Utc::now() - ChronoDuration::minutes(5))
-    .execute(&pool)
-    .await?;
-    assert!(run_backups(&store, &bk_env_no_tools, Utc::now()).await? >= 2);
-
-    // Install realistic pg_dump & pg_restore executable scripts handling --version, --format=custom, --list, --clean.
-    let bk_dir = tempfile::TempDir::new()?;
-    let bk_dump = bk_dir.path().join("pg_dump");
-    let bk_rest = bk_dir.path().join("pg_restore");
-    let dump_script = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "pg_dump (PostgreSQL) 18.1"
-  exit 0
-fi
-if [ "$PGDATABASE" = "empty_dump_db" ]; then
-  exit 0
-fi
-printf "PGDMP\x01\x0e\x00oneuptime-dump-payload\n"
-"#;
-    let restore_script = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "pg_restore (PostgreSQL) 18.1"
-  exit 0
-fi
-if [ "$1" = "--list" ]; then
-  if [ ! -f "$2" ]; then
-    echo "pg_restore: error: could not open input file" >&2
-    exit 1
-  fi
-  echo "; Archive created"
-  echo "1; 1259 16384 TABLE public Project postgres"
-  echo "2; 1259 16385 TABLE public User postgres"
-  exit 0
-fi
-has_db=0
-for arg in "$@"; do
-  case "$arg" in --dbname=*) has_db=1 ;; esac
-  last="$arg"
-done
-if [ "$has_db" -ne 1 ]; then
-  echo "pg_restore: error: one of -d/--dbname and -f/--file must be specified" >&2
-  exit 1
-fi
-if [ ! -f "$last" ]; then
-  echo "pg_restore: error: input file missing" >&2
-  exit 1
-fi
-exit 0
-"#;
-    std::fs::write(&bk_dump, dump_script)?;
-    std::fs::write(&bk_rest, restore_script)?;
-    std::fs::set_permissions(&bk_dump, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::set_permissions(&bk_rest, std::fs::Permissions::from_mode(0o755))?;
-    let bk_env = EnvSource::from_pairs([
-        (
-            BACKUP_POSTGRES_BIN_DIR_ENV,
-            bk_dir.path().to_str().ok_or("bad tmp dir")?,
-        ),
-        (BACKUP_STORAGE_DIR_ENV, bk_storage_str),
-    ]);
-    store.set_backup_env(bk_env.clone());
-
-    // /backup/test succeeds with real storage write/read/delete probe + tool selection!
-    let (st_test, test_res) = send(&bk, "POST", "/backup/test", &[admin], Some(json!({}))).await?;
-    assert_eq!(st_test, StatusCode::OK);
-    assert_eq!(test_res["ok"], true);
-    assert_eq!(test_res["toolVersion"], "18.1");
-
-    // /backup/run-now + Backup:RunBackups executes pg_dump, writes real artifact file, sets location + size + manifest!
-    let (st_rn, rn_body) = send(&bk, "POST", "/backup/run-now", &[admin], Some(json!({}))).await?;
-    assert_eq!(st_rn, StatusCode::OK);
-    let completed_backup_id = rn_body["id"].as_str().ok_or("missing run id")?.to_string();
-    // Deleting an active run is refused until cancelled/finished.
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/delete",
-            &[admin],
-            Some(json!({"backupRunId": completed_backup_id}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert!(run_backups(&store, &bk_env, Utc::now()).await? >= 1);
-
-    // Verify real artifact exists on disk and /backup/restore-preview inspects its TOC via pg_restore --list!
-    let (st_prev, prev_res) = send(
-        &bk,
-        "POST",
-        "/backup/restore-preview",
-        &[admin],
-        Some(json!({"backupRunId": completed_backup_id})),
-    )
-    .await?;
-    assert_eq!(st_prev, StatusCode::OK);
-    assert_eq!(prev_res["ok"], true);
-    assert_eq!(prev_res["tocEntries"], 2);
-    assert!(prev_res["sizeInBytes"].as_u64().unwrap_or(0) > 0);
-    let artifact_path = prev_res["location"]
-        .as_str()
-        .ok_or("missing artifact location")?
-        .to_string();
-    assert!(Path::new(&artifact_path).is_file());
-    // Preview unknown run -> 400.
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/restore-preview",
-            &[admin],
-            Some(json!({"backupRunId": Uuid::new_v4().to_string()}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-
-    // /backup/restore requires confirmation == "restore", runs real pg_restore, and records completed restore BackupRun!
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/restore",
-            &[admin],
-            Some(json!({"backupRunId": completed_backup_id, "confirmation": "wrong"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/restore",
-            &[admin],
-            Some(json!({"backupRunId": Uuid::new_v4().to_string(), "confirmation": "restore"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    let (st_rest, rest_res) = send(
-        &bk,
-        "POST",
-        "/backup/restore",
-        &[admin],
-        Some(json!({"backupRunId": completed_backup_id, "confirmation": "restore"})),
-    )
-    .await?;
-    assert_eq!(st_rest, StatusCode::OK);
-    assert_eq!(rest_res["status"], "succeeded");
-    let restore_run_id = rest_res["backupRunId"]
-        .as_str()
-        .ok_or("missing restore run id")?
-        .to_string();
-    // Preview & restore on a non-backup (`kind = 'restore'`) run are rejected.
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/restore-preview",
-            &[admin],
-            Some(json!({"backupRunId": restore_run_id}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/restore",
-            &[admin],
-            Some(json!({"backupRunId": restore_run_id, "confirmation": "restore"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Exercise queued restore runs in Backup:RunBackups (missing restoredBackupRunId, missing source location, and valid restore) + empty pg_dump failure!
-    let bad_restore_missing_src = Uuid::new_v4();
-    let empty_loc_backup = Uuid::new_v4();
-    let bad_restore_no_loc = Uuid::new_v4();
-    let ok_queued_restore = Uuid::new_v4();
-    let completed_backup_uuid = Uuid::parse_str(&completed_backup_id)?;
-    sqlx::query(
-        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "restoredBackupRunId", "startedAt")
-           VALUES ($1, 1, 'restore', 'manual', 'queued', NULL, NOW()),
-                  ($2, 1, 'backup', 'manual', 'succeeded', NULL, NOW()),
-                  ($3, 1, 'restore', 'manual', 'queued', $2, NOW()),
-                  ($4, 1, 'restore', 'manual', 'queued', $5, NOW())"#,
-    )
-    .bind(bad_restore_missing_src)
-    .bind(empty_loc_backup)
-    .bind(bad_restore_no_loc)
-    .bind(ok_queued_restore)
-    .bind(completed_backup_uuid)
-    .execute(&pool)
-    .await?;
-    assert!(run_backups(&store, &bk_env, Utc::now()).await? >= 3);
-    // Empty pg_dump output fails cleanly.
-    let empty_dump_env = EnvSource::from_pairs([
-        (
-            BACKUP_POSTGRES_BIN_DIR_ENV,
-            bk_dir.path().to_str().ok_or("bad tmp dir")?,
-        ),
-        (BACKUP_STORAGE_DIR_ENV, bk_storage_str),
-        ("DATABASE_NAME", "empty_dump_db"),
-    ]);
-    let _ = send(&bk, "POST", "/backup/run-now", &[admin], Some(json!({}))).await?;
-    assert!(run_backups(&store, &empty_dump_env, Utc::now()).await? >= 1);
-
-    // /backup/restore fails cleanly (and marks restore row failed) when source backup has no artifact.
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/restore",
-            &[admin],
-            Some(json!({"backupRunId": empty_loc_backup.to_string(), "confirmation": "restore"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    // /backup/delete removes the actual artifact file on disk and soft-deletes the row; deleting unknown run -> 400.
-    assert_eq!(
-        send(
-            &bk,
-            "POST",
-            "/backup/delete",
-            &[admin],
-            Some(json!({"backupRunId": Uuid::new_v4().to_string()}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    let (st_del, del_res) = send(
-        &bk,
-        "POST",
-        "/backup/delete",
-        &[admin],
-        Some(json!({"backupRunId": completed_backup_id})),
-    )
-    .await?;
-    assert_eq!(st_del, StatusCode::OK);
-    assert_eq!(del_res["deleted"], true);
-    assert_eq!(del_res["artifactDeleted"], true);
-    assert!(!Path::new(&artifact_path).exists());
-    // Deleting a run whose artifact file is already missing soft-deletes cleanly with artifactDeleted=false.
-    let missing_artifact_run = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, location, "startedAt")
-           VALUES ($1, 1, 'backup', 'manual', 'succeeded', $2, NOW())"#,
-    )
-    .bind(missing_artifact_run)
-    .bind(&artifact_path)
-    .execute(&pool)
-    .await?;
-    let (st_del_missing, del_missing) = send(
-        &bk,
-        "POST",
-        "/backup/delete",
-        &[admin],
-        Some(json!({"backupRunId": missing_artifact_run.to_string()})),
-    )
-    .await?;
-    assert_eq!(st_del_missing, StatusCode::OK);
-    assert_eq!(del_missing["deleted"], true);
-    assert_eq!(del_missing["artifactDeleted"], false);
-
-    // ---- 7. CustomNotificationChannel Router + SSRF-Pinned Dispatch + Fan-Out Job ----
+    // ---- 6. CustomNotificationChannel Router + SSRF-Pinned Dispatch + Fan-Out Job ----
     let mock_hook = Router::new()
         .route("/hook", post(|| async { StatusCode::OK }))
         .route(
@@ -2318,30 +1756,6 @@ exit 0
     );
     assert_eq!(
         send(
-            &build_pg_backup_router(unlic_state.clone(), ids.auth()),
-            "POST",
-            "/backup/run-now",
-            &[admin],
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::PAYMENT_REQUIRED
-    );
-    assert_eq!(
-        send(
-            &build_pg_backup_router(unlic_state.clone(), ids.auth()),
-            "POST",
-            "/backup/test",
-            &[admin],
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::PAYMENT_REQUIRED
-    );
-    assert_eq!(
-        send(
             &build_pg_admin_health_router(unlic_state.clone(), ids.auth()),
             "GET",
             "/overview",
@@ -2434,28 +1848,6 @@ exit 0
         .await?;
     assert!(store.load_branding().await?.product_name.is_none());
     Ok(())
-}
-
-#[derive(Debug, Default)]
-struct TestGovernanceMailer {
-    sent: Mutex<Vec<(String, String)>>,
-}
-
-#[async_trait]
-impl BillingMailer for TestGovernanceMailer {
-    async fn send_template(
-        &self,
-        recipient: &str,
-        subject: &str,
-        _template: &str,
-        _vars: Map<String, Value>,
-        _project_id: Option<Uuid>,
-    ) -> Result<(), String> {
-        self.sent
-            .lock()
-            .push((recipient.to_string(), subject.to_string()));
-        Ok(())
-    }
 }
 
 async fn send_raw(
@@ -2649,7 +2041,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     };
     let now = Utc::now();
 
-    // 1. Pure helper edge paths: custom resource name column, reported column redaction, and safe artifact path.
+    // 1. Pure helper edge paths: custom resource name column, and reported column redaction.
     let mut ex_row = Map::new();
     ex_row.insert("message".to_string(), json!("NullPointerException"));
     let (_, res_name, _, _) = resolve_audit_resource_metadata(
@@ -2671,11 +2063,6 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         Some(&host_after),
     );
     assert_eq!(changes.len(), 0);
-    assert!(
-        resolve_safe_backup_artifact_path(Path::new("/tmp"), Uuid::nil())
-            .to_string_lossy()
-            .contains("backup-")
-    );
 
     // 2. Seed two projects (one audit-enabled, one audit-disabled) + a user belonging to the disabled project.
     let pid = Uuid::new_v4();
@@ -2727,20 +2114,20 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     .await?;
 
     // 3. PgAuditLogRecorder edge paths:
-    //    - record_user_session_event with 0 eligible projects -> 0, before any row is built (the
-    //      empty write is sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects')
+    //    - a session's event with no project that records audit logs -> 0, before any row is
+    //      built (the empty write is sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects')
     //    - exempt table (881), excluded op (885), empty update changes (916)
     //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
     let license = make_license_provider(true, false)?;
     let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license.clone(), false);
     assert_eq!(
         recorder
-            .record_user_session_event(
-                uid,
-                None,
-                "SignIn",
-                Some("Chrome"),
-                &SessionAuditDetails::default(),
+            .record_session_event(
+                &SessionAuditEvent::new(
+                    SessionAuditAction::SignIn,
+                    Uuid::new_v4(),
+                    SessionOwner::User { user_id: uid },
+                ),
                 now,
             )
             .await?,
@@ -2997,6 +2384,22 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Stored secrets that cannot be decrypted are said.
+    let (st_bad, bad_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({ "exportId": exp_bad_sec.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+    assert!(
+        bad_body
+            .to_string()
+            .contains("Failed to decrypt stored secrets"),
+        "{bad_body}"
+    );
     // Project-scoped test pointing at an instance-scoped export -> 422 (3458-3461).
     assert_eq!(
         send(
@@ -3055,494 +2458,5 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     );
 
     hook_handle.abort();
-    Ok(())
-}
-
-#[tokio::test]
-async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let now = Utc::now();
-
-    // 1. Mock HTTP server implementing both S3-compatible object storage and ClickHouse SQL endpoint.
-    type MockObjects = Arc<RwLock<BTreeMap<String, Vec<u8>>>>;
-    let objects: MockObjects = Arc::new(RwLock::new(BTreeMap::new()));
-    let s3_ch_app = Router::new()
-        .route("/", post(|| async { (StatusCode::OK, "OK") }))
-        .route(
-            "/s3/{bucket}",
-            get(
-                |State(objs): State<MockObjects>,
-                 AxumPath(bucket): AxumPath<String>,
-                 Query(q): Query<BTreeMap<String, String>>| async move {
-                    if bucket == "fail-list" {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, String::new());
-                    }
-                    let prefix = q.get("prefix").cloned().unwrap_or_default();
-                    let mut xml = String::from("<ListBucketResult>");
-                    for k in objs.read().keys().filter(|k| k.starts_with(&prefix)) {
-                        xml.push_str(&format!("<Contents><Key>{k}</Key></Contents>"));
-                    }
-                    // Include a phantom manifest key so discover_offsite_backups exercises get_bytes Err!
-                    if prefix == "backups/" {
-                        xml.push_str(
-                            "<Contents><Key>backups/2026-06-03T00-00-00Z-missing/manifest.json</Key></Contents>",
-                        );
-                    }
-                    xml.push_str("</ListBucketResult>");
-                    (StatusCode::OK, xml)
-                },
-            ),
-        )
-        .route(
-            "/s3/{bucket}/{*key}",
-            get(
-                |State(objs): State<MockObjects>,
-                 AxumPath((_b, key)): AxumPath<(String, String)>| async move {
-                    match objs.read().get(&key).cloned() {
-                        Some(b) => (StatusCode::OK, b),
-                        None => (StatusCode::NOT_FOUND, Vec::new()),
-                    }
-                },
-            )
-            .put(
-                |State(objs): State<MockObjects>,
-                 AxumPath((_b, key)): AxumPath<(String, String)>,
-                 body: Bytes| async move {
-                    objs.write().insert(key, body.to_vec());
-                    StatusCode::OK
-                },
-            )
-            .delete(
-                |State(objs): State<MockObjects>,
-                 AxumPath((_b, key)): AxumPath<(String, String)>| async move {
-                    objs.write().remove(&key);
-                    StatusCode::NO_CONTENT
-                },
-            ),
-        )
-        .with_state(objects.clone());
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let srv_addr = listener.local_addr()?;
-    let srv_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, s3_ch_app).await;
-    });
-
-    // 2. Realistic pg_dump & pg_restore executable scripts in a TempDir.
-    let bk_dir = tempfile::TempDir::new()?;
-    let local_storage_dir = tempfile::TempDir::new()?;
-    let bk_dump = bk_dir.path().join("pg_dump");
-    let bk_rest = bk_dir.path().join("pg_restore");
-    std::fs::write(
-        &bk_dump,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"pg_dump (PostgreSQL) 18.1\"; exit 0; fi\nprintf \"PGDMP\\x01\\x0e\\x00s3-backup-bytes\\n\"\n",
-    )?;
-    std::fs::write(
-        &bk_rest,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"pg_restore (PostgreSQL) 18.1\"; exit 0; fi\nif [ \"$1\" = \"--list\" ]; then echo \"1; TABLE public Project\"; exit 0; fi\nexit 0\n",
-    )?;
-    std::fs::set_permissions(&bk_dump, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::set_permissions(&bk_rest, std::fs::Permissions::from_mode(0o755))?;
-
-    let mock_ch = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{srv_addr}")))?;
-    let store = Arc::new(PgGovernanceStore::new(
-        pool.clone(),
-        mock_ch,
-        Some(Arc::new(LocalCacheBackend::new(64))),
-    ));
-    let mailer = Arc::new(TestGovernanceMailer::default());
-    store.set_mailer(Some(mailer.clone()));
-    let bk_env = EnvSource::from_pairs([
-        (
-            BACKUP_POSTGRES_BIN_DIR_ENV,
-            bk_dir.path().to_str().ok_or("bad bin dir")?,
-        ),
-        (
-            BACKUP_STORAGE_DIR_ENV,
-            local_storage_dir.path().to_str().ok_or("bad storage dir")?,
-        ),
-    ]);
-    store.set_backup_env(bk_env.clone());
-
-    // Seed a master admin user so notify_backup_failure sends email (2216-2241).
-    sqlx::query(
-        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
-           VALUES ($1, 1, 'master-backup@acme.test', 'master-backup', true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .execute(&pool)
-    .await?;
-
-    // Seed BackupSetting pointing at Mock S3 + ClickHouse enabled + 1-day retention.
-    let s3_endpoint = format!("http://{srv_addr}/s3");
-    let setting_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "BackupSetting"
-           (_id, version, "isEnabled", "destinationType", config, secrets, "retentionInDays",
-            "includesClickhouse", frequency, "timeOfDay", "dayOfWeek", "isDrillEnabled")
-           VALUES ($1, 1, true, 's3-compatible', $2, $3, 1, true, 'daily', '02:00', 0, true)"#,
-    )
-    .bind(setting_id)
-    .bind(json!({
-        "bucket": "bk",
-        "region": "us-east-1",
-        "endpoint": s3_endpoint,
-        "accessKeyId": "ak",
-        "folder": "backups/",
-    }))
-    .bind(r#"{"secretAccessKey":"sk"}"#)
-    .execute(&pool)
-    .await?;
-
-    // Pre-seed Mock S3 objects:
-    // - expired backup folder (retention pruning)
-    // - non-backup folder + top-level file (retention filter edges)
-    // - untracked valid manifest + corrupt JSON manifest (/backup/find discovery)
-    let dr_id = Uuid::new_v4();
-    {
-        let mut w = objects.write();
-        w.insert(
-            "backups/20200101T000000Z-a1b2c3d4/postgres.dump".to_string(),
-            b"expired".to_vec(),
-        );
-        w.insert(
-            "backups/not-a-backup/readme.txt".to_string(),
-            b"ignore".to_vec(),
-        );
-        w.insert("backups/top-level.txt".to_string(), b"ignore".to_vec());
-        w.insert(
-            "backups/2026-06-01T00-00-00Z-dr/manifest.json".to_string(),
-            serde_json::to_vec(&json!({
-                "backupId": dr_id.to_string(),
-                "name": "2026-06-01T00-00-00Z-dr",
-                "startedAt": now.to_rfc3339(),
-                "finishedAt": now.to_rfc3339(),
-                "postgres": { "sizeInBytes": 128 },
-            }))?,
-        );
-        w.insert(
-            "backups/2026-06-02T00-00-00Z-bad/manifest.json".to_string(),
-            b"{bad-json".to_vec(),
-        );
-    }
-
-    let ids = Identities::new();
-    let admin = ids.master_admin()?;
-    let license = make_license_provider(true, false)?;
-    let api_state = Arc::new(PgGovernanceApiState {
-        is_billing_enabled: false,
-        license,
-        internal_service_secret: "sec".to_string(),
-        store: store.clone(),
-    });
-    let bk = build_pg_backup_router(api_state, ids.auth());
-
-    // 3. POST /backup/test with explicit destinationType (3797).
-    let (st_test, test_body) = send(
-        &bk,
-        "POST",
-        "/backup/test",
-        &[admin],
-        Some(json!({ "destinationType": "s3-compatible" })),
-    )
-    .await?;
-    assert_eq!(st_test, StatusCode::OK);
-    assert_eq!(test_body["ok"], json!(true));
-
-    // 4. Drill when NO succeeded backup exists fails & notifies master admin via mailer (2216-2241, 2499).
-    store
-        .create_backup_run("drill", "manual", None, now)
-        .await?;
-    let _ = run_backups(&store, &bk_env, now).await?;
-    assert!(!mailer.sent.lock().is_empty());
-
-    // 5. Execute S3 + ClickHouse backup -> uploads dump & manifest, runs ClickHouse BACKUP, prunes expired folder!
-    let backup_created = store
-        .create_backup_run("backup", "manual", None, now)
-        .await?;
-    let backup_run_id = Uuid::parse_str(backup_created["id"].as_str().ok_or("no run id")?)?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-    assert!(!objects
-        .read()
-        .contains_key("backups/20200101T000000Z-a1b2c3d4/postgres.dump"));
-
-    // 6. Execute S3 restore drill -> downloads from S3, verifies SHA-256, runs pg_restore --list (2399-2417, 2483-2522, 2555-2556).
-    let drill_created = store
-        .create_backup_run("drill", "manual", None, now)
-        .await?;
-    let drill_id = Uuid::parse_str(drill_created["id"].as_str().ok_or("no drill id")?)?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-    let drill_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
-            .bind(drill_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(drill_status, "succeeded");
-
-    // 7. Execute S3 + ClickHouse restore -> downloads from S3, runs pg_restore + ClickHouse RESTORE (2440-2469).
-    let restore_created = store
-        .create_backup_run("restore", "manual", None, now)
-        .await?;
-    let restore_id = Uuid::parse_str(restore_created["id"].as_str().ok_or("no restore id")?)?;
-    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
-        .bind(restore_id)
-        .bind(backup_run_id)
-        .execute(&pool)
-        .await?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-    let restore_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
-            .bind(restore_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(restore_status, "succeeded");
-
-    // 7b. ClickHouse backup & restore error paths (2307, 2466) + S3 restore with NULL manifest (2414).
-    let dead_ch_store = Arc::new(PgGovernanceStore::new(
-        pool.clone(),
-        ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?,
-        Some(Arc::new(LocalCacheBackend::new(64))),
-    ));
-    dead_ch_store.set_backup_env(bk_env.clone());
-    dead_ch_store
-        .create_backup_run("backup", "manual", None, now)
-        .await?;
-    let _ = run_backups(&dead_ch_store, &bk_env, now).await?;
-    let ch_rest_fail = dead_ch_store
-        .create_backup_run("restore", "manual", None, now)
-        .await?;
-    let ch_rest_fail_id = Uuid::parse_str(ch_rest_fail["id"].as_str().ok_or("no id")?)?;
-    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
-        .bind(ch_rest_fail_id)
-        .bind(backup_run_id)
-        .execute(&pool)
-        .await?;
-    let _ = run_backups(&dead_ch_store, &bk_env, now).await?;
-
-    // S3 restore when source backup has manifest = NULL (covers 2414: no sha256 to verify).
-    let s3_loc: String = sqlx::query_scalar(r#"SELECT location FROM "BackupRun" WHERE _id = $1"#)
-        .bind(backup_run_id)
-        .fetch_one(&pool)
-        .await?;
-    let no_manifest_src = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, location, manifest)
-           VALUES ($1, 1, 'backup', 'manual', 'succeeded', $2, NULL)"#,
-    )
-    .bind(no_manifest_src)
-    .bind(&s3_loc)
-    .execute(&pool)
-    .await?;
-    let no_m_rest = store
-        .create_backup_run("restore", "manual", None, now)
-        .await?;
-    let no_m_rest_id = Uuid::parse_str(no_m_rest["id"].as_str().ok_or("no id")?)?;
-    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
-        .bind(no_m_rest_id)
-        .bind(no_manifest_src)
-        .execute(&pool)
-        .await?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-
-    // 8. Corrupt 1 byte of the S3 dump -> drill fails with SHA-256 mismatch (2413-2414).
-    let dump_key = objects
-        .read()
-        .keys()
-        .find(|k| k.ends_with("/postgres.dump"))
-        .cloned()
-        .ok_or("missing s3 dump key")?;
-    let original_bytes = objects
-        .read()
-        .get(&dump_key)
-        .cloned()
-        .ok_or("missing bytes")?;
-    objects
-        .write()
-        .insert(dump_key.clone(), b"corrupted-dump-bytes".to_vec());
-    let bad_drill = store
-        .create_backup_run("drill", "manual", None, now)
-        .await?;
-    let bad_drill_id = Uuid::parse_str(bad_drill["id"].as_str().ok_or("no bad drill id")?)?;
-    let _ = run_backups(&store, &bk_env, now).await?;
-    let bad_err: Option<String> =
-        sqlx::query_scalar(r#"SELECT error FROM "BackupRun" WHERE _id = $1"#)
-            .bind(bad_drill_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(bad_err
-        .as_deref()
-        .is_some_and(|e| e.contains("SHA-256 checksum mismatch")));
-    objects.write().insert(dump_key, original_bytes);
-
-    // 9. POST /backup/find discovers untracked DR manifest and skips tracked/corrupt/phantom ones (4142-4177).
-    let (st_find, find_body) = send(&bk, "POST", "/backup/find", &[admin], None).await?;
-    assert_eq!(st_find, StatusCode::OK);
-    let found_runs = find_body["backups"].as_array().ok_or("backups array")?;
-    assert!(found_runs
-        .iter()
-        .any(|r| r["id"] == json!(dr_id.to_string())
-            && r["trigger"] == json!("found-at-destination")));
-
-    // Error branches of discover_offsite_backups + list_prefix Err during backup retention (2361):
-    // a) list_prefix returns 500 on bucket "fail-list"
-    sqlx::query(r#"UPDATE "BackupSetting" SET config = $2 WHERE _id = $1"#)
-        .bind(setting_id)
-        .bind(json!({
-            "bucket": "fail-list",
-            "region": "us-east-1",
-            "endpoint": s3_endpoint,
-            "accessKeyId": "ak",
-            "folder": "backups/",
-        }))
-        .execute(&pool)
-        .await?;
-    assert_eq!(
-        send(&bk, "POST", "/backup/find", &[admin], None).await?.0,
-        StatusCode::OK
-    );
-    store
-        .create_backup_run("backup", "manual", None, now)
-        .await?;
-    let _ = run_backups(&store, &bk_env, now).await?;
-    // b) build_storage_for_setting fails when secrets are unreadable
-    sqlx::query(r#"UPDATE "BackupSetting" SET secrets = 'not-json' WHERE _id = $1"#)
-        .bind(setting_id)
-        .execute(&pool)
-        .await?;
-    assert_eq!(
-        send(&bk, "POST", "/backup/find", &[admin], None).await?.0,
-        StatusCode::OK
-    );
-    // Restore valid S3 setting.
-    sqlx::query(r#"UPDATE "BackupSetting" SET config = $2, secrets = $3 WHERE _id = $1"#)
-        .bind(setting_id)
-        .bind(json!({
-            "bucket": "bk",
-            "region": "us-east-1",
-            "endpoint": s3_endpoint,
-            "accessKeyId": "ak",
-            "folder": "backups/",
-        }))
-        .bind(r#"{"secretAccessKey":"sk"}"#)
-        .execute(&pool)
-        .await?;
-
-    // 10. POST /backup/delete removes off-site S3 prefix (4097-4110), AND local delete without sibling manifest.
-    let (st_del, del_body) = send(
-        &bk,
-        "POST",
-        "/backup/delete",
-        &[admin],
-        Some(json!({ "backupRunId": backup_run_id.to_string() })),
-    )
-    .await?;
-    assert_eq!(st_del, StatusCode::OK);
-    assert_eq!(del_body["artifactDeleted"], json!(true));
-
-    let standalone_local = local_storage_dir.path().join("standalone.dump");
-    std::fs::write(&standalone_local, b"dump-no-manifest")?;
-    let local_run_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, location, manifest)
-           VALUES ($1, 1, 'backup', 'manual', 'succeeded', $2, '{"clickhouse":{"database":"oneuptime"}}'::jsonb)"#,
-    )
-    .bind(local_run_id)
-    .bind(standalone_local.to_string_lossy().as_ref())
-    .execute(&pool)
-    .await?;
-    sqlx::query(r#"UPDATE "BackupSetting" SET "destinationType" = 'local' WHERE _id = $1"#)
-        .bind(setting_id)
-        .execute(&pool)
-        .await?;
-    // Local restore of a manifest containing a clickhouse section skips off-site ClickHouse restore (2467).
-    let local_ch_rest = store
-        .create_backup_run("restore", "manual", None, now)
-        .await?;
-    let local_ch_rest_id = Uuid::parse_str(local_ch_rest["id"].as_str().ok_or("no id")?)?;
-    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
-        .bind(local_ch_rest_id)
-        .bind(local_run_id)
-        .execute(&pool)
-        .await?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-    let (st_ldel, ldel_body) = send(
-        &bk,
-        "POST",
-        "/backup/delete",
-        &[admin],
-        Some(json!({ "backupRunId": local_run_id.to_string() })),
-    )
-    .await?;
-    assert_eq!(st_ldel, StatusCode::OK);
-    assert_eq!(ldel_body["artifactDeleted"], json!(true));
-
-    // 11. Stale-run sweeper (2585-2613), scheduled retry with NULL nextBackupAt (2660-2684),
-    //     and weekly drill-only scheduling (2696, 2698-2710).
-    sqlx::query(
-        r#"UPDATE "BackupSetting"
-           SET "destinationType" = 's3-compatible', "nextBackupAt" = NULL, "retryBackupAt" = NULL,
-               "isDrillEnabled" = false, "nextDrillAt" = NULL
-           WHERE _id = $1"#,
-    )
-    .bind(setting_id)
-    .execute(&pool)
-    .await?;
-    let stale_1 = Uuid::new_v4();
-    let stale_2 = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "heartbeatAt", "runnerState")
-           VALUES
-           ($1, 1, 'backup', 'scheduled', 'running', $3, NULL),
-           ($2, 1, 'backup', 'scheduled', 'running', $3, '{"isScheduledRetry":true}'::jsonb)"#,
-    )
-    .bind(stale_1)
-    .bind(stale_2)
-    .bind(now - ChronoDuration::minutes(10))
-    .execute(&pool)
-    .await?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 2);
-    let s1_status: String = sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
-        .bind(stale_1)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(s1_status, "failed");
-
-    // Settings with no next backup get one first, as Node's scheduler set it; a retry due
-    // then runs on the next tick, as a retry.
-    sqlx::query(
-        r#"UPDATE "BackupSetting"
-           SET "retryBackupAt" = $2, "nextBackupAt" = NULL, "isDrillEnabled" = false
-           WHERE _id = $1"#,
-    )
-    .bind(setting_id)
-    .bind(now - ChronoDuration::seconds(10))
-    .execute(&pool)
-    .await?;
-    let _ = run_backups(&store, &bk_env, now).await?;
-    let next_backup_at: Option<chrono::DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "nextBackupAt" FROM "BackupSetting" WHERE _id = $1"#)
-            .bind(setting_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(next_backup_at.is_some_and(|at| at > now));
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-
-    // Due weekly drill ONLY (backup_due = false, retry_due = false -> covers 2696 & 2698-2710).
-    sqlx::query(
-        r#"UPDATE "BackupSetting"
-           SET "nextBackupAt" = $2, "retryBackupAt" = NULL,
-               "isDrillEnabled" = true, "nextDrillAt" = $3
-           WHERE _id = $1"#,
-    )
-    .bind(setting_id)
-    .bind(now + ChronoDuration::days(1))
-    .bind(now - ChronoDuration::seconds(10))
-    .execute(&pool)
-    .await?;
-    assert!(run_backups(&store, &bk_env, now).await? >= 1);
-
-    srv_handle.abort();
     Ok(())
 }

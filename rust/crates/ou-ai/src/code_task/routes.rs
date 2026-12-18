@@ -10,8 +10,9 @@ use axum::response::Response;
 use chrono::{DateTime, Utc};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::{DbError, InteractionProps};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::access::{
@@ -26,11 +27,10 @@ use super::present::{
     summary_json, turn_json, utf16_len, work_milliseconds, SummaryFacts, TurnFacts,
 };
 use super::reads::{
-    ListScope, PullRequest, RepositoryStats, Turn, LIST_FILTERS, MAX_STEPS_PER_TURN,
+    ListScope, PullRequest, RepositoryStats, Runs, Turn, LIST_FILTERS, MAX_STEPS_PER_TURN,
 };
-use super::source_links::{
-    match_frames, normalize_path, read_commit_sha, read_repository, Frame, MAX_REPOSITORIES_PROBED,
-};
+use super::source_links::{match_frames, normalize_path, read_commit_sha, Frame};
+use super::task_list::read_task_search;
 use super::{
     answer, assert_authenticated_project_member, body_of, caller, is_uuid, next_err, read_id,
     read_number, read_optional_id, CodeTaskApiState,
@@ -69,7 +69,7 @@ const MAX_EARLIER_TURNS_PER_READ: i64 = 50;
 const MAX_FRAMES_LOCATED: usize = 50;
 
 /// The longest a task search is (`MAX_CODE_TASK_SEARCH_LENGTH`).
-const MAX_CODE_TASK_SEARCH_LENGTH: usize = 120;
+pub(super) const MAX_CODE_TASK_SEARCH_LENGTH: usize = 120;
 
 /// The longest a repository search is (`MAX_CODE_REPOSITORY_SEARCH_LENGTH`).
 const MAX_CODE_REPOSITORY_SEARCH_LENGTH: usize = 200;
@@ -104,7 +104,7 @@ pub(crate) fn param(name: &str, value: &str) -> HashMap<String, String> {
 }
 
 /// JavaScript's `text.trim().substring(0, max)`.
-fn trimmed_to(text: &str, max: usize) -> String {
+pub(super) fn trimmed_to(text: &str, max: usize) -> String {
     let trimmed = js_trim(text);
     let mut taken = 0;
     let mut end = trimmed.len();
@@ -545,8 +545,9 @@ pub(crate) async fn readable_task(
 }
 
 /// `CodeTaskPresenter.summarize`: each task as a list row shows it.
-async fn summarize(
-    state: &CodeTaskApiState,
+pub(super) async fn summarize(
+    db: &PgService,
+    pool: &PgPool,
     props: &InteractionProps,
     project_id: Uuid,
     tasks: &[Turn],
@@ -554,18 +555,13 @@ async fn summarize(
     if tasks.is_empty() {
         return Ok(Vec::new());
     }
-    let runs = state.runs(project_id);
+    let runs = Runs { pool, project_id };
     let ids: Vec<Uuid> = tasks.iter().map(|task| task.id).collect();
     let replies = runs.replies_read(&ids).await?;
     let outcomes = runs.outcomes_read(&ids).await?;
     let pull_requests = runs.shown_pull_requests(&ids).await?;
-    let subjects = present::load_subjects(
-        &state.db,
-        project_id,
-        &tasks.iter().collect::<Vec<_>>(),
-        props,
-    )
-    .await;
+    let subjects =
+        present::load_subjects(db, project_id, &tasks.iter().collect::<Vec<_>>(), props).await;
     let user_ids: Vec<Uuid> = tasks.iter().filter_map(|task| task.user_id).collect();
     let people = runs.people(&user_ids).await?;
     let review_ids: Vec<Uuid> = tasks
@@ -588,7 +584,7 @@ async fn summarize(
         .filter(|review| has_report(review.task_outcome.as_ref()))
         .map(|review| review.id)
         .collect();
-    present::keep_reviews_for_reader(&state.db, project_id, &mut reviews, props).await;
+    present::keep_reviews_for_reader(db, project_id, &mut reviews, props).await;
     let reviews: HashMap<Uuid, Option<Value>> = reviews
         .into_iter()
         .map(|review| (review.id, review.task_outcome))
@@ -702,11 +698,7 @@ async fn list_tasks(
         .and_then(Value::as_str)
         .and_then(|filter| LIST_FILTERS.iter().copied().find(|known| *known == filter))
         .unwrap_or("all");
-    let search = body
-        .get("search")
-        .and_then(Value::as_str)
-        .map(|search| trimmed_to(search, MAX_CODE_TASK_SEARCH_LENGTH))
-        .unwrap_or_default();
+    let search = read_task_search(body.get("search"));
     let scope = ListScope {
         reader: props,
         repository_ids,
@@ -733,7 +725,7 @@ async fn list_tasks(
     } else {
         runs.list_unfiltered(&scope, limit, skip).await?
     };
-    let mut summaries = summarize(state, props, project_id, &tasks).await?;
+    let mut summaries = summarize(&state.db, &state.pool, props, project_id, &tasks).await?;
     if all_repositories {
         name_row_repositories(state, props, project_id, &mut summaries).await?;
     }
@@ -856,7 +848,7 @@ pub(crate) async fn summaries(
                 None => may_read_without,
             })
             .collect();
-        let summaries = summarize(&state, &props, project_id, &tasks).await?;
+        let summaries = summarize(&state.db, &state.pool, &props, project_id, &tasks).await?;
         Ok(json!({ "tasks": summaries.into_iter().map(Value::Object).collect::<Vec<_>>() }))
     }
     .await;
@@ -1052,31 +1044,10 @@ pub(crate) async fn source_links(
             .get("commitSha")
             .and_then(Value::as_str)
             .is_some_and(|sha| !sha.trim().is_empty() && utf16_len(sha.trim()) <= 64);
-        let repositories = state
-            .access(&props, project_id)
-            .list_readable_repositories()
-            .await?;
-        let ids: Vec<Uuid> = repositories
-            .iter()
-            .map(|repository| repository.id)
-            .collect();
-        let summaries = connection_summaries(&state.db, project_id, &ids).await?;
-        let mut read = Vec::new();
-        for repository in repositories
-            .into_iter()
-            .filter(|repository| is_code_readable(repository, summaries.get(&repository.id)))
-            .take(MAX_REPOSITORIES_PROBED)
-        {
-            // One whose files cannot be read is passed over: the rest still count.
-            match state.readers.reader(project_id, &repository).await {
-                Ok(mut reader) => {
-                    read.extend(
-                        read_repository(repository, &mut reader, commit_sha.as_deref()).await,
-                    );
-                }
-                Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
-            }
-        }
+        let repositories = state.locatable_repositories(&props, project_id).await?;
+        let read = state
+            .read_trees(project_id, repositories, commit_sha.as_deref())
+            .await;
         Ok(json!({ "links": match_frames(&frames, &read, says_ref) }))
     }
     .await;

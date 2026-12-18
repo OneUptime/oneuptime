@@ -70250,17 +70250,14 @@
   "Sent Once Key": "중복 발송 방지 키",
   "Sent To": "받는 사람",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다.",
-  "Not counted on this server yet": "이 서버에서는 아직 집계되지 않음",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "이 서버는 아직 회사 AI 도구를 읽지 않으므로 이 도구들에서는 대화가 도착하지 않습니다.",
-  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "이 서버는 아직 공급자 계정을 읽지 않으므로 이 계정들에서는 사용량이나 비용이 도착하지 않습니다.",
-  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 이 서버는 아직 공급자 계정을 읽지 않으므로 여기에 연결한 계정에서는 아무것도 도착하지 않습니다.",
-  "What your connected accounts were billed. Not counted on this server yet.": "연결된 계정에 청구된 금액입니다. 이 서버에서는 아직 집계되지 않습니다.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "이 서버는 지금까지 OpenAI, Anthropic, Azure OpenAI, Google Vertex AI, Amazon Bedrock 계정을 읽으며, 다른 계정에서는 아직 사용량이나 비용이 도착하지 않습니다.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다. 이 서버는 아직 어떤 AI 도구도 읽지 않습니다.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "지금은 이 서버가 새로 생기거나 늘어나는 예외와 오류 로그 급증만 찾으며, 속도 저하, 회귀, 드리프트 등 다른 문제는 아직 찾지 않습니다.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "이 서버는 아직 로그에서 반복되는 오류, 로그에 남지 않는 실패, 노이즈가 많은 줄을 찾지 않습니다.",
-  "This server does not look for exceptions with no stack trace yet.": "이 서버는 아직 스택 추적이 없는 예외를 찾지 않습니다.",
   "This server does not look for metrics to improve or missing metrics yet.": "이 서버는 아직 개선할 메트릭과 누락된 메트릭을 찾지 않습니다.",
   "This server does not look through profiles for slow code yet.": "이 서버는 아직 프로파일에서 느린 코드를 찾지 않습니다.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "이 서버는 아직 트레이스에서 느리거나 실패하는 작업과 부족한 트레이싱을 찾지 않습니다.",
-  "Blocked Email Domains": "차단된 이메일 도메인"
+  "Blocked Email Domains": "차단된 이메일 도메인",
+  "What each account used and what it cost, by day, model, project, key and person.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다."
 }

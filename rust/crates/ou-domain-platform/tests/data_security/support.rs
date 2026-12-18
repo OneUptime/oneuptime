@@ -3,10 +3,12 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::ProjectLlm;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
+use ou_domain_platform::data_security::ai::executor::DataSecurityAiExecutor;
 use ou_domain_platform::data_security::executor::DataSecurityExecutor;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
@@ -227,6 +229,26 @@ impl Harness {
             JobDeadline::with_timeout(Duration::from_secs(60)),
         );
         Ok(DataSecurityExecutor::new(self.deps.clone())
+            .execute(spec, &ctx)
+            .await?
+            .summary)
+    }
+
+    /// Runs OneUptime AI's job `name` as the worker does, with `data`, asking `llm`.
+    pub async fn ai_job(
+        &self,
+        name: &str,
+        data: Value,
+        llm: Arc<dyn ProjectLlm>,
+    ) -> TestResult<String> {
+        let spec = find_job_spec(name, false).ok_or_else(|| format!("no job {name}"))?;
+        let ctx = WorkerJobContext::new(
+            name,
+            QueueName::Worker,
+            json!({ "jobName": name, "data": data }),
+            JobDeadline::with_timeout(Duration::from_secs(60)),
+        );
+        Ok(DataSecurityAiExecutor::new(self.deps.clone(), llm)
             .execute(spec, &ctx)
             .await?
             .summary)

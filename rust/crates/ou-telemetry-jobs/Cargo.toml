@@ -16,8 +16,11 @@ hex.workspace = true
 hmac.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-markdown.workspace = true
+ou-message-queues.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-telemetry.workspace = true
@@ -29,6 +32,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests run over Node's PostgreSQL tables, each in a database of its own
 # copied from the baseline (`ou_db_pg::testing`).
 ou-db-ch = { workspace = true, features = ["testing"] }

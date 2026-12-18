@@ -15,6 +15,7 @@ mod incident_roles;
 mod incident_templates;
 mod incidents;
 mod lifecycle;
+mod monitor_holds;
 mod moved_together;
 mod oncall;
 mod paging;
@@ -46,6 +47,7 @@ pub use incident_roles::{
 pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 pub use lifecycle::STATE_CHANGED_BY_EPISODE;
+pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
     LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
@@ -58,6 +60,7 @@ pub use public_notes::{
     ONE_NOTE_AT_A_TIME_MESSAGE, PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE,
     PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE,
 };
+pub(crate) use records::{follow_on_props, DECLARED_BY_ALERT_INCIDENT_RULE_KEY};
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 pub use user_overrides::{
@@ -258,6 +261,7 @@ pub fn register_model_hooks(
     state_lists::register(registry, deps.postgres.as_ref())?;
     feeds::register(registry, deps)?;
     lifecycle::register(registry, deps)?;
+    monitor_holds::register(registry, deps)?;
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
     episode_roles::register(registry, &deps.workspace_messaging)?;

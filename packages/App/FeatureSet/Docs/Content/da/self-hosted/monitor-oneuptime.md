@@ -336,9 +336,11 @@ Hver attribut har en af nogle få værdier, f.eks. en køs navn eller en rutes m
 
 En metrik dukker op, så snart OneUptime registrerer den første gang: en sondes kun i sonderne, og et jobs, så snart et job kører.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-anmodninger
 
-Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til en anden server. `http.route` er rutens mønster, f.eks. `/api/monitor/:id`, eller `unmatched` for en anmodning, ingen rute tog: aldrig selve adressen.
+Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til en anden server. `http.route` er rutens mønster, f.eks. `/api/monitor/:id`, eller `unmatched` for en anmodning, ingen rute tog: aldrig selve adressen. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til 
 
 ### Baggrundsjob og køer
 
-De job, OneUptime sætter i kø i Valkey og kører i baggrunden: telemetriindtagelse, notifikationer, vagttilkald, monitorers resultater og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobbet.
+De job, OneUptime sætter i kø i PostgreSQL og kører i baggrunden: telemetriindtagelse, notifikationer, vagttilkald, monitorers resultater og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobbet. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ De job, OneUptime sætter i kø i Valkey og kører i baggrunden: telemetriindtag
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hvor længe hvert job ventede i sin kø, før en worker startede det |
 | `worker.job.retry.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Job, der blev startet igen efter et mislykket forsøg |
 | `worker.job.stalled.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Job, hvis worker holdt op med at forny deres lås, før de var færdige |
-| `worker.error.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Fejl i selve en køs worker, f.eks. en tabt forbindelse til Valkey |
+| `worker.error.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Fejl i selve en køs worker, f.eks. en tabt forbindelse til PostgreSQL |
 | `queue.enqueue.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Job, der blev lagt i en kø, efter `outcome`: `enqueued`, `deduplicated`, eller `error` for et, der ikke kunne lægges i kø, f.eks. et, der blev afvist, mens køens Valkey er væk |
 | `queue.size` | Måler | `1` | `messaging.system`, `messaging.destination.name`, `state` | Job i hver kø nu, efter `state`: `waiting`, `active`, `delayed`, `failed` og resten |
 
@@ -428,6 +430,8 @@ Hver OneUptime-proces registrerer disse. I Prometheus-formatet har `process.runt
 
 ### Sundhedstjek, logs og fejl
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Tæller | `1` | — | Svar på `/status` |
@@ -444,7 +448,7 @@ Hver OneUptime-proces registrerer disse. I Prometheus-formatet har `process.runt
 
 ### Telemetriindtagelse
 
-De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekter. `telemetry.signal` er typen, f.eks. `logs` eller `traces`, og `telemetry.surface`, hvordan det kom: OTLP, et kompatibelt endpoint, en upload.
+De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekter. `telemetry.signal` er typen, f.eks. `logs` eller `traces`, og `telemetry.surface`, hvordan det kom: OTLP, et kompatibelt endpoint, en upload. This release records the requests each route and protocol takes in and the MQTT clients connected, and not yet what becomes of the telemetry they bring: `telemetry.ingest.decoded.bytes`, `telemetry.ingest.decoded.size`, `telemetry.ingest.records`, `telemetry.ingest.persisted.rows`, `telemetry.ingest.persisted.bytes`, `telemetry.ingest.rejected.count`, `oneuptime.telemetry.ingest.dropped.count`, `oneuptime.telemetry.fanin.flush.count`, `oneuptime.telemetry.fanin.flush.duration`, `oneuptime.telemetry.fanin.batch.rows`, `oneuptime.telemetry.fanin.batch.bytes`, `oneuptime.telemetry.fanin.retry.count`, `oneuptime.telemetry.fanin.too_many_partitions.rows`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.telemetry.writer.request.count`, `oneuptime.telemetry.writer.request.duration`, `oneuptime.telemetry.writer.shed.count`, `oneuptime.telemetry.writer.forward.bytes`, `oneuptime.telemetry.writer.forward.splits.count`, `oneuptime.telemetry.writer.inflight`, `oneuptime.telemetry.writer.inflight_bytes`, `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes`, `oneuptime.telemetry.decode_budget.waiting`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |

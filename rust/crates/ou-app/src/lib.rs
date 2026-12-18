@@ -60,6 +60,8 @@ pub mod realtime;
 pub mod receiving;
 pub mod remediation_jobs;
 pub mod rule_runs;
+pub mod savings_code_tasks;
+pub mod telemetry_import;
 mod trial_features;
 pub mod workers;
 pub mod workflow;
@@ -74,6 +76,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use ou_config::{AppConfig, EnvSource};
+use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
+use ou_model_hooks::DashboardUrl;
 use ou_runtime::{build_runtime_router, RuntimeState};
 
 pub use boot::{BootPolicy, BootProgress, BootStep};
@@ -249,12 +253,24 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     let edition = edition::decide(inputs.env, inputs.enterprise)?;
     apply_process_settings(inputs.env);
     let datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
+    // How the server's own Slack and Microsoft Teams apps fare, as the code
+    // that uses them tells it, is written down for OneUptime Health (#12944).
+    ou_notifications::workspace_app_recorder::start_recording_outcomes(
+        datastores.postgres.clone(),
+        |name| inputs.env.get(name).map(str::to_string),
+    );
     let database = database::AppDatabase::with_enterprise_env(
         inputs.env,
         &inputs.env_names,
         &datastores,
         edition.module(),
     )?;
+    // What ingest and discovery create with SQL of their own takes its project's label and
+    // owner rules through the app's service, whose hooks the owners they add run.
+    install_new_resource_rules(NewResourceRules::new(
+        database.service(),
+        DashboardUrl::from_env(inputs.env),
+    ));
     let health = health::Health::new(&datastores);
     let routes = Routes::default();
     let mut steps = inputs.boot_steps;

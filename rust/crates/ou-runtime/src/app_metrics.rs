@@ -3,10 +3,10 @@
 //! sent over OTLP, as cumulative sums and histograms and gauges read when they are sent.
 //!
 //! Each [`Metric`] names its instrument as the Monitor OneUptime page lists it: its name,
-//! kind, unit and the attributes it is recorded with. A counter takes [`Metric::add`], a
-//! histogram [`Metric::record`], and a gauge is read by the function [`Metric::observe`]
-//! gives it. [`otlp_metrics`] says every one recorded so far in OTLP/JSON, and
-//! [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
+//! kind, unit and the attributes it is recorded with. A counter and an up-down counter take
+//! [`Metric::add`], a histogram [`Metric::record`], and a gauge is read by the function
+//! [`Metric::observe`] gives it. [`otlp_metrics`] says every one recorded so far in
+//! OTLP/JSON, and [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
 //!
 //! Attributes stay bounded, as Node's do: a monitor type, an outcome, a reason, never an
 //! id or an address.
@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 pub enum MetricKind {
     /// A sum that only grows.
     Counter,
+    /// A sum that grows and shrinks, such as the requests being answered now.
+    UpDownCounter,
     /// A distribution of values, in buckets.
     Histogram,
     /// A value read when the metrics are sent.
@@ -34,6 +36,7 @@ impl MetricKind {
     pub fn page_name(self) -> &'static str {
         match self {
             Self::Counter => "Counter",
+            Self::UpDownCounter => "Up-down counter",
             Self::Histogram => "Histogram",
             Self::Gauge => "Gauge",
         }
@@ -111,10 +114,16 @@ fn attributes_of(given: &[(&str, &str)]) -> Attributes {
 }
 
 impl Metric {
-    /// Adds `value` to a counter's series of `attributes`. A negative or non-finite value,
-    /// or a metric that is no counter, records nothing.
+    /// Adds `value` to a counter's or an up-down counter's series of `attributes`. A
+    /// non-finite value, a negative one for a counter, or a metric that is neither records
+    /// nothing.
     pub fn add(&'static self, value: f64, attributes: &[(&str, &str)]) {
-        if self.kind != MetricKind::Counter || !value.is_finite() || value < 0.0 {
+        let takes_it = match self.kind {
+            MetricKind::Counter => value >= 0.0,
+            MetricKind::UpDownCounter => true,
+            MetricKind::Histogram | MetricKind::Gauge => false,
+        };
+        if !takes_it || !value.is_finite() {
             return;
         }
         started_nanos();
@@ -257,8 +266,9 @@ fn otlp_attributes(attributes: &Attributes) -> Value {
 }
 
 /// Every metric recorded so far, and every gauge read now, as the entries of an OTLP/JSON
-/// `scopeMetrics[].metrics` list: counters as cumulative monotonic sums, histograms as
-/// cumulative histograms with their bounds, gauges as gauges.
+/// `scopeMetrics[].metrics` list: counters as cumulative monotonic sums, up-down counters as
+/// cumulative sums that are not monotonic, histograms as cumulative histograms with their
+/// bounds, gauges as gauges.
 pub fn otlp_metrics(now: SystemTime) -> Vec<Value> {
     let start = started_nanos().to_string();
     let now = nanos_of(now).to_string();
@@ -295,7 +305,11 @@ pub fn otlp_metrics(now: SystemTime) -> Vec<Value> {
         let data = if metric.kind == MetricKind::Histogram {
             json!({ "histogram": { "aggregationTemporality": 2, "dataPoints": points } })
         } else {
-            json!({ "sum": { "aggregationTemporality": 2, "isMonotonic": true, "dataPoints": points } })
+            json!({ "sum": {
+                "aggregationTemporality": 2,
+                "isMonotonic": metric.kind == MetricKind::Counter,
+                "dataPoints": points,
+            } })
         };
         metrics.push(with_identity(metric, data));
     }
@@ -392,8 +406,8 @@ fn prometheus_labels(attributes: &Attributes, le: Option<&str>) -> String {
 
 /// Every metric recorded so far, and every gauge read now, in Prometheus's text format, as
 /// OpenTelemetry's Prometheus exporter writes them: `_` for each `.` of a name or an
-/// attribute, a counter's name ending in `_total`, a histogram as its `_bucket`s, `_sum`
-/// and `_count`, and no unit in a name.
+/// attribute, a counter's name ending in `_total`, an up-down counter as a gauge, a
+/// histogram as its `_bucket`s, `_sum` and `_count`, and no unit in a name.
 pub fn prometheus_text() -> String {
     let mut out = String::new();
     let mut family = |name: &str, kind: &str, help: &str, lines: Vec<String>| {
@@ -413,8 +427,13 @@ pub fn prometheus_text() -> String {
         for (attributes, series) in &of_metric {
             match series {
                 Series::Sum(sum) => {
+                    let suffix = if metric.kind == MetricKind::Counter {
+                        "_total"
+                    } else {
+                        ""
+                    };
                     lines.push(format!(
-                        "{base}_total{} {sum}",
+                        "{base}{suffix}{} {sum}",
                         prometheus_labels(attributes, None)
                     ));
                 }
@@ -447,15 +466,15 @@ pub fn prometheus_text() -> String {
                 }
             }
         }
-        if metric.kind == MetricKind::Histogram {
-            family(&base, "histogram", metric.description, lines);
-        } else {
-            family(
+        match metric.kind {
+            MetricKind::Histogram => family(&base, "histogram", metric.description, lines),
+            MetricKind::UpDownCounter => family(&base, "gauge", metric.description, lines),
+            MetricKind::Counter | MetricKind::Gauge => family(
                 &format!("{base}_total"),
                 "counter",
                 metric.description,
                 lines,
-            );
+            ),
         }
     }
     for (metric, read) in readers() {
@@ -484,6 +503,12 @@ pub const HTTP_DURATION_BUCKETS_IN_MS: &[f64] = &[
     5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0,
     120000.0,
 ];
+/// Bucket bounds of a request's or an answer's body, in bytes
+/// (`HTTP_BODY_SIZE_BUCKETS_IN_BYTES`).
+pub const HTTP_BODY_SIZE_BUCKETS_IN_BYTES: &[f64] = &[
+    128.0, 512.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 1048576.0, 4194304.0, 16777216.0,
+    67108864.0,
+];
 /// Bucket bounds of the results in a probe's batch (`PROBE_INGEST_BATCH_SIZE_BUCKETS`).
 pub const PROBE_INGEST_BATCH_SIZE_BUCKETS: &[f64] =
     &[1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0];
@@ -498,64 +523,1084 @@ pub const PROBE_LATENESS_BUCKETS_IN_MS: &[f64] = &[
     500.0, 1000.0, 2000.0, 5000.0, 10000.0, 15000.0, 20000.0, 30000.0, 45000.0, 60000.0, 90000.0,
     120000.0, 300000.0, 600000.0, 1800000.0, 3600000.0,
 ];
+/// Bucket bounds of a job's run, in ms (`WORKER_JOB_DURATION_BUCKETS_IN_MS`).
+pub const WORKER_JOB_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    10.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0, 120000.0,
+    300000.0, 600000.0,
+];
+
+/// Bucket bounds of an ingestion request's, a flush's or a write's time, in ms
+/// (`INGEST_DURATION_BUCKETS_IN_MS`).
+pub const INGEST_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0,
+    60000.0,
+];
+/// Bucket bounds of an ingestion payload, in bytes, from a 256-byte ping to a 64 MiB batch
+/// (`INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES`).
+pub const INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES: &[f64] = &[
+    256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 1048576.0, 4194304.0, 16777216.0, 67108864.0,
+];
+/// Bucket bounds of the rows in a batch written to ClickHouse (`FANIN_BATCH_ROWS_BUCKETS`).
+pub const FANIN_BATCH_ROWS_BUCKETS: &[f64] = &[
+    1.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0, 100000.0,
+];
+
+const fn counter(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::Counter,
+        unit,
+        description,
+        attributes,
+        bounds: &[],
+    }
+}
+
+const fn up_down_counter(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::UpDownCounter,
+        unit,
+        description,
+        attributes,
+        bounds: &[],
+    }
+}
+
+const fn histogram(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    bounds: &'static [f64],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::Histogram,
+        unit,
+        description,
+        attributes,
+        bounds,
+    }
+}
+
+const fn gauge(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::Gauge,
+        unit,
+        description,
+        attributes,
+        bounds: &[],
+    }
+}
+
+/// The HTTP requests a OneUptime server answers, and those it makes to other servers, as
+/// AppMetrics.ts defines them. `http.route` is the route's pattern, such as
+/// `/api/monitor/:id`, or [`UNMATCHED_ROUTE`] for a request no route took: never the address
+/// itself.
+pub mod http {
+    use super::{
+        counter, histogram, up_down_counter, Metric, HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
+        HTTP_DURATION_BUCKETS_IN_MS,
+    };
+
+    /// The route of a request that matched none (`UNMATCHED_HTTP_ROUTE`).
+    pub const UNMATCHED_ROUTE: &str = "unmatched";
+
+    const ANSWERED: &[&str] = &[
+        "http.request.method",
+        "http.route",
+        "http.response.status_code",
+        "status_class",
+    ];
+
+    pub static SERVER_REQUEST_COUNT: Metric = counter(
+        "http.server.request.count",
+        "1",
+        ANSWERED,
+        "Number of HTTP requests handled by the server, partitioned by method, route and status class.",
+    );
+    pub static SERVER_REQUEST_DURATION: Metric = histogram(
+        "http.server.request.duration",
+        "ms",
+        ANSWERED,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of HTTP server requests.",
+    );
+    pub static SERVER_ACTIVE_REQUESTS: Metric = up_down_counter(
+        "http.server.active_requests",
+        "1",
+        &["http.request.method"],
+        "Number of HTTP requests currently being processed.",
+    );
+    pub static SERVER_REQUEST_BODY_SIZE: Metric = histogram(
+        "http.server.request.body.size",
+        "By",
+        &["http.request.method", "http.route"],
+        HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
+        "Size of HTTP server request bodies.",
+    );
+    pub static SERVER_RESPONSE_BODY_SIZE: Metric = histogram(
+        "http.server.response.body.size",
+        "By",
+        &["http.request.method", "http.route", "status_class"],
+        HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
+        "Size of HTTP server response bodies.",
+    );
+    pub static CLIENT_REQUEST_COUNT: Metric = counter(
+        "http.client.request.count",
+        "1",
+        &[
+            "http.request.method",
+            "http.response.status_code",
+            "http.response.status_class",
+            "http.client.target",
+            "http.client.library",
+        ],
+        "Number of outbound HTTP requests made by OneUptime server processes, partitioned by method, status code/class, target (internal or external), and client library.",
+    );
+    pub static CLIENT_REQUEST_DURATION: Metric = histogram(
+        "http.client.request.duration",
+        "ms",
+        &[
+            "http.request.method",
+            "http.response.status_class",
+            "http.client.target",
+            "http.client.library",
+        ],
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of outbound HTTP requests made by OneUptime server processes.",
+    );
+
+    /// Every HTTP metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 7] = [
+        &SERVER_REQUEST_COUNT,
+        &SERVER_REQUEST_DURATION,
+        &SERVER_ACTIVE_REQUESTS,
+        &SERVER_REQUEST_BODY_SIZE,
+        &SERVER_RESPONSE_BODY_SIZE,
+        &CLIENT_REQUEST_COUNT,
+        &CLIENT_REQUEST_DURATION,
+    ];
+
+    /// Those this release does not record: the requests a server makes to other servers.
+    pub static NOT_RECORDED: [&Metric; 2] = [&CLIENT_REQUEST_COUNT, &CLIENT_REQUEST_DURATION];
+
+    /// A status code's class, as the metrics say it: `2xx` to `5xx`, or `unknown` for none.
+    pub fn status_class(status_code: u16) -> String {
+        if (100..600).contains(&status_code) {
+            format!("{}xx", status_code / 100)
+        } else {
+            "unknown".to_string()
+        }
+    }
+}
+
+/// The jobs OneUptime queues and runs in the background, as AppMetrics.ts defines them.
+/// `messaging.destination.name` is the queue and `messaging.operation.name` the job;
+/// `messaging.system` is `bullmq`, Node's name for its job queue.
+pub mod worker {
+    use std::collections::BTreeMap;
+    use std::sync::{Once, OnceLock};
+
+    use parking_lot::Mutex;
+
+    use super::{
+        attributes_of, counter, gauge, histogram, up_down_counter, Attributes, Metric,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+    };
+
+    /// `messaging.system`, as Node named its job queue.
+    pub const SYSTEM: &str = "bullmq";
+
+    const JOB: &[&str] = &[
+        "messaging.system",
+        "messaging.destination.name",
+        "messaging.operation.name",
+    ];
+    const RUN: &[&str] = &[
+        "messaging.system",
+        "messaging.destination.name",
+        "messaging.operation.name",
+        "outcome",
+    ];
+    const QUEUE: &[&str] = &["messaging.system", "messaging.destination.name"];
+
+    pub static JOB_COUNT: Metric = counter(
+        "worker.job.count",
+        "1",
+        RUN,
+        "Number of background worker jobs processed, partitioned by queue, job name and outcome.",
+    );
+    pub static JOB_DURATION: Metric = histogram(
+        "worker.job.duration",
+        "ms",
+        RUN,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of background worker job execution.",
+    );
+    pub static JOB_ACTIVE: Metric = up_down_counter(
+        "worker.job.active",
+        "1",
+        JOB,
+        "Number of worker jobs currently executing.",
+    );
+    pub static JOB_WAIT_DURATION: Metric = histogram(
+        "worker.job.wait.duration",
+        "ms",
+        JOB,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Queue wait time from a BullMQ job becoming eligible until a worker starts executing it.",
+    );
+    pub static JOB_RETRY_COUNT: Metric = counter(
+        "worker.job.retry.count",
+        "1",
+        JOB,
+        "Number of BullMQ job retries started (attemptsMade > 0), partitioned by queue and job name.",
+    );
+    pub static JOB_STALLED_COUNT: Metric = counter(
+        "worker.job.stalled.count",
+        "1",
+        QUEUE,
+        "Number of BullMQ jobs detected as stalled (lock expired before completion), partitioned by queue.",
+    );
+    pub static ERROR_COUNT: Metric = counter(
+        "worker.error.count",
+        "1",
+        QUEUE,
+        "Number of BullMQ worker-level errors (connection or fetch-loop failures), partitioned by queue.",
+    );
+    pub static ENQUEUE_COUNT: Metric = counter(
+        "queue.enqueue.count",
+        "1",
+        &["messaging.system", "messaging.destination.name", "outcome"],
+        "Number of jobs added to BullMQ queues, partitioned by destination queue and outcome.",
+    );
+    pub static QUEUE_SIZE: Metric = gauge(
+        "queue.size",
+        "1",
+        &["messaging.system", "messaging.destination.name", "state"],
+        "Number of BullMQ jobs in each queue, partitioned by job state.",
+    );
+
+    /// Every background-job metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 9] = [
+        &JOB_COUNT,
+        &JOB_DURATION,
+        &JOB_ACTIVE,
+        &JOB_WAIT_DURATION,
+        &JOB_RETRY_COUNT,
+        &JOB_STALLED_COUNT,
+        &ERROR_COUNT,
+        &ENQUEUE_COUNT,
+        &QUEUE_SIZE,
+    ];
+
+    /// Those this release does not record: the jobs queued.
+    pub static NOT_RECORDED: [&Metric; 1] = [&ENQUEUE_COUNT];
+
+    /// How many jobs a queue holds now, by the `state` of `queue.size`, as Node's
+    /// `readQueueStats` counted a BullMQ queue's.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct QueueSizes {
+        /// Ready to run, waiting for a worker (`waiting`, BullMQ's prioritized jobs among them).
+        pub waiting: u64,
+        /// Running now (`active`).
+        pub active: u64,
+        /// Waiting for their time, such as a retry after its backoff (`delayed`).
+        pub delayed: u64,
+        /// A scheduled job's next run, queued ahead of its time (`scheduled`).
+        pub scheduled: u64,
+        /// Failed for good, kept as long as the queue keeps a failed job (`failed`).
+        pub failed: u64,
+    }
+
+    impl QueueSizes {
+        /// Each state's count, by its name in `queue.size`, in Node's order.
+        pub fn by_state(&self) -> [(&'static str, u64); 5] {
+            [
+                ("waiting", self.waiting),
+                ("active", self.active),
+                ("delayed", self.delayed),
+                ("scheduled", self.scheduled),
+                ("failed", self.failed),
+            ]
+        }
+
+        /// Adds `other`'s counts to these.
+        pub fn add(&mut self, other: &QueueSizes) {
+            self.waiting += other.waiting;
+            self.active += other.active;
+            self.delayed += other.delayed;
+            self.scheduled += other.scheduled;
+            self.failed += other.failed;
+        }
+    }
+
+    /// Each queue's sizes as read last, by the queue's name.
+    fn queue_sizes() -> &'static Mutex<BTreeMap<String, QueueSizes>> {
+        static SIZES: OnceLock<Mutex<BTreeMap<String, QueueSizes>>> = OnceLock::new();
+        SIZES.get_or_init(Mutex::default)
+    }
+
+    /// Keeps `sizes`, by queue, as what `queue.size` reports until the next reading. A queue
+    /// left out is reported as nothing, as Node observed nothing of a queue it could not read.
+    pub fn set_queue_sizes(sizes: BTreeMap<String, QueueSizes>) {
+        static OBSERVED: Once = Once::new();
+        OBSERVED.call_once(|| QUEUE_SIZE.observe(observed_queue_sizes));
+        *queue_sizes().lock() = sizes;
+    }
+
+    /// What `queue.size` reads: each queue's count in each state.
+    fn observed_queue_sizes() -> Vec<(f64, Attributes)> {
+        queue_sizes()
+            .lock()
+            .iter()
+            .flat_map(|(queue, sizes)| {
+                sizes.by_state().map(|(state, count)| {
+                    let attributes = attributes_of(&[
+                        ("messaging.system", SYSTEM),
+                        ("messaging.destination.name", queue.as_str()),
+                        ("state", state),
+                    ]);
+                    (count as f64, attributes)
+                })
+            })
+            .collect()
+    }
+
+    /// How a job's run ended (`outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome {
+        /// It ran to its end.
+        Success,
+        /// It failed.
+        Failure,
+        /// It failed for its time limit.
+        Timeout,
+        /// It went back to its queue, to run later.
+        Delayed,
+    }
+
+    impl Outcome {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Success => "success",
+                Self::Failure => "failure",
+                Self::Timeout => "timeout",
+                Self::Delayed => "delayed",
+            }
+        }
+    }
+
+    /// Whether `text` is a UUID, in either case.
+    fn is_uuid(text: &str) -> bool {
+        text.len() == 36
+            && text.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    }
+
+    /// A job's name as the metrics say it (`getMetricJobName` in QueueWorker.ts), so the names
+    /// stay a few: a job named by a workflow run's id is `ExecuteWorkflow` on the `Workflow`
+    /// queue, and one that resumes a run `ResumeWorkflow`; on another queue, `dynamic`.
+    pub fn job_name(queue: &str, raw: &str) -> String {
+        let name = if raw.is_empty() { "unknown" } else { raw };
+        let split = name
+            .len()
+            .checked_sub("-resume".len())
+            .and_then(|at| Some((name.get(..at)?, name.get(at..)?)));
+        let (id, resumes) = match split {
+            Some((id, suffix)) if suffix.eq_ignore_ascii_case("-resume") && is_uuid(id) => {
+                (id, true)
+            }
+            _ => (name, false),
+        };
+        if !is_uuid(id) {
+            return name.to_string();
+        }
+        match (queue == "Workflow", resumes) {
+            (true, true) => "ResumeWorkflow".to_string(),
+            (true, false) => "ExecuteWorkflow".to_string(),
+            (false, _) => "dynamic".to_string(),
+        }
+    }
+}
+
+/// The jobs OneUptime runs on a schedule, as AppMetrics.ts defines them. `cron.job` is the
+/// job's name, and `cron.runner` what started the run, by Node's names: `bullmq` for a run the
+/// workers take from the job queue, `node_cron` for one a server starts on its own timer.
+pub mod cron {
+    use std::time::Duration;
+
+    use super::{counter, histogram, Metric, WORKER_JOB_DURATION_BUCKETS_IN_MS};
+
+    const RUN: &[&str] = &["cron.job", "cron.runner", "outcome"];
+
+    pub static RUN_COUNT: Metric = counter(
+        "oneuptime.cron.run.count",
+        "1",
+        RUN,
+        "Number of scheduled cron job runs, partitioned by job name, runner (bullmq or node_cron), and outcome.",
+    );
+    pub static RUN_DURATION: Metric = histogram(
+        "oneuptime.cron.run.duration",
+        "ms",
+        RUN,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of scheduled cron job executions.",
+    );
+    pub static SKIPPED_COUNT: Metric = counter(
+        "oneuptime.cron.skipped.count",
+        "1",
+        &["cron.job", "reason"],
+        "Number of scheduled cron job ticks skipped (for example because a previous run still held the CronLock).",
+    );
+
+    /// Every scheduled-job metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 3] = [&RUN_COUNT, &RUN_DURATION, &SKIPPED_COUNT];
+
+    /// The `reason` of a run skipped because the previous run still held the job's lock.
+    pub const HELD_BY_ANOTHER_RUN: &str = "held_by_another_run";
+
+    /// What started a run (`cron.runner`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Runner {
+        /// The workers took it from the job queue, where its schedule put it (`bullmq`).
+        Queue,
+        /// A server started it on its own timer, as Node's `BasicCron` did (`node_cron`).
+        Timer,
+    }
+
+    impl Runner {
+        /// The runner's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Queue => "bullmq",
+                Self::Timer => "node_cron",
+            }
+        }
+    }
+
+    /// How a run ended (`outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome {
+        /// It ran to its end.
+        Success,
+        /// It failed, or was stopped at its time limit.
+        Error,
+        /// It did not run: the previous run still held the job's lock.
+        Skipped,
+    }
+
+    impl Outcome {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Success => "success",
+                Self::Error => "error",
+                Self::Skipped => "skipped",
+            }
+        }
+    }
+
+    /// Records one run of `job`: counted by how it ended, and how long it took unless it was
+    /// skipped (`recordCronMetrics` in Cron.ts, `runInstrumentedCronTick` in BasicCron.ts).
+    pub fn record_run(job: &str, runner: Runner, outcome: Outcome, took: Duration) {
+        let attributes = [
+            ("cron.job", job),
+            ("cron.runner", runner.as_str()),
+            ("outcome", outcome.as_str()),
+        ];
+        RUN_COUNT.add(1.0, &attributes);
+        if outcome != Outcome::Skipped {
+            RUN_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+        }
+    }
+
+    /// Records a run of `job` the workers skipped because the previous run still held the
+    /// job's lock: a skip for that reason, and a skipped run.
+    pub fn record_skipped_for_held_lock(job: &str) {
+        SKIPPED_COUNT.add(1.0, &[("cron.job", job), ("reason", HELD_BY_ANOTHER_RUN)]);
+        record_run(job, Runner::Queue, Outcome::Skipped, Duration::ZERO);
+    }
+}
+
+/// The answers to the status checks, the lines OneUptime logs and the errors it meets, as
+/// StatusAPI.ts, Logger.ts, Telemetry.ts and LogExportQueue.ts define them.
+pub mod health {
+    use tracing::Level;
+
+    use super::{counter, gauge, Metric};
+
+    pub static CHECK_SUCCESS: Metric = counter(
+        "status.check.success",
+        "1",
+        &[],
+        "Status check success counter",
+    );
+    pub static READY_SUCCESS: Metric = counter(
+        "status.ready.success",
+        "1",
+        &[],
+        "Ready check success counter",
+    );
+    pub static READY_FAILED: Metric = counter(
+        "status.ready.failed",
+        "1",
+        &[],
+        "Ready check failure counter",
+    );
+    pub static LIVE_SUCCESS: Metric = counter(
+        "status.live.success",
+        "1",
+        &[],
+        "Live check success counter",
+    );
+    pub static LIVE_FAILED: Metric =
+        counter("status.live.failed", "1", &[], "Live check failure counter");
+    pub static DEPENDENCY_CHECK_COUNT: Metric = counter(
+        "status.dependency.check.count",
+        "1",
+        &["dependency", "outcome"],
+        "Number of datastore dependency health checks handled (/status/database, /status/analytics-database, /status/global-cache), partitioned by dependency and outcome.",
+    );
+    pub static LOG_COUNT: Metric = counter(
+        "oneuptime.log.count",
+        "1",
+        &["severity"],
+        "Number of log records emitted by this service, partitioned by severity.",
+    );
+    pub static FAULT_COUNT: Metric = counter(
+        "oneuptime.fault.count",
+        "1",
+        &["error.class", "error.type"],
+        "Faults by fault domain and type, including the ones deliberately kept out of the Issues list.",
+    );
+    pub static LOG_PROCESSED: Metric = counter(
+        "otel.sdk.processor.log.processed",
+        "1",
+        &["error.type"],
+        "Number of log records processed by the OTLP log export queue, including queue-full drops and export failures.",
+    );
+    pub static LOG_QUEUE_SIZE: Metric = gauge(
+        "otel.sdk.processor.log.queue.size",
+        "1",
+        &[],
+        "Number of log records currently buffered in the OTLP log export queue.",
+    );
+    pub static LOG_QUEUE_CAPACITY: Metric = gauge(
+        "otel.sdk.processor.log.queue.capacity",
+        "1",
+        &[],
+        "Maximum number of log records the OTLP log export queue can buffer before dropping.",
+    );
+
+    /// Every metric of the page's health checks, logs and faults table, in its order.
+    pub static ALL: [&Metric; 11] = [
+        &CHECK_SUCCESS,
+        &READY_SUCCESS,
+        &READY_FAILED,
+        &LIVE_SUCCESS,
+        &LIVE_FAILED,
+        &DEPENDENCY_CHECK_COUNT,
+        &LOG_COUNT,
+        &FAULT_COUNT,
+        &LOG_PROCESSED,
+        &LOG_QUEUE_SIZE,
+        &LOG_QUEUE_CAPACITY,
+    ];
+
+    /// Those this release does not record: the errors it meets, by Node's fault domains, and
+    /// the log lines it sends over OTLP, which it does not send.
+    pub static NOT_RECORDED: [&Metric; 4] = [
+        &FAULT_COUNT,
+        &LOG_PROCESSED,
+        &LOG_QUEUE_SIZE,
+        &LOG_QUEUE_CAPACITY,
+    ];
+
+    /// A datastore `/status/...` checks (`dependency`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Dependency {
+        /// PostgreSQL, at `/status/database`.
+        Database,
+        /// ClickHouse, at `/status/analytics-database`.
+        AnalyticsDatabase,
+        /// Valkey, at `/status/global-cache`.
+        GlobalCache,
+    }
+
+    impl Dependency {
+        /// The dependency's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Database => "database",
+                Self::AnalyticsDatabase => "analytics_database",
+                Self::GlobalCache => "global_cache",
+            }
+        }
+    }
+
+    /// Counts one answer to `dependency`'s check: a success when it answered.
+    pub fn record_dependency_check(dependency: Dependency, answered: bool) {
+        let outcome = if answered { "success" } else { "failure" };
+        DEPENDENCY_CHECK_COUNT.add(
+            1.0,
+            &[("dependency", dependency.as_str()), ("outcome", outcome)],
+        );
+    }
+
+    /// Counts one line logged at `level`, by its severity in lower case, as Node's logger
+    /// counted each record it emitted.
+    pub fn record_log_line(level: &Level) {
+        let severity = match level.as_str() {
+            "ERROR" => "error",
+            "WARN" => "warn",
+            "INFO" => "info",
+            "DEBUG" => "debug",
+            _ => "trace",
+        };
+        LOG_COUNT.add(1.0, &[("severity", severity)]);
+    }
+}
+
+/// The telemetry OneUptime takes in for its projects, as AppMetrics.ts defines it.
+/// `telemetry.signal` is the kind, such as `logs` or `traces`, and `telemetry.surface` how it
+/// came: an OTLP route, a compatible endpoint, an upload, gRPC or MQTT.
+pub mod telemetry_ingest {
+    use super::{
+        counter, gauge, histogram, up_down_counter, Metric, FANIN_BATCH_ROWS_BUCKETS,
+        INGEST_DURATION_BUCKETS_IN_MS, INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+    };
+
+    const SIGNAL_SURFACE: &[&str] = &["telemetry.signal", "telemetry.surface"];
+    const SIGNAL: &[&str] = &["telemetry.signal"];
+    const TABLE: &[&str] = &["db.collection.name"];
+    const TABLE_OUTCOME: &[&str] = &["db.collection.name", "outcome"];
+
+    pub static REQUEST_COUNT: Metric = counter(
+        "telemetry.ingest.request.count",
+        "1",
+        &[
+            "telemetry.signal",
+            "telemetry.surface",
+            "outcome",
+            "drop.reason",
+        ],
+        "Number of telemetry ingestion requests received, partitioned by signal, surface and outcome.",
+    );
+    pub static REQUEST_DURATION: Metric = histogram(
+        "telemetry.ingest.request.duration",
+        "ms",
+        &["telemetry.signal", "telemetry.surface", "outcome"],
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of telemetry ingestion request handling.",
+    );
+    pub static REQUEST_PAYLOAD_SIZE: Metric = histogram(
+        "telemetry.ingest.request.payload.size",
+        "By",
+        SIGNAL_SURFACE,
+        INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        "Size of telemetry ingestion request payloads as received, before decompression.",
+    );
+    pub static BYTES: Metric = counter(
+        "telemetry.ingest.bytes",
+        "By",
+        SIGNAL_SURFACE,
+        "Total bytes of telemetry payloads received at ingestion endpoints, before decompression, partitioned by signal and surface.",
+    );
+    pub static DECODED_BYTES: Metric = counter(
+        "telemetry.ingest.decoded.bytes",
+        "By",
+        SIGNAL,
+        "Total decompressed/decoded telemetry payload bytes processed by ingestion workers, partitioned by signal.",
+    );
+    pub static DECODED_SIZE: Metric = histogram(
+        "telemetry.ingest.decoded.size",
+        "By",
+        SIGNAL,
+        INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        "Distribution of decompressed/decoded telemetry payload sizes processed by ingestion workers, partitioned by signal.",
+    );
+    pub static RECORDS: Metric = counter(
+        "telemetry.ingest.records",
+        "1",
+        SIGNAL,
+        "Total number of telemetry records (logs, spans, metrics, profiles, exceptions, events, replay chunks) processed during ingestion, partitioned by signal.",
+    );
+    pub static PERSISTED_ROWS: Metric = counter(
+        "telemetry.ingest.persisted.rows",
+        "1",
+        TABLE,
+        "Total rows persisted to ClickHouse during telemetry ingestion, partitioned by table.",
+    );
+    pub static PERSISTED_BYTES: Metric = counter(
+        "telemetry.ingest.persisted.bytes",
+        "By",
+        TABLE,
+        "Total encoded bytes persisted to ClickHouse during telemetry ingestion, partitioned by table.",
+    );
+    pub static REJECTED_COUNT: Metric = counter(
+        "telemetry.ingest.rejected.count",
+        "1",
+        &["telemetry.signal", "telemetry.surface", "reason"],
+        "Number of telemetry ingestion requests or batches rejected, shed, or dropped before persistence, partitioned by signal, surface and reason.",
+    );
+    pub static DROPPED_COUNT: Metric = counter(
+        "oneuptime.telemetry.ingest.dropped.count",
+        "1",
+        &[
+            "telemetry.signal",
+            "oneuptime.drop_filter.action",
+            "oneuptime.project.id",
+            "oneuptime.drop_filter.id",
+        ],
+        "Number of telemetry records discarded by a project's drop filters, partitioned by signal, action, project and filter.",
+    );
+    pub static MQTT_ACTIVE_CONNECTIONS: Metric = up_down_counter(
+        "oneuptime.telemetry.mqtt.active_connections",
+        "1",
+        &[],
+        "Number of active MQTT telemetry client connections on this pod.",
+    );
+    pub static FANIN_FLUSH_COUNT: Metric = counter(
+        "oneuptime.telemetry.fanin.flush.count",
+        "1",
+        TABLE_OUTCOME,
+        "Number of ClickHouse batch flushes executed by TelemetryFanInWriter, partitioned by table and outcome.",
+    );
+    pub static FANIN_FLUSH_DURATION: Metric = histogram(
+        "oneuptime.telemetry.fanin.flush.duration",
+        "ms",
+        TABLE_OUTCOME,
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of TelemetryFanInWriter batch flushes to ClickHouse or telemetry-writer, partitioned by table and outcome.",
+    );
+    pub static FANIN_BATCH_ROWS: Metric = histogram(
+        "oneuptime.telemetry.fanin.batch.rows",
+        "1",
+        TABLE,
+        FANIN_BATCH_ROWS_BUCKETS,
+        "Number of rows per TelemetryFanInWriter batch flush, partitioned by table.",
+    );
+    pub static FANIN_BATCH_BYTES: Metric = histogram(
+        "oneuptime.telemetry.fanin.batch.bytes",
+        "By",
+        TABLE,
+        INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        "Estimated JSON byte size per TelemetryFanInWriter batch flush, partitioned by table.",
+    );
+    pub static FANIN_RETRY_COUNT: Metric = counter(
+        "oneuptime.telemetry.fanin.retry.count",
+        "1",
+        &["db.collection.name", "oneuptime.fanin.held"],
+        "Number of transient insert retries in TelemetryFanInWriter, partitioned by table.",
+    );
+    pub static FANIN_TOO_MANY_PARTITIONS_ROWS: Metric = counter(
+        "oneuptime.telemetry.fanin.too_many_partitions.rows",
+        "1",
+        TABLE,
+        "Rows of inserts ClickHouse refused for falling in too many partitions, inserted again synchronously by TelemetryFanInWriter, partitioned by table.",
+    );
+    pub static FANIN_BUFFERED_ROWS: Metric = gauge(
+        "oneuptime.telemetry.fanin.buffered_rows",
+        "1",
+        TABLE,
+        "Rows currently buffered in TelemetryFanInWriter waiting for batch flush, partitioned by table.",
+    );
+    pub static FANIN_PENDING_BYTES: Metric = gauge(
+        "oneuptime.telemetry.fanin.pending_bytes",
+        "By",
+        &[],
+        "Total estimated bytes currently buffered or in flight in TelemetryFanInWriter.",
+    );
+    pub static FANIN_ACTIVE_INSERTS: Metric = gauge(
+        "oneuptime.telemetry.fanin.active_inserts",
+        "1",
+        &[],
+        "Number of ClickHouse batch inserts currently in flight in TelemetryFanInWriter.",
+    );
+    pub static FANIN_CAPACITY_WAITERS: Metric = gauge(
+        "oneuptime.telemetry.fanin.capacity_waiters",
+        "1",
+        &[],
+        "Number of TelemetryFanInWriter submissions currently blocked waiting for buffer capacity.",
+    );
+    pub static WRITER_REQUEST_COUNT: Metric = counter(
+        "oneuptime.telemetry.writer.request.count",
+        "1",
+        TABLE_OUTCOME,
+        "Number of internal telemetry-writer insert requests handled, partitioned by table and outcome.",
+    );
+    pub static WRITER_REQUEST_DURATION: Metric = histogram(
+        "oneuptime.telemetry.writer.request.duration",
+        "ms",
+        TABLE_OUTCOME,
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of internal telemetry-writer insert request handling, partitioned by table and outcome.",
+    );
+    pub static WRITER_SHED_COUNT: Metric = counter(
+        "oneuptime.telemetry.writer.shed.count",
+        "1",
+        &[],
+        "Number of insert requests shed with 429 by the telemetry-writer admission gate.",
+    );
+    pub static WRITER_FORWARD_BYTES: Metric = counter(
+        "oneuptime.telemetry.writer.forward.bytes",
+        "By",
+        &["db.collection.name", "encoding"],
+        "Total bytes forwarded from worker pods to the telemetry-writer tier, partitioned by table and encoding (raw or gzip).",
+    );
+    pub static WRITER_FORWARD_SPLITS_COUNT: Metric = counter(
+        "oneuptime.telemetry.writer.forward.splits.count",
+        "1",
+        TABLE,
+        "Number of oversized telemetry-writer batches split in half before forwarding, partitioned by table.",
+    );
+    pub static WRITER_INFLIGHT: Metric = gauge(
+        "oneuptime.telemetry.writer.inflight",
+        "1",
+        &[],
+        "Number of insert requests currently in flight on this telemetry-writer pod.",
+    );
+    pub static WRITER_INFLIGHT_BYTES: Metric = gauge(
+        "oneuptime.telemetry.writer.inflight_bytes",
+        "By",
+        &[],
+        "Estimated bytes currently in flight on this telemetry-writer pod.",
+    );
+    pub static BODY_STORE_OPERATION_COUNT: Metric = counter(
+        "oneuptime.telemetry.body_store.operation.count",
+        "1",
+        &["operation", "outcome"],
+        "Number of TelemetryBodyStore operations (store, read, delete), partitioned by operation and outcome.",
+    );
+    pub static BODY_STORE_OPERATION_DURATION: Metric = histogram(
+        "oneuptime.telemetry.body_store.operation.duration",
+        "ms",
+        &["operation"],
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of TelemetryBodyStore operations (store, read, delete).",
+    );
+    pub static BODY_STORE_BYTES: Metric = counter(
+        "oneuptime.telemetry.body_store.bytes",
+        "By",
+        &["operation"],
+        "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation (store, read). compress_in and compress_out are an uncompressed body's bytes before and after the queue zstd-codes it for the store.",
+    );
+    pub static DECODE_BUDGET_WAIT_DURATION: Metric = histogram(
+        "oneuptime.telemetry.decode_budget.wait.duration",
+        "ms",
+        &[],
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Time worker jobs waited for memory admission in TelemetryDecodeByteBudget.",
+    );
+    pub static DECODE_BUDGET_INFLIGHT_BYTES: Metric = gauge(
+        "oneuptime.telemetry.decode_budget.inflight_bytes",
+        "By",
+        &[],
+        "Bytes currently leased by active telemetry payload decodes on this worker.",
+    );
+    pub static DECODE_BUDGET_WAITING: Metric = gauge(
+        "oneuptime.telemetry.decode_budget.waiting",
+        "1",
+        &[],
+        "Number of telemetry decode jobs currently waiting for decode byte budget.",
+    );
+    pub static ADDRESS_VAULT_WRITE_COUNT: Metric = counter(
+        "oneuptime.security.address_vault.write.count",
+        "1",
+        &[
+            "oneuptime.telemetry.signal",
+            "oneuptime.security.address_vault.outcome",
+        ],
+        "Addresses an IP Address Hash scrub rule hid that ingest wrote to Security Events' address vault, partitioned by signal and outcome (written, failed, skipped).",
+    );
+    pub static USER_VAULT_WRITE_COUNT: Metric = counter(
+        "oneuptime.security.user_vault.write.count",
+        "1",
+        &[
+            "oneuptime.telemetry.signal",
+            "oneuptime.security.user_vault.outcome",
+        ],
+        "Users a Hash scrub rule hid that ingest wrote to Security Events' user vault, partitioned by signal and outcome (written, failed, skipped, refused).",
+    );
+
+    /// Every metric of the page's telemetry ingestion table, in its order.
+    pub static ALL: [&Metric; 37] = [
+        &REQUEST_COUNT,
+        &REQUEST_DURATION,
+        &REQUEST_PAYLOAD_SIZE,
+        &BYTES,
+        &DECODED_BYTES,
+        &DECODED_SIZE,
+        &RECORDS,
+        &PERSISTED_ROWS,
+        &PERSISTED_BYTES,
+        &REJECTED_COUNT,
+        &DROPPED_COUNT,
+        &MQTT_ACTIVE_CONNECTIONS,
+        &FANIN_FLUSH_COUNT,
+        &FANIN_FLUSH_DURATION,
+        &FANIN_BATCH_ROWS,
+        &FANIN_BATCH_BYTES,
+        &FANIN_RETRY_COUNT,
+        &FANIN_TOO_MANY_PARTITIONS_ROWS,
+        &FANIN_BUFFERED_ROWS,
+        &FANIN_PENDING_BYTES,
+        &FANIN_ACTIVE_INSERTS,
+        &FANIN_CAPACITY_WAITERS,
+        &WRITER_REQUEST_COUNT,
+        &WRITER_REQUEST_DURATION,
+        &WRITER_SHED_COUNT,
+        &WRITER_FORWARD_BYTES,
+        &WRITER_FORWARD_SPLITS_COUNT,
+        &WRITER_INFLIGHT,
+        &WRITER_INFLIGHT_BYTES,
+        &BODY_STORE_OPERATION_COUNT,
+        &BODY_STORE_OPERATION_DURATION,
+        &BODY_STORE_BYTES,
+        &DECODE_BUDGET_WAIT_DURATION,
+        &DECODE_BUDGET_INFLIGHT_BYTES,
+        &DECODE_BUDGET_WAITING,
+        &ADDRESS_VAULT_WRITE_COUNT,
+        &USER_VAULT_WRITE_COUNT,
+    ];
+
+    /// Those this release does not record: everything past the requests and payloads each
+    /// route and protocol takes in, and the MQTT clients connected.
+    pub static NOT_RECORDED: [&Metric; 32] = [
+        &DECODED_BYTES,
+        &DECODED_SIZE,
+        &RECORDS,
+        &PERSISTED_ROWS,
+        &PERSISTED_BYTES,
+        &REJECTED_COUNT,
+        &DROPPED_COUNT,
+        &FANIN_FLUSH_COUNT,
+        &FANIN_FLUSH_DURATION,
+        &FANIN_BATCH_ROWS,
+        &FANIN_BATCH_BYTES,
+        &FANIN_RETRY_COUNT,
+        &FANIN_TOO_MANY_PARTITIONS_ROWS,
+        &FANIN_BUFFERED_ROWS,
+        &FANIN_PENDING_BYTES,
+        &FANIN_ACTIVE_INSERTS,
+        &FANIN_CAPACITY_WAITERS,
+        &WRITER_REQUEST_COUNT,
+        &WRITER_REQUEST_DURATION,
+        &WRITER_SHED_COUNT,
+        &WRITER_FORWARD_BYTES,
+        &WRITER_FORWARD_SPLITS_COUNT,
+        &WRITER_INFLIGHT,
+        &WRITER_INFLIGHT_BYTES,
+        &BODY_STORE_OPERATION_COUNT,
+        &BODY_STORE_OPERATION_DURATION,
+        &BODY_STORE_BYTES,
+        &DECODE_BUDGET_WAIT_DURATION,
+        &DECODE_BUDGET_INFLIGHT_BYTES,
+        &DECODE_BUDGET_WAITING,
+        &ADDRESS_VAULT_WRITE_COUNT,
+        &USER_VAULT_WRITE_COUNT,
+    ];
+
+    /// The signal and surface a route's requests are counted under (Node's
+    /// `ingestMetricsMiddleware(signal, surface)`): `telemetry.signal`, such as `logs`, and
+    /// `telemetry.surface`, such as `fluent` or `otel-logs`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct IngestRoute {
+        /// `telemetry.signal`.
+        pub signal: &'static str,
+        /// `telemetry.surface`.
+        pub surface: &'static str,
+    }
+
+    impl IngestRoute {
+        /// The route of `signal`, arriving by `surface`.
+        pub const fn new(signal: &'static str, surface: &'static str) -> Self {
+            Self { signal, surface }
+        }
+    }
+
+    /// What an answer says of the request (`outcome`): `accepted` for 2xx, `rejected` for 4xx,
+    /// and `error` for anything else, a client that left before any answer among them: its
+    /// sender saw no success, and will send it again.
+    pub fn outcome_of(status_code: u16) -> &'static str {
+        match status_code {
+            200..=299 => "accepted",
+            400..=499 => "rejected",
+            _ => "error",
+        }
+    }
+
+    /// Records a payload as it was received, before its coding is undone (`emitPayloadBytes`):
+    /// its size, and the bytes taken in. An empty one records nothing.
+    pub fn record_payload(route: IngestRoute, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let attributes = [
+            ("telemetry.signal", route.signal),
+            ("telemetry.surface", route.surface),
+        ];
+        REQUEST_PAYLOAD_SIZE.record(bytes as f64, &attributes);
+        BYTES.add(bytes as f64, &attributes);
+    }
+
+    /// Records one request a route or a protocol took in
+    /// (`IngestRequestMetrics.recordProtocolIngest`): counted, and timed, by `outcome`, with
+    /// its payload as it was received.
+    pub fn record_request(route: IngestRoute, outcome: &str, duration_ms: f64, payload_bytes: u64) {
+        record_payload(route, payload_bytes);
+        record_answer(route, outcome, duration_ms, &[]);
+    }
+
+    /// Counts and times one request by `outcome`, with any `more` attributes it is counted
+    /// under (session replay's gate reason).
+    pub fn record_answer(
+        route: IngestRoute,
+        outcome: &str,
+        duration_ms: f64,
+        more: &[(&str, &str)],
+    ) {
+        let mut attributes = vec![
+            ("telemetry.signal", route.signal),
+            ("telemetry.surface", route.surface),
+            ("outcome", outcome),
+        ];
+        attributes.extend_from_slice(more);
+        REQUEST_COUNT.add(1.0, &attributes);
+        REQUEST_DURATION.record(duration_ms.max(0.0), &attributes);
+    }
+}
 
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
     use super::{
-        Metric, MetricKind, HTTP_DURATION_BUCKETS_IN_MS, PROBE_CHECK_DURATION_BUCKETS_IN_MS,
-        PROBE_INGEST_BATCH_SIZE_BUCKETS, PROBE_LATENESS_BUCKETS_IN_MS,
-        PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS,
+        counter, gauge, histogram, Metric, HTTP_DURATION_BUCKETS_IN_MS,
+        PROBE_CHECK_DURATION_BUCKETS_IN_MS, PROBE_INGEST_BATCH_SIZE_BUCKETS,
+        PROBE_LATENESS_BUCKETS_IN_MS, PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS,
     };
-
-    const fn counter(
-        name: &'static str,
-        unit: &'static str,
-        attributes: &'static [&'static str],
-        description: &'static str,
-    ) -> Metric {
-        Metric {
-            name,
-            kind: MetricKind::Counter,
-            unit,
-            description,
-            attributes,
-            bounds: &[],
-        }
-    }
-
-    const fn histogram(
-        name: &'static str,
-        unit: &'static str,
-        attributes: &'static [&'static str],
-        bounds: &'static [f64],
-        description: &'static str,
-    ) -> Metric {
-        Metric {
-            name,
-            kind: MetricKind::Histogram,
-            unit,
-            description,
-            attributes,
-            bounds,
-        }
-    }
-
-    const fn gauge(
-        name: &'static str,
-        unit: &'static str,
-        attributes: &'static [&'static str],
-        description: &'static str,
-    ) -> Metric {
-        Metric {
-            name,
-            kind: MetricKind::Gauge,
-            unit,
-            description,
-            attributes,
-            bounds: &[],
-        }
-    }
 
     const CHECK: &[&str] = &["monitor.type", "outcome"];
     const POLL: &[&str] = &["poll_mode", "outcome"];
@@ -800,6 +1845,7 @@ pub mod probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     static TEST_COUNTER: Metric = Metric {
         name: "test.app_metrics.count",
@@ -930,6 +1976,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_up_down_counter_is_a_sum_that_is_not_monotonic_and_scraped_as_a_gauge() {
+        static IN_FLIGHT: Metric = Metric {
+            name: "test.app_metrics.active",
+            kind: MetricKind::UpDownCounter,
+            unit: "1",
+            description: "A test up-down counter.",
+            attributes: &["http.request.method"],
+            bounds: &[],
+        };
+        IN_FLIGHT.add(3.0, &[("http.request.method", "GET")]);
+        IN_FLIGHT.add(-2.0, &[("http.request.method", "GET")]);
+        IN_FLIGHT.add(f64::INFINITY, &[("http.request.method", "GET")]);
+        IN_FLIGHT.record(5.0, &[("http.request.method", "GET")]);
+        assert_eq!(IN_FLIGHT.sum_of(&[("http.request.method", "GET")]), 1.0);
+        let sent = exported("test.app_metrics.active").unwrap_or_default();
+        assert_eq!(sent["sum"]["isMonotonic"], false);
+        assert_eq!(sent["sum"]["aggregationTemporality"], 2);
+        assert_eq!(sent["sum"]["dataPoints"][0]["asDouble"], 1.0);
+        let text = prometheus_text();
+        assert!(
+            text.contains(
+                "# TYPE test_app_metrics_active gauge\n\
+                 test_app_metrics_active{http_request_method=\"GET\"} 1\n"
+            ),
+            "{text}"
+        );
+        // As the page's Type column names it.
+        assert_eq!(MetricKind::UpDownCounter.page_name(), "Up-down counter");
+    }
+
+    #[test]
+    fn a_status_code_has_its_class() {
+        assert_eq!(http::status_class(200), "2xx");
+        assert_eq!(http::status_class(404), "4xx");
+        assert_eq!(http::status_class(599), "5xx");
+        assert_eq!(http::status_class(0), "unknown");
+        assert_eq!(http::status_class(600), "unknown");
+    }
+
     fn content_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../packages/App/FeatureSet/Docs/Content")
@@ -944,38 +2030,492 @@ mod tests {
         text
     }
 
-    /// The rows of the Probes table of the Monitor OneUptime page: name, type, unit and
+    /// The rows of a table of the Monitor OneUptime page whose metrics' names start with
+    /// `prefix`: name, type, unit and attributes.
+    fn page_rows(prefix: &str) -> Vec<(String, String, String, Vec<String>)> {
+        let row_start = format!("| `{prefix}");
+        page_text("en")
+            .lines()
+            .filter(|line| line.starts_with(&row_start))
+            .map(row_of)
+            .collect()
+    }
+
+    /// The rows of the table under `heading` on the English page: name, type, unit and
     /// attributes.
-    fn page_rows() -> Vec<(String, String, String, Vec<String>)> {
+    fn rows_under(heading: &str) -> Vec<(String, String, String, Vec<String>)> {
         let text = page_text("en");
+        let at = text.find(&format!("\n{heading}\n")).unwrap_or_default();
+        text[at + 1..]
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with('#'))
+            .filter(|line| line.starts_with("| `"))
+            .map(row_of)
+            .collect()
+    }
+
+    /// A metric's row of the page: name, type, unit and attributes.
+    fn row_of(line: &str) -> (String, String, String, Vec<String>) {
         let cell = |text: &str| text.trim().trim_matches('`').to_string();
-        text.lines()
-            .filter(|line| line.starts_with("| `probe."))
-            .map(|line| {
-                let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-                let attributes = cells
-                    .get(4)
-                    .map(|given| {
-                        given
-                            .split(',')
-                            .map(cell)
-                            .filter(|name| !name.is_empty() && name != "—")
-                            .collect()
-                    })
-                    .unwrap_or_default();
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        let attributes = cells
+            .get(4)
+            .map(|given| {
+                given
+                    .split(',')
+                    .map(cell)
+                    .filter(|name| !name.is_empty() && name != "—")
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            cell(cells.get(1).copied().unwrap_or_default()),
+            cell(cells.get(2).copied().unwrap_or_default()),
+            cell(cells.get(3).copied().unwrap_or_default()),
+            attributes,
+        )
+    }
+
+    fn defined_rows(metrics: &[&'static Metric]) -> Vec<(String, String, String, Vec<String>)> {
+        metrics
+            .iter()
+            .map(|metric| {
                 (
-                    cell(cells.get(1).copied().unwrap_or_default()),
-                    cell(cells.get(2).copied().unwrap_or_default()),
-                    cell(cells.get(3).copied().unwrap_or_default()),
-                    attributes,
+                    metric.name.to_string(),
+                    metric.kind.page_name().to_string(),
+                    metric.unit.to_string(),
+                    metric
+                        .attributes
+                        .iter()
+                        .map(|name| (*name).to_string())
+                        .collect(),
                 )
             })
             .collect()
     }
 
     #[test]
+    fn each_http_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(page_rows("http."), defined_rows(&http::ALL));
+        for metric in http::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    /// The lines of each language's page just before the table that starts with `first_row`.
+    fn notes_before_each_table(first_row: &str) -> Vec<(String, String)> {
+        let mut languages: Vec<String> = std::fs::read_dir(content_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .join("self-hosted/monitor-oneuptime.md")
+                            .is_file()
+                    })
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        languages.sort();
+        assert!(languages.len() >= 17, "{languages:?}");
+        languages
+            .into_iter()
+            .map(|language| {
+                let text = page_text(&language);
+                let at = text.find(first_row).unwrap_or_default();
+                let before_table: Vec<&str> = text[..at]
+                    .lines()
+                    .rev()
+                    .skip_while(|line| line.starts_with('|') || line.trim().is_empty())
+                    .take(3)
+                    .collect();
+                (language, before_table.join("\n"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_http_metrics() {
+        for (language, note) in notes_before_each_table("| `http.server.request.count`") {
+            for metric in http::NOT_RECORDED {
+                assert!(
+                    note.contains(&format!("`{}`", metric.name)),
+                    "{language}: {}\n{note}",
+                    metric.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_worker_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        let mut rows = page_rows("worker.");
+        rows.extend(page_rows("queue."));
+        assert_eq!(rows, defined_rows(&worker::ALL));
+        for metric in worker::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_worker_metrics() {
+        for (language, note) in notes_before_each_table("| `worker.job.count`") {
+            for metric in worker::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = worker::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            // Nor does the backlog alert, which reads `queue.size`, say it is not recorded.
+            assert!(
+                !page_text(&language).contains("does not record `queue.size`"),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_monitor_oneuptime_page_says_which_of_its_tables_this_release_records() {
+        let text = page_text("en");
+        let defined: BTreeSet<&str> = http::ALL
+            .iter()
+            .chain(worker::ALL.iter())
+            .chain(cron::ALL.iter())
+            .chain(health::ALL.iter())
+            .chain(telemetry_ingest::ALL.iter())
+            .chain(probe::ALL.iter())
+            .map(|metric| metric.name)
+            .collect();
+        let note = text
+            .lines()
+            .find(|line| line.starts_with("This release records the tables of"))
+            .unwrap_or_default()
+            .to_lowercase();
+        let (recorded, not_recorded) = note
+            .split_once("it does not record the other tables yet")
+            .unwrap_or_default();
+        let metrics = text
+            .split("\n## The metrics\n")
+            .nth(1)
+            .and_then(|after| after.split("\n## ").next())
+            .unwrap_or_default();
+        let headings: Vec<&str> = metrics
+            .lines()
+            .filter(|line| line.starts_with("### "))
+            .collect();
+        assert!(headings.len() >= 12, "{headings:?}");
+        for heading in headings {
+            let table = heading.trim_start_matches("### ").to_lowercase();
+            let records_some = rows_under(heading)
+                .iter()
+                .any(|(name, ..)| defined.contains(name.as_str()));
+            let (says_so, other) = if records_some {
+                (recorded, not_recorded)
+            } else {
+                (not_recorded, recorded)
+            };
+            assert!(says_so.contains(&table), "{table}: {note}");
+            assert!(!other.contains(&table), "{table}: {note}");
+        }
+        // And in every language, word for word until it is translated.
+        for (language, _) in notes_before_each_table("| `http.server.request.count`") {
+            assert!(
+                page_text(&language).contains(
+                    text.lines()
+                        .find(|line| line.starts_with("This release records the tables of"))
+                        .unwrap_or("absent")
+                ),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_telemetry_ingestion_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Telemetry ingestion"),
+            defined_rows(&telemetry_ingest::ALL)
+        );
+        for metric in telemetry_ingest::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_telemetry_ingestion() {
+        for (language, note) in notes_before_each_table("| `telemetry.ingest.request.count`") {
+            for metric in telemetry_ingest::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = telemetry_ingest::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_taken_in_is_counted_by_its_route_and_outcome_with_its_payload() {
+        let route = telemetry_ingest::IngestRoute::new("profiles", "pyroscope");
+        telemetry_ingest::record_request(route, "accepted", 12.0, 2048);
+        telemetry_ingest::record_request(route, "rejected", -3.0, 0);
+        let surface = [
+            ("telemetry.signal", "profiles"),
+            ("telemetry.surface", "pyroscope"),
+        ];
+        let outcome = |outcome: &'static str| {
+            [
+                ("telemetry.signal", "profiles"),
+                ("telemetry.surface", "pyroscope"),
+                ("outcome", outcome),
+            ]
+        };
+        assert_eq!(
+            telemetry_ingest::REQUEST_COUNT.sum_of(&outcome("accepted")),
+            1.0
+        );
+        assert_eq!(
+            telemetry_ingest::REQUEST_COUNT.sum_of(&outcome("rejected")),
+            1.0
+        );
+        assert_eq!(
+            telemetry_ingest::REQUEST_DURATION.count_of(&outcome("rejected")),
+            1
+        );
+        // A refusal with no payload measures none.
+        assert_eq!(telemetry_ingest::REQUEST_PAYLOAD_SIZE.count_of(&surface), 1);
+        assert_eq!(telemetry_ingest::BYTES.sum_of(&surface), 2048.0);
+        telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
+        assert_eq!(telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.sum_of(&[]), 1.0);
+    }
+
+    #[test]
+    fn each_health_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Health checks, logs and faults"),
+            defined_rows(&health::ALL)
+        );
+        for metric in health::ALL {
+            assert!(metric.bounds.is_empty(), "{}", metric.name);
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_health_metrics() {
+        for (language, note) in notes_before_each_table("| `status.check.success`") {
+            for metric in health::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = health::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dependency_check_and_a_log_line_are_counted_by_what_the_page_names() {
+        health::record_dependency_check(health::Dependency::AnalyticsDatabase, false);
+        health::record_dependency_check(health::Dependency::GlobalCache, true);
+        assert_eq!(
+            health::DEPENDENCY_CHECK_COUNT
+                .sum_of(&[("dependency", "analytics_database"), ("outcome", "failure"),]),
+            1.0
+        );
+        assert_eq!(
+            health::DEPENDENCY_CHECK_COUNT
+                .sum_of(&[("dependency", "global_cache"), ("outcome", "success")]),
+            1.0
+        );
+        assert_eq!(health::Dependency::Database.as_str(), "database");
+        for (level, severity) in [
+            (tracing::Level::ERROR, "error"),
+            (tracing::Level::WARN, "warn"),
+            (tracing::Level::INFO, "info"),
+            (tracing::Level::DEBUG, "debug"),
+            (tracing::Level::TRACE, "trace"),
+        ] {
+            let before = health::LOG_COUNT.sum_of(&[("severity", severity)]);
+            health::record_log_line(&level);
+            assert_eq!(
+                health::LOG_COUNT.sum_of(&[("severity", severity)]) - before,
+                1.0,
+                "{severity}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_queue_is_reported_by_state_until_a_reading_leaves_it_out() {
+        let sized = worker::QueueSizes {
+            waiting: 3,
+            active: 1,
+            delayed: 2,
+            scheduled: 4,
+            failed: 5,
+        };
+        worker::set_queue_sizes(BTreeMap::from([
+            ("Test:Sized".to_string(), sized),
+            ("Test:Empty".to_string(), worker::QueueSizes::default()),
+        ]));
+        let text = prometheus_text();
+        assert!(text.contains("# TYPE queue_size gauge\n"), "{text}");
+        for (state, count) in sized.by_state() {
+            assert!(
+                text.contains(&format!(
+                    "queue_size{{messaging_destination_name=\"Test:Sized\",messaging_system=\"bullmq\",state=\"{state}\"}} {count}\n"
+                )),
+                "{text}"
+            );
+        }
+        // A queue with no job is reported too, at zero, as Node reported each queue it had.
+        assert!(
+            text.contains(
+                "queue_size{messaging_destination_name=\"Test:Empty\",messaging_system=\"bullmq\",state=\"waiting\"} 0\n"
+            ),
+            "{text}"
+        );
+        let sent = exported("queue.size").unwrap_or_default();
+        assert_eq!(
+            sent["gauge"]["dataPoints"].as_array().map(Vec::len),
+            Some(10)
+        );
+        assert_eq!(sent["unit"], "1");
+
+        // A queue the last reading left out, as one that could not be read, is reported as
+        // nothing rather than as its last size.
+        worker::set_queue_sizes(BTreeMap::from([("Test:Sized".to_string(), sized)]));
+        assert!(!prometheus_text().contains("Test:Empty"));
+        worker::set_queue_sizes(BTreeMap::new());
+        assert!(!prometheus_text().contains("queue_size{"));
+        assert!(exported("queue.size").is_none());
+
+        let mut sum = sized;
+        sum.add(&sized);
+        assert_eq!(sum.failed, 10);
+        assert_eq!(sum.waiting, 6);
+    }
+
+    #[test]
+    fn a_job_is_named_as_node_named_it_for_the_metrics() {
+        let run = "0b5e6a3c-1f2d-4e5f-8a9b-0c1d2e3f4a5b";
+        assert_eq!(worker::job_name("Workflow", run), "ExecuteWorkflow");
+        assert_eq!(
+            worker::job_name("Workflow", &format!("{run}-resume")),
+            "ResumeWorkflow"
+        );
+        assert_eq!(
+            worker::job_name("Workflow", &format!("{}-RESUME", run.to_uppercase())),
+            "ResumeWorkflow"
+        );
+        assert_eq!(worker::job_name("Worker", run), "dynamic");
+        assert_eq!(
+            worker::job_name("Worker", "Incident:SendNotifications"),
+            "Incident:SendNotifications"
+        );
+        assert_eq!(worker::job_name("Worker", ""), "unknown");
+        assert_eq!(
+            worker::job_name("Worker", "not-a-uuid-resume"),
+            "not-a-uuid-resume"
+        );
+        assert_eq!(worker::job_name("Worker", "é-resume"), "é-resume");
+        assert_eq!(worker::Outcome::Delayed.as_str(), "delayed");
+    }
+
+    #[test]
+    fn each_cron_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(page_rows("oneuptime.cron."), defined_rows(&cron::ALL));
+        for metric in cron::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    /// With the probes' scheduled jobs counted too, no language's page says this release leaves
+    /// a job out.
+    #[test]
+    fn no_monitor_oneuptime_page_says_a_scheduled_job_is_not_counted() {
+        for (language, note) in notes_before_each_table("| `oneuptime.cron.run.count`") {
+            for leaves_out in ["This release", "not yet"] {
+                assert!(!note.contains(leaves_out), "{language}: {note}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_scheduled_run_is_counted_by_how_it_ended_and_a_skipped_one_has_no_duration() {
+        let job = "Test:CronRuns";
+        cron::record_run(
+            job,
+            cron::Runner::Timer,
+            cron::Outcome::Success,
+            Duration::from_millis(1500),
+        );
+        cron::record_run(
+            job,
+            cron::Runner::Timer,
+            cron::Outcome::Error,
+            Duration::from_millis(20),
+        );
+        cron::record_skipped_for_held_lock(job);
+        let of = |runner: &'static str, outcome: &'static str| {
+            [
+                ("cron.job", job),
+                ("cron.runner", runner),
+                ("outcome", outcome),
+            ]
+        };
+        assert_eq!(cron::RUN_COUNT.sum_of(&of("node_cron", "success")), 1.0);
+        assert_eq!(
+            cron::RUN_DURATION.sum_of(&of("node_cron", "success")),
+            1500.0
+        );
+        assert_eq!(cron::RUN_COUNT.sum_of(&of("node_cron", "error")), 1.0);
+        assert_eq!(cron::RUN_DURATION.count_of(&of("node_cron", "error")), 1);
+        assert_eq!(cron::RUN_COUNT.sum_of(&of("bullmq", "skipped")), 1.0);
+        assert_eq!(cron::RUN_DURATION.count_of(&of("bullmq", "skipped")), 0);
+        assert_eq!(
+            cron::SKIPPED_COUNT.sum_of(&[("cron.job", job), ("reason", "held_by_another_run")]),
+            1.0
+        );
+        // Scraped as the page's alert reads it.
+        let text = prometheus_text();
+        assert!(
+            text.contains(
+                "oneuptime_cron_run_count_total{cron_job=\"Test:CronRuns\",cron_runner=\"node_cron\",outcome=\"error\"} 1\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn each_probe_metric_is_the_one_the_monitor_oneuptime_page_lists() {
-        let rows = page_rows();
+        let rows = page_rows("probe.");
         let defined: Vec<(String, String, String, Vec<String>)> = probe::ALL
             .iter()
             .map(|metric| {

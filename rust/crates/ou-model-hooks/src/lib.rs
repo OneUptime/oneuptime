@@ -72,6 +72,7 @@ pub mod required_tags;
 pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod resource_feeds;
+pub mod resource_rules;
 pub mod rule_criteria;
 pub mod rule_matching;
 pub mod rule_patterns;
@@ -103,6 +104,7 @@ pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
+pub mod user_session;
 pub mod user_totp_auth;
 pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
@@ -156,6 +158,12 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "UserSession",
+            Arc::new(user_session::UserSessionHooks::new(
+                deps.access_changes.clone(),
+            )),
         ),
         (
             account_writes::USER_TABLE,
@@ -487,6 +495,12 @@ pub fn register_model_hooks(
         "Label",
         Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
     )?;
+    // A monitor's rules give it its labels before its SLOs and status pages place it by them.
+    resource_rules::register_new_resource_rule_hooks(
+        registry,
+        deps,
+        resource_rules::RuleHooksTurn::BeforeWhatReadsLabels,
+    )?;
     monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
@@ -500,6 +514,12 @@ pub fn register_model_hooks(
     )?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
+    // The other kinds' rules, once their feed says how they came.
+    resource_rules::register_new_resource_rule_hooks(
+        registry,
+        deps,
+        resource_rules::RuleHooksTurn::AfterWhatTellsOfIt,
+    )?;
     Ok(())
 }
 
@@ -525,6 +545,7 @@ mod tests {
             "RecommendationDismissal",
             // Core hooks
             "ApiKey",
+            "UserSession",
             "ApiKeyPermission",
             "GlobalConfig",
             "Runner",
@@ -635,6 +656,7 @@ mod tests {
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
         }
+        tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

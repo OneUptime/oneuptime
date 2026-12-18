@@ -32,6 +32,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
+use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
 use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
@@ -39,6 +40,7 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::PgService;
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
@@ -56,6 +58,7 @@ use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
+use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
 use ou_monitor::incoming_jobs::{CheckHeartbeat, IncomingRequestJob};
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
@@ -280,10 +283,10 @@ pub async fn start_with_auth(
         pool.clone(),
         evaluator.clone(),
     ));
-    let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor {
-        pool: pool.clone(),
-        evaluator: evaluator.clone(),
-    });
+    let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor::new(
+        pool.clone(),
+        evaluator.clone(),
+    ));
     let network_device_stale_executor = Arc::new(NetworkDeviceStalePollsExecutor {
         pool: pool.clone(),
         evaluator: evaluator.clone(),
@@ -370,6 +373,12 @@ pub async fn start_with_auth(
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
     ou_domain_security::register_executors(&mut executors, &deps);
+    // OneUptime AI's work on Data Security's issues, asked through the project's AI.
+    ou_domain_platform::data_security::ai::executor::register_executors(
+        &mut executors,
+        &deps,
+        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+    );
     register_wave4_executors(
         &mut executors,
         pool.clone(),
@@ -430,6 +439,17 @@ pub async fn start_with_auth(
     for warning in &egress_warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    // The projects' AI provider accounts are read through the same guard (#14466).
+    let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
+        pool: pool.clone(),
+        service: composition.database.service(),
+        clickhouse: composition.datastores.clickhouse.clone(),
+        valkey: composition.datastores.cache.clone(),
+        transport: ou_ai::llm_connections::guarded_transport(block_private, &env.app_version()),
+        telemetry_ingestion_disabled: crate::ingest::telemetry_ingestion_disabled(env),
+    });
+    executors.register_job(LLM_CONNECTION_PULL_DUE_JOB, Arc::clone(&llm_reads));
+    executors.register_job(LLM_CONNECTION_PULL_JOB, llm_reads);
     let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
     // started on another host, in its conversation, as the connection's account.
@@ -641,6 +661,14 @@ fn executor_deps_watching(
         &composition.database,
         Some(Arc::clone(&cache)),
     ));
+    // Which Enterprise features work now: what the on-call pages, the
+    // notifications, OneUptime Health and the Outage Notifications ask before
+    // they reach or speak of a custom channel.
+    let enterprise_features = crate::licensing::server_features(
+        composition.edition.is_enterprise(),
+        crate::billing_enabled(&composition.env),
+        composition.database.licensing(),
+    );
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
     let installation_health = Arc::new(
@@ -665,6 +693,7 @@ fn executor_deps_watching(
                 crate::billing_enabled(&composition.env),
             ),
         )))
+        .with_enterprise_features(Arc::clone(&enterprise_features))
         .with_extended_channel_source(Some(Arc::new(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
@@ -681,13 +710,27 @@ fn executor_deps_watching(
     .with_env(composition.env.clone())
     .with_billing_enabled(crate::billing_enabled(&composition.env))
     .with_enterprise_edition(composition.edition.is_enterprise())
+    .with_enterprise_features(enterprise_features)
     .with_installation_health(installation_health)
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
     )))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
-    .with_trial_gate(composition.database.trial_gate());
+    .with_trial_gate(composition.database.trial_gate())
+    // What a cloud connection's read reads of its cloud's metrics goes through the process's
+    // own ingest where it runs Telemetry (#14927).
+    .with_telemetry_importer(Arc::new(
+        crate::telemetry_import::ServerTelemetryImporter::new(
+            composition.otlp_service(),
+            crate::probes::ClickHouseInserts::new(composition.datastores.clickhouse.clone()),
+            Arc::new(
+                composition
+                    .database
+                    .project_admission(composition.datastores.postgres.clone()),
+            ),
+        ),
+    ));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
@@ -1158,6 +1201,93 @@ impl DomainJobExecutor for AiInsightScanExecutor {
     }
 }
 
+/// `LlmObservability:PullDueConnections` and `LlmObservability:PullConnection`: the reads of the
+/// projects' AI provider accounts (`ou_ai::llm_connections::read`, Node's
+/// `LlmConnectionScheduler` and `LlmConnectionPullRunner`), in place of `ou-workers`', which
+/// cannot reach `ou-ai`'s connectors.
+#[derive(Clone)]
+pub struct LlmConnectionReadsExecutor {
+    /// The database.
+    pub pool: PgPool,
+    /// The model service credentials are decrypted, and telemetry services made, through.
+    pub service: Arc<PgService>,
+    /// The metric table's database.
+    pub clickhouse: ClickHouseClient,
+    /// The shared cache the metric catalog's fences are kept in.
+    pub valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
+    /// What providers are asked through: the egress guard.
+    pub transport: Arc<dyn ou_ai::llm_connections::ConnectorTransport>,
+    /// Whether the installation turned telemetry ingestion off.
+    pub telemetry_ingestion_disabled: bool,
+}
+
+impl std::fmt::Debug for LlmConnectionReadsExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConnectionReadsExecutor")
+            .field(
+                "telemetry_ingestion_disabled",
+                &self.telemetry_ingestion_disabled,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for LlmConnectionReadsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if spec.name == LLM_CONNECTION_PULL_DUE_JOB {
+            let deadline = ctx.deadline.clone();
+            let out_of_time = move || deadline.has_passed();
+            let queued = ou_ai::llm_connections::read::enqueue_due_reads(
+                &self.pool,
+                Utc::now(),
+                &out_of_time,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+            return Ok(JobExecutionResult {
+                records_processed: queued,
+                summary: format!("{}: queued {queued} AI connection read(s)", spec.name),
+            });
+        }
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let connection_id = ["connectionId", "llmObservabilityConnectionId"]
+            .iter()
+            .find_map(|key| data.get(*key).and_then(Value::as_str))
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .ok_or_else(|| {
+                HandlerError::Failed(format!("{} names no connection to read", spec.name))
+            })?;
+        let stores = ou_ai::llm_connections::read::ReadStores {
+            pool: &self.pool,
+            service: self.service.as_ref(),
+            clickhouse: Some(&self.clickhouse),
+            valkey: self.valkey.as_deref(),
+            transport: self.transport.as_ref(),
+            telemetry_ingestion_disabled: self.telemetry_ingestion_disabled,
+        };
+        let outcome =
+            ou_ai::llm_connections::read::read_connection(&stores, connection_id, Utc::now()).await;
+        Ok(JobExecutionResult {
+            records_processed: u64::from(
+                outcome.status == ou_ai::llm_connections::read::ReadStatus::Success,
+            ),
+            summary: match outcome.error {
+                Some(error) => format!(
+                    "{}: {connection_id} {}: {error}",
+                    spec.name,
+                    outcome.status.as_str()
+                ),
+                None => format!("{}: {connection_id} {}", spec.name, outcome.status.as_str()),
+            },
+        })
+    }
+}
+
 /// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
 /// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
 /// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
@@ -1527,149 +1657,6 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
 // ============================================================================
 // #14141, #14020 & #14428: Real ou-monitor sweep executors & raw monitor-ingest consumers
 // ============================================================================
-
-const MONITOR_SWEEP_BATCH: i64 = 500;
-const INCOMING_EMAIL_STALE_CHECK_STAMP_SECS: i64 = 300;
-
-/// Real `IncomingEmailMonitor:CheckOnlineStatus` sweep backed by [`PgMonitorEvaluator`]
-/// (replacing the timestamp-only stub in `ou-workers`, `#14020`).
-#[derive(Clone)]
-struct IncomingEmailOnlineStatusExecutor {
-    pool: PgPool,
-    evaluator: PgMonitorEvaluator,
-}
-
-impl std::fmt::Debug for IncomingEmailOnlineStatusExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IncomingEmailOnlineStatusExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{}: deadline passed", spec.name),
-            });
-        }
-        let now = Utc::now();
-        let rows = sqlx::query(
-            r#"SELECT m."_id", m."projectId", m."monitorSteps",
-                      m."incomingEmailMonitorRequest",
-                      m."incomingEmailMonitorLastEmailReceivedAt",
-                      m."incomingEmailMonitorHeartbeatCheckedAt",
-                      m."createdAt"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId" AND p."deletedAt" IS NULL
-               WHERE m."deletedAt" IS NULL
-                 AND m."monitorType" = 'Incoming Email'
-                 AND COALESCE(m."disableActiveMonitoring", FALSE) = FALSE
-                 AND COALESCE(m."disableActiveMonitoringBecauseOfManualIncident", FALSE) = FALSE
-                 AND COALESCE(m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE) = FALSE
-                 AND COALESCE(p."isBlocked", FALSE) = FALSE
-               ORDER BY m."incomingEmailMonitorHeartbeatCheckedAt" ASC NULLS FIRST
-               LIMIT $1"#,
-        )
-        .bind(MONITOR_SWEEP_BATCH)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        let mut evaluated = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let monitor_id: Uuid = row
-                .try_get("_id")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let project_id: Uuid = row
-                .try_get("projectId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
-            let last_checked: Option<DateTime<Utc>> = row
-                .try_get("incomingEmailMonitorHeartbeatCheckedAt")
-                .ok()
-                .flatten();
-
-            let should_stamp = last_checked
-                .is_none_or(|ts| (now - ts).num_seconds() >= INCOMING_EMAIL_STALE_CHECK_STAMP_SECS);
-            if should_stamp {
-                let _ = sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "incomingEmailMonitorHeartbeatCheckedAt" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(monitor_id)
-                .bind(now)
-                .execute(&self.pool)
-                .await;
-            }
-
-            if !steps_check_on(steps.as_ref(), "Email Received At") {
-                continue;
-            }
-
-            let stored_req: Option<Value> =
-                row.try_get("incomingEmailMonitorRequest").ok().flatten();
-            let last_email_at: Option<DateTime<Utc>> = row
-                .try_get("incomingEmailMonitorLastEmailReceivedAt")
-                .ok()
-                .flatten();
-            let created_at: DateTime<Utc> = row.try_get("createdAt").unwrap_or(now);
-
-            let received_at = stored_req
-                .as_ref()
-                .and_then(|v| v.get("emailReceivedAt").and_then(Value::as_str))
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .or(last_email_at)
-                .unwrap_or(created_at)
-                .min(now);
-
-            let mut request = stored_req
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
-            if let Some(obj) = request.as_object_mut() {
-                obj.insert("monitorId".to_string(), json!(monitor_id.to_string()));
-                obj.insert("projectId".to_string(), json!(project_id.to_string()));
-                obj.insert(
-                    "emailReceivedAt".to_string(),
-                    json!(received_at.to_rfc3339()),
-                );
-                obj.insert("checkedAt".to_string(), json!(now.to_rfc3339()));
-                obj.insert(
-                    "onlyCheckForIncomingEmailReceivedAt".to_string(),
-                    json!(true),
-                );
-            }
-            if let Err(err) = self
-                .evaluator
-                .evaluate_incoming_email(&request, None, now)
-                .await
-            {
-                tracing::warn!(%monitor_id, error = %err, "IncomingEmailMonitor:CheckOnlineStatus evaluation failed");
-                continue;
-            }
-            evaluated = evaluated.saturating_add(1);
-        }
-
-        Ok(JobExecutionResult {
-            records_processed: evaluated,
-            summary: format!(
-                "{}: evaluated {evaluated} incoming email monitor(s)",
-                spec.name
-            ),
-        })
-    }
-}
 
 /// Real `NetworkDeviceMonitor:CheckStalePolls` sweep backed by
 /// [`ou_monitor::network_device_stale::run_stale_poll_sweep`] (`#14428`).
@@ -2230,43 +2217,6 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
         .map_err(|e| HandlerError::Failed(e.to_string()))?;
         Ok(())
     }
-}
-
-fn monitor_step_list(steps: Option<&Value>) -> Vec<&Value> {
-    let Some(root) = steps else {
-        return Vec::new();
-    };
-    let arr = root
-        .get("value")
-        .and_then(|v| v.get("monitorStepsInstanceArray"))
-        .or_else(|| root.get("monitorStepsInstanceArray"))
-        .and_then(Value::as_array);
-    arr.map(|a| a.iter().collect()).unwrap_or_default()
-}
-
-fn steps_check_on(steps: Option<&Value>, target_check_on: &str) -> bool {
-    for step in monitor_step_list(steps) {
-        let step_val = step.get("value").unwrap_or(step);
-        let criteria = step_val
-            .get("monitorCriteria")
-            .and_then(|c| c.get("value").or(Some(c)))
-            .and_then(|c| c.get("monitorCriteriaInstanceArray"))
-            .and_then(Value::as_array);
-        let Some(criteria_list) = criteria else {
-            continue;
-        };
-        for inst in criteria_list {
-            let inst_val = inst.get("value").unwrap_or(inst);
-            if let Some(filters) = inst_val.get("filters").and_then(Value::as_array) {
-                for filter in filters {
-                    if filter.get("checkOn").and_then(Value::as_str) == Some(target_check_on) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
 }
 
 /// Scans PostgreSQL for sleeping `WorkflowLog` rows (`workflowStatus = 'Waiting'`)

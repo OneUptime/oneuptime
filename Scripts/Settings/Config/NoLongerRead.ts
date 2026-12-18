@@ -1,5 +1,13 @@
 import { SettingNoLongerReadDefinition } from "../../../packages/Common/Types/Configuration/Setting";
 
+// Why each setting of the second Valkey, the one for the queues, does nothing.
+const QUEUES_ARE_IN_POSTGRES: string =
+  "OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.";
+
+// Why each of OneUptime's services' Node.js heaps does nothing.
+const SERVICES_RUN_NO_NODE: string =
+  "OneUptime's services run no Node.js any more, so there is no heap to size.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -125,11 +133,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "DATABASE_SERVER_MIN_CALLS",
-      why: "OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "DISABLE_TELEMETRY_FOR_TEST_SERVER",
       why: "The test server sends no telemetry of its own, so there is nothing to turn off.",
       lastShippedIn: "18.7.0",
@@ -168,16 +171,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
       why: "OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_MIN_SPANS",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -554,5 +547,177 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
       lastShippedIn: "18.7.0",
       shipped: ["1610612736"],
+    },
+    {
+      name: "VALKEY_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.enabled",
+        "valkey.queue.master.persistence.size",
+        "externalValkey.queue.host",
+      ],
+      shipped: ["8Gi"],
+    },
+    {
+      name: "VALKEY_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.port"],
+    },
+    {
+      name: "VALKEY_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.username"],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.auth.password",
+        "valkey.queue.auth.existingSecret.name",
+        "externalValkey.queue.password",
+        "externalValkey.queue.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.database"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.enabled",
+        "externalValkey.queue.sentinel.nodes",
+      ],
+      shipped: ["false", "[]"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.sentinel.masterName"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.password",
+        "externalValkey.queue.sentinel.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "APP_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["app.nodeMaxHeapMb", "ingest.nodeMaxHeapMb", "home.nodeMaxHeapMb"],
+    },
+    {
+      name: "WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["worker.nodeMaxHeapMb"],
+    },
+    {
+      name: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["criticalWorker.nodeMaxHeapMb"],
+    },
+    {
+      name: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["telemetryWriter.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["probes.*.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["globalRunner.nodeMaxHeapMb"],
+    },
+    {
+      name: "INGRESS_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["nginx.nodeMaxHeapMb"],
     },
   ];

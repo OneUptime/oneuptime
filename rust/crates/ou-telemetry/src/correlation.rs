@@ -5,6 +5,19 @@
 //! `MessagingEntityKeys.ts` and `OpenStackTraceEntityKeys.ts` byte-for-byte.
 
 use crate::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
+use ou_databases::resolver::{
+    call_target as database_call_target, ADDRESS_ATTRIBUTES as DATABASE_ADDRESS_ATTRIBUTES,
+    PORT_ATTRIBUTES as DATABASE_PORT_ATTRIBUTES, SYSTEM_ATTRIBUTES as DATABASE_SYSTEM_ATTRIBUTES,
+};
+use ou_message_queues::identity::{build_message_queue_identifier, to_message_queue_identity};
+use ou_message_queues::metric_catalog::{
+    message_queue_metric_descriptors_by_name, MESSAGING_CLIENT_METRIC_NAMES,
+};
+use ou_message_queues::resolver::{
+    has_messaging_trigger, messaging_resolver_input_attributes, resolve_messaging_metric_datapoint,
+    resolve_messaging_span, ResolvedMessagingDestination, MESSAGING_SYSTEM_ATTRIBUTE,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -380,19 +393,20 @@ pub fn extract_resource_entity_keys(
         push_key(entity_key(project_id, EntityType::XcpNgPool, &id));
     }
 
-    // OpenStack Cloud / Hypervisor / Instance.
+    // OpenStack Cloud / Hypervisor / Instance: a hypervisor by `openstack.hypervisor.name`, as
+    // `TelemetryEntity` keyed it and the Dashboard reads it.
     let os_cloud = non_empty_attr(resource_attrs, "openstack.cloud.name");
     if let Some(cloud) = os_cloud {
         let mut id = BTreeMap::new();
         id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         push_key(entity_key(project_id, EntityType::OpenStackCloud, &id));
     }
-    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.hostname") {
+    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.name") {
         let mut id = BTreeMap::new();
         if let Some(cloud) = os_cloud {
             id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         }
-        id.insert("openstack.hypervisor.hostname".to_string(), hv.to_string());
+        id.insert("openstack.hypervisor.name".to_string(), hv.to_string());
         push_key(entity_key(project_id, EntityType::OpenStackHypervisor, &id));
     }
     if let Some(inst) = non_empty_attr(resource_attrs, "openstack.instance.id") {
@@ -404,21 +418,25 @@ pub fn extract_resource_entity_keys(
         push_key(entity_key(project_id, EntityType::OpenStackInstance, &id));
     }
 
-    // DatabaseServer row key (`oneuptime.database.server.id`, matches `EntityKey.keyForDatabaseServerRow`).
-    if let Some(db_row_id) = non_empty_attr(resource_attrs, "oneuptime.database.server.id") {
-        let mut id = BTreeMap::new();
-        id.insert(
-            "oneuptime.database.server.id".to_string(),
-            db_row_id.to_string(),
-        );
-        push_key(entity_key(project_id, EntityType::DatabaseServer, &id));
-    }
+    // A database's row is no entity the attributes name: its key is the row discovery found
+    // for them (`key_for_database_server_row`), whatever id they carry.
 
     // Keys of different entity types differ unless their hashes collide; the
     // first of any such pair is kept.
     let mut seen = HashSet::new();
     entity_keys.retain(|k| seen.insert(k.clone()));
     (entity_keys, scalar)
+}
+
+/// `keyForDatabaseServerRow`: the key that makes a row a database's telemetry, whatever
+/// endpoint it reported, or none.
+pub fn key_for_database_server_row(project_id: &str, database_server_id: &str) -> String {
+    let mut attrs = BTreeMap::new();
+    attrs.insert(
+        "oneuptime.database.server.id".to_string(),
+        database_server_id.to_string(),
+    );
+    entity_key(project_id, EntityType::DatabaseServer, &attrs)
 }
 
 /// Computes `database.server` endpoint key (engine-agnostic).
@@ -491,29 +509,59 @@ fn is_scrubbed_or_loopback(value: &str) -> bool {
 // 1. DatabaseCallEntityKeys
 // ============================================================================
 
-/// Default TCP ports by database system for endpoint canonicalization.
-fn default_port_for_db_system(system: &str) -> Option<u16> {
-    match system.trim().to_ascii_lowercase().as_str() {
-        "postgresql" | "postgres" | "cockroachdb" => Some(5432),
-        "mysql" | "mariadb" => Some(3306),
-        "mssql" | "sqlserver" => Some(1433),
-        "redis" | "valkey" => Some(6379),
-        "mongodb" | "mongo" => Some(27017),
-        "clickhouse" => Some(8123),
-        "elasticsearch" | "opensearch" => Some(9200),
-        "cassandra" => Some(9042),
-        "oracle" => Some(1521),
-        "memcached" => Some(11211),
-        _ => None,
-    }
+/// The resource a row was sent with, as its `resource.` attributes hold it
+/// (`DatabaseCallerSource`): who calls the database.
+fn database_caller(attrs: &BTreeMap<String, String>) -> CallerContext {
+    let resource: BTreeMap<String, String> = attrs
+        .iter()
+        .filter_map(|(key, value)| {
+            Some((key.strip_prefix("resource.")?.to_string(), value.clone()))
+        })
+        .collect();
+    CallerContext::of(&resource)
 }
 
-/// Per-request memoized database endpoint entity key resolver for `SPAN_KIND_CLIENT`
-/// spans (`db.system.name` / `db.system`) and `db.client.*` metrics.
+/// `buildMemoKey`: every input the resolver reads, so two calls that could reach two
+/// databases never share an answer. The SQL Server instance is the one it works out, and
+/// only for SQL Server (`readMemoInstanceName`).
+fn database_memo_key(
+    attrs: &BTreeMap<String, String>,
+    caller: &CallerContext,
+) -> Vec<Option<String>> {
+    let attribute = |key: &str| attrs.get(key).cloned();
+    let instance = DATABASE_SYSTEM_ATTRIBUTES
+        .iter()
+        .filter_map(|key| attrs.get(*key))
+        .find_map(|system| database_instance_name(system, &attribute));
+    [
+        caller.kubernetes_namespace.clone(),
+        caller.kubernetes_cluster_name.clone(),
+        caller.host_name.clone(),
+        Some(caller.is_ephemeral.to_string()),
+        Some(caller.runs_in_kubernetes.to_string()),
+    ]
+    .into_iter()
+    .chain(
+        DATABASE_SYSTEM_ATTRIBUTES
+            .iter()
+            .chain(DATABASE_ADDRESS_ATTRIBUTES.iter())
+            .chain(DATABASE_PORT_ATTRIBUTES.iter())
+            .map(|key| attrs.get(*key).cloned()),
+    )
+    .chain([instance])
+    .collect()
+}
+
+/// The keys of the databases rows call (`DatabaseCallEntityKeys.ts`): each `CLIENT` span
+/// with `db.system.name` or `db.system`, and each `db.client.*` reading, gets the key of the
+/// database it reaches, worked out by Node's resolver (`resolveDatabaseCallTarget`) from the
+/// row's attributes and the resource that sent it. A database's page finds the calls made
+/// to it by that key. One per request: the answers are remembered, since a request's rows
+/// usually call a handful of databases.
 #[derive(Debug)]
 pub struct DatabaseCallEntityKeys {
     project_id: String,
-    memo: HashMap<(String, String, Option<u16>, String), Option<String>>,
+    memo: HashMap<Vec<Option<String>>, Option<String>>,
 }
 
 impl DatabaseCallEntityKeys {
@@ -527,56 +575,38 @@ impl DatabaseCallEntityKeys {
         }
     }
 
-    /// Resolves a database endpoint entity key from flattened row attributes.
+    /// `getEntityKey`: the key of the database a row's attributes say it calls; none for a
+    /// row that names no engine, or no address that is one database (a loopback name, a
+    /// scrubbed value, a name only the caller's own machine resolves).
     pub fn resolve_key(&mut self, attrs: &BTreeMap<String, String>) -> Option<String> {
-        let system = non_empty_attr(attrs, "db.system.name")
-            .or_else(|| non_empty_attr(attrs, "db.system"))?;
-
-        let raw_addr = non_empty_attr(attrs, "server.address")
-            .or_else(|| non_empty_attr(attrs, "net.peer.name"))
-            .or_else(|| non_empty_attr(attrs, "db.server.address"))?;
-        if is_scrubbed_or_loopback(raw_addr) {
+        // `hasDatabaseSystem`: nothing else is read of a row that names no engine.
+        if !DATABASE_SYSTEM_ATTRIBUTES
+            .iter()
+            .any(|key| attrs.get(*key).is_some_and(|value| !value.is_empty()))
+        {
             return None;
         }
-        let host = raw_addr.trim().to_ascii_lowercase();
-
-        let explicit_port = non_empty_attr(attrs, "server.port")
-            .or_else(|| non_empty_attr(attrs, "net.peer.port"))
-            .and_then(|p| p.parse::<u16>().ok())
-            .filter(|&p| p > 0);
-        let port = explicit_port.or_else(|| default_port_for_db_system(system));
-
-        // Qualify cluster-local addresses with k8s.cluster.name if present.
-        let k8s_cluster = if !host.contains('.') || host.ends_with(".svc.cluster.local") {
-            non_empty_attr(attrs, "resource.k8s.cluster.name")
-                .or_else(|| non_empty_attr(attrs, "k8s.cluster.name"))
-        } else {
-            None
-        };
-
-        let memo_key = (
-            system.to_ascii_lowercase(),
-            host.clone(),
-            port,
-            k8s_cluster.unwrap_or("").to_string(),
-        );
+        let caller = database_caller(attrs);
+        let memo_key = database_memo_key(attrs, &caller);
         if let Some(cached) = self.memo.get(&memo_key) {
             return cached.clone();
         }
-
-        let key = Some(key_for_database_endpoint(
-            &self.project_id,
-            &host,
-            port,
-            k8s_cluster,
-        ));
+        let attribute = |key: &str| attrs.get(key).cloned();
+        let key = database_call_target(&attribute, &caller).map(|target| {
+            key_for_database_endpoint(
+                &self.project_id,
+                &target.endpoint.host,
+                target.endpoint.port,
+                target.endpoint.kubernetes_cluster_name.as_deref(),
+            )
+        });
         if self.memo.len() < Self::MAX_MEMO {
             self.memo.insert(memo_key, key.clone());
         }
         key
     }
 
-    /// Appends database entity key to a `SPAN_KIND_CLIENT` span row if applicable.
+    /// `appendToClientSpanRow`: a `CLIENT` span's database key, added once.
     pub fn append_to_span(&mut self, span: &mut SpanItemV3) -> bool {
         if span.kind.as_deref() != Some("SPAN_KIND_CLIENT") {
             return false;
@@ -591,7 +621,8 @@ impl DatabaseCallEntityKeys {
         true
     }
 
-    /// Appends database entity key to a `db.client.*` metric row if applicable.
+    /// `appendToDatabaseClientMetricRow`: a `db.client.*` reading's database key, added
+    /// once.
     pub fn append_to_metric(&mut self, metric: &mut MetricItemV3) -> bool {
         if !metric.name.starts_with("db.client.") {
             return false;
@@ -611,49 +642,23 @@ impl DatabaseCallEntityKeys {
 // 2. MessagingEntityKeys
 // ============================================================================
 
-/// Curated messaging broker & client metric prefixes / names.
-const CURATED_MESSAGING_METRIC_PREFIXES: &[&str] = &[
-    "messaging.",
-    "kafka.",
-    "rabbitmq.",
-    "aws.sqs.",
-    "aws.sns.",
-    "gcp.pubsub.",
-    "azure.servicebus.",
-    "azure.eventhub.",
-    "pulsar.",
-    "rocketmq.",
-];
-
-/// A messaging system's name as Node's `normalizeMessagingSystem`
-/// (`MessagingSystem.ts`) gives it: an alias maps to its descriptor's system,
-/// and a name no descriptor knows is kept, lowercased.
-fn normalize_messaging_system(raw: &str) -> String {
-    let lower = raw.trim().to_ascii_lowercase();
-    let system = match lower.as_str() {
-        "aws.sqs" | "amazonsqs" | "sqs" => "aws_sqs",
-        "aws_sns" | "amazonsns" | "sns" => "aws.sns",
-        "gcp.pubsub" | "pubsub" | "google_pubsub" => "gcp_pubsub",
-        "azure_servicebus" | "azure.servicebus" | "microsoft.servicebus" => "servicebus",
-        "azure_eventhubs" | "azure.eventhubs" | "microsoft.eventhub" => "eventhubs",
-        "azure_eventgrid" | "azure.eventgrid" | "microsoft.eventgrid" => "eventgrid",
-        "artemis" | "activemq_artemis" => "activemq",
-        "apache_pulsar" => "pulsar",
-        "jetstream" => "nats",
-        _ => return lower,
-    };
-    system.to_string()
-}
-
-/// Per-request memoized message queue entity key resolver for non-`SERVER`
-/// messaging spans and curated/attribute messaging metrics.
+/// `MessagingEntityKeyResolver` (`MessagingEntityKeys.ts`): the `message.queue` key of the
+/// queue a non-`SERVER` messaging span or a broker or client datapoint names, through the
+/// resolvers queue discovery runs on the same rows (`ou_message_queues`), so the key a row
+/// carries is the key of the identity its queue's row is found by. Memoized per request on
+/// what the resolver reads.
 #[derive(Debug)]
 pub struct MessagingEntityKeys {
     project_id: String,
-    memo: HashMap<(String, String, String), Option<String>>,
+    memo: HashMap<MessagingMemoKey, Option<String>>,
 }
 
+/// What a row's key was resolved from: whether it is a metric, its kind or metric name, and
+/// the attributes the resolver read.
+type MessagingMemoKey = (bool, String, Vec<Option<String>>);
+
 impl MessagingEntityKeys {
+    /// `MESSAGING_ENTITY_KEY_MAX_MEMO_ENTRIES`.
     const MAX_MEMO: usize = 10_000;
 
     /// Creates a new messaging resolver for `project_id`.
@@ -664,107 +669,108 @@ impl MessagingEntityKeys {
         }
     }
 
-    /// Returns `true` if the metric name is a curated messaging metric or carries `messaging.system`.
-    pub fn is_messaging_metric(metric_name: &str, attrs: &BTreeMap<String, String>) -> bool {
-        let lower = metric_name.trim().to_ascii_lowercase();
-        CURATED_MESSAGING_METRIC_PREFIXES
-            .iter()
-            .any(|p| lower.starts_with(p))
-            || non_empty_attr(attrs, "messaging.system").is_some()
+    /// `isMessagingSpan`: not a `SERVER` span, and some messaging trigger attribute present.
+    pub fn is_messaging_span(attrs: &BTreeMap<String, String>, kind: Option<&str>) -> bool {
+        if kind == Some("SPAN_KIND_SERVER") {
+            return false;
+        }
+        let get = |key: &str| attrs.get(key).cloned();
+        has_messaging_trigger(&get)
     }
 
-    /// Resolves a `message.queue` entity key from span or metric attributes.
-    pub fn resolve_key(
+    /// `isMessagingMetricName`: a curated broker metric or a messaging client metric, once
+    /// trimmed and lowercased.
+    pub fn is_messaging_metric_name(metric_name: &str) -> bool {
+        let name = metric_name.trim_matches(is_js_space).to_lowercase();
+        !name.is_empty()
+            && (MESSAGING_CLIENT_METRIC_NAMES.contains(&name.as_str())
+                || !message_queue_metric_descriptors_by_name(&name).is_empty())
+    }
+
+    /// `isMessagingMetric`: a messaging metric's name, or a `messaging.system` that is not
+    /// empty.
+    pub fn is_messaging_metric(metric_name: &str, attrs: &BTreeMap<String, String>) -> bool {
+        Self::is_messaging_metric_name(metric_name)
+            || attrs
+                .get(MESSAGING_SYSTEM_ATTRIBUTE)
+                .is_some_and(|system| !system.is_empty())
+    }
+
+    /// `getSpanEntityKey`.
+    pub fn span_key(
         &mut self,
-        metric_name: Option<&str>,
         attrs: &BTreeMap<String, String>,
+        kind: Option<&str>,
     ) -> Option<String> {
-        let raw_system = non_empty_attr(attrs, "messaging.system")
-            .or_else(|| {
-                non_empty_attr(attrs, "az.namespace").filter(|ns| {
-                    ns.eq_ignore_ascii_case("Microsoft.ServiceBus")
-                        || ns.eq_ignore_ascii_case("Microsoft.EventHub")
-                })
-            })
-            .or_else(|| {
-                let mn = metric_name?.trim().to_ascii_lowercase();
-                if mn.starts_with("kafka.") {
-                    Some("kafka")
-                } else if mn.starts_with("rabbitmq.") {
-                    Some("rabbitmq")
-                } else if mn.starts_with("aws.sqs.") {
-                    Some("aws_sqs")
-                } else if mn.starts_with("gcp.pubsub.") {
-                    Some("gcp_pubsub")
-                } else if mn.starts_with("azure.servicebus.")
-                    || mn.starts_with("messaging.servicebus.")
-                {
-                    Some("servicebus")
-                } else if mn.starts_with("azure.eventhub.") {
-                    Some("eventhubs")
-                } else {
-                    None
-                }
-            })?;
-
-        if non_empty_attr(attrs, "messaging.destination.temporary")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-        {
+        if !Self::is_messaging_span(attrs, kind) {
             return None;
         }
-
-        let destination = non_empty_attr(attrs, "messaging.destination.name")
-            .or_else(|| non_empty_attr(attrs, "messaging.destination"))
-            .or_else(|| non_empty_attr(attrs, "messaging.kafka.destination.topic"))
-            .or_else(|| non_empty_attr(attrs, "topic"))
-            .or_else(|| non_empty_attr(attrs, "queue"))
-            .or_else(|| {
-                non_empty_attr(attrs, "url")
-                    .and_then(|u| u.trim_end_matches('/').rsplit('/').next())
-                    .filter(|seg| !seg.is_empty())
-            })?;
-
-        if is_scrubbed_or_loopback(destination) || destination.len() > 255 {
-            return None;
-        }
-
-        let system = normalize_messaging_system(raw_system);
-        let broker_scope = if matches!(system.as_str(), "servicebus" | "eventhubs") {
-            non_empty_attr(attrs, "server.address")
-                .or_else(|| non_empty_attr(attrs, "messaging.azure.namespace"))
-                .or_else(|| non_empty_attr(attrs, "azure.servicebus.namespace"))
-                .filter(|s| !is_scrubbed_or_loopback(s))
-        } else {
-            None
-        };
-
-        let memo_key = (
-            system.clone(),
-            destination.to_ascii_lowercase(),
-            broker_scope.unwrap_or("").to_ascii_lowercase(),
-        );
+        let read: Vec<Option<String>> = messaging_resolver_input_attributes()
+            .iter()
+            .map(|key| attrs.get(*key).cloned())
+            .collect();
+        let memo_key = (false, kind.unwrap_or_default().to_string(), read);
         if let Some(cached) = self.memo.get(&memo_key) {
             return cached.clone();
         }
-
-        let key = Some(key_for_message_queue(
-            &self.project_id,
-            &system,
-            destination,
-            broker_scope,
-        ));
-        if self.memo.len() < Self::MAX_MEMO {
-            self.memo.insert(memo_key, key.clone());
-        }
+        let get = |key: &str| attrs.get(key).cloned();
+        let key = self.to_entity_key(resolve_messaging_span(&get, kind));
+        self.remember(memo_key, key.clone());
         key
     }
 
-    /// Appends `message.queue` entity key to non-`SERVER` messaging spans.
-    pub fn append_to_span(&mut self, span: &mut SpanItemV3) -> bool {
-        if span.kind.as_deref() == Some("SPAN_KIND_SERVER") {
-            return false;
+    /// `getMetricEntityKey`.
+    pub fn metric_key(
+        &mut self,
+        metric_name: &str,
+        attrs: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        if !Self::is_messaging_metric(metric_name, attrs) {
+            return None;
         }
-        let Some(key) = self.resolve_key(None, &span.attributes) else {
+        let name = metric_name.trim_matches(is_js_space).to_lowercase();
+        let read: Vec<Option<String>> = attrs
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .map(Some)
+            .collect();
+        let memo_key = (true, name.clone(), read);
+        if let Some(cached) = self.memo.get(&memo_key) {
+            return cached.clone();
+        }
+        let get = |key: &str| attrs.get(key).cloned();
+        let key = self.to_entity_key(resolve_messaging_metric_datapoint(&name, &get));
+        self.remember(memo_key, key.clone());
+        key
+    }
+
+    fn remember(&mut self, memo_key: MessagingMemoKey, key: Option<String>) {
+        if self.memo.len() < Self::MAX_MEMO {
+            self.memo.insert(memo_key, key);
+        }
+    }
+
+    /// `toEntityKey`: the key of the canonical identity, only when that identity builds an
+    /// identifier - so no row carries a key no queue's row can have.
+    fn to_entity_key(&self, resolved: Option<ResolvedMessagingDestination>) -> Option<String> {
+        let resolved = resolved?;
+        let identity = to_message_queue_identity(
+            &resolved.system,
+            Some(&resolved.broker_scope),
+            &resolved.destination,
+        )?;
+        build_message_queue_identifier(&identity)?;
+        Some(key_for_message_queue(
+            &self.project_id,
+            &identity.system,
+            &identity.destination,
+            Some(identity.broker_scope.as_str()),
+        ))
+    }
+
+    /// `appendToSpanRow`.
+    pub fn append_to_span(&mut self, span: &mut SpanItemV3) -> bool {
+        let Some(key) = self.span_key(&span.attributes, span.kind.as_deref()) else {
             return false;
         };
         if span.entity_keys.contains(&key) {
@@ -774,12 +780,9 @@ impl MessagingEntityKeys {
         true
     }
 
-    /// Appends `message.queue` entity key to messaging metric datapoints.
+    /// `appendToMetricRow`.
     pub fn append_to_metric(&mut self, metric: &mut MetricItemV3) -> bool {
-        if !Self::is_messaging_metric(&metric.name, &metric.attributes) {
-            return false;
-        }
-        let Some(key) = self.resolve_key(Some(&metric.name), &metric.attributes) else {
+        let Some(key) = self.metric_key(&metric.name, &metric.attributes) else {
             return false;
         };
         if metric.entity_keys.contains(&key) {
@@ -788,6 +791,11 @@ impl MessagingEntityKeys {
         metric.entity_keys.push(key);
         true
     }
+}
+
+/// JavaScript's white space (`String.prototype.trim`).
+fn is_js_space(character: char) -> bool {
+    character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
 }
 
 // ============================================================================

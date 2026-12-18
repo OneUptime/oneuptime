@@ -534,7 +534,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::Cloud,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Node's `CLOUD_CONNECTION_PULL_JOB_TIMEOUT_MS`: a read takes six minutes at most, then
+        // its costs (#14927).
+        timeout_ms: 540000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -604,7 +606,7 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::Cloud,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 55000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -1070,7 +1072,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::DataSecurity,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // A scan's turn may take eight minutes (`DATA_SECURITY_TURN_TIME_LIMIT_IN_MS`), and a
+        // minute more to write what it read.
+        timeout_ms: 540000,
         allow_overlap: false,
         is_enterprise: false,
     },

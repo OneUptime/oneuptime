@@ -33,6 +33,7 @@ pub mod admin_health_routes;
 pub mod admin_log_level;
 pub mod admin_self_monitoring;
 pub mod answers;
+pub mod capacity_plan;
 pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
@@ -46,12 +47,15 @@ pub mod delivery_ledger;
 pub mod enterprise_license;
 pub mod extended_channels;
 pub mod fleet_processes;
+pub mod global_probes_disconnected;
 pub mod health_actions;
 pub mod health_catalogue;
 pub mod health_findings;
 pub mod health_history;
 pub mod host_checks;
 pub mod ingress_certificates;
+pub mod instance_capacity;
+pub mod instance_capacity_read;
 pub mod instance_changes;
 pub mod instance_health_log;
 pub mod master_admin_auth;
@@ -89,6 +93,7 @@ use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -153,6 +158,7 @@ pub struct AdminState {
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -191,6 +197,17 @@ pub struct HealthSettings {
     /// `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: the share of Valkey's
     /// memory from which this server refuses telemetry; 0 turns it off.
     pub telemetry_refused_from_percent: u64,
+    /// `DISABLE_QUEUE_WORKERS=true`, or `RECEIVES_INGRESS_TRAFFIC=false`:
+    /// workers apart from the app run the background jobs, which the
+    /// Capacity page's Workers setting is worded for (`readQueueJobsRunBy`).
+    pub are_queue_workers_off: bool,
+    /// The critical queues this install leaves to critical workers of their
+    /// own (`WORKER_QUEUES=-critical`, #12914): the Capacity page words their
+    /// Workers setting as the critical workers'.
+    pub critical_worker_queues: Vec<String>,
+    /// How the server was installed, as the Capacity plan reads it: what the
+    /// Helm chart told the app, or how `npm start` ran it (#12915).
+    pub plan_install: capacity_plan::PlanInstall,
 }
 
 /// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
@@ -213,6 +230,9 @@ impl Default for HealthSettings {
             postgres_health: postgres_health::PostgresHealthSettings::default(),
             clickhouse_cluster: DEFAULT_CLICKHOUSE_CLUSTER.to_string(),
             telemetry_refused_from_percent: valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
+            are_queue_workers_off: false,
+            critical_worker_queues: Vec::new(),
+            plan_install: capacity_plan::PlanInstall::default(),
         }
     }
 }
@@ -250,6 +270,19 @@ impl HealthSettings {
                 .get("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT")
                 .and_then(|percent| percent.trim().parse().ok())
                 .unwrap_or(valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT),
+            are_queue_workers_off: env.parse_bool(
+                "DISABLE_QUEUE_WORKERS",
+                false,
+                true,
+                &mut warnings,
+            ) || !env.parse_switch(
+                "RECEIVES_INGRESS_TRAFFIC",
+                true,
+                false,
+                &mut warnings,
+            ),
+            critical_worker_queues: capacity_plan::left_to_critical_workers(env),
+            plan_install: capacity_plan::PlanInstall::from_env(env),
         }
     }
 }
@@ -415,6 +448,7 @@ impl AdminState {
             updates: None,
             license: None,
             extended_channels: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
@@ -506,6 +540,14 @@ impl AdminState {
         license: Arc<dyn enterprise_license::LicenseSource>,
     ) -> Self {
         self.license = Some(license);
+        self
+    }
+
+    /// Which Enterprise features work now: OneUptime Health speaks of the
+    /// custom channels only while they are active. Without it, none is, as on
+    /// the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 
@@ -756,6 +798,7 @@ impl AdminState {
             .with_scheduled_jobs(self.scheduled_jobs.clone())
             .with_update_source(self.updates.clone())
             .with_license_source(self.license.clone())
+            .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {

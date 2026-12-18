@@ -14,6 +14,9 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_security::{
+    SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
+};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -2191,6 +2194,14 @@ pub(crate) async fn handle_subscriber_preview(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    // A preview renders an email per page: bounded per person
+    // (`SubscriberNotificationPreviewRateLimit`).
+    let limit = SubscriberNotificationPreviewRateLimit::new(Arc::clone(
+        &state.verification_rate_limit_store,
+    ));
+    if let Some(refusal) = limit.enforce(Some(&caller.user_id)).await {
+        return refusal;
+    }
 
     let parsed = match parse_preview_request(&body) {
         Ok(p) => p,
@@ -2295,6 +2306,14 @@ pub(crate) async fn handle_subscriber_preview_send_test(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    // Test emails a person sends themselves, bounded per person
+    // (`SubscriberNotificationTestSendRateLimit`).
+    let limit = SubscriberNotificationTestSendRateLimit::new(Arc::clone(
+        &state.verification_rate_limit_store,
+    ));
+    if let Some(refusal) = limit.enforce(Some(&caller.user_id)).await {
+        return refusal;
+    }
 
     let Some(status_page_id) = read_str_field(&body, &["statusPageId", "status_page_id"]) else {
         return answers::exception_answer(

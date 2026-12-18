@@ -16,6 +16,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBacke
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
@@ -71,6 +72,36 @@ impl InstallationHealthSource for PgInstallationHealthFindings {
     }
 }
 
+/// Hands telemetry a job read itself to the project's ingest, as a collector would have sent
+/// it: a cloud connection's read of its cloud's metrics (Node's `CloudMetricsImporter`, which
+/// the App gave the read as `OtelMetricsIngestService`), and an Azure connection's streamed
+/// metrics and logs, read from its event hubs (Node's `AzureEventHubsIngestService`).
+#[async_trait]
+pub trait TelemetryImporter: Send + Sync + fmt::Debug {
+    /// Ingests one OTLP/JSON metrics export (`{"resourceMetrics": [...]}`) of `project_id`,
+    /// delivered by `source_id` (a cloud connection's id): the rows it stored.
+    async fn import_metrics(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<usize, String>;
+
+    /// Ingests one OTLP/JSON logs export (`{"resourceLogs": [...]}`) of `project_id`, delivered
+    /// by `source_id`: the rows it stored.
+    async fn import_logs(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<usize, String>;
+
+    /// Whether `project_id` may take telemetry now, as every ingest path admits it: a project a
+    /// master admin blocked may not, nor one pay-as-you-go billing refuses
+    /// (`ProjectService.isProjectBlocked`, `PayAsYouGoBillingService.requirePayAsYouGo`).
+    async fn admit(&self, project_id: Uuid) -> Result<bool, String>;
+}
+
 /// The stores and clients the real executors read and write through.
 ///
 /// `service` is the server's own [`PgService`], with every record's hooks
@@ -118,6 +149,11 @@ pub struct ExecutorDeps {
     /// the Admin Dashboard pages its plugins draw are opened from what master
     /// admins are told.
     pub is_enterprise_edition: bool,
+    /// Which Enterprise features work now (Node's `EnterpriseEdition.isFeatureActive`): what
+    /// asks before a page or a notification reaches a custom channel, and before OneUptime
+    /// Health or the Outage Notifications speak of one. None where none is set, as on the
+    /// Community Edition.
+    pub enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
     /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
     /// says so, where none is set.
@@ -137,6 +173,9 @@ pub struct ExecutorDeps {
     /// collections and scans that connect OneUptime's own workers to a project's stores.
     /// Nothing where none is set, as on a self-hosted server.
     pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Where telemetry a job reads itself is ingested: the server's own metrics ingest, which
+    /// the server sets. None where it set none: such a job reads nothing it cannot hand on.
+    pub telemetry_importer: Option<Arc<dyn TelemetryImporter>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -166,7 +205,9 @@ impl fmt::Debug for ExecutorDeps {
             .field("trial_gate", &self.trial_gate)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
+            .field("enterprise_features", &self.enterprise_features)
             .field("has_claims", &self.claims.is_some())
+            .field("telemetry_importer", &self.telemetry_importer)
             .finish_non_exhaustive()
     }
 }
@@ -190,12 +231,21 @@ impl ExecutorDeps {
             on_call_policy_starter: None,
             installation_health: None,
             is_enterprise_edition: false,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             workspace_user_groups: None,
             workspace_bot_posts: None,
             claims: None,
             trial_gate: Arc::new(NothingHeldBack),
+            telemetry_importer: None,
         }
+    }
+
+    /// The same stores, handing telemetry the jobs read themselves to `importer`.
+    #[must_use]
+    pub fn with_telemetry_importer(mut self, importer: Arc<dyn TelemetryImporter>) -> Self {
+        self.telemetry_importer = Some(importer);
+        self
     }
 
     /// The same stores, holding a trial without a card back as `gate` says.
@@ -286,6 +336,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_enterprise_edition(mut self, is_enterprise_edition: bool) -> Self {
         self.is_enterprise_edition = is_enterprise_edition;
+        self
+    }
+
+    /// The same stores, asking `features` which Enterprise features work now.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 

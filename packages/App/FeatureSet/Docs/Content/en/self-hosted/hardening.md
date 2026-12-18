@@ -86,7 +86,7 @@ Give the chart the passwords and keys it needs as Kubernetes secrets you create,
 Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD` and `VALKEY_SENTINEL_PASSWORD`
 - The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, as before

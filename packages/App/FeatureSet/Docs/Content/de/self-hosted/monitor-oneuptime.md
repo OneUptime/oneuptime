@@ -336,9 +336,11 @@ Jedes Attribut enthält einen von wenigen Werten, etwa den Namen einer Warteschl
 
 Eine Metrik erscheint, sobald OneUptime sie zum ersten Mal aufzeichnet: die einer Sonde nur in den Sonden und die eines Jobs, sobald ein Job läuft.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-Anfragen
 
-Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an einen anderen Server stellt. `http.route` ist das Muster der Route, etwa `/api/monitor/:id`, oder `unmatched` für eine Anfrage, die keine Route angenommen hat: nie die Adresse selbst.
+Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an einen anderen Server stellt. `http.route` ist das Muster der Route, etwa `/api/monitor/:id`, oder `unmatched` für eine Anfrage, die keine Route angenommen hat: nie die Adresse selbst. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an 
 
 ### Hintergrundjobs und Warteschlangen
 
-Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job.
+Die Jobs, die OneUptime in PostgreSQL in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund au
 | `worker.job.wait.duration` | Histogramm | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Wie lange jeder Job in seiner Warteschlange wartete, bevor ein Worker ihn startete |
 | `worker.job.retry.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobs, die nach einem fehlgeschlagenen Versuch erneut gestartet wurden |
 | `worker.job.stalled.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Jobs, deren Worker ihre Sperre nicht mehr erneuerte, bevor sie fertig waren |
-| `worker.error.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Fehler des Workers einer Warteschlange selbst, etwa eine verlorene Verbindung zu Valkey |
+| `worker.error.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Fehler des Workers einer Warteschlange selbst, etwa eine verlorene Verbindung zu PostgreSQL |
 | `queue.enqueue.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobs, die einer Warteschlange hinzugefügt wurden, nach `outcome`: `enqueued`, `deduplicated` oder `error` für einen, der nicht hinzugefügt werden konnte, etwa einen, der abgewiesen wurde, während das Warteschlangen-Valkey fehlt |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobs, die gerade in jeder Warteschlange sind, nach `state`: `waiting`, `active`, `delayed`, `failed` und die übrigen |
 
@@ -428,6 +430,8 @@ Jeder Prozess von OneUptime zeichnet diese auf. Im Format von Prometheus hat `pr
 
 ### Zustandsprüfungen, Logs und Fehler
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Zähler | `1` | — | Antworten auf `/status` |
@@ -444,7 +448,7 @@ Jeder Prozess von OneUptime zeichnet diese auf. Im Format von Prometheus hat `pr
 
 ### Telemetrie-Aufnahme
 
-Die Logs, Metriken, Traces und das Übrige, das OneUptime für seine Projekte annimmt. `telemetry.signal` ist die Art, etwa `logs` oder `traces`, und `telemetry.surface` der Weg, auf dem sie kam: OTLP, ein kompatibler Endpunkt, ein Upload.
+Die Logs, Metriken, Traces und das Übrige, das OneUptime für seine Projekte annimmt. `telemetry.signal` ist die Art, etwa `logs` oder `traces`, und `telemetry.surface` der Weg, auf dem sie kam: OTLP, ein kompatibler Endpunkt, ein Upload. This release records the requests each route and protocol takes in and the MQTT clients connected, and not yet what becomes of the telemetry they bring: `telemetry.ingest.decoded.bytes`, `telemetry.ingest.decoded.size`, `telemetry.ingest.records`, `telemetry.ingest.persisted.rows`, `telemetry.ingest.persisted.bytes`, `telemetry.ingest.rejected.count`, `oneuptime.telemetry.ingest.dropped.count`, `oneuptime.telemetry.fanin.flush.count`, `oneuptime.telemetry.fanin.flush.duration`, `oneuptime.telemetry.fanin.batch.rows`, `oneuptime.telemetry.fanin.batch.bytes`, `oneuptime.telemetry.fanin.retry.count`, `oneuptime.telemetry.fanin.too_many_partitions.rows`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.telemetry.writer.request.count`, `oneuptime.telemetry.writer.request.duration`, `oneuptime.telemetry.writer.shed.count`, `oneuptime.telemetry.writer.forward.bytes`, `oneuptime.telemetry.writer.forward.splits.count`, `oneuptime.telemetry.writer.inflight`, `oneuptime.telemetry.writer.inflight_bytes`, `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes`, `oneuptime.telemetry.decode_budget.waiting`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |

@@ -87,6 +87,13 @@ pub fn router(
         context.database,
         Some(context.datastores.cache_backend()),
     ));
+    // Which Enterprise features work now: a page or a notification reaches a custom channel only
+    // while custom channels are active.
+    let enterprise_features = crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    );
     // How a save of a schedule's layers and a write of a user override tell the people they
     // put on call at once, through their notification settings, as the workers' hand-off does,
     // and put them in the Slack user groups and Microsoft Teams tags that follow the schedule.
@@ -101,7 +108,8 @@ pub fn router(
                     crate::billing_enabled(context.env),
                     context.config.base_url(),
                 )
-                .with_cache(context.datastores.cache_backend()),
+                .with_cache(context.datastores.cache_backend())
+                .with_enterprise_features(Arc::clone(&enterprise_features)),
             ),
             Semaphore::from_backend(context.datastores.cache.as_deref()),
             PolicyChannels {
@@ -125,7 +133,8 @@ pub fn router(
     .with_billing_enabled(crate::billing_enabled(context.env))
     .with_public_base_url(context.config.base_url())
     .with_signing_key(context.signing_key.active_key())
-    .with_env(context.env.clone());
+    .with_env(context.env.clone())
+    .with_enterprise_features(enterprise_features);
     if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -153,7 +162,12 @@ pub fn router(
         DashboardUrl::from_env(context.env),
     )
     .with_run_messages(run_messages.clone());
-    let dispatcher = Arc::new(dispatcher.with_paging_feed(paging_feed.clone()));
+    // The person a page reaches joins the channels of the record it pages for.
+    let dispatcher = Arc::new(
+        dispatcher
+            .with_paging_feed(paging_feed.clone())
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+    );
     let oncall_store = Arc::new(
         PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
             .with_paging_feed(paging_feed),

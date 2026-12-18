@@ -33,6 +33,9 @@ use ou_domain_incidents::hooks::{
     register_model_hooks as register_record_hooks, IncidentsHookDeps,
 };
 use ou_domain_platform::public_dashboard::get_slo_history_metric_name;
+use ou_domain_platform::security_data_hooks::{
+    register_model_hooks as register_platform_hooks, SecurityDataHookDeps,
+};
 use ou_domain_platform::slo_metrics::{
     SLO_BURN_RATE_METRIC, SLO_ERROR_BUDGET_REMAINING_PERCENT_METRIC,
     SLO_ERROR_BUDGET_REMAINING_SECONDS_METRIC, SLO_METRICS, SLO_SLI_PERCENT_METRIC,
@@ -63,6 +66,29 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The stack the tests that raise an SLO's alerts and incidents run on: each record is created
+/// through the records service, whose hooks create more inside its create - its feed, its
+/// owners, its on-call policy's pages - so an unoptimized build's frames outgrow a test thread's
+/// 2 MiB (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
 
 const JOB: &str = "Slo:EvaluateSlos";
 
@@ -104,10 +130,10 @@ async fn fresh_ch() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClie
     Ok(Some((db, ch)))
 }
 
-/// The records' service as the server composes it for what the job writes: the base model
-/// hooks and the incidents' and alerts' own - their number, first state, owners, label and
-/// owner rules, feed, on-call pages and follow-up job, which goes to the job queue.
-async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+/// The hooks the server composes for what the job writes: the base model hooks and the
+/// incidents' and alerts' own - their number, first state, owners, label and owner rules, feed,
+/// on-call pages and follow-up job, which goes to the job queue.
+async fn record_hooks(pool: &PgPool) -> TestResult<PgHookRegistry> {
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
@@ -120,14 +146,24 @@ async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
             .with_postgres(pool.clone())
             .with_encryption_secret(ENCRYPTION_SECRET),
     )?;
-    Ok(Arc::new(PgService::new(
+    Ok(hooks)
+}
+
+/// The records' service with `hooks`.
+fn service_with(pool: &PgPool, hooks: PgHookRegistry) -> Arc<PgService> {
+    Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: ENCRYPTION_SECRET.to_string(),
             hooks,
             ..PgServiceConfig::default()
         },
-    )))
+    ))
+}
+
+/// The records' service as the server composes it for what the job writes ([`record_hooks`]).
+async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    Ok(service_with(pool, record_hooks(pool).await?))
 }
 
 async fn deps_for(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDeps> {
@@ -933,8 +969,12 @@ fn item<'a>(
 /// words on the SLO's feed; the status posted to the rule that picks "Budget exhausted" and
 /// the policy change to the rule that posts policy changes, each to its own channel only;
 /// and the owner told by email, once.
-#[tokio::test]
-async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+#[test]
+fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+    on_a_deep_stack(a_budget_spent)
+}
+
+async fn a_budget_spent() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let team = seed_team(&pool, &ch).await?;
@@ -1096,8 +1136,12 @@ async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -
 
 /// A guard: every monitor of the SLO paused. The SLO is Paused, its StatusChanged item says
 /// why, and what its burn rate rule had open is resolved; its tier and deploy gate stay.
-#[tokio::test]
-async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+#[test]
+fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+    on_a_deep_stack(a_paused_slo)
+}
+
+async fn a_paused_slo() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1413,13 +1457,19 @@ async fn raised(
 type Stamps = [Option<DateTime<Utc>>; 4];
 
 async fn rule_stamps(pool: &PgPool, rule_id: Uuid) -> TestResult<Stamps> {
-    let row = sqlx::query(
+    source_stamps(pool, "ServiceLevelObjectiveBurnRateRule", rule_id).await
+}
+
+/// The lifecycle stamps of the rule or tier `id` of `table`.
+async fn source_stamps(pool: &PgPool, table: &str, id: Uuid) -> TestResult<Stamps> {
+    let sql = format!(
         r#"SELECT "lastAlertCreatedAt", "lastIncidentCreatedAt", "lastAlertResolvedAt", "lastIncidentResolvedAt"
-           FROM "ServiceLevelObjectiveBurnRateRule" WHERE "_id" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_one(pool)
-    .await?;
+           FROM "{table}" WHERE "_id" = $1"#
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
     Ok([
         row.try_get("lastAlertCreatedAt")?,
         row.try_get("lastIncidentCreatedAt")?,
@@ -1454,9 +1504,13 @@ async fn resolved_with(pool: &PgPool, kind: &str, record_id: Uuid) -> TestResult
 /// incident shown on no status page, and its severity never an archived one. While automatic
 /// creation is switched off nothing is raised; once the burn recovers, both are resolved
 /// through the state timeline's service, saying why.
-#[tokio::test]
-async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service(
-) -> TestResult {
+#[test]
+fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service() -> TestResult
+{
+    on_a_deep_stack(a_burn_rate_rule_raising_its_records)
+}
+
+async fn a_burn_rate_rule_raising_its_records() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1819,9 +1873,13 @@ async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_record
 /// root cause, label, owner team, on-call policy and the SLO as its resource; once the budget
 /// recovers out of the tier, the alert is resolved through the state timeline's service,
 /// saying so.
-#[tokio::test]
-async fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
+#[test]
+fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
 ) -> TestResult {
+    on_a_deep_stack(an_error_budget_policy_tier_raising_its_alert)
+}
+
+async fn an_error_budget_policy_tier_raising_its_alert() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -2008,12 +2066,33 @@ async fn measure_service(pool: &PgPool, slo_id: Uuid, service_id: Uuid) -> TestR
 /// `error_every`th of them an error, written by ClickHouse itself.
 async fn seed_spans(
     ch: &ClickHouseClient,
-    (project_id, service_id): (Uuid, Uuid),
+    ids: (Uuid, Uuid),
     name: &str,
     count: u64,
     error_every: Option<u64>,
 ) -> TestResult {
-    let at = format_clickhouse_datetime64(Utc::now() - Duration::minutes(15));
+    seed_spans_at(
+        ch,
+        ids,
+        Utc::now() - Duration::minutes(15),
+        name,
+        count,
+        error_every,
+    )
+    .await
+}
+
+/// `count` entry spans of `service_id` named `name`, started `at`, each `error_every`th of
+/// them an error, written by ClickHouse itself.
+async fn seed_spans_at(
+    ch: &ClickHouseClient,
+    (project_id, service_id): (Uuid, Uuid),
+    at: DateTime<Utc>,
+    name: &str,
+    count: u64,
+    error_every: Option<u64>,
+) -> TestResult {
+    let at = format_clickhouse_datetime64(at);
     let status = match error_every {
         Some(every) => format!("if(number % {every} = 0, 2, 1)"),
         None => "1".to_string(),
@@ -2173,5 +2252,636 @@ async fn a_request_slo_whose_services_change_counts_again() -> TestResult {
     let (good, total, _, after) = request_counts(&pool, slo_id).await?;
     assert_eq!((good, total), (Some(5), Some(10)), "the payments only");
     assert_ne!(after, before);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a Metric SLO counts (#14514).
+// ---------------------------------------------------------------------------------------------
+
+/// One `MetricItemV3` point of `service_id`'s `name`, `minutes_ago`: `(kind, temporality,
+/// attributes as `map(...)` SQL, value, count, bucket counts, explicit bounds)`.
+struct MetricPoint<'a> {
+    service_id: Uuid,
+    name: &'a str,
+    kind: &'a str,
+    temporality: &'a str,
+    attributes: &'a str,
+    minutes_ago: i64,
+    value: &'a str,
+    count: &'a str,
+    bucket_counts: &'a str,
+    explicit_bounds: &'a str,
+}
+
+/// Writes `points` of `project_id`, each series started two days ago: before what is read.
+async fn seed_metric_points(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    points: &[MetricPoint<'_>],
+) -> TestResult {
+    let started = Utc::now() - Duration::days(2);
+    let started_ns = i128::from(started.timestamp_millis()) * 1_000_000;
+    let rows: Vec<String> = points
+        .iter()
+        .map(|point| {
+            let at = Utc::now() - Duration::minutes(point.minutes_ago);
+            format!(
+                "('{project_id}', '{service}', 'Service', '{name}', '{kind}', '{temporality}', '{time}', {time_ns}, '{start}', {started_ns}, {attributes}, {value}, {count}, {bucket_counts}, {explicit_bounds}, now() + INTERVAL 15 DAY, '{id}', now())",
+                service = point.service_id,
+                name = point.name,
+                kind = point.kind,
+                temporality = point.temporality,
+                time = at.format("%Y-%m-%d %H:%M:%S"),
+                time_ns = i128::from(at.timestamp_millis()) * 1_000_000,
+                start = started.format("%Y-%m-%d %H:%M:%S"),
+                attributes = point.attributes,
+                value = point.value,
+                count = point.count,
+                bucket_counts = point.bucket_counts,
+                explicit_bounds = point.explicit_bounds,
+                id = Uuid::new_v4(),
+            )
+        })
+        .collect();
+    ch.execute(&format!(
+        "INSERT INTO MetricItemV3 (projectId, primaryEntityId, primaryEntityType, name, metricPointType, aggregationTemporality, time, timeUnixNano, startTime, startTimeUnixNano, attributes, value, count, bucketCounts, explicitBounds, retentionDate, _id, createdAt) VALUES {}",
+        rows.join(", ")
+    ))
+    .await?;
+    Ok(())
+}
+
+/// A Metric SLO of `service_id`, counting as `config` says.
+async fn seed_metric_slo(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+    config: Value,
+) -> TestResult<Uuid> {
+    let slo_id = seed_slo(pool, project_id, "Checkout metric", "Metric").await?;
+    measure_service(pool, slo_id, service_id).await?;
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "metricQueryConfig" = $2 WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .bind(config)
+        .execute(pool)
+        .await?;
+    Ok(slo_id)
+}
+
+/// A counter SLO counts what each of its service's series added - a cumulative series what it
+/// grew by, a delta series each point - good where its good condition holds, in ClickHouse:
+/// never a gauge of the same name, nor another service's series.
+#[tokio::test]
+async fn a_counter_slo_counts_what_its_services_series_added() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let other = seed_service(&pool, project_id, "Other API").await?;
+    let slo_id = seed_metric_slo(
+        &pool,
+        project_id,
+        checkout,
+        json!({
+            "metricName": "http.server.requests",
+            "kind": "Counter",
+            "goodFilter": "http.response.status_code:<500",
+        }),
+    )
+    .await?;
+    let point = |service_id, kind, temporality, attributes, minutes_ago, value| MetricPoint {
+        service_id,
+        name: "http.server.requests",
+        kind,
+        temporality,
+        attributes,
+        minutes_ago,
+        value,
+        count: "NULL",
+        bucket_counts: "[]",
+        explicit_bounds: "[]",
+    };
+    let ok = "map('http.response.status_code', '200')";
+    let failed = "map('http.response.status_code', '503')";
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[
+            // Running totals: 30 more good requests, 5 more failed ones.
+            point(checkout, "Sum", "Cumulative", ok, 25, "100"),
+            point(checkout, "Sum", "Cumulative", ok, 15, "130"),
+            point(checkout, "Sum", "Cumulative", failed, 25, "7"),
+            point(checkout, "Sum", "Cumulative", failed, 15, "12"),
+            // What was added since the export before: 4 more good ones.
+            point(checkout, "Sum", "Delta", ok, 15, "4"),
+            // Not the counter's points, nor the SLO's service's.
+            point(checkout, "Gauge", "", ok, 15, "1000"),
+            point(other, "Sum", "Delta", ok, 15, "500"),
+        ],
+    )
+    .await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(34), Some(39)), "{status}");
+    Ok(())
+}
+
+/// A histogram SLO counts its observations, good those in buckets whose upper bound is at or
+/// under its value - 0.3 read back as 0.30000000000000004 still is.
+#[tokio::test]
+async fn a_histogram_slo_counts_the_observations_at_or_under_its_value() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_metric_slo(
+        &pool,
+        project_id,
+        checkout,
+        json!({
+            "metricName": "http.server.request.duration",
+            "kind": "Histogram",
+            "goodAtOrUnder": 0.3,
+            "filter": "-@http.route:/health",
+        }),
+    )
+    .await?;
+    let point = |attributes, value_count, bucket_counts| MetricPoint {
+        service_id: checkout,
+        name: "http.server.request.duration",
+        kind: "Histogram",
+        temporality: "Delta",
+        attributes,
+        minutes_ago: 15,
+        value: "NULL",
+        count: value_count,
+        bucket_counts,
+        explicit_bounds: "[0.1, 0.30000000000000004, 1]",
+    };
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[
+            // 11 observations, 8 of them at or under 0.3.
+            point("map('http.route', '/checkout')", "11", "[5, 3, 2, 1]"),
+            // Left out by the SLO's filter.
+            point("map('http.route', '/health')", "100", "[0, 0, 0, 100]"),
+        ],
+    )
+    .await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(8), Some(11)), "{status}");
+    Ok(())
+}
+
+/// A Metric SLO whose metric is a gauge counts nothing, and says why rather than wait for
+/// events that never come.
+#[tokio::test]
+async fn a_metric_slo_of_a_gauge_says_it_has_no_events_to_count() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_metric_slo(
+        &pool,
+        project_id,
+        checkout,
+        json!({
+            "metricName": "system.cpu.utilization",
+            "kind": "Counter",
+            "goodFilter": "@state:idle",
+        }),
+    )
+    .await?;
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[MetricPoint {
+            service_id: checkout,
+            name: "system.cpu.utilization",
+            kind: "Gauge",
+            temporality: "",
+            attributes: "map('state', 'idle')",
+            minutes_ago: 15,
+            value: "0.4",
+            count: "NULL",
+            bucket_counts: "[]",
+            explicit_bounds: "[]",
+        }],
+    )
+    .await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!(status, "Misconfigured");
+    assert_eq!((good, total), (None, None), "nothing is measured");
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, _, details) = item(&feed, "StatusChanged")?;
+    assert!(
+        details.contains("This SLO's metric is a gauge, which has no events to count"),
+        "{details}"
+    );
+    Ok(())
+}
+
+/// A request SLO's burn rate rule reads its windows up to the newest counted step, as every
+/// window of the SLO does: its 5-minute window holds that step, so a fast burn of the newest
+/// requests raises the rule's alert.
+#[test]
+fn a_request_slo_s_fast_burn_raises_its_rule_s_alert() -> TestResult {
+    on_a_deep_stack(a_request_slo_s_fast_burn)
+}
+
+async fn a_request_slo_s_fast_burn() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let alert_severity = seed_alert_states(&pool, project_id).await?;
+    let service = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_slo(&pool, project_id, "Checkout requests", "Request Success").await?;
+    measure_service(&pool, slo_id, service).await?;
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+               "burnRateThreshold", "longWindowInMinutes", "shortWindowInMinutes",
+               "isEnabled", "shouldCreateAlert", "autoResolveAlert", "alertSeverityId",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Fast burn', 14.4, 60, 5, true, true, true, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .bind(slo_id)
+    .bind(alert_severity)
+    .execute(&pool)
+    .await?;
+    // Every request of the newest settled step fails - and of the step after it, the newest
+    // settled one should the evaluation start a step later.
+    let newest = ou_domain_platform::slo::settled_request_step_end(Utc::now())
+        - Duration::minutes(ou_domain_platform::slo::SLO_REQUEST_STEP_MINUTES);
+    for step in [newest, newest + Duration::minutes(5)] {
+        seed_spans_at(
+            &ch,
+            (project_id, service),
+            step + Duration::seconds(150),
+            "POST /checkout",
+            20,
+            Some(1),
+        )
+        .await?;
+    }
+
+    run_job(&deps).await?;
+
+    let [alert_created, ..] = rule_stamps(&pool, rule_id).await?;
+    assert!(alert_created.is_some(), "the rule raised its alert");
+    Ok(())
+}
+
+// ============================================================================
+// What a rule, a tier or the SLO resolves once it stops raising it (#14958)
+// ============================================================================
+
+/// The job's deps on the records' service with the platform's own hooks too - the SLO's, its
+/// burn rate rules' and its policy tiers' among them - as the server composes them: a change
+/// of a rule, a tier or the SLO through the API resolves what it stops raising.
+async fn deps_with_slo_hooks(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDeps> {
+    let mut hooks = record_hooks(pool).await?;
+    register_platform_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    Ok(ExecutorDeps::new(
+        pool.clone(),
+        service_with(pool, hooks),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone()))
+}
+
+/// What a burn rate rule and a policy tier of a burning SLO raised in one evaluation.
+struct RaisedRecords {
+    deps: ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    rule_id: Uuid,
+    tier_id: Uuid,
+    rule_alert: Uuid,
+    rule_incident: Uuid,
+    tier_alert: Uuid,
+}
+
+/// An SLO burning 100x with its budget spent, whose burn rate rule raises an alert and
+/// declares an incident and whose tier at 0% raises an alert, both saved through the API's
+/// service and evaluated once.
+async fn raise_by_a_rule_and_a_tier(
+    pool: &PgPool,
+    ch: &ClickHouseClient,
+) -> TestResult<RaisedRecords> {
+    let deps = deps_with_slo_hooks(pool, ch).await?;
+    let project_id = seed_project(pool).await?;
+    let alert_severity = seed_alert_states(pool, project_id).await?;
+    seed_incident_states(pool, project_id).await?;
+    let (slo_id, _, _) = seed_burning_slo(pool, project_id).await?;
+    let rule = deps
+        .service
+        .create(
+            find_table("ServiceLevelObjectiveBurnRateRule").ok_or("the rule table")?,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "name": "Fast burn",
+                "burnRateThreshold": 5,
+                "longWindowInMinutes": 60,
+                "shortWindowInMinutes": 5,
+                "isEnabled": true,
+                "shouldCreateAlert": true,
+                "alertSeverityId": alert_severity.to_string(),
+                "shouldCreateIncident": true
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let tier = deps
+        .service
+        .create(
+            find_table("ServiceLevelObjectiveErrorBudgetPolicyTier").ok_or("the tier table")?,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "name": "Freeze",
+                "thresholdPercentage": 0,
+                "whatWeDo": "Only reliability work ships.",
+                "isEnabled": true,
+                "shouldCreateAlert": true,
+                "alertSeverityId": alert_severity.to_string()
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let (rule_id, tier_id) = (id_of(&rule.record)?, id_of(&tier.record)?);
+    run_job(&deps).await?;
+    let rule_fingerprint = format!("slo:{slo_id}:burn-rule:{rule_id}");
+    let tier_fingerprint = format!("slo:{slo_id}:policy-tier:{tier_id}");
+    Ok(RaisedRecords {
+        rule_alert: the_one(raised(pool, "Alert", project_id, &rule_fingerprint).await?)?,
+        rule_incident: the_one(raised(pool, "Incident", project_id, &rule_fingerprint).await?)?,
+        tier_alert: the_one(raised(pool, "Alert", project_id, &tier_fingerprint).await?)?,
+        deps,
+        project_id,
+        slo_id,
+        rule_id,
+        tier_id,
+    })
+}
+
+fn the_one(records: Vec<Uuid>) -> TestResult<Uuid> {
+    match records[..] {
+        [record] => Ok(record),
+        _ => Err(format!("one record: {records:?}").into()),
+    }
+}
+
+/// How many times the feed of the `kind` record (`Alert`, `Incident`) told that it moved
+/// into another state: what the state timeline's service posts, and a write round it does not.
+async fn state_changes_told(pool: &PgPool, kind: &str, record_id: Uuid) -> TestResult<i64> {
+    let sql = format!(
+        r#"SELECT COUNT(*) FROM "{kind}Feed"
+           WHERE "{lower}Id" = $1 AND "{lower}FeedEventType" = '{kind}StateChanged'"#,
+        lower = kind.to_lowercase()
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Updates the `table` row `id` with `data` as the API does.
+async fn update_through_the_api(
+    deps: &ExecutorDeps,
+    table: &str,
+    id: Uuid,
+    data: Value,
+) -> TestResult {
+    deps.service
+        .update_one_by_id(
+            find_table(table).ok_or("the table")?,
+            id,
+            object(data)?,
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Deletes the `table` row `id` as the API does.
+async fn delete_through_the_api(deps: &ExecutorDeps, table: &str, id: Uuid) -> TestResult {
+    deps.service
+        .delete_one_by_id(
+            find_table(table).ok_or("the table")?,
+            id,
+            false,
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// A burn rate rule switched to raise no more alerts resolves the alert it raised, in Node's
+/// words, through the state timeline's service - so the alert's feed tells of the move - and
+/// forgets it had one open, without a resolve stamp that would hold it back once it raises
+/// alerts again. Its incident stays open, and the tier's alert is the tier's. Disabled, the rule
+/// resolves its incident too, saying so, and the alert is not resolved twice.
+#[test]
+fn a_burn_rate_rule_that_stops_raising_resolves_what_it_raised() -> TestResult {
+    on_a_deep_stack(a_burn_rate_rule_that_stops_raising)
+}
+
+async fn a_burn_rate_rule_that_stops_raising() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+    let rule = "ServiceLevelObjectiveBurnRateRule";
+    let told = state_changes_told(&pool, "Alert", raised.rule_alert).await?;
+
+    update_through_the_api(
+        &raised.deps,
+        rule,
+        raised.rule_id,
+        json!({ "shouldCreateAlert": false }),
+    )
+    .await?;
+    let alerts_off = "Alert auto-resolved because the SLO burn rate rule that created it no longer raises alerts.";
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.rule_alert)
+            .await?
+            .as_deref(),
+        Some(alerts_off)
+    );
+    assert_eq!(
+        state_changes_told(&pool, "Alert", raised.rule_alert).await?,
+        told + 1
+    );
+    assert_eq!(
+        resolved_with(&pool, "Incident", raised.rule_incident).await?,
+        None
+    );
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert).await?,
+        None
+    );
+    let [alert_open, incident_open, alert_resolved, incident_resolved] =
+        rule_stamps(&pool, raised.rule_id).await?;
+    assert!(alert_open.is_none() && incident_open.is_some());
+    assert!(alert_resolved.is_none() && incident_resolved.is_none());
+
+    update_through_the_api(
+        &raised.deps,
+        rule,
+        raised.rule_id,
+        json!({ "isEnabled": false }),
+    )
+    .await?;
+    assert_eq!(
+        resolved_with(&pool, "Incident", raised.rule_incident)
+            .await?
+            .as_deref(),
+        Some(
+            "Incident auto-resolved because the SLO burn rate rule that declared it was disabled."
+        )
+    );
+    assert_eq!(
+        state_changes_told(&pool, "Alert", raised.rule_alert).await?,
+        told + 1
+    );
+    assert_eq!(rule_stamps(&pool, raised.rule_id).await?, [None; 4]);
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert).await?,
+        None
+    );
+    Ok(())
+}
+
+/// An archived SLO is evaluated no more: what its tier and its rule raised is resolved, saying
+/// the SLO was archived, and the tier and the rule forget they had it open.
+#[test]
+fn an_archived_slo_resolves_what_its_tier_and_its_rule_raised() -> TestResult {
+    on_a_deep_stack(an_archived_slo)
+}
+
+async fn an_archived_slo() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+
+    update_through_the_api(
+        &raised.deps,
+        "ServiceLevelObjective",
+        raised.slo_id,
+        json!({ "isArchived": true }),
+    )
+    .await?;
+    for (kind, record) in [
+        ("Alert", raised.rule_alert),
+        ("Incident", raised.rule_incident),
+        ("Alert", raised.tier_alert),
+    ] {
+        assert_eq!(
+            resolved_with(&pool, kind, record).await?.as_deref(),
+            Some("Auto-resolved because the Service Level Objective was archived."),
+            "{kind} {record}"
+        );
+    }
+    assert_eq!(rule_stamps(&pool, raised.rule_id).await?, [None; 4]);
+    assert_eq!(
+        source_stamps(
+            &pool,
+            "ServiceLevelObjectiveErrorBudgetPolicyTier",
+            raised.tier_id
+        )
+        .await?,
+        [None; 4]
+    );
+    Ok(())
+}
+
+/// A deleted rule resolves what it raised, saying so - but its alert, resolved by hand and moved
+/// on to the project's Postmortem state after Resolved, is past its resolve and left there,
+/// untold. A deleted SLO resolves what its tier raised.
+#[test]
+fn a_deleted_rule_and_a_deleted_slo_resolve_what_they_raised() -> TestResult {
+    on_a_deep_stack(a_deleted_rule_and_a_deleted_slo)
+}
+
+async fn a_deleted_rule_and_a_deleted_slo() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let raised = raise_by_a_rule_and_a_tier(&pool, &ch).await?;
+    let postmortem = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" (
+               "_id", "version", "projectId", "name", "color", "isCreatedState", "isResolvedState", "order",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Postmortem', '#6b7280', false, false, 3, 'System', NOW(), NOW())"#,
+    )
+    .bind(postmortem)
+    .bind(raised.project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Alert" SET "currentAlertStateId" = $2 WHERE "_id" = $1"#)
+        .bind(raised.rule_alert)
+        .bind(postmortem)
+        .execute(&pool)
+        .await?;
+    let told = state_changes_told(&pool, "Alert", raised.rule_alert).await?;
+
+    delete_through_the_api(
+        &raised.deps,
+        "ServiceLevelObjectiveBurnRateRule",
+        raised.rule_id,
+    )
+    .await?;
+    assert_eq!(
+        resolved_with(&pool, "Incident", raised.rule_incident)
+            .await?
+            .as_deref(),
+        Some("Auto-resolved because the SLO burn rate rule that created it was deleted.")
+    );
+    let alert_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(raised.rule_alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(alert_state, postmortem);
+    assert_eq!(
+        state_changes_told(&pool, "Alert", raised.rule_alert).await?,
+        told
+    );
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert).await?,
+        None
+    );
+
+    delete_through_the_api(&raised.deps, "ServiceLevelObjective", raised.slo_id).await?;
+    assert_eq!(
+        resolved_with(&pool, "Alert", raised.tier_alert)
+            .await?
+            .as_deref(),
+        Some("Auto-resolved because the Service Level Objective was disabled or deleted.")
+    );
     Ok(())
 }

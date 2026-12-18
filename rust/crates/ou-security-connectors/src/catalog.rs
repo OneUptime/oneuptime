@@ -713,7 +713,7 @@ mod tests {
     /// A normalizer names its product as the product's events are stored.
     #[test]
     fn each_normalizer_names_its_product_as_the_catalog_does() {
-        use ou_security::connector_normalizers::{crowdstrike_falcon, okta};
+        use ou_security::connector_normalizers::{crowdsec, crowdstrike_falcon, neuvector, okta};
         for (provider, vendor, product) in [
             (
                 Provider::OktaSystemLog,
@@ -724,6 +724,16 @@ mod tests {
                 Provider::CrowdStrikeFalcon,
                 crowdstrike_falcon::VENDOR_NAME,
                 crowdstrike_falcon::PRODUCT_NAME,
+            ),
+            (
+                Provider::CrowdSec,
+                crowdsec::VENDOR_NAME,
+                crowdsec::PRODUCT_NAME,
+            ),
+            (
+                Provider::NeuVector,
+                neuvector::VENDOR_NAME,
+                neuvector::PRODUCT_NAME,
             ),
         ] {
             let definition = provider.definition();

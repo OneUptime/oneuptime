@@ -98,6 +98,11 @@ where
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(env.clone())
     .with_billing_enabled(crate::billing_enabled(env))
+    .with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(env),
+        context.database.licensing(),
+    ))
     .with_trial_gate(context.database.trial_gate());
     if let Some(valkey) = &context.datastores.cache {
         stores = stores.with_valkey(Arc::clone(valkey));
@@ -122,6 +127,7 @@ where
             Some(context.datastores.postgres.clone()),
             DashboardUrl::from_env(env),
         ),
+        DashboardUrl::from_env(env),
     )))
     .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
     .with_workspace_bot_posts(workspace_bot_posts_with(
@@ -129,7 +135,9 @@ where
         context.database.service(),
         env,
     ))
-    .with_security_connections(SecurityConnections::new(stores));
+    .with_security_connections(SecurityConnections::new(stores))
+    // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {

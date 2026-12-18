@@ -10,6 +10,7 @@ use chrono::{
     Utc,
 };
 use ou_cache::CacheBackend;
+use ou_runtime::app_metrics::cron as cron_metrics;
 use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -966,6 +967,16 @@ pub enum HandlerError {
     /// General job failure.
     #[error("job failed: {0}")]
     Failed(String),
+    /// A one-off job whose turn has not come, as what it must come after is still being
+    /// done: its queue runs it again after `wait`, and the run is not one of its attempts.
+    /// A scheduled job has no turn to wait for: its run fails.
+    #[error("job waits for its turn: {reason}")]
+    NotItsTurn {
+        /// How long until it looks again.
+        wait: Duration,
+        /// What it waits for.
+        reason: String,
+    },
     /// A failure for an error that had causes of its own
     /// ([`HandlerError::caused_by`]): what the failed job keeps in place of
     /// the stack trace Node kept of a JavaScript error.
@@ -1024,9 +1035,12 @@ impl HandlerError {
     /// (Node's `error.message`).
     pub fn message(&self) -> &str {
         match self {
-            Self::Timeout(message) | Self::Failed(message) | Self::Caused { message, .. } => {
-                message
+            Self::Timeout(message)
+            | Self::Failed(message)
+            | Self::NotItsTurn {
+                reason: message, ..
             }
+            | Self::Caused { message, .. } => message,
         }
     }
 
@@ -1034,7 +1048,7 @@ impl HandlerError {
     pub fn causes(&self) -> &[String] {
         match self {
             Self::Caused { causes, .. } => causes,
-            Self::Timeout(_) | Self::Failed(_) => &[],
+            Self::Timeout(_) | Self::Failed(_) | Self::NotItsTurn { .. } => &[],
         }
     }
 }
@@ -1372,9 +1386,20 @@ impl BasicCronEntry {
         }
 
         loop {
-            if let Err(err) = self.task.tick().await {
-                tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
-            }
+            let started = Instant::now();
+            let outcome = match self.task.tick().await {
+                Ok(()) => cron_metrics::Outcome::Success,
+                Err(err) => {
+                    tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
+                    cron_metrics::Outcome::Error
+                }
+            };
+            cron_metrics::record_run(
+                &self.job_name,
+                cron_metrics::Runner::Timer,
+                outcome,
+                started.elapsed(),
+            );
             if !self.run_again_requested.swap(false, Ordering::SeqCst) {
                 break;
             }

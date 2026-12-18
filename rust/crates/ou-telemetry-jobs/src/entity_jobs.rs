@@ -7,6 +7,13 @@
 //! hashes, `'depends-on'` relationship type, latest-window overwrite metrics, keyset
 //! pagination with zero arbitrary 500-row installation caps, and orphan sweeps.
 
+use crate::database_discovery::{
+    discover_database_servers, AutoCreateBudget, DatabaseDiscoverySettings,
+};
+use crate::message_queue_discovery::{
+    discover_message_queues, messaging_metric_projects, MessageQueueDiscoverySettings,
+    QueueAutoCreateBudget,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -739,6 +746,19 @@ pub async fn compute_service_dependencies(
         }
     }
 
+    let window_start = now - ChronoDuration::minutes(DEPENDENCY_WINDOW_MINUTES);
+    // Projects whose brokers report queues: without them, a queue only a collector's broker
+    // metrics name would never be discovered in a project no application sends spans to.
+    active_projects.extend(
+        messaging_metric_projects(
+            ch,
+            window_start,
+            now,
+            i64::try_from(MAX_PROJECTS_PER_RUN).unwrap_or(i64::MAX),
+        )
+        .await,
+    );
+
     if active_projects.is_empty() {
         return Ok(0);
     }
@@ -746,6 +766,10 @@ pub async fn compute_service_dependencies(
     let mut project_list: Vec<Uuid> = active_projects.into_iter().collect();
     project_list.sort();
     let mut total_upserted = 0u64;
+    let database_settings = DatabaseDiscoverySettings::of(&deps.env);
+    let mut database_budget = AutoCreateBudget::default();
+    let queue_settings = MessageQueueDiscoverySettings::of(&deps.env);
+    let mut queue_budget = QueueAutoCreateBudget::default();
 
     for project_id in project_list {
         if deadline.has_passed() {
@@ -753,6 +777,31 @@ pub async fn compute_service_dependencies(
         }
         let pid_str = project_id.to_string();
         let pid_esc = escape_ch_lit(&pid_str);
+
+        // The Databases product is fed from the same window, on its own: whatever the edges
+        // come to, and never failing them (`discoverDatabaseServersForProject`).
+        discover_database_servers(
+            deps,
+            ch,
+            project_id,
+            window_start,
+            now,
+            &database_settings,
+            &mut database_budget,
+        )
+        .await;
+        // Queues from the same window, after the databases: one scan of the window's
+        // attribute maps at a time (`discoverMessageQueuesForProject`). It never fails either.
+        discover_message_queues(
+            deps,
+            ch,
+            project_id,
+            window_start,
+            now,
+            &queue_settings,
+            &mut queue_budget,
+        )
+        .await;
 
         // Load project's Service rows so we map primaryEntityId & peer names to canonical service entity keys.
         let svc_rows: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(

@@ -19,9 +19,10 @@
 //! Budgets tab, and published as two gauges a Metrics monitor alerts on,
 //! [`LLM_BUDGET_SPEND_METRIC_NAME`] and [`LLM_BUDGET_PERCENT_METRIC_NAME`].
 //!
-//! A budget that counts the connected provider accounts (`spendSource` `providers`) is not
-//! evaluated: this server reads no provider account (#14466), so what they billed is not
-//! known here, and a spend of 0 would be a figure nobody measured.
+//! A budget that counts the connected provider accounts (`spendSource` `providers`) counts their
+//! bill and nothing else (Node's `LlmProviderSpend`): the cost points the connections' reads keep
+//! (`oneuptime.llm.provider.cost`, `ou_ai::llm_connections`), of its provider and model. A bill
+//! names no service, so a service scope does not apply to it.
 
 use std::collections::HashMap;
 
@@ -84,6 +85,14 @@ const LLM_CARRIER_WINDOW_AFTER_HOURS: i64 = 6;
 
 /// What a budget counting the connected provider accounts has as `spendSource`.
 pub const LLM_BUDGET_SPEND_SOURCE_PROVIDERS: &str = "providers";
+
+/// What a connected provider account cost per UTC day, as the connections' reads keep it
+/// (Node's `LLM_PROVIDER_COST_METRIC_NAME`).
+pub const LLM_PROVIDER_COST_METRIC_NAME: &str = "oneuptime.llm.provider.cost";
+/// The provider of a provider account's point (`LLM_PROVIDER_NAME_ATTRIBUTE`).
+const LLM_PROVIDER_NAME_ATTRIBUTE: &str = "gen_ai.provider.name";
+/// The model of a provider account's point (`LLM_PROVIDER_MODEL_ATTRIBUTE`).
+const LLM_PROVIDER_MODEL_ATTRIBUTE: &str = "gen_ai.request.model";
 
 /// The cost metrics in USD (Node's `LlmCostMetricNames`), as they are stored.
 pub const LLM_USD_COST_METRIC_NAMES: &[&str] = &[
@@ -235,6 +244,18 @@ const LLM_PROVIDERS: &[LlmProviderDefinition] = &[
     },
 ];
 
+/// The name the GenAI conventions give the provider `value` names, under any of its spellings;
+/// the value itself, trimmed, when no provider is known by it (Node's `normalizeLlmProvider`
+/// with no address).
+pub fn llm_provider_name(value: &str) -> String {
+    let trimmed = value.trim();
+    let spelling = trimmed.to_lowercase();
+    LLM_PROVIDERS
+        .iter()
+        .find(|known| known.name == spelling || known.aliases.contains(&spelling.as_str()))
+        .map_or_else(|| trimmed.to_string(), |known| known.name.to_string())
+}
+
 /// Every value a provider can be stored under: its name, its aliases, its title and the
 /// value as given; a value no provider is known by matches itself only (Node's
 /// `getLlmProviderStoredValues`).
@@ -291,7 +312,7 @@ impl LlmCostBudget {
         self.daily_budget_in_usd != 0.0 && !self.daily_budget_in_usd.is_nan()
     }
 
-    /// Whether it counts the connected provider accounts, which this server does not read.
+    /// Whether it counts the connected provider accounts' bill.
     pub fn counts_provider_accounts(&self) -> bool {
         self.spend_source == LLM_BUDGET_SPEND_SOURCE_PROVIDERS
     }
@@ -414,6 +435,8 @@ pub enum LlmSpendSource {
     Metrics,
     /// Some services' calls and other services' metrics.
     Both,
+    /// The connected provider accounts' bill.
+    Providers,
     /// Nothing in scope reported a cost.
     None,
 }
@@ -1145,6 +1168,79 @@ async fn read_budget_spend(
     Ok(fold_spend(&spans.rows, &metrics.rows))
 }
 
+/// What the connected provider accounts billed a project from `start` to `end`, of `provider`
+/// (under the conventions' name) and `model` when they are given (Node's
+/// `LlmProviderSpend.buildQuery`): the sum of their cost points.
+pub fn build_provider_spend_statement(
+    project_id: Uuid,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Statement {
+    let mut statement = Statement::new();
+    statement.push_sql("SELECT sum(value) AS total FROM MetricItemV3 WHERE projectId = ");
+    statement.push_param(ChParamType::String, project_id.to_string());
+    statement.push_sql(" AND name = ");
+    statement.push_param(ChParamType::String, LLM_PROVIDER_COST_METRIC_NAME);
+    statement.push_sql(" AND time >= ");
+    push_time(&mut statement, start);
+    statement.push_sql(" AND time <= ");
+    push_time(&mut statement, end);
+    if let Some(provider) = provider
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty())
+    {
+        statement.push_sql(" AND attributes[");
+        statement.push_param(ChParamType::String, LLM_PROVIDER_NAME_ATTRIBUTE);
+        statement.push_sql("] = ");
+        statement.push_param(ChParamType::String, llm_provider_name(provider));
+    }
+    if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+        statement.push_sql(" AND attributes[");
+        statement.push_param(ChParamType::String, LLM_PROVIDER_MODEL_ATTRIBUTE);
+        statement.push_sql("] = ");
+        statement.push_param(ChParamType::String, model);
+    }
+    statement
+}
+
+/// A budget on the provider accounts' spend today (Node's `resolveSpend` for `providers`): their
+/// bill, which holds every call the spans and metrics would count. A read that times out fails
+/// the budget, never answers a part of the bill.
+async fn read_provider_spend(
+    clickhouse: &ClickHouseClient,
+    budget: &LlmCostBudget,
+    day_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<ResolvedSpend, String> {
+    let statement = build_provider_spend_statement(
+        budget.project_id,
+        day_start,
+        now,
+        budget.provider(),
+        budget.model(),
+    );
+    let rows = clickhouse
+        .query_statement_json_values(&statement, &usage_query_settings())
+        .await
+        .map_err(|error| format!("its bill could not be read: {}", describe(error)))?;
+    let total = rows
+        .first()
+        .map_or(0.0, |row| finite(read_number(row.get("total"))));
+    Ok(if total > 0.0 {
+        ResolvedSpend {
+            spend_in_usd: total,
+            source: LlmSpendSource::Providers,
+        }
+    } else {
+        ResolvedSpend {
+            spend_in_usd: 0.0,
+            source: LlmSpendSource::None,
+        }
+    })
+}
+
 /// The rows of a project's day by service, provider and model.
 type ProjectSpendRows = (Vec<BudgetScopeSpanRow>, Vec<BudgetScopeMetricRow>);
 
@@ -1206,7 +1302,13 @@ async fn evaluate_project_budgets(
         return Vec::new();
     };
     let day_start = utc_day_start(now);
-    let project_rows = if budgets.len() > 1 {
+    // The project's calls and metrics are read once when several of its budgets count them; a
+    // budget on the provider accounts reads their bill instead.
+    let on_telemetry = budgets
+        .iter()
+        .filter(|budget| !budget.counts_provider_accounts())
+        .count();
+    let project_rows = if on_telemetry > 1 {
         Some(read_project_spend_rows(clickhouse, project_id, day_start, now).await)
     } else {
         None
@@ -1214,10 +1316,18 @@ async fn evaluate_project_budgets(
 
     let mut spends: Vec<Result<ResolvedSpend, String>> = Vec::with_capacity(budgets.len());
     for budget in budgets {
-        let spend = match &project_rows {
-            Some(Err(error)) => Err(format!("its usage could not be read: {error}")),
-            Some(Ok(Some((spans, metrics)))) => Ok(resolve_spend_from_rows(budget, spans, metrics)),
-            Some(Ok(None)) | None => read_budget_spend(clickhouse, budget, day_start, now).await,
+        let spend = if budget.counts_provider_accounts() {
+            read_provider_spend(clickhouse, budget, day_start, now).await
+        } else {
+            match &project_rows {
+                Some(Err(error)) => Err(format!("its usage could not be read: {error}")),
+                Some(Ok(Some((spans, metrics)))) => {
+                    Ok(resolve_spend_from_rows(budget, spans, metrics))
+                }
+                Some(Ok(None)) | None => {
+                    read_budget_spend(clickhouse, budget, day_start, now).await
+                }
+            }
         };
         if let Ok(resolved) = &spend {
             tracing::debug!(
@@ -1293,8 +1403,6 @@ pub struct BudgetSweep {
     pub failed: u64,
     /// Budgets not reached before the run's time ran out.
     pub not_reached: u64,
-    /// Budgets that count the connected provider accounts, which this server does not read.
-    pub counting_provider_accounts: u64,
     /// The first failure, in its own words.
     pub first_error: Option<String>,
 }
@@ -1314,12 +1422,6 @@ impl BudgetSweep {
             parts.push(format!(
                 "{} not reached before the run's time ran out; the next run starts with them",
                 self.not_reached
-            ));
-        }
-        if self.counting_provider_accounts > 0 {
-            parts.push(format!(
-                "{} that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)",
-                self.counting_provider_accounts
             ));
         }
         parts.join("; ")
@@ -1347,14 +1449,11 @@ pub async fn evaluate_llm_cost_budgets(
         .await
         .map_err(|error| HandlerError::Failed(describe(error)))?;
     // Only the budgets an evaluation stamps: one it skips would keep its project first in line.
-    let (counting_provider_accounts, budgets): (Vec<LlmCostBudget>, Vec<LlmCostBudget>) = budgets
+    let budgets: Vec<LlmCostBudget> = budgets
         .into_iter()
         .filter(LlmCostBudget::is_evaluable)
-        .partition(LlmCostBudget::counts_provider_accounts);
-    let mut sweep = BudgetSweep {
-        counting_provider_accounts: count(counting_provider_accounts.len()),
-        ..BudgetSweep::default()
-    };
+        .collect();
+    let mut sweep = BudgetSweep::default();
     if budgets.is_empty() {
         return Ok(JobExecutionResult {
             records_processed: 0,
@@ -1711,17 +1810,51 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_budget_reads_the_bill_of_its_provider_and_model() {
+        assert_eq!(llm_provider_name("OpenAI"), "openai");
+        assert_eq!(llm_provider_name(" bedrock "), "aws.bedrock");
+        assert_eq!(llm_provider_name("my-gateway"), "my-gateway");
+        let now = Utc::now();
+        let statement = build_provider_spend_statement(
+            Uuid::nil(),
+            utc_day_start(now),
+            now,
+            Some("Bedrock"),
+            Some(" claude-opus-5-5 "),
+        );
+        let sql = &statement.sql;
+        assert!(sql.starts_with("SELECT sum(value) AS total FROM MetricItemV3 WHERE projectId = "));
+        assert_eq!(sql.matches("attributes[").count(), 2, "{sql}");
+        let params: Vec<&String> = statement.params.values().collect();
+        for wanted in [
+            LLM_PROVIDER_COST_METRIC_NAME,
+            "gen_ai.provider.name",
+            "aws.bedrock",
+            "gen_ai.request.model",
+            "claude-opus-5-5",
+        ] {
+            assert!(
+                params.iter().any(|param| param.as_str() == wanted),
+                "{wanted}: {params:?}"
+            );
+        }
+        // No scope: the whole bill.
+        let whole =
+            build_provider_spend_statement(Uuid::nil(), utc_day_start(now), now, None, Some(" "));
+        assert!(!whole.sql.contains("attributes["), "{}", whole.sql);
+    }
+
+    #[test]
     fn the_summary_says_what_was_not_done() {
         let sweep = BudgetSweep {
             evaluated: 3,
             failed: 1,
             not_reached: 2,
-            counting_provider_accounts: 1,
             first_error: Some("timeout".to_string()),
         };
         assert_eq!(
             sweep.summary(),
-            "evaluated 3 LLM cost budget(s); 1 failed (timeout); 2 not reached before the run's time ran out; the next run starts with them; 1 that count the connected provider accounts not evaluated: this server reads no provider account yet (#14466)"
+            "evaluated 3 LLM cost budget(s); 1 failed (timeout); 2 not reached before the run's time ran out; the next run starts with them"
         );
     }
 }

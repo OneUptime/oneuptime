@@ -1,0 +1,436 @@
+//! Turning a scan's result into rows (Node's `DataSecurityFindingWriter.ts`, at `9d77202ce4e`):
+//! one `DataSecurityScan` saying what was read, one `DataStoreFinding` per data type and location -
+//! created the first time it is seen, updated after - and the store's own summary.
+//!
+//! A finding a scan no longer sees is kept: a sample can miss what is still there. The evaluator
+//! counts only findings seen lately, and older ones are pruned here. A finding a person confirmed
+//! keeps its High confidence whatever a later scan is sure of.
+
+use super::sampler::ContentScanResult;
+use super::setup::{CustomDataType, ScanSetup};
+use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_data_classifier::content_fields::LocationFindings;
+use ou_data_classifier::FieldClassification;
+use ou_database_agent::js::utf16_prefix;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// How long an unseen finding is kept, for its history, before it goes.
+const FINDING_RETENTION_IN_DAYS: i64 = 90;
+/// The most findings one store keeps.
+const MAX_FINDINGS_PER_STORE: usize = 2_000;
+/// The plaintext password fields the store's scan state keeps.
+const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
+
+/// The kind of a content scan (`DataSecurityScanKind`).
+pub const CONTENT: &str = "Content";
+/// How a scan ended (`DataSecurityScanStatus`).
+pub const SUCCEEDED: &str = "Succeeded";
+/// It read some of what it should have.
+pub const PARTLY_SUCCEEDED: &str = "Partly succeeded";
+/// It could not run.
+pub const FAILED: &str = "Failed";
+/// It had no way to read the store.
+pub const SKIPPED: &str = "Skipped";
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+    find_table(name).ok_or_else(|| DbError::Database(format!("Unknown table {name}")))
+}
+
+fn bounded(text: &str, max: usize) -> String {
+    utf16_prefix(text, max).to_string()
+}
+
+/// `getFindingKey`.
+pub fn finding_key(data_type_id: &str, location: &str) -> String {
+    bounded(&format!("{data_type_id}|{location}"), 500)
+}
+
+/// What a scan is of.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanOf {
+    /// The project.
+    pub project_id: Uuid,
+    /// The store.
+    pub data_store_id: Uuid,
+    /// When it started.
+    pub started_at: DateTime<Utc>,
+}
+
+/// What a data type is called, what it is about and how sensitive it is.
+fn describe<'a>(
+    data_type_id: &'a str,
+    custom_types: &'a HashMap<String, CustomDataType>,
+) -> (&'a str, Option<&'a str>, Option<&'a str>) {
+    if let Some(known) = DATA_TYPE_CATALOG
+        .iter()
+        .find(|known| known.id == data_type_id)
+    {
+        return (known.name, Some(known.category), Some(known.sensitivity));
+    }
+    match custom_types.get(data_type_id) {
+        Some(custom) => (
+            &custom.name,
+            Some(&custom.category),
+            Some(&custom.sensitivity),
+        ),
+        None => (data_type_id, None, None),
+    }
+}
+
+/// The columns a classification writes of its finding.
+fn finding_columns(
+    location: &LocationFindings,
+    classification: &FieldClassification,
+    setup: &ScanSetup,
+    now: DateTime<Utc>,
+) -> PgRow {
+    let found = &classification.found;
+    let (name, category, sensitivity) = describe(&found.data_type_id, &setup.custom_types);
+    let samples = if setup.keeps_masked_samples {
+        json!(found.masked_samples)
+    } else {
+        json!([])
+    };
+    let mut columns = Map::from_iter(
+        [
+            ("dataTypeName", json!(bounded(name, 100))),
+            ("confidence", json!(found.confidence.as_str())),
+            ("matchCount", json!(found.match_count)),
+            ("valueCount", json!(classification.value_count)),
+            (
+                "matchPercent",
+                json!((classification.match_ratio * 100.0).round() as i64),
+            ),
+            ("distinctValues", json!(found.distinct_values)),
+            ("testValueCount", json!(found.test_value_count)),
+            ("maskedSamples", samples),
+            ("isFreeText", json!(classification.is_free_text)),
+            ("isNameHinted", json!(classification.name_hinted)),
+            ("isFoundByName", json!(classification.found_by_name)),
+            ("isFoundByModel", json!(classification.found_by_model)),
+            ("locationKind", json!(location.location_kind)),
+            ("lastSeenAt", json!(iso(now))),
+            // A detector's finding takes the place of OneUptime AI's suggestion.
+            ("isAiSuggested", json!(false)),
+            ("aiReason", Value::Null),
+        ]
+        .map(|(column, value)| (column.to_string(), value)),
+    );
+    if let Some(category) = category {
+        columns.insert("dataCategory".to_string(), json!(category));
+    }
+    if let Some(sensitivity) = sensitivity {
+        columns.insert("sensitivity".to_string(), json!(sensitivity));
+    }
+    columns
+}
+
+/// What is known of a finding the store has.
+struct Existing {
+    id: Uuid,
+    is_confirmed: bool,
+    is_found_by_context: bool,
+}
+
+async fn existing_findings(
+    pool: &PgPool,
+    data_store_id: Uuid,
+    keys: &[String],
+) -> Result<HashMap<String, Existing>, sqlx::Error> {
+    sqlx::query(
+        r#"SELECT "_id", "findingKey", "isConfirmed", "isFoundByContext" FROM "DataStoreFinding"
+           WHERE "dataStoreId" = $1 AND "findingKey" = ANY($2)"#,
+    )
+    .bind(data_store_id)
+    .bind(keys)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get("findingKey")?,
+            Existing {
+                id: row.try_get("_id")?,
+                is_confirmed: row.try_get("isConfirmed")?,
+                is_found_by_context: row.try_get::<Option<bool>, _>("isFoundByContext")?
+                    == Some(true),
+            },
+        ))
+    })
+    .collect()
+}
+
+/// `writeFindings`: how many were written. One that cannot be written is logged, and the rest are.
+async fn write_findings(
+    service: &PgService,
+    pool: &PgPool,
+    scan: ScanOf,
+    setup: &ScanSetup,
+    locations: &[LocationFindings],
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let mut wanted: Vec<(String, &LocationFindings, &FieldClassification)> = Vec::new();
+    for location in locations {
+        for classification in &location.classifications {
+            let key = finding_key(&classification.found.data_type_id, &location.location);
+            if wanted.len() < MAX_FINDINGS_PER_STORE
+                && !wanted.iter().any(|(kept, ..)| *kept == key)
+            {
+                wanted.push((key, location, classification));
+            }
+        }
+    }
+    let keys: Vec<String> = wanted.iter().map(|(key, ..)| key.clone()).collect();
+    let existing = existing_findings(pool, scan.data_store_id, &keys)
+        .await
+        .map_err(|error| error.to_string())?;
+    let findings = table("DataStoreFinding").map_err(|error| error.to_string())?;
+    let mut written = 0;
+    for (key, location, classification) in wanted {
+        let mut columns = finding_columns(location, classification, setup, now);
+        let known = existing.get(&key);
+        // A person confirmed it: it stays High, whatever this scan is sure of.
+        if known.is_some_and(|known| known.is_confirmed) {
+            columns.remove("confidence");
+        }
+        // Found only beside its words or under its location's name, by this scan or one before:
+        // kept once seen, since a later scan's sample may hold none of those values while the
+        // place still sends them.
+        columns.insert(
+            "isFoundByContext".to_string(),
+            json!(
+                classification.found_by_context
+                    || known.is_some_and(|known| known.is_found_by_context)
+            ),
+        );
+        let saved = match known {
+            Some(known) => service
+                .update_columns_by_id_without_hooks(findings, known.id, columns)
+                .await
+                .map(|_| ()),
+            None => {
+                columns.extend(
+                    [
+                        ("projectId", json!(scan.project_id.to_string())),
+                        ("dataStoreId", json!(scan.data_store_id.to_string())),
+                        ("findingKey", json!(key)),
+                        (
+                            "dataTypeId",
+                            json!(bounded(&classification.found.data_type_id, 100)),
+                        ),
+                        ("location", json!(bounded(&location.location, 500))),
+                        ("firstSeenAt", json!(iso(now))),
+                    ]
+                    .map(|(column, value)| (column.to_string(), value)),
+                );
+                service
+                    .create(findings, columns, &InteractionProps::root(), Vec::new())
+                    .await
+                    .map(|_| ())
+            }
+        };
+        match saved {
+            Ok(()) => written += 1,
+            Err(error) => tracing::error!(
+                "DataSecurity: could not write finding {key} of store {}: {error}",
+                scan.data_store_id
+            ),
+        }
+    }
+    Ok(written)
+}
+
+/// `recordContentScan`: a scan that read the store, written down.
+pub async fn record_content_scan(
+    service: &PgService,
+    pool: &PgPool,
+    scan: ScanOf,
+    setup: &ScanSetup,
+    result: &ContentScanResult,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let status = if result.is_complete {
+        SUCCEEDED
+    } else {
+        PARTLY_SUCCEEDED
+    };
+    let written = write_findings(service, pool, scan, setup, &result.locations, now).await?;
+    let warnings: Vec<String> = result
+        .warnings
+        .iter()
+        .take(50)
+        .map(|warning| bounded(warning, 500))
+        .collect();
+    let read_log: Vec<String> = result
+        .read_log
+        .iter()
+        .map(|entry| bounded(entry, 300))
+        .collect();
+    let whole = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+    let row = scan_row(
+        scan,
+        status,
+        now,
+        [
+            ("objectsRead", json!(whole(result.objects_read))),
+            ("rowsRead", json!(whole(result.rows_read))),
+            ("bytesRead", json!(whole(result.bytes_read))),
+            ("findingsFound", json!(written)),
+            ("readLog", json!(read_log)),
+            ("warnings", json!(warnings)),
+        ],
+    );
+    write_scan(service, row).await;
+    let mut columns = Map::from_iter(
+        [
+            ("contentScannedAt", json!(iso(now))),
+            ("contentScanStatus", json!(status)),
+            (
+                "nextContentScanAt",
+                json!(iso(now + Duration::hours(setup.interval_in_hours))),
+            ),
+            (
+                "contentScanState",
+                json!({
+                    "plaintextPasswordFields": result
+                        .plaintext_password_fields
+                        .iter()
+                        .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
+                        .collect::<Vec<_>>(),
+                }),
+            ),
+            (
+                "fingerprints",
+                merged_fingerprints(pool, scan.data_store_id, result).await?,
+            ),
+        ]
+        .map(|(column, value)| (column.to_string(), value)),
+    );
+    if let Some(records) = result.estimated_records {
+        columns.insert("estimatedRecords".to_string(), json!(records));
+    }
+    let stores = table("DataStore").map_err(|error| error.to_string())?;
+    service
+        .update_columns_by_id_without_hooks(stores, scan.data_store_id, columns)
+        .await
+        .map_err(|error| error.to_string())?;
+    prune_old_findings(pool, scan.data_store_id, now).await;
+    Ok(written)
+}
+
+/// The store's fingerprints, those of the data types this scan found in place of the last ones.
+async fn merged_fingerprints(
+    pool: &PgPool,
+    data_store_id: Uuid,
+    result: &ContentScanResult,
+) -> Result<Value, String> {
+    let kept: Option<Option<Value>> =
+        sqlx::query_scalar(r#"SELECT "fingerprints" FROM "DataStore" WHERE "_id" = $1"#)
+            .bind(data_store_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+    let mut fingerprints = match kept.flatten() {
+        Some(Value::Object(fingerprints)) => fingerprints,
+        _ => Map::new(),
+    };
+    for (data_type_id, fingerprint) in &result.fingerprints {
+        fingerprints.insert(data_type_id.clone(), json!(fingerprint));
+    }
+    Ok(Value::Object(fingerprints))
+}
+
+/// `recordFailedScan`: a scan that could not run at all, recorded so the store says why.
+/// `next_scan_at` puts the next one off, for a store nothing here will read any sooner.
+pub async fn record_failed_scan(
+    service: &PgService,
+    scan: ScanOf,
+    status: &str,
+    why: &str,
+    next_scan_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) {
+    let row = scan_row(
+        scan,
+        status,
+        now,
+        [("errorMessage", json!(bounded(why, 500)))],
+    );
+    write_scan(service, row).await;
+    let mut columns = Map::from_iter([("contentScanStatus".to_string(), json!(status))]);
+    if let Some(at) = next_scan_at {
+        columns.insert("nextContentScanAt".to_string(), json!(iso(at)));
+    }
+    let written = match table("DataStore") {
+        Ok(stores) => service
+            .update_columns_by_id_without_hooks(stores, scan.data_store_id, columns)
+            .await
+            .map(|_| ()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = written {
+        tracing::error!("DataSecurity: could not record a failed scan: {error}");
+    }
+}
+
+fn scan_row<const N: usize>(
+    scan: ScanOf,
+    status: &str,
+    now: DateTime<Utc>,
+    read: [(&str, Value); N],
+) -> PgRow {
+    let took = (now - scan.started_at).num_milliseconds().max(0);
+    let mut row = Map::from_iter(
+        [
+            ("projectId", json!(scan.project_id.to_string())),
+            ("dataStoreId", json!(scan.data_store_id.to_string())),
+            ("kind", json!(CONTENT)),
+            ("status", json!(status)),
+            ("startedAt", json!(iso(scan.started_at))),
+            ("finishedAt", json!(iso(now))),
+            ("durationInMs", json!(took)),
+        ]
+        .map(|(column, value)| (column.to_string(), value)),
+    );
+    row.extend(read.map(|(column, value)| (column.to_string(), value)));
+    row
+}
+
+async fn write_scan(service: &PgService, row: PgRow) {
+    let written = match table("DataSecurityScan") {
+        Ok(scans) => service
+            .create(scans, row, &InteractionProps::root(), Vec::new())
+            .await
+            .map(|_| ()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = written {
+        tracing::error!("DataSecurity: could not record a scan: {error}");
+    }
+}
+
+/// `pruneOldFindings`: what no scan has seen for ninety days goes.
+async fn prune_old_findings(pool: &PgPool, data_store_id: Uuid, now: DateTime<Utc>) {
+    let pruned = sqlx::query(
+        r#"DELETE FROM "DataStoreFinding" WHERE "dataStoreId" = $1 AND "lastSeenAt" < $2"#,
+    )
+    .bind(data_store_id)
+    .bind(now - Duration::days(FINDING_RETENTION_IN_DAYS))
+    .execute(pool)
+    .await;
+    if let Err(error) = pruned {
+        tracing::error!(
+            "DataSecurity: could not prune the old findings of store {data_store_id}: {error}"
+        );
+    }
+}

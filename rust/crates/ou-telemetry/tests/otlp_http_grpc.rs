@@ -2150,3 +2150,212 @@ async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_
 
     Ok(())
 }
+
+/// A Hash rule leaves its token in the record and keeps nothing of what it hid: no address and
+/// no user is written beside the token (Security Events' vaults, which nothing here reads), and
+/// the clear values reach no table at all.
+#[tokio::test]
+async fn a_hash_rule_keeps_nothing_of_what_it_hid() -> TestResult {
+    let h = TestHarness::new()?;
+    let hash_rule = |id: &str, pattern_type: ScrubPatternType, keys: Vec<String>| ScrubRule {
+        id: id.into(),
+        name: id.into(),
+        pattern_type,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Hash,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: keys,
+        sort_order: 1,
+    };
+    h.scrub_store.set_log_rules(
+        "proj-1",
+        vec![
+            hash_rule("ip", ScrubPatternType::IpAddress, vec![]),
+            hash_rule("user", ScrubPatternType::NamedKeys, vec!["user.id".into()]),
+        ],
+    );
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+    let body = encode_logs_protobuf(&OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    time_unix_nano: 1_700_000_000_000_000_000,
+                    observed_time_unix_nano: 0,
+                    severity_number: 9,
+                    severity_text: "INFO".into(),
+                    body: Some(AnyValue::String("sign-in from 203.0.113.7".into())),
+                    attributes: vec![KeyValue {
+                        key: "user.id".into(),
+                        value: AnyValue::String("ada.lovelace".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: String::new(),
+                    span_id: String::new(),
+                    event_name: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    });
+    let resp = build_otlp_http_router(Arc::clone(&h.service))
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(body))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    h.wal.flush_all_to_wal().await?;
+
+    let pending = h.wal.wal().read_pending().await?;
+    let log = pending
+        .iter()
+        .find(|r| r.table == "LogItemV3")
+        .map(|r| String::from_utf8_lossy(&r.payload).to_string())
+        .ok_or("no log row")?;
+    assert!(log.contains("sign-in from [HASHED:"), "{log}");
+    assert!(pending.iter().any(|r| r.table == "ScrubRuleValueCountV1"));
+    for record in &pending {
+        assert!(
+            !record.table.starts_with("Security"),
+            "{} written",
+            record.table
+        );
+        let payload = String::from_utf8_lossy(&record.payload);
+        assert!(
+            !payload.contains("203.0.113.7"),
+            "{}: {payload}",
+            record.table
+        );
+        assert!(
+            !payload.contains("ada.lovelace"),
+            "{}: {payload}",
+            record.table
+        );
+    }
+    Ok(())
+}
+
+/// Each OTLP request is counted in the telemetry ingestion metrics under its signal and its own
+/// surface, as Node counted it: over HTTP under the route's surface (`otel-logs`), over gRPC under
+/// `grpc`, with the size of the payload as it came. One refused for its key is rejected; over
+/// HTTP, one answered while ingestion is switched off is not counted, and over gRPC it is
+/// accepted, as Node answered both. The counters are this process's, and nextest runs each test
+/// in a process of its own.
+#[tokio::test]
+async fn each_otlp_request_is_counted_under_its_signal_and_surface() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{BYTES, REQUEST_COUNT};
+    let counted = |signal: &str, surface: &str, outcome: &str| {
+        REQUEST_COUNT.sum_of(&[
+            ("telemetry.signal", signal),
+            ("telemetry.surface", surface),
+            ("outcome", outcome),
+        ])
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let logs = sample_logs_pb();
+    let send_logs = |token: Option<&'static str>, body: Vec<u8>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf");
+            if let Some(token) = token {
+                request = request.header(HEADER_ONEUPTIME_TOKEN, token);
+            }
+            let response = app.oneshot(request.body(Body::from(body))?).await?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(response.status())
+        }
+    };
+
+    assert_eq!(
+        send_logs(Some("srv-token"), logs.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(counted("logs", "otel-logs", "accepted"), 1.0);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "logs"),
+            ("telemetry.surface", "otel-logs")
+        ]),
+        logs.len() as f64
+    );
+    // No key: refused before the body is read.
+    assert_eq!(
+        send_logs(None, logs.clone()).await?,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(counted("logs", "otel-logs", "rejected"), 1.0);
+    // The key check of `/otlp/v1/validate` takes nothing in.
+    let validate = Request::builder()
+        .method(Method::GET)
+        .uri("/otlp/v1/validate")
+        .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+        .body(Body::empty())?;
+    app.clone().oneshot(validate).await?;
+    // Switched off: answered, and not counted.
+    h.switch.set_disabled(true);
+    assert_eq!(
+        send_logs(Some("srv-token"), logs.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(counted("logs", "otel-logs", "accepted"), 1.0);
+    assert_eq!(counted("logs", "otel-logs", "rejected"), 1.0);
+
+    // Over gRPC, switched off: accepted, as Node answered it.
+    let handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = handle.local_addr;
+    let traces = sample_traces_pb();
+    let frame = encode_grpc_frame(&traces, false);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(counted("traces", "grpc", "accepted"), 1.0);
+    h.switch.set_disabled(false);
+    // Taken, with its message's size.
+    let (_, _, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+    assert_eq!(counted("traces", "grpc", "accepted"), 2.0);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "traces"),
+            ("telemetry.surface", "grpc")
+        ]),
+        traces.len() as f64
+    );
+    // No key: rejected.
+    send_h2_grpc(addr, GRPC_PATH_TRACES, &[], frame).await?;
+    assert_eq!(counted("traces", "grpc", "rejected"), 1.0);
+    handle.shutdown().await;
+    Ok(())
+}

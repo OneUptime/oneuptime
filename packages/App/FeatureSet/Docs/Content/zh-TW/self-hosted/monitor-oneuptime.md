@@ -336,9 +336,11 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP 請求
 
-OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。
+OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的�
 
 ### 背景工作與佇列
 
-OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。
+OneUptime 在 PostgreSQL 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取�
 | `worker.job.wait.duration` | 直方圖 | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 每個工作在 worker 開始執行它之前，在佇列中等待了多久 |
 | `worker.job.retry.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 嘗試失敗後重新開始的工作 |
 | `worker.job.stalled.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | worker 在完成之前就停止續約其鎖定的工作 |
-| `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 Valkey 的連線中斷 |
+| `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 PostgreSQL 的連線中斷 |
 | `queue.enqueue.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 加入佇列的工作，依 `outcome` 區分：`enqueued`、`deduplicated`，或無法加入的工作為 `error`，例如佇列 Valkey 不在時被拒絕的工作 |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | 目前每個佇列中的工作，依 `state` 區分：`waiting`、`active`、`delayed`、`failed` 等 |
 
@@ -428,6 +430,8 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 
 ### 健康檢查、日誌與錯誤
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | 計數器 | `1` | — | 對 `/status` 的回應 |
@@ -444,7 +448,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 
 ### 遙測擷取
 
-OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 是種類，例如 `logs` 或 `traces`，`telemetry.surface` 則是它的來源方式：OTLP、相容端點、上傳。
+OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 是種類，例如 `logs` 或 `traces`，`telemetry.surface` 則是它的來源方式：OTLP、相容端點、上傳。 This release records the requests each route and protocol takes in and the MQTT clients connected, and not yet what becomes of the telemetry they bring: `telemetry.ingest.decoded.bytes`, `telemetry.ingest.decoded.size`, `telemetry.ingest.records`, `telemetry.ingest.persisted.rows`, `telemetry.ingest.persisted.bytes`, `telemetry.ingest.rejected.count`, `oneuptime.telemetry.ingest.dropped.count`, `oneuptime.telemetry.fanin.flush.count`, `oneuptime.telemetry.fanin.flush.duration`, `oneuptime.telemetry.fanin.batch.rows`, `oneuptime.telemetry.fanin.batch.bytes`, `oneuptime.telemetry.fanin.retry.count`, `oneuptime.telemetry.fanin.too_many_partitions.rows`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.telemetry.writer.request.count`, `oneuptime.telemetry.writer.request.duration`, `oneuptime.telemetry.writer.shed.count`, `oneuptime.telemetry.writer.forward.bytes`, `oneuptime.telemetry.writer.forward.splits.count`, `oneuptime.telemetry.writer.inflight`, `oneuptime.telemetry.writer.inflight_bytes`, `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes`, `oneuptime.telemetry.decode_budget.waiting`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

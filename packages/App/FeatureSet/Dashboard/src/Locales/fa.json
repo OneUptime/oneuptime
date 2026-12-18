@@ -70250,17 +70250,14 @@
   "Sent Once Key": "کلید ارسال یک‌باره",
   "Sent To": "ارسال‌شده به",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است.",
-  "Not counted on this server yet": "هنوز در این سرور شمرده نمی‌شود",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "این سرور هنوز ابزارهای هوش مصنوعی شرکت را نمی‌خواند، پس هیچ گفتگویی از این ابزارها نمی‌رسد.",
-  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "این سرور هنوز حساب‌های ارائه‌دهنده را نمی‌خواند، پس هیچ مصرف یا هزینه‌ای از این حساب‌ها نمی‌رسد.",
-  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص. این سرور هنوز حساب‌های ارائه‌دهنده را نمی‌خواند، پس از حسابی که اینجا متصل شود چیزی نمی‌رسد.",
-  "What your connected accounts were billed. Not counted on this server yet.": "آنچه برای حساب‌های متصل شما صورت‌حساب شده است. هنوز در این سرور شمرده نمی‌شود.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "این سرور تاکنون حساب‌های OpenAI، Anthropic، Azure OpenAI، Google Vertex AI و Amazon Bedrock را می‌خواند؛ از حساب‌های دیگر هنوز هیچ مصرف یا هزینه‌ای نمی‌رسد.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید. این سرور هنوز هیچ ابزار هوش مصنوعی را نمی‌خواند.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "فعلاً این سرور فقط به دنبال استثناهای تازه و رو به افزایش و جهش‌های لاگ خطا می‌گردد و هنوز به دنبال کندی‌ها، پسرفت‌ها، انحراف‌ها یا مشکلات دیگر نمی‌گردد.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "این سرور هنوز لاگ‌ها را برای یافتن خطاهای تکراری، شکست‌های ثبت‌نشده یا خط‌های پرسروصدا بررسی نمی‌کند.",
-  "This server does not look for exceptions with no stack trace yet.": "این سرور هنوز به دنبال استثناهای بدون ردیابی پشته نمی‌گردد.",
   "This server does not look for metrics to improve or missing metrics yet.": "این سرور هنوز به دنبال متریک‌هایی که باید بهتر شوند یا متریک‌های ناموجود نمی‌گردد.",
   "This server does not look through profiles for slow code yet.": "این سرور هنوز پروفایل‌ها را برای یافتن کد کُند بررسی نمی‌کند.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "این سرور هنوز ترِیس‌ها را برای یافتن عملیات‌های کُند و ناموفق یا ردیابیِ ناقص بررسی نمی‌کند.",
-  "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده"
+  "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده",
+  "What each account used and what it cost, by day, model, project, key and person.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص."
 }

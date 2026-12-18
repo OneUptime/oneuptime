@@ -26,6 +26,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::uri::PathAndQuery;
@@ -226,7 +227,19 @@ pub struct NotificationRouterState {
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
+    /// The Microsoft Teams app this server is configured with: what the bot signs in with to
+    /// answer a press of a card's button in the conversation it was pressed in (else
+    /// [`Self::teams_bot_token`]).
+    pub teams_app: TeamsAppCredentials,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
+    /// The installation's token signing key (`TokenSigningKey.get`), which a playbook step's
+    /// approval buttons are signed under (a key derived from it for them alone). Without it no
+    /// press of them is read.
+    pub token_signing_key: Option<String>,
+    /// What decides a press of a playbook step's Approve, Approve Some… or Reject: the Security
+    /// product's own decision, as the member who pressed. Without it a press is answered that it
+    /// could not be checked.
+    pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
@@ -261,6 +274,9 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field("teams_app", &self.teams_app)
+            .field("has_token_signing_key", &self.token_signing_key.is_some())
+            .field("has_playbook_approvals", &self.playbook_approvals.is_some())
             .finish()
     }
 }
@@ -335,7 +351,10 @@ impl Default for NotificationRouterState {
             slack_bot_token: None,
             teams_client: None,
             teams_bot_token: None,
+            teams_app: TeamsAppCredentials::default(),
             bot_verifier: None,
+            token_signing_key: None,
+            playbook_approvals: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
@@ -798,10 +817,21 @@ async fn require_cluster_key(
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
-    let slack_auth = Arc::new(SlackAuthorization::new(
-        state.slack_signing_secret.clone(),
-        Arc::clone(&state.slack_replay_store),
-    ));
+    // Each request whose signature was checked says how the server's Slack
+    // app fares (#12944), for OneUptime Health.
+    let slack_auth = Arc::new(
+        SlackAuthorization::new(
+            state.slack_signing_secret.clone(),
+            Arc::clone(&state.slack_replay_store),
+        )
+        .with_outcome_hook(Arc::new(|is_accepted, content_type, raw_body| {
+            let _ = crate::workspace_app_outcomes::slack_request_checked(
+                is_accepted,
+                content_type,
+                raw_body,
+            );
+        })),
+    );
     let slack_webhooks = Router::new()
         .route(
             "/api/slack/events",

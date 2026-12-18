@@ -10,7 +10,7 @@
 //! another make, is not tried again here for a minute.
 
 use crate::ttl_cache::TtlCache;
-use chrono::{SubsecRound, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use fred::prelude::{ClientLike, LuaInterface};
 use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
 use parking_lot::{Mutex, RwLock};
@@ -127,6 +127,15 @@ pub const XCP_NG_POOL: HeartbeatTarget = HeartbeatTarget {
     throttle_seconds: 60,
     gated_by_columns: false,
     describe: "xcp-ng pool",
+};
+
+/// `OpenStackCloudService.updateLastSeen`'s row.
+pub const OPENSTACK_CLOUD: HeartbeatTarget = HeartbeatTarget {
+    table: "OpenStackCloud",
+    cache_namespace: "openstack-cloud-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "openstack cloud",
 };
 
 /// `StorageArrayService.updateLastSeen`'s row.
@@ -255,12 +264,58 @@ pub async fn write_heartbeat(
         target,
         &namespace,
         id,
+        Liveness::Collector,
         metadata,
         fingerprint,
         &memo_key,
     )
     .await;
     IN_FLIGHT.lock().remove(&memo_key);
+}
+
+/// `ResourceHeartbeat.write` of a row whose liveness is columns of its own rather than a
+/// collector's status (a queue's `lastSeenAt`, and `brokerMetricsLastSeenAt` when its broker
+/// reported it), gated through the caller's `valkey`: the liveness once a window, `metadata`
+/// when it changed (by `fingerprint`) and the window allows. Never fails: a failure is logged.
+pub async fn write_sighting(
+    pool: &PgPool,
+    valkey: Option<&ValkeyCacheBackend>,
+    target: &HeartbeatTarget,
+    id: &str,
+    liveness: &[(&'static str, DateTime<Utc>)],
+    metadata: &[(&'static str, MetadataValue)],
+    fingerprint: &str,
+) {
+    let namespace = target.namespace(metadata);
+    let memo_key = format!("{namespace}:{id}:{fingerprint}");
+    if MEMO.lock().get(&memo_key, Instant::now()).is_some() {
+        return;
+    }
+    if !IN_FLIGHT.lock().insert(memo_key.clone()) {
+        return;
+    }
+    write_once(
+        pool,
+        valkey,
+        target,
+        &namespace,
+        id,
+        Liveness::Columns(liveness),
+        metadata,
+        fingerprint,
+        &memo_key,
+    )
+    .await;
+    IN_FLIGHT.lock().remove(&memo_key);
+}
+
+/// What a heartbeat says of a row's liveness.
+#[derive(Debug, Clone, Copy)]
+enum Liveness<'a> {
+    /// `lastSeenAt` now and the collector connected (the inventories' parents).
+    Collector,
+    /// These columns, at these times.
+    Columns(&'a [(&'static str, DateTime<Utc>)]),
 }
 
 fn remember(memo_key: &str, target: &HeartbeatTarget) {
@@ -275,6 +330,7 @@ async fn write_once(
     target: &HeartbeatTarget,
     namespace: &str,
     id: &str,
+    liveness: Liveness<'_>,
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
     memo_key: &str,
@@ -355,6 +411,7 @@ async fn write_once(
         pool,
         target,
         id,
+        liveness,
         if write_metadata { metadata } else { &[] },
     )
     .await;
@@ -380,7 +437,7 @@ async fn write_once(
             } else {
                 release(valkey, &[&liveness_key]).await;
             }
-            if let Err(err) = update_row(pool, target, id, &[]).await {
+            if let Err(err) = update_row(pool, target, id, liveness, &[]).await {
                 tracing::warn!(
                     "ResourceHeartbeat: liveness write failed for {} {id}: {err}",
                     target.describe
@@ -428,15 +485,29 @@ async fn update_row(
     pool: &PgPool,
     target: &HeartbeatTarget,
     id: &str,
+    liveness: Liveness<'_>,
     metadata: &[(&'static str, MetadataValue)],
 ) -> Result<bool, sqlx::Error> {
     let table = target.table;
-    let mut query = QueryBuilder::<Postgres>::new(format!(
-        r#"WITH "updated" AS (UPDATE "{table}" SET "lastSeenAt" = "#
-    ));
-    query
-        .push_bind(Utc::now().trunc_subsecs(3))
-        .push(r#", "otelCollectorStatus" = 'connected', "updatedAt" = CURRENT_TIMESTAMP"#);
+    let mut query =
+        QueryBuilder::<Postgres>::new(format!(r#"WITH "updated" AS (UPDATE "{table}" SET "#));
+    match liveness {
+        Liveness::Collector => {
+            query
+                .push(r#""lastSeenAt" = "#)
+                .push_bind(Utc::now().trunc_subsecs(3))
+                .push(r#", "otelCollectorStatus" = 'connected', "#);
+        }
+        Liveness::Columns(columns) => {
+            for (column, at) in columns {
+                query
+                    .push(format!(r#""{column}" = "#))
+                    .push_bind(at.trunc_subsecs(3))
+                    .push(", ");
+            }
+        }
+    }
+    query.push(r#""updatedAt" = CURRENT_TIMESTAMP"#);
     for (column, value) in metadata {
         query.push(format!(r#", "{column}" = "#));
         match value {

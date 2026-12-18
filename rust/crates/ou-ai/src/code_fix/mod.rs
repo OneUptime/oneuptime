@@ -40,7 +40,9 @@
 //! - [`on_its_way`]: one fix at a time of the same problem (`CodeFixOnItsWay`), and
 //!   [`fix_budget`]: the day's limits of incidents' and alerts' fixes (`FixRunBudget`).
 //! - [`profile_evidence`]: what a continuous profile says about one function of a service, as
-//!   evidence (`ProfileEvidence`, `ProfileTypes`, `ProfileHotspot`).
+//!   evidence (`ProfileEvidence`, `ProfileTypes`, `ProfileHotspot`), and [`profile_fix`]: the
+//!   Profiler's "Fix with AI" on a slow function, and what its panel offers of it
+//!   (`ProfileFixTaskTrigger`).
 //! - [`pull_request_record`]: a pull request a worker opened itself, recorded on its run
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
@@ -83,6 +85,7 @@ pub mod instrumentation_fix;
 pub mod live;
 pub mod on_its_way;
 pub mod profile_evidence;
+pub mod profile_fix;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
@@ -97,4 +100,5 @@ pub mod suggested_fixes;
 pub mod suggestion;
 pub(crate) mod task_number;
 pub mod telemetry_improvement;
+pub mod telemetry_scope;
 pub mod types;

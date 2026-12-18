@@ -129,11 +129,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
     partial(
-        "Backup:RunBackups",
-        14512,
-        "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
-    ),
-    partial(
         "Cloud:CleanupStaleResources",
         14927,
         "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
@@ -146,17 +141,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
-    ),
-    not_run(
-        "CloudStream:ReadDueEventHubs",
-        14928,
-        "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
-    ),
-    not_run(
-        "CloudStream:ReadEventHubs",
-        14928,
-        "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch; Node also read Azure's and Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -173,25 +158,20 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Recounts each store's watched tables, but reports nothing to billing as Node did with billing on.",
     ),
-    not_run(
+    partial(
         "DataObservability:DiscoverTableUsage",
         14516,
-        "Read a warehouse's query history to record which tables are used; nothing here does.",
-    ),
-    not_run(
-        "DataObservability:DiscoverTableUsageForProjects",
-        14516,
-        "Queued the table usage read per project; nothing here reads it.",
+        "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
     not_run(
         "DataObservability:SyncBiDashboards",
         14516,
         "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
-        "Had OneUptime AI evaluate one Data Security issue; nothing here does.",
+        "Analyzes each new or reopened issue and records what each kind of work did, but proposes no owners for a store with none and no scrub rules for a telemetry issue, and the analysis names no code that declares the store, all of which Node did.",
     ),
     not_run(
         "DataSecurity:AssessExposure",
@@ -228,11 +208,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
     ),
-    partial(
-        "DataSecurity:NotifyOwners",
-        14516,
-        "Emails a store's owners about their issues still open; Node waited for OneUptime AI's analysis of them first and wrote it in the email.",
-    ),
     not_run(
         "DataSecurity:ProposeOwnerRules",
         14516,
@@ -266,7 +241,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:ScanDueStores",
         14516,
-        "Scans PostgreSQL, MySQL and ClickHouse stores in place with its own classifiers and fails every other kind; Node queued scans of nine kinds of store.",
+        "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
     ),
     not_run(
         "DataSecurity:ScanProjectTelemetry",
@@ -288,11 +263,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    partial(
-        "DatabaseServer:CleanupStaleResources",
-        14440,
-        "Disconnects and archives stale database servers, without Node's guards for untouched rows and quiet parents, and keeps client-socket servers Node deleted.",
-    ),
     not_run(
         "DatabaseServer:DiscoverContainerDatabases",
         14440,
@@ -309,59 +279,14 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
     partial(
-        "IncidentOwner:SendUnresolvedReminderNotification",
-        14950,
-        "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
-    ),
-    not_run(
-        "IncomingEmailMonitor:CheckOnlineStatus",
-        14514,
-        "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
-    ),
-    partial(
         "InstanceHealth:RecordFindings",
         14998,
         "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
     ),
     partial(
-        "InstanceHealth:WeeklyHealthDigest",
-        14998,
-        "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
-    ),
-    partial(
-        "Llm:EvaluateLlmCostBudgets",
-        14466,
-        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
-    ),
-    partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads no LLM provider: it records a failed read saying the provider cannot be read here, where Node pulled the connection's usage and conversations into telemetry.",
-    ),
-    partial(
-        "LlmObservability:PullDueConnections",
-        14466,
-        "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
-    ),
-    partial(
-        "MessageQueue:CleanupStaleResources",
-        14440,
-        "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
-    ),
-    partial(
-        "Monitor:KeepCurrentStateConsistent",
-        14514,
-        "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    partial(
-        "MonitorStatusTimeline:FollowUpStatusChanges",
-        14514,
-        "Bridges network sites and writes the feed item, under a type Node does not have, and posts to no Slack, Teams or Mattermost channel.",
-    ),
-    partial(
-        "MonitorTemplate:SweepTemplateChanges",
-        14514,
-        "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
+        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -377,11 +302,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "OpenStack:SendProjectNotices",
         14440,
         "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
-    ),
-    not_run(
-        "Probe:NotifyMajorReleaseBehind",
-        14514,
-        "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
@@ -422,11 +342,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    not_run(
-        "SecurityCases:CloseSourceAlerts",
-        14511,
-        "Closed a closed case's alerts in the connected product, such as Google SecOps, with the verdict and a note; nothing here does.",
     ),
     not_run(
         "SecurityCases:FollowLinkedPullRequests",
@@ -476,7 +391,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "The alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
@@ -506,7 +421,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks) and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, email, data store owners, Slack, Microsoft Teams, status page announcements, webhooks, workflows, runbooks, threat intel, entity activity, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, runbooks, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
@@ -521,17 +436,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, global probes behind or stopped, App replicas refusing probe work and backups.",
-    ),
-    partial(
-        "Slo:EvaluateSlos",
-        14514,
-        "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
         14440,
-        "Builds service-to-service edges only; Node also found the database servers and message queues services use, with their edges.",
+        "Builds the service map's edges and finds the database servers and message queues services use; Node keyed and described the edges' database and remote service nodes as ServiceDependencyDiscovery does (db.system.name, db.namespace, peer.service), where the edges here key them their own way.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
@@ -547,11 +457,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "XcpNg:WarnExpiringApiTokens",
-        14440,
-        "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
     ),
 ];
 

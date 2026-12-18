@@ -621,6 +621,40 @@ pub struct WorkspaceMessageOfMany {
     pub line: String,
 }
 
+/// How many of the records one message about many names: the rest it counts
+/// (`MonitorStatusChangeMessage.MONITORS_NAMED`, `AlertStatesChange.ALERTS_NAMED`). Twenty links
+/// fit Slack's 3,000 characters a section, Microsoft Teams' card and a phone's screen.
+pub const RECORDS_NAMED_OF_MANY: usize = 20;
+
+impl WorkspaceMessageOfMany {
+    /// The Markdown of several records said in one message, in their order (Node's
+    /// `getMarkdownOfMany`): the first one's heading with how many there are, a bullet for each
+    /// of the first [`RECORDS_NAMED_OF_MANY`], and how many more there are. Empty for none.
+    /// Only the heading's first `{count}` is counted: a name it says after it stays as it is.
+    pub fn markdown_of(said: &[&Self]) -> String {
+        let Some(first) = said.first() else {
+            return String::new();
+        };
+        let lines: Vec<String> = said
+            .iter()
+            .take(RECORDS_NAMED_OF_MANY)
+            .map(|said| format!("- {}", said.line))
+            .collect();
+        let mut markdown = format!(
+            "{}\n{}",
+            first
+                .heading
+                .replacen("{count}", &said.len().to_string(), 1),
+            lines.join("\n")
+        );
+        let not_named = said.len() - lines.len();
+        if not_named > 0 {
+            markdown.push_str(&format!("\n\n_And {not_named} more._"));
+        }
+        markdown
+    }
+}
+
 /// The messages about the many records one change moved, and where they go
 /// (`sendWorkspaceMarkdownNotificationsTogether`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

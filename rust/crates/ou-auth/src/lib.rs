@@ -13,6 +13,7 @@ pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod default_notification_settings;
 pub mod first_admin;
+pub mod identity_provider_sign_out;
 pub mod invitation_email_window;
 pub mod invitation_sso_sign_in;
 pub mod leave_cleanup;
@@ -31,12 +32,15 @@ pub mod router;
 pub mod saml;
 pub mod second_step;
 pub mod server_sending;
+pub mod session_audit;
 pub mod session_length;
 pub mod sign_up_attempt;
 pub mod sso_hooks;
+pub mod sso_provider_writes;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod two_factor_wrong_codes;
 pub mod verification_resend;
 pub mod xml_dsig;
 

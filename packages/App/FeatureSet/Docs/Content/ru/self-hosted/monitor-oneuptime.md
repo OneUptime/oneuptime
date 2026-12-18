@@ -336,9 +336,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Метрика появляется, когда OneUptime записывает её впервые: метрики зонда — только в зондах, а метрики задания — после того, как задание выполнится.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP-запросы
 
-Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес.
+Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Фоновые задания и очереди
 
-Задания, которые OneUptime ставит в очереди в Valkey и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание.
+Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | Гистограмма | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Сколько каждое задание ждало в очереди, прежде чем воркер его запустил |
 | `worker.job.retry.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Задания, запущенные снова после неудачной попытки |
 | `worker.job.stalled.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Задания, чей воркер перестал продлевать их блокировку до их завершения |
-| `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к Valkey |
+| `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к PostgreSQL |
 | `queue.enqueue.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Задания, добавленные в очередь, по `outcome`: `enqueued`, `deduplicated` или `error` для задания, которое не удалось добавить, например отклонённого, пока Valkey очередей недоступен |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Задания в каждой очереди сейчас, по `state`: `waiting`, `active`, `delayed`, `failed` и другие |
 
@@ -428,6 +430,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Проверки работоспособности, журналы и сбои
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Счётчик | `1` | — | Ответы на `/status` |
@@ -444,7 +448,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Приём телеметрии
 
-Журналы, метрики, трассировки и прочее, что OneUptime принимает для своих проектов. `telemetry.signal` — это вид данных, например `logs` или `traces`, а `telemetry.surface` — то, как они пришли: по OTLP, через совместимую конечную точку или загрузкой.
+Журналы, метрики, трассировки и прочее, что OneUptime принимает для своих проектов. `telemetry.signal` — это вид данных, например `logs` или `traces`, а `telemetry.surface` — то, как они пришли: по OTLP, через совместимую конечную точку или загрузкой. This release records the requests each route and protocol takes in and the MQTT clients connected, and not yet what becomes of the telemetry they bring: `telemetry.ingest.decoded.bytes`, `telemetry.ingest.decoded.size`, `telemetry.ingest.records`, `telemetry.ingest.persisted.rows`, `telemetry.ingest.persisted.bytes`, `telemetry.ingest.rejected.count`, `oneuptime.telemetry.ingest.dropped.count`, `oneuptime.telemetry.fanin.flush.count`, `oneuptime.telemetry.fanin.flush.duration`, `oneuptime.telemetry.fanin.batch.rows`, `oneuptime.telemetry.fanin.batch.bytes`, `oneuptime.telemetry.fanin.retry.count`, `oneuptime.telemetry.fanin.too_many_partitions.rows`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.telemetry.writer.request.count`, `oneuptime.telemetry.writer.request.duration`, `oneuptime.telemetry.writer.shed.count`, `oneuptime.telemetry.writer.forward.bytes`, `oneuptime.telemetry.writer.forward.splits.count`, `oneuptime.telemetry.writer.inflight`, `oneuptime.telemetry.writer.inflight_bytes`, `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes`, `oneuptime.telemetry.decode_budget.waiting`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |

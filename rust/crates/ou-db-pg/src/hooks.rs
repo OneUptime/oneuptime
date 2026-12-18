@@ -285,6 +285,10 @@ pub struct OnCreate {
     pub create_by: CreateBy,
     /// What the hook hands on to the create's later hooks.
     pub carry_forward: CarryForward,
+    /// Whether the record starts the workflows that listen for a new one of its kind, once
+    /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
+    /// `onTriggerWorkflow` that leaves a record out).
+    pub starts_workflows: bool,
 }
 
 impl OnCreate {
@@ -298,6 +302,7 @@ impl OnCreate {
         Self {
             create_by,
             carry_forward,
+            starts_workflows: true,
         }
     }
 }
@@ -715,6 +720,14 @@ pub trait ModelHooks: Send + Sync {
 
     /// Node's `getListsCheckedByService`: as `relations_checked_by_service`, for lists.
     fn lists_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// Node's `getUniqueColumnsCheckedOnUpdate`: the `@UniqueColumnBy` columns these hooks hold
+    /// unique themselves on an update, in words of their own, which the generic update check
+    /// then leaves out, so a clash is refused once. A column named here must be checked by the
+    /// hooks on every update that writes it.
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
         Vec::new()
     }
 
@@ -1290,6 +1303,13 @@ impl ModelHooks for Layered {
         both_layers(
             self.base.lists_checked_by_service(write),
             self.own.lists_checked_by_service(write),
+        )
+    }
+
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        both_layers(
+            self.base.unique_columns_checked_on_update(),
+            self.own.unique_columns_checked_on_update(),
         )
     }
 }

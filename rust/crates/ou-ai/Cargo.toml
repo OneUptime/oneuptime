@@ -39,6 +39,7 @@ ou-markdown.workspace = true
 # action items.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-schema-ir.workspace = true
+ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
@@ -53,10 +54,13 @@ sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests' GitHub App signs with an RSA key made when they run: no key is committed.
 aws-lc-rs.workspace = true
 ou-ai = { path = ".", features = ["testkit"] }
@@ -68,6 +72,8 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # Test connection through a Runner runs the Runner's ingress and executor (tests only).
 ou-runbook.workspace = true
+# Test connection of an AI provider account asks a fake provider (tests only).
+ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

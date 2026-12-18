@@ -10,12 +10,12 @@ use ou_ingest::auth::{
     TelemetryState,
 };
 use ou_ingest::secondary::{
-    self, parse_syslog_message, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener,
-    FIREHOSE_MAX_WIRE_BYTES, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
-    MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
-    PUBSUB_MAX_WIRE_BYTES,
+    self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
+    MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED, MQTT_CONNACK_BAD_CREDENTIALS,
+    MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES, PUBSUB_MAX_WIRE_BYTES,
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
+use ou_network_events::syslog::message::parse_syslog_message;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
@@ -954,8 +954,12 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             "principal": {"user": {"userid": "bob"}, "ip": ["198.51.100.7"]},
             "security_result": {"severity": "CRITICAL", "summary": "Suspicious UDM login"}
         },
-        {"scenario": "crowdsecurity/ssh-bf", "source": {"ip": "192.0.2.44"}, "decisions": [{"type": "ban"}]},
-        {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "message": "NeuVector CVE", "level": "Error", "client_ip": "192.0.2.88"},
+        {"scenario": "crowdsecurity/ssh-bf", "scenario_version": "0.1", "events_count": 6, "leakspeed": "10s", "capacity": 5,
+         "source": {"ip": "192.0.2.44", "scope": "Ip", "value": "192.0.2.44"},
+         "decisions": [{"type": "ban", "duration": "4h", "origin": "crowdsec", "scope": "Ip", "value": "192.0.2.44"}],
+         "start_at": "2026-11-28T10:00:00Z", "stop_at": "2026-11-28T10:00:02Z"},
+        {"cluster_name": "prod", "name": "Container.Suspicious.Process", "level": "Error", "reported_at": "2026-11-28T10:00:00Z",
+         "host_name": "worker-1", "workload_name": "web", "workload_domain": "shop", "proc_name": "nc", "message": "NeuVector CVE", "client_ip": "192.0.2.88"},
         {"title": "Generic finding", "severity": "Low", "user": "carol", "ip": "192.0.2.99"}
     ])
     .to_string();
@@ -990,8 +994,27 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     assert_eq!(sec_rows[1]["principalUser"], "bob");
     assert_eq!(sec_rows[1]["principalIp"], "198.51.100.7");
     assert_eq!(sec_rows[2]["principalIp"], "192.0.2.44");
+    // Read as a CrowdSec connection reads it: its scenario as the Hub names it, its severity.
+    assert_eq!(sec_rows[2]["vendorName"], "CrowdSec");
+    assert_eq!(sec_rows[2]["ruleName"], "SSH Bruteforce");
+    assert_eq!(sec_rows[2]["severityName"], "Medium");
+    assert_eq!(
+        sec_rows[2]["message"],
+        "SSH Bruteforce from 192.0.2.44, banned for 4h"
+    );
+    assert_eq!(
+        sec_rows[2]["attributes"]["crowdsec.alert_type"],
+        "detection"
+    );
     assert_eq!(sec_rows[3]["message"], "NeuVector CVE");
     assert_eq!(sec_rows[3]["principalIp"], "192.0.2.88");
+    // Read as a NeuVector connection reads it: a runtime incident on its workload.
+    assert_eq!(sec_rows[3]["vendorName"], "NeuVector");
+    assert_eq!(sec_rows[3]["severityName"], "High");
+    assert_eq!(
+        sec_rows[3]["attributes"]["neuvector.workload.entity"],
+        "shop/web"
+    );
     assert_eq!(sec_rows[4]["message"], "Generic finding");
     assert_eq!(sec_rows[4]["principalUser"], "carol");
     assert_eq!(sec_rows[4]["principalIp"], "192.0.2.99");
@@ -3540,3 +3563,97 @@ async fn syslog_lines_in_any_language_are_logged() -> TestResult {
     assert_eq!(logged, messages);
     Ok(())
 }
+
+/// A secondary route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`): with no key, a key nobody holds or a key switched off, the
+/// request is refused in the guard's words while its body - larger than any route takes - is
+/// still unread; with the project's key the route reads the body, and refuses it as too large.
+#[tokio::test]
+async fn a_secondary_route_reads_no_body_before_its_key_is_accepted() -> TestResult {
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-open", "proj-1", "open-key"));
+    let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
+    off.enabled = false;
+    store.upsert_key(off);
+    let app = secondary::router(state);
+    let oversized = Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
+    let header = |key: &str| ("x-oneuptime-token".to_string(), key.to_string());
+    let bearer = |key: &str| ("authorization".to_string(), format!("Bearer {key}"));
+    let routes: Vec<(String, Credential)> = vec![
+        ("/fluentd/v1/logs".into(), Box::new(move |key| header(key))),
+        (
+            "/telemetry/syslog/v1/logs".into(),
+            Box::new(move |key| header(key)),
+        ),
+        (
+            "/change-events/v1/ingest".into(),
+            Box::new(move |key| header(key)),
+        ),
+        ("/dbt/v1/artifacts".into(), Box::new(move |key| bearer(key))),
+        ("/opamp/v1".into(), Box::new(move |key| header(key))),
+        (
+            "/android-agent/v1/log-sessions".into(),
+            Box::new(move |key| header(key)),
+        ),
+    ];
+    for (path, credential) in &routes {
+        let cases: [(Option<&str>, StatusCode, &str); 4] = [
+            (None, StatusCode::UNAUTHORIZED, SECONDARY_MISSING),
+            (
+                Some("nobody-holds-this-key"),
+                StatusCode::UNAUTHORIZED,
+                SECONDARY_INVALID,
+            ),
+            (
+                Some("off-key"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                SECONDARY_DISABLED,
+            ),
+            (Some("open-key"), StatusCode::PAYLOAD_TOO_LARGE, ""),
+        ];
+        for (key, status, message) in cases {
+            let mut req = Request::builder().method(Method::POST).uri(path.as_str());
+            if let Some(key) = key {
+                let (name, value) = credential(key);
+                req = req.header(name, value);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(oversized.clone()))?)
+                .await?;
+            let got = resp.status();
+            let body = resp.into_body().collect().await?.to_bytes();
+            assert_eq!(
+                got,
+                status,
+                "{path} {key:?}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            if !message.is_empty() {
+                let answer: Value = serde_json::from_slice(&body)?;
+                assert_eq!(answer["message"], message, "{path} {key:?}");
+            }
+        }
+    }
+    // An Airbyte webhook's key is in its URL.
+    for (key, status) in [
+        ("nobody-holds-this-key", StatusCode::UNAUTHORIZED),
+        ("off-key", StatusCode::UNPROCESSABLE_ENTITY),
+        ("open-key", StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/airbyte/v1/webhook/{key}"))
+            .body(Body::from(oversized.clone()))?;
+        let got = app.clone().oneshot(req).await?.status();
+        assert_eq!(got, status, "airbyte {key}");
+    }
+    Ok(())
+}
+
+const SECONDARY_MISSING: &str = ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE;
+const SECONDARY_INVALID: &str = ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE;
+const SECONDARY_DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
+
+/// How a route's client sends a key: the header it names and its value.
+type Credential = Box<dyn Fn(&str) -> (String, String)>;

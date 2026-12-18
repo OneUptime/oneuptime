@@ -7,20 +7,24 @@
 //!   and stale data ages into its check on time even when nothing was scanned.
 //! - A little after each evaluation, the project's issues are grouped by what made them.
 //! - A store's owners' email held for OneUptime AI's analysis is sent.
+//! - Every five minutes the stores whose content is due are claimed, and each is sampled by a job
+//!   of its own ([`super::content_scan`]).
 //!
 //! While Data Security is switched off on the server its schedules queue nothing; discovery goes
 //! on until Data Observability is off too, as the stores it finds are the databases and buckets
 //! Data Observability suggests and watches.
 
+use super::ai::owner_notice::{self, NoticeOutcome};
+use super::content_scan::runner::{queue_due_scans, scan_store, ScanContext, ScanOutcome};
 use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
-use super::integrations::send_held_notice;
 use super::jobs::{
     queue_discovery, queue_evaluation, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
-    GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB,
+    GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, SCAN_STORE_JOB,
 };
 use super::schedules::{discovery_projects, evaluation_projects};
+use crate::data_observability::store_scanner::server_database_host_guard;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::server_products::{
@@ -37,15 +41,19 @@ use uuid::Uuid;
 pub const DISCOVER_JOB: &str = "DataSecurity:Discover";
 /// Evaluates every project's stores once a day.
 pub const EVALUATE_ALL_JOB: &str = "DataSecurity:EvaluateAll";
+/// Claims the stores whose content is due, every five minutes.
+pub const SCAN_DUE_STORES_JOB: &str = "DataSecurity:ScanDueStores";
 
 /// The jobs [`DataSecurityExecutor`] runs.
-pub const JOBS: [&str; 6] = [
+pub const JOBS: [&str; 8] = [
     DISCOVER_JOB,
     DISCOVER_PROJECT_JOB,
     EVALUATE_ALL_JOB,
     EVALUATE_PROJECT_JOB,
     GROUP_ISSUES_JOB,
     NOTIFY_OWNERS_JOB,
+    SCAN_DUE_STORES_JOB,
+    SCAN_STORE_JOB,
 ];
 
 /// Runs [`JOBS`].
@@ -217,13 +225,72 @@ impl DomainJobExecutor for DataSecurityExecutor {
                 let Some(notice) = HeldOwnerNotice::read(payload) else {
                     return Ok(done(0, "The job holds no notice".into()));
                 };
-                let sent = send_held_notice(&self.deps, &notice)
+                let store = notice.data_store_id;
+                let outcome = owner_notice::send(&self.deps, &notice, Utc::now())
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+                Ok(match outcome {
+                    NoticeOutcome::Sent { emailed } => done(
+                        emailed,
+                        format!("Emailed {emailed} owners of store {store}"),
+                    ),
+                    NoticeOutcome::Waiting => done(
+                        0,
+                        format!("The owners' email of store {store} waits for OneUptime AI's work"),
+                    ),
+                    NoticeOutcome::Nothing => done(
+                        0,
+                        format!("The owners' email of store {store} has nothing to send"),
+                    ),
+                })
+            }
+            SCAN_DUE_STORES_JOB => {
+                if self.is_data_security_off().await {
+                    return Ok(done(0, "Data Security is off".into()));
+                }
+                let queued = queue_due_scans(pool, Utc::now())
                     .await
                     .map_err(|error| failed(error.to_string()))?;
                 Ok(done(
-                    sent,
-                    format!("Emailed {sent} owners of store {}", notice.data_store_id),
+                    usize::try_from(queued).unwrap_or(usize::MAX),
+                    format!("Queued the scan of {queued} stores"),
                 ))
+            }
+            SCAN_STORE_JOB => {
+                let (Some(project_id), Some(data_store_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "dataStoreId"),
+                ) else {
+                    return Ok(done(0, "The job names no store".into()));
+                };
+                let guard = server_database_host_guard(&self.deps);
+                let previous = self.deps.env.previous_encryption_secret();
+                let scan = ScanContext {
+                    pool,
+                    service: &self.deps.service,
+                    guard: &guard,
+                    secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
+                    trial_gate: self.deps.trial_gate.as_ref(),
+                };
+                Ok(
+                    match scan_store(&scan, project_id, data_store_id)
+                        .await
+                        .map_err(failed)?
+                    {
+                        ScanOutcome::Read { tables, findings } => done(
+                            usize::try_from(findings).unwrap_or(usize::MAX),
+                            format!(
+                                "Store {data_store_id}: {tables} tables read, {findings} findings"
+                            ),
+                        ),
+                        ScanOutcome::NotRead(why) => {
+                            done(0, format!("Store {data_store_id} was not read: {why}"))
+                        }
+                        ScanOutcome::NotScanned => {
+                            done(0, format!("Store {data_store_id} is not one to scan now"))
+                        }
+                    },
+                )
             }
             other => Err(failed(format!("{other} is no job of Data Security's"))),
         }

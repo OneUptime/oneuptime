@@ -25,7 +25,9 @@ use hmac::{Hmac, Mac};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
-use ou_notifications::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsCloud};
+use ou_notifications::teams::{
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
+};
 use router_support::{router, send, FakeProvider, Reply, TestResult};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -45,6 +47,10 @@ const LEFT: &str = "U0LEFT";
 const STRANGER: &str = "U0STRANGER";
 const RESPONDER_TEAMS: &str = "aad-responder";
 const VIEWER_TEAMS: &str = "aad-viewer";
+/// The token the bot posts in a Teams conversation with.
+const TEAMS_BOT_TOKEN: &str = "teams-bot-token";
+/// The channel thread a Teams card was pressed in.
+const TEAMS_CONVERSATION: &str = "19:incidents@thread.tacv2;messageid=1700000000000";
 
 const NOT_CONNECTED: &str =
     "Please connect your Slack account in OneUptime before performing actions.";
@@ -554,8 +560,11 @@ async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incid
     Ok(())
 }
 
+/// A playbook step's button whose value this installation did not sign decides nothing, for
+/// anybody: the run's own decision is reached only with a signed value (the decision itself is
+/// tested where the Security product makes it, `ou-domain-platform`).
 #[tokio::test]
-async fn a_playbook_step_is_not_decided_from_slack() -> TestResult {
+async fn a_playbook_button_this_installation_did_not_sign_decides_nothing() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -565,11 +574,17 @@ async fn a_playbook_step_is_not_decided_from_slack() -> TestResult {
 
     let value = json!({ "runId": Uuid::new_v4().to_string(), "stepIndex": 0 }).to_string();
     for person in [RESPONDER, STRANGER] {
-        let answer = press(&app, person, "ApproveSecurityPlaybookStep", &value).await?;
-        assert_eq!(
-            message(&answer),
-            "Nothing was changed: approving or rejecting a playbook step from chat is not available on this server yet. Open the case in OneUptime to approve or reject it."
-        );
+        for action in [
+            "ApproveSecurityPlaybookStep",
+            "ViewApproveSomeSecurityPlaybookStep",
+            "RejectSecurityPlaybookStep",
+        ] {
+            let answer = press(&app, person, action, &value).await?;
+            assert_eq!(
+                message(&answer),
+                "This button does not name an approval OneUptime can check, so nothing was done. Open the case in OneUptime to decide there."
+            );
+        }
     }
     Ok(())
 }
@@ -999,7 +1014,13 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
         &json!({ "runId": Uuid::new_v4().to_string() }).to_string(),
     )
     .await?;
-    assert!(playbook.contains("Nothing was changed"), "{playbook}");
+    // A value this installation did not sign decides nothing, whoever presses it.
+    assert!(
+        playbook.contains(
+            "This button does not name an approval OneUptime can check, so nothing was done."
+        ),
+        "{playbook}"
+    );
     assert_eq!(timeline(&world.pool, world.incident).await?, vec![]);
 
     let responder = teams_press(
@@ -1019,4 +1040,296 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
         vec![(world.acknowledged, Some(world.responder))]
     );
     Ok(())
+}
+
+/// The router answering Microsoft Teams, with the Bot Framework's connector faked at
+/// `connector`: what the bot posts in a conversation goes there, with [`TEAMS_BOT_TOKEN`].
+fn teams_app(world: &World, keys: &BotKeys) -> Router {
+    let verifier = BotFrameworkTokenVerifier::new(
+        MicrosoftTeamsCloud::Commercial,
+        BOT_APP_ID,
+        Some(format!("{}/openid", keys.openid.base_url)),
+    );
+    router(
+        NotificationRouterState {
+            bot_verifier: Some(Arc::new(verifier)),
+            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
+                MicrosoftTeamsCloud::Commercial,
+                false,
+            ))),
+            teams_bot_token: Some(TEAMS_BOT_TOKEN.to_owned()),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(world.pool.clone(), Arc::clone(&world.service), None),
+    )
+}
+
+/// A press of a card's button as Teams sends an Adaptive Card's `Action.Submit`, recorded from
+/// the Bot Framework: a message in the card's thread whose value holds the button's data and
+/// what the card's inputs held, by the account `person`. Teams reads no answer from the
+/// response: only from the bot's reply in the conversation.
+async fn teams_submit(
+    app: &Router,
+    keys: &BotKeys,
+    connector: &FakeProvider,
+    person: &str,
+    value: Value,
+) -> TestResult {
+    let activity = json!({
+        "type": "message",
+        "id": "1700000000123",
+        "timestamp": "2026-12-18T04:00:00.000Z",
+        "localTimestamp": "2026-12-18T05:00:00.000+01:00",
+        "serviceUrl": connector.base_url,
+        "channelId": "msteams",
+        "from": { "id": format!("29:{person}"), "name": "Responder", "aadObjectId": person },
+        "conversation": {
+            "isGroup": true,
+            "conversationType": "channel",
+            "tenantId": TEAMS_TENANT,
+            "id": TEAMS_CONVERSATION
+        },
+        "recipient": { "id": format!("28:{BOT_APP_ID}"), "name": "OneUptime" },
+        "entities": [{ "locale": "en-US", "country": "US", "platform": "Web", "type": "clientInfo" }],
+        "channelData": {
+            "channel": { "id": "19:incidents@thread.tacv2" },
+            "team": { "id": "19:team@thread.tacv2" },
+            "tenant": { "id": TEAMS_TENANT },
+            "source": { "name": "message" },
+            "legacy": { "replyToId": "1:bot-card" }
+        },
+        "replyToId": "1700000000000",
+        "value": value,
+        "locale": "en-US"
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/microsoft-bot/messages")
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!("Bearer {}", bot_token(&keys.key_pair)?),
+        )
+        .body(Body::from(activity.to_string()))?;
+    let reply = send(app, request).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    Ok(())
+}
+
+/// The cards the bot posted in the conversation the card was pressed in, with its own token.
+fn teams_replies(connector: &FakeProvider) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let mut cards = Vec::new();
+    for request in connector.requests() {
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.path,
+            format!("/v3/conversations/{TEAMS_CONVERSATION}/activities")
+        );
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {TEAMS_BOT_TOKEN}").as_str())
+        );
+        cards.push(request.json()?["attachments"][0]["content"].clone());
+    }
+    Ok(cards)
+}
+
+#[tokio::test]
+async fn a_teams_button_sent_as_a_message_is_pressed_and_answered_in_the_conversation() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let keys = bot_keys().await?;
+    let connector = FakeProvider::start(StatusCode::OK, r#"{"id":"1:reply"}"#).await?;
+    let app = teams_app(&world, &keys);
+    let press = |action_id: &str| json!({ "actionId": action_id, "actionValue": world.incident.to_string() });
+
+    // Refused for a member who only reads, and nothing changes.
+    teams_submit(
+        &app,
+        &keys,
+        &connector,
+        VIEWER_TEAMS,
+        press("AcknowledgeIncident"),
+    )
+    .await?;
+    assert_eq!(timeline(&world.pool, world.incident).await?, vec![]);
+
+    // Done as the responder, and said where the button was pressed.
+    teams_submit(
+        &app,
+        &keys,
+        &connector,
+        RESPONDER_TEAMS,
+        press("AcknowledgeIncident"),
+    )
+    .await?;
+    assert_eq!(
+        timeline(&world.pool, world.incident).await?,
+        vec![(world.acknowledged, Some(world.responder))]
+    );
+    let replies = teams_replies(&connector)?;
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert!(
+        replies[0]
+            .to_string()
+            .contains("You do not have permission to acknowledge this incident."),
+        "{}",
+        replies[0]
+    );
+    assert!(
+        replies[1]
+            .to_string()
+            .contains("Incident marked as Acknowledged."),
+        "{}",
+        replies[1]
+    );
+
+    // A message that names no action is no press: nothing is done for it.
+    teams_submit(&app, &keys, &connector, RESPONDER_TEAMS, json!({})).await?;
+    assert_eq!(timeline(&world.pool, world.incident).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_teams_note_card_opens_only_for_a_member_who_could_save_it_and_saves_as_them(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let keys = bot_keys().await?;
+    let connector = FakeProvider::start(StatusCode::OK, r#"{"id":"1:reply"}"#).await?;
+    let app = teams_app(&world, &keys);
+    let incident = world.incident.to_string();
+
+    // Add Note opens no card for whoever could not save the note.
+    let viewer = teams_press(&app, &keys, VIEWER_TEAMS, "AddIncidentNote", &incident).await?;
+    assert!(
+        viewer.contains("You do not have permission to add a private note to this incident."),
+        "{viewer}"
+    );
+    let stranger = teams_press(&app, &keys, "aad-stranger", "AddIncidentNote", &incident).await?;
+    assert!(
+        stranger.contains(
+            "Please connect your Microsoft Teams account in OneUptime before performing actions."
+        ),
+        "{stranger}"
+    );
+
+    // For the responder: the card that asks for the note, and sends it back for this incident.
+    let card: Value = serde_json::from_str(
+        &teams_press(&app, &keys, RESPONDER_TEAMS, "AddIncidentNote", &incident).await?,
+    )?;
+    assert_eq!(card["body"][0]["text"], "Add Private Note", "{card}");
+    assert_eq!(card["body"][1]["type"], "Input.Text", "{card}");
+    assert_eq!(card["body"][1]["id"], "note", "{card}");
+    assert_eq!(card["actions"][0]["type"], "Action.Submit", "{card}");
+    assert_eq!(
+        card["actions"][0]["data"],
+        json!({ "actionId": "SubmitIncidentNote", "actionValue": incident })
+    );
+    // Node's own Add Note button opens it too.
+    let node_card = teams_press(
+        &app,
+        &keys,
+        RESPONDER_TEAMS,
+        "ViewAddIncidentNote",
+        &incident,
+    )
+    .await?;
+    assert!(node_card.contains("Input.Text"), "{node_card}");
+    assert!(notes(&world.pool, world.incident).await?.is_empty());
+
+    // Its Submit, as Teams sends it: the card's data with the note typed beside it.
+    let submitted = |note: &str| {
+        let mut data = card["actions"][0]["data"].clone();
+        data["note"] = json!(note);
+        data
+    };
+    teams_submit(
+        &app,
+        &keys,
+        &connector,
+        VIEWER_TEAMS,
+        submitted("I only read."),
+    )
+    .await?;
+    teams_submit(&app, &keys, &connector, RESPONDER_TEAMS, submitted("   ")).await?;
+    teams_submit(
+        &app,
+        &keys,
+        &connector,
+        RESPONDER_TEAMS,
+        submitted("Rolled back the deploy."),
+    )
+    .await?;
+    assert_eq!(
+        notes(&world.pool, world.incident).await?,
+        vec![("Rolled back the deploy.".to_owned(), Some(world.responder))]
+    );
+    let replies: Vec<String> = teams_replies(&connector)?
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert!(
+        replies[0].contains("You do not have permission to add a private note to this incident."),
+        "{}",
+        replies[0]
+    );
+    assert!(
+        replies[1].contains("Unable to add note: missing note data."),
+        "{}",
+        replies[1]
+    );
+    assert!(
+        replies[2].contains("✅ Note added successfully."),
+        "{}",
+        replies[2]
+    );
+
+    // As a Universal Action's invoke, the note is saved too, and answered in the response.
+    let invoked = teams_invoke(
+        &app,
+        &keys,
+        RESPONDER_TEAMS,
+        submitted("Customers notified."),
+    )
+    .await?;
+    assert!(invoked.contains("✅ Note added successfully."), "{invoked}");
+    assert_eq!(notes(&world.pool, world.incident).await?.len(), 2);
+    Ok(())
+}
+
+/// A press of a card's button as an `invoke` whose `value.action.data` holds `data`, by the
+/// account `person`: the card Teams shows for it.
+async fn teams_invoke(
+    app: &Router,
+    keys: &BotKeys,
+    person: &str,
+    data: Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let activity = json!({
+        "type": "invoke",
+        "name": "adaptiveCard/action",
+        "channelId": "msteams",
+        "from": { "id": format!("29:{person}"), "aadObjectId": person },
+        "conversation": { "id": "19:channel@thread.tacv2", "tenantId": TEAMS_TENANT },
+        "value": { "action": { "type": "Action.Execute", "data": data } }
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/microsoft-bot/messages")
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!("Bearer {}", bot_token(&keys.key_pair)?),
+        )
+        .body(Body::from(activity.to_string()))?;
+    let reply = send(app, request).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    Ok(reply.json()?["value"].to_string())
 }

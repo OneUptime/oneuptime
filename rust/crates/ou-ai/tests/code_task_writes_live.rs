@@ -4,7 +4,10 @@
 //! task numbers and the records a turn carries, the Runner that takes a turn
 //! (`claim_next_code_fix_run`), and what that Runner is told of it
 //! (`/api/ai-agent-data/get-code-task-details`). And the refusals: the gate, a busy task, a
-//! turn that cannot be tried again, Code switched off, and too many Try again presses.
+//! turn that cannot be tried again, Code switched off, and too many Try again presses. And
+//! what this server does not do yet, which says so past Node's checks: production reviews of
+//! pull requests (`review-pull-request`, `review-again`) and a merged fix's follow-ups
+//! (`/api/ai-agent-task-pull-request/revert-pull-request`, `retry-regressed-fix`).
 
 use std::sync::Arc;
 
@@ -16,20 +19,25 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
-use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
+use ou_ai::code_task::readiness::{
+    CodeFixReadiness, ExceptionTrace, REPOSITORY_FILES_NOT_READ_DETAIL,
+};
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState, RepositoryReaders,
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
     CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
-    CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE,
+    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE,
+    CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
     CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
     CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
     CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
-    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE, FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::production_review::ask::PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
@@ -85,6 +93,8 @@ impl LlmCompletionBackend for NoModel {
 struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
+    /// The Code routes' state, for what other pages start through it.
+    state: Arc<CodeTaskApiState>,
     code: Router,
     agents: Router,
     pipelines: Arc<PgAiPipelinesStore>,
@@ -181,7 +191,7 @@ async fn harness_with(
         })
     };
     let (owner, viewer) = (token(OWNER)?, token(VIEWER)?);
-    let state = adjust(
+    let state = Arc::new(adjust(
         CodeTaskApiState::new(
             auth.clone(),
             Arc::clone(&service),
@@ -193,7 +203,7 @@ async fn harness_with(
         ),
         service,
         pool.clone(),
-    );
+    ));
     let pipelines = Arc::new(
         PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
     );
@@ -221,7 +231,8 @@ async fn harness_with(
     Ok(Some(Harness {
         _db: db,
         pool,
-        code: build_code_task_router(Arc::new(state)),
+        code: build_code_task_router(Arc::clone(&state)),
+        state,
         agents,
         pipelines,
         owner,
@@ -273,6 +284,12 @@ impl FakeGitHub {
                 ("GET", "/repos/acme/web/git/trees/abc1234?recursive=1") => {
                     json!({ "tree": [{ "type": "blob", "path": "lib/cart.ts" }] })
                 }
+                ("GET", "/repos/acme/api/git/trees/main?recursive=1") => json!({
+                    "tree": [
+                        { "type": "blob", "path": "terraform/checkout/main.tf" },
+                        { "type": "blob", "path": "terraform/network.tf" },
+                    ],
+                }),
                 _ => {
                     return (
                         StatusCode::NOT_FOUND,
@@ -453,7 +470,7 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     let trace = "Error: boom\n    at parse (/app/src/orders/parser.ts:14:2)\n    at run (/app/node_modules/express/index.js:3:1)";
     let repository_of = |readiness: CodeFixReadiness, trace: &'static str| async move {
         let (readiness, repository) = readiness
-            .exception_readiness_and_repository(project, Some(trace), None)
+            .exception_readiness_and_repository(project, ExceptionTrace::reported(Some(trace)))
             .await?;
         let check = readiness
             .checks
@@ -476,6 +493,99 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     let (repository, title, _) =
         repository_of(reads, "Error: boom\n    at /app/src/gone.ts:1:1").await?;
     assert_eq!((repository, title.as_str()), (None, "Repository resolved"));
+    drop(h);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_minified_exceptions_repository_is_the_one_its_source_maps_name() -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a121";
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let mut made = None;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            made = Some((service, pool));
+            state
+        })
+        .await?
+    );
+    let (service, pool) = made.ok_or("the harness has a database")?;
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'shop', 'shop-maps')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&pool)
+    .await?;
+    // Release 3.0.0's map: the bundle's line 1 is line 14 of src/orders/parser.ts.
+    let map = json!({
+        "version": 3,
+        "names": [],
+        "sources": ["webpack://shop/./src/orders/parser.ts"],
+        "mappings": "AAaA",
+    })
+    .to_string();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, '3.0.0', 'assets/main.abc123.js', $3, $4)"#,
+    )
+    .bind(PROJ)
+    .bind(SERVICE)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let readiness = CodeFixReadiness::new(
+        Arc::clone(&service),
+        pool,
+        store.clone(),
+        store.clone(),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        false,
+    )
+    .with_readers(RepositoryReaders::new(service).with_github_app(app));
+    let project = Uuid::parse_str(PROJ)?;
+    let service_id = Uuid::parse_str(SERVICE)?;
+    let minified =
+        "TypeError: x is undefined\n    at e (https://shop.example.com/assets/main.abc123.js:1:5)";
+    let repository_of = |trace: ExceptionTrace<'static>| {
+        let readiness = readiness.clone();
+        async move {
+            let (_, repository) = readiness
+                .exception_readiness_and_repository(project, trace)
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(repository)
+        }
+    };
+    // As reported, the bundle is in no repository.
+    assert_eq!(
+        repository_of(ExceptionTrace::reported(Some(minified))).await?,
+        None
+    );
+    // Through the map of the release it was seen in: the repository holding its source.
+    let seen_in = |last: &'static str, first: Option<&'static str>| ExceptionTrace {
+        stack_trace: Some(minified),
+        service_id: Some(service_id),
+        last_seen_in_release: Some(last),
+        first_seen_in_release: first,
+    };
+    assert_eq!(
+        repository_of(seen_in("3.0.0", None)).await?,
+        Some(Uuid::parse_str(REPO_WEB)?)
+    );
+    // The release it was first seen in, when the last has no maps.
+    assert_eq!(
+        repository_of(seen_in("3.0.1", Some("3.0.0"))).await?,
+        Some(Uuid::parse_str(REPO_WEB)?)
+    );
+    // No release with maps: as reported.
+    assert_eq!(repository_of(seen_in("3.0.1", None)).await?, None);
     drop(h);
     Ok(())
 }
@@ -1290,6 +1400,112 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn production_reviews_and_a_merged_fixs_follow_ups_say_this_server_does_not_do_them_yet(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let refusal = |status: StatusCode, words: &str| (status, json!(words));
+
+    // A review of one of a repository's pull requests, by its number.
+    let review = format!("/code-task/review-pull-request/{REPO_WEB}");
+    let (status, body) = h.post(&review, &h.viewer, json!({ "number": 12 })).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE
+        )
+    );
+    for number in [json!("twelve"), json!(0), Value::Null] {
+        let (status, body) = h
+            .post(&review, &h.owner, json!({ "number": number }))
+            .await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            refusal(
+                StatusCode::BAD_REQUEST,
+                "Enter the number of a pull request, such as #12."
+            )
+        );
+    }
+    let (status, body) = h
+        .post(&review, &h.owner, json!({ "number": "#12" }))
+        .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE
+        )
+    );
+    let (status, _) = h
+        .post(
+            &format!("/code-task/review-pull-request/{}", Uuid::new_v4()),
+            &h.owner,
+            json!({ "number": 12 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A review asked for again: only a review is.
+    let again = format!("/code-task/review-again/{FIX_TASK}");
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE
+        )
+    );
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "codeFixTaskType" = 'GitHubPullRequestProductionReview' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h.post(&again, &h.viewer, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE
+        )
+    );
+    let (status, body) = h.post(&again, &h.owner, json!({})).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE
+        )
+    );
+    // Nothing was queued.
+    assert_eq!(h.count_runs().await?, 2);
+
+    // A merged fix production showed did not work: reverted, or fixed again.
+    for path in [
+        "/ai-agent-task-pull-request/revert-pull-request",
+        "/ai-agent-task-pull-request/retry-regressed-fix",
+    ] {
+        let (status, body) = h.post(path, &h.owner, json!({})).await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            refusal(
+                StatusCode::BAD_REQUEST,
+                "A valid pullRequestId is required."
+            )
+        );
+        let named = json!({ "pullRequestId": Uuid::new_v4().to_string() });
+        let (status, body) = h.post(path, &h.owner, named).await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            refusal(StatusCode::BAD_REQUEST, FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE)
+        );
+    }
+    assert_eq!(h.count_runs().await?, 2);
+    Ok(())
+}
+
 /// Telemetry of the test's own: what it was asked, and as whom. One trace, one log line, and
 /// nothing to a person it is told may read none.
 #[derive(Default)]
@@ -1822,6 +2038,193 @@ async fn an_exception_goes_with_a_request_with_its_values_scrubbed() -> TestResu
     Ok(())
 }
 
+/// Node's source map fixture (`SourceMapResolver.test.ts`): `main.abc123.js`, whose generated
+/// line 1 maps (0-based columns) 0 to `greet`, 20 to `name`, 45 to `onSelect` and 60 to `greet`
+/// of `webpack://my-app/./src/greet.ts`, whose eight lines it carries.
+fn greet_source_map() -> String {
+    let source = [
+        "export function greet(user) {",
+        "  const name = user.name;",
+        "  return `Hello, ${name}!`;",
+        "}",
+        "",
+        "export function onSelect(item) {",
+        "  return greet(item.owner);",
+        "}",
+    ]
+    .join("\n");
+    json!({
+        "version": 3,
+        "file": "main.abc123.js",
+        "names": ["greet", "name", "onSelect"],
+        "sources": ["webpack://my-app/./src/greet.ts"],
+        "sourcesContent": [source],
+        "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+    })
+    .to_string()
+}
+
+/// A minified exception of `service`, seen last in release 1.2.4, which uploaded no maps, and
+/// first in 1.2.3, whose map of `assets/main.abc123.js` is [`greet_source_map`].
+async fn seed_minified_exception(
+    pool: &sqlx::PgPool,
+    service: &str,
+    exception: &str,
+    source_map: &str,
+) -> TestResult {
+    let stack = "TypeError: Cannot read properties of undefined (reading 'owner')\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)\n    at t (https://app.example.com/assets/main.abc123.js:1:21)";
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'storefront', 'storefront-maps')"#,
+    )
+    .bind(service)
+    .bind(PROJ)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "exceptionType", "stackTrace", "firstSeenInRelease", "lastSeenInRelease", "isResolved")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Cannot read properties of undefined', 'TypeError', $4, '1.2.3', '1.2.4', false)"#,
+    )
+    .bind(exception)
+    .bind(PROJ)
+    .bind(service)
+    .bind(stack)
+    .execute(pool)
+    .await?;
+    let map = greet_source_map();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, '1.2.3', 'assets/main.abc123.js', $4, $5)"#,
+    )
+    .bind(source_map)
+    .bind(PROJ)
+    .bind(service)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The trace [`seed_minified_exception`] seeds, as its source maps name its lines.
+const RESOLVED_STACK: &str = "TypeError: Cannot read properties of undefined (reading 'owner')\n    at onSelect (src/greet.ts:6:17)\n    at name (src/greet.ts:2:9)";
+
+#[tokio::test]
+async fn a_minified_exception_goes_with_a_request_as_its_source_maps_name_its_lines() -> TestResult
+{
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a101";
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-00000000a102";
+    const SOURCE_MAP: &str = "c0de1000-0000-4000-8000-00000000a103";
+    let h = ou_testkit::or_skip!(harness().await?);
+    seed_minified_exception(&h.pool, SERVICE, EXCEPTION, SOURCE_MAP).await?;
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "Fix this",
+                "context": [{ "type": "Exception", "id": EXCEPTION }],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("no task")?;
+    let item: Value = sqlx::query_scalar(
+        r#"SELECT "taskContext" #> '{request,context,0}' FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    // Release 1.2.4 has no maps: 1.2.3's resolve it.
+    assert!(
+        snapshot.contains(&format!("Stack trace:\n{RESOLVED_STACK}")),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("main.abc123.js"), "{snapshot}");
+    // The source around each line, the frame's own marked.
+    assert!(
+        snapshot.contains(
+            "Source code context (from source maps):\nsrc/greet.ts:6 (onSelect)\n  3 |   return `Hello, ${name}!`;\n  4 | }\n  5 | \n> 6 | export function onSelect(item) {\n  7 |   return greet(item.owner);\n  8 | }\n\nsrc/greet.ts:2 (name)\n"
+        ),
+        "{snapshot}"
+    );
+    assert!(
+        snapshot.contains("> 2 |   const name = user.name;"),
+        "{snapshot}"
+    );
+
+    // No release with maps: the trace as it was reported, and no source.
+    let unresolved = ou_ai::stack_frame_enricher::enrich(
+        Some(&h.pool),
+        ou_ai::stack_frame_enricher::EnrichInput {
+            project_id: Uuid::parse_str(PROJ)?,
+            service_id: Some(SERVICE),
+            service_version: Some("1.2.4"),
+            fallback_service_version: Some("1.2.5"),
+            stack_trace: "TypeError: x\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)",
+            include_snippets: true,
+        },
+        1024 * 1024,
+    )
+    .await;
+    assert!(!unresolved.is_resolved());
+    assert_eq!(unresolved.source_map_count, 0);
+    assert_eq!(
+        unresolved.enriched_stack_trace,
+        "TypeError: x\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_runner_is_told_of_a_minified_exception_a_fix_is_about_as_its_source_maps_name_it(
+) -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a111";
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-00000000a112";
+    const SOURCE_MAP: &str = "c0de1000-0000-4000-8000-00000000a113";
+    let h = ou_testkit::or_skip!(harness().await?);
+    seed_minified_exception(&h.pool, SERVICE, EXCEPTION, SOURCE_MAP).await?;
+    // The fix OneUptime started of it, then a reply in its task.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = $2::uuid WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .bind(EXCEPTION)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(
+            &format!("/code-task/reply/{FIX_TASK}"),
+            &h.owner,
+            json!({ "message": "Guard the owner" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = body["runId"].as_str().ok_or("runId")?.to_string();
+    assert_eq!(h.claim().await?.as_deref(), Some(reply.as_str()));
+    let (status, brief) = h.brief(&reply).await?;
+    assert_eq!(status, StatusCode::OK, "{brief}");
+    let started = brief["conversation"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        started.contains(&format!("Stack trace:\n{RESOLVED_STACK}")),
+        "{started}"
+    );
+    assert!(
+        started.contains("Source code context (from source maps):\nsrc/greet.ts:6 (onSelect)\n"),
+        "{started}"
+    );
+    assert!(
+        started.contains("> 6 | export function onSelect(item) {"),
+        "{started}"
+    );
+    assert!(!started.contains("main.abc123.js"), "{started}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_pages_open_on_a_task_hear_of_each_step_and_of_its_stop() -> TestResult {
     let bus = Arc::new(RecordingRealtimeEmitter::default());
@@ -1987,5 +2390,156 @@ async fn try_again_is_held_to_thirty_presses_in_fifteen_minutes() -> TestResult 
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// A person of the project, as a request of theirs is made, holding `permission`.
+fn person(user: &str, permission: &str) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user, Some(PROJ));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJ.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// A task another page starts (a saving's pull request) is the person's own, queued in the
+/// repository picked with the request as written, and held to what asking in Code is.
+#[tokio::test]
+async fn a_task_another_page_starts_is_queued_as_its_persons_request() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    let message = "Make this cloud cost saving in the infrastructure code that declares the resource (Terraform), so the next deploy keeps it: Remove the old snapshot backup (snap-0abc).\n\nIt saves about 3.00\u{a0}USD a month.";
+    let (task_id, repository) = h
+        .state
+        .start_task(
+            &person(OWNER, "ProjectOwner"),
+            project,
+            Uuid::parse_str(REPO_WEB)?,
+            message,
+        )
+        .await?;
+    assert_eq!(repository, "acme/web");
+    let row = h.run(&task_id.to_string()).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Queued"));
+    assert_eq!(
+        text(&row, "codeFixTaskType").as_deref(),
+        Some("CodeRequest")
+    );
+    assert_eq!(text(&row, "userId").as_deref(), Some(OWNER));
+    assert_eq!(text(&row, "codeRepositoryId").as_deref(), Some(REPO_WEB));
+    assert_eq!(
+        json_at(&row, "taskContext")["request"],
+        json!({ "message": message, "context": [] })
+    );
+    assert!(
+        text(&row, "title").is_some_and(|title| title.starts_with("Make this cloud cost saving"))
+    );
+
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1::uuid"#)
+            .bind(PROJ)
+            .fetch_one(&h.pool)
+            .await
+    };
+    let before = runs().await?;
+    // A repository the person may not read, or may not ask AI in, starts nothing.
+    let gone = h
+        .state
+        .start_task(
+            &person(OWNER, "ProjectOwner"),
+            project,
+            Uuid::new_v4(),
+            message,
+        )
+        .await;
+    assert!(matches!(gone, Err(DbError::NotFound(_))), "{gone:?}");
+    let viewer = h
+        .state
+        .start_task(
+            &person(VIEWER, "Viewer"),
+            project,
+            Uuid::parse_str(REPO_WEB)?,
+            message,
+        )
+        .await;
+    assert!(viewer.is_err(), "{viewer:?}");
+    assert_eq!(runs().await?, before);
+    Ok(())
+}
+
+/// The repository that declares a cloud resource is the one whose code is named after it, its
+/// tree read through the project's GitHub App installation; one nothing points to is never
+/// the best.
+#[tokio::test]
+async fn the_repository_that_declares_a_resource_is_the_one_its_code_is_named_after() -> TestResult
+{
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(harness_with(|state, _, _| state.with_github_app(app)).await?);
+    // Both repositories are the project's installation's, so AI can work in either.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&h.pool)
+        .await?;
+    let terraform = ou_code_host::declared_code::read_declared_code(Some("Terraform"))
+        .ok_or("Terraform is code")?;
+    let tags = serde_json::Map::new();
+    let candidates = h
+        .state
+        .declared_code_candidates(
+            Uuid::parse_str(PROJ)?,
+            &terraform,
+            ou_code_host::declared_code::DeclaredResource {
+                name: "checkout",
+                tags: &tags,
+                additional_names: &[],
+            },
+        )
+        .await?;
+    let ranked: Vec<(String, &str, Vec<String>)> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.repository.full_name(),
+                candidate.reason.as_str(),
+                candidate.matched_paths.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ranked,
+        vec![
+            (
+                "acme/api".to_string(),
+                "has-named-file",
+                vec!["terraform/checkout/main.tf".to_string()]
+            ),
+            ("acme/web".to_string(), "no-evidence", Vec::new()),
+        ]
+    );
+    assert_eq!(
+        ou_code_host::declared_code::best(&candidates)
+            .map(|candidate| candidate.repository.id.as_str()),
+        Some(REPO_API)
+    );
+    // Asked of a resource nothing names: no best.
+    let candidates = h
+        .state
+        .declared_code_candidates(
+            Uuid::parse_str(PROJ)?,
+            &ou_code_host::declared_code::read_declared_code(Some("Bicep"))
+                .ok_or("Bicep is code")?,
+            ou_code_host::declared_code::DeclaredResource {
+                name: "checkout",
+                tags: &tags,
+                additional_names: &[],
+            },
+        )
+        .await?;
+    assert_eq!(ou_code_host::declared_code::best(&candidates), None);
     Ok(())
 }

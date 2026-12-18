@@ -123,8 +123,10 @@ pub fn is_never_pinned(hostname: &str) -> bool {
 }
 
 /// `router` behind Node's middleware (pre-routing Express path normalization,
-/// request id, CORS, security headers, `/api` `no-store`, and per-route request
-/// body limits with bounded gzip inflation and Node's JSON `413` responses).
+/// request id, CORS, the HTTP metrics, security headers, `/api` `no-store`, and
+/// per-route request body limits with bounded gzip inflation and Node's JSON `413`
+/// responses). As in Node's `StartServer`, each request is counted in the HTTP
+/// metrics right after CORS, so a body refused as too large is counted too.
 pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
     let settings = Arc::new(settings.clone());
     let inner = router
@@ -134,6 +136,7 @@ pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
         ))
         .layer(middleware::from_fn(no_store_by_default))
         .layer(middleware::from_fn_with_state(settings, default_headers))
+        .layer(middleware::from_fn(ou_runtime::http_metrics_middleware))
         .layer(middleware::from_fn(cors))
         .layer(middleware::from_fn(request_id));
 

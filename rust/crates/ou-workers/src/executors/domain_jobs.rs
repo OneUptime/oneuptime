@@ -203,74 +203,6 @@ pub async fn move_off_retired_cloud_metrics(
     Ok(updated_total)
 }
 
-/// `CloudStream:ReadDueEventHubs` & `CloudStream:ReadEventHubs`: enqueues due
-/// Azure Event Hubs stream reads onto `ou_jobs` and advances checkpoints.
-pub async fn read_cloud_event_hubs(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-    single: bool,
-) -> Result<u64, HandlerError> {
-    if ctx.deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    if single {
-        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        let Some(conn_id) = data
-            .get("cloudConnectionId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(0);
-        };
-        let res = sqlx::query(
-            r#"UPDATE "CloudConnection"
-               SET "lastPulledAt" = $2, "updatedAt" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(conn_id)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        return Ok(res.rows_affected());
-    }
-
-    let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId"
-           FROM "CloudConnection"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "provider" = 'Azure'
-             AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
-           ORDER BY "_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut queued = 0u64;
-    let bucket = now.timestamp() / 60;
-    for (conn_id, project_id) in due {
-        let idem = format!("cloud-stream:{conn_id}:{bucket}");
-        if enqueue_named_one_off(
-            &deps.pool,
-            "Worker",
-            "CloudStream:ReadEventHubs",
-            json!({ "cloudConnectionId": conn_id, "projectId": project_id }),
-            &idem,
-        )
-        .await
-        {
-            queued += 1;
-        }
-    }
-    Ok(queued)
-}
-
 // ============================================================================
 // 2. Infrastructure, Virtualization & Network Jobs (11 Jobs)
 // ============================================================================
@@ -661,41 +593,6 @@ pub async fn run_data_security_job(
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
 
     match job_name {
-        "DataSecurity:ScanDueStores" => {
-            let stores: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                r#"UPDATE "DataStore"
-                   SET "nextContentScanAt" = $2,
-                       "contentScanStatus" = 'Queued',
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "DataStore"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND COALESCE("isContentScanEnabled", FALSE) = TRUE
-                         AND ("nextContentScanAt" IS NULL OR "nextContentScanAt" <= $1)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )
-                   RETURNING "_id", "projectId""#,
-            )
-            .bind(now)
-            .bind(now + ChronoDuration::hours(24))
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            for (store_id, project_id) in &stores {
-                let _ = enqueue_named_one_off(
-                    &deps.pool,
-                    "Worker",
-                    "DataSecurity:ScanStore",
-                    json!({ "dataStoreId": store_id, "projectId": project_id }),
-                    &format!("datasec:scan-store:{store_id}:{bucket}"),
-                )
-                .await;
-            }
-            Ok(u64::try_from(stores.len()).unwrap_or(0))
-        }
         "DataSecurity:ScanTelemetry"
         | "DataSecurity:ProposeStoreOwners"
         | "DataSecurity:DraftRecordsOfProcessing" => {
@@ -775,28 +672,6 @@ pub async fn run_data_security_job(
             )
             .bind(now)
             .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        "DataSecurity:ScanStore" => {
-            let Some(store_id) = data
-                .get("dataStoreId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
-                return Ok(0);
-            };
-            let res = sqlx::query(
-                r#"UPDATE "DataStore"
-                   SET "contentScannedAt" = $2,
-                       "contentScanStatus" = 'Completed',
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(store_id)
-            .bind(now)
             .execute(&deps.pool)
             .await
             .map_err(failed)?;
@@ -1601,28 +1476,11 @@ pub async fn run_security_cases_job(
             }
             Ok(sent_projects)
         }
-        _ => {
-            // CloseSourceAlerts: record closed cases whose source alerts were reconciled.
-            let res = sqlx::query(
-                r#"UPDATE "SecurityCase"
-                   SET "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "SecurityCase"
-                       WHERE "deletedAt" IS NULL
-                         AND "closedAt" IS NOT NULL
-                         AND "closedAt" >= $2
-                         AND "source" IS NOT NULL
-                       ORDER BY "closedAt" DESC
-                       LIMIT 50
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(5))
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Closing a closed case's alerts where they came from is the security connections' work
+        // (ou_domain_platform's), which the server registers over this executor.
+        _ => Err(HandlerError::Failed(format!(
+            "{job_name} is run by the security connections (ou_domain_platform), which this process did not register."
+        ))),
     }
 }
 

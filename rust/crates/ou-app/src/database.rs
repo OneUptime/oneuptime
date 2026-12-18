@@ -33,6 +33,7 @@ use ou_billing::{
     PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
@@ -53,6 +54,7 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
+use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
@@ -1307,6 +1309,21 @@ fn register_model_hooks_inner(
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    // A monitor's status, changed under the lock a result's status change takes: the
+    // server's Valkey, or this process's own where none is set.
+    let status_locks = match &deps.cache {
+        Some(cache) => Arc::clone(cache) as Arc<dyn DistributedLock>,
+        None => Arc::new(LocalCacheBackend::new(1_000)) as Arc<dyn DistributedLock>,
+    };
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        registry,
+        status_locks,
+        deps.dashboard_url.clone(),
+    )?;
+    // After the mark that its monitoring was turned off or on: what still pauses it speaks last.
+    if let Some(pool) = &deps.postgres {
+        ou_domain_incidents::hooks::register_monitor_pause_hooks(registry, pool)?;
+    }
     registry.register_additional(
         "Project",
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
@@ -1330,6 +1347,11 @@ fn register_model_hooks_inner(
         Arc::new(deps.workspace_messaging.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
+    ou_auth::sso_provider_writes::register_sign_in_rule_announcements(
+        registry,
+        &deps.access_changes,
+    )?;
+    ou_auth::session_audit::register_session_audit_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
@@ -1412,7 +1434,12 @@ pub struct AppDatabase {
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     relays: HookRelays,
+    /// The key a playbook step's approval buttons are signed under, once the installation's token
+    /// signing key is loaded.
+    approval_signing_key: ApprovalSigningKey,
     trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Pay-as-you-go billing's admission of a project, where billing is on.
+    payg_admission: Option<Arc<PgBillingProjectAdmission>>,
 }
 
 impl AppDatabase {
@@ -1484,6 +1511,7 @@ impl AppDatabase {
         // What a trial without a card is held back from (`ou_db_pg::trial_features`):
         // nothing on a self-hosted server.
         let mut trial_gate: Arc<dyn TrialFeatureGate> = Arc::new(NothingHeldBack);
+        let mut payg_admission = None;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
                 billing_settings,
@@ -1505,6 +1533,7 @@ impl AppDatabase {
                 "Monitor",
                 Arc::new(MonitorPaygHooks::new(Arc::clone(&admission))),
             )?;
+            payg_admission = Some(Arc::clone(&admission));
             trial_gate = admission as Arc<dyn TrialFeatureGate>;
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
@@ -1585,11 +1614,13 @@ impl AppDatabase {
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
         let public_base_url = format!("{http_protocol}://{host}");
+        let approval_signing_key = ApprovalSigningKey::default();
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
             public_base_url,
-        );
+        )
+        .with_approval_signing_key(approval_signing_key.clone());
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
         Ok(Self {
             config,
@@ -1602,8 +1633,26 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             relays,
+            approval_signing_key,
             trial_gate,
+            payg_admission,
         })
+    }
+
+    /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a
+    /// master admin blocked is refused, then pay-as-you-go billing is asked where billing is on.
+    pub fn project_admission(
+        &self,
+        pool: sqlx::PgPool,
+    ) -> ou_telemetry::ingestion_keys::ProjectAdmission {
+        match &self.payg_admission {
+            Some(admission) => Arc::clone(admission).into_project_admission(),
+            None => ou_telemetry::ingestion_keys::ProjectAdmission::new(
+                pool,
+                Arc::new(ou_telemetry::ingestion_keys::BillingDisabled),
+                Arc::new(SystemClock) as Arc<dyn CacheClock>,
+            ),
+        }
     }
 
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`):
@@ -1696,6 +1745,12 @@ impl AppDatabase {
     /// undelivered to the model hooks, which ask it as a page's notification fails.
     pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
         self.relays.undelivered_levels.fill(levels);
+    }
+
+    /// Signs a playbook step's approval buttons, in the messages the workspace engine posts, under
+    /// the installation's token signing key (`TokenSigningKey.get`), now that it is loaded.
+    pub fn set_approval_signing_key(&self, token_signing_key: &str) {
+        self.approval_signing_key.set(token_signing_key);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

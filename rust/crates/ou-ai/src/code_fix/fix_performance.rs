@@ -26,7 +26,7 @@ use super::span_tree::{analyze_trace, AnalyzableSpan, PerformanceFinding, Perfor
 use super::start_gate::{
     is_everyones_blocker, repository_choices, suggestion_blocker, Refusals, ResolutionFacts,
 };
-use super::subject_run::{enqueue, has_connected_repository, SubjectRun};
+use super::subject_run::{enqueue, has_connected_repository, is_ai_enabled, SubjectRun};
 use super::suggested_fixes::SuggestedFixes;
 use super::suggestion::{
     code_fix_offer, finished_fix_outcome, FinishedFixOutcome, Offer, OfferInput,
@@ -405,19 +405,6 @@ async fn finished_fix(
         task_id,
         finished_fix_outcome(&status, latest_status.as_deref(), needs_input),
     )))
-}
-
-/// Whether the project has AI on (`AIService.isProjectAIEnabled`): a project that is gone does
-/// not.
-async fn is_ai_enabled(pool: &PgPool, project_id: Uuid) -> Result<bool, DbError> {
-    let on: Option<bool> = sqlx::query_scalar(
-        r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
-    Ok(on == Some(true))
 }
 
 /// The trace's spans as `person` may read them (`loadTraceSpans`): none when there is no such

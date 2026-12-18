@@ -25,10 +25,15 @@ use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionP
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+/// Whether an Enterprise Edition feature works now (Node's
+/// `EnterpriseEdition.isFeatureActive`), and the Community Edition's answer,
+/// no: kept in `ou-db-pg`, where the workers and OneUptime Health ask it too.
+pub use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
-    InMemoryRateLimitStore, SystemClock,
+    InMemoryRateLimitStore, SystemClock, VerificationCodeRateLimit,
+    VerificationCodeRateLimitConfig,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1205,7 +1210,9 @@ pub struct NotificationDeletionImpact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfigState {
-    /// Whether SMTP/email is configured.
+    /// Whether this server can send email (`ServerSendingStatus.canSendEmailPubliclyFrom`): set
+    /// up, and not refused without ever having sent. Whether it is set up at all is
+    /// `email_set_up_problem`.
     pub email_configured: bool,
     /// Whether Twilio SMS/call is configured.
     pub twilio_configured: bool,
@@ -1274,7 +1281,8 @@ pub struct GlobalConfigState {
     /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
     #[serde(default)]
     pub suggest_server_accounts_when_inviting: bool,
-    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    /// Why email is not set up, if it is not (`ServerChannelSetup.getEmailSetUpProblem`): the
+    /// email channel's status is "not set up" by this alone, as Node's was.
     #[serde(default)]
     pub email_set_up_problem: Option<String>,
     /// SMS setup problem string when known not set up.
@@ -1290,6 +1298,17 @@ pub struct GlobalConfigState {
     /// Whether the server's Telegram has its bot token.
     #[serde(default)]
     pub telegram_set_up: bool,
+    /// What takes the server's email (`getEmailSentThrough`): the mail
+    /// server's host, or the provider's name; none while nothing is set up.
+    #[serde(default)]
+    pub email_sent_through: Option<String>,
+    /// What takes the server's SMS (`getCallAndSmsSentThrough`): its
+    /// gateway's host or the provider's name; none: Twilio.
+    #[serde(default)]
+    pub sms_sent_through: Option<String>,
+    /// What takes the server's calls, as for its SMS.
+    #[serde(default)]
+    pub call_sent_through: Option<String>,
 }
 
 impl Default for GlobalConfigState {
@@ -1340,6 +1359,9 @@ impl Default for GlobalConfigState {
             call_set_up_problem: None,
             whatsapp_set_up: false,
             telegram_set_up: false,
+            email_sent_through: None,
+            sms_sent_through: None,
+            call_sent_through: None,
         }
     }
 }
@@ -3461,7 +3483,9 @@ pub trait NetworkInventoryStore: Send + Sync {
     ) -> Result<HashMap<String, String>, DomainError> {
         Ok(HashMap::new())
     }
-    /// Matches a host to its 1-to-1 `CloudResource` VM (`#14156`).
+    /// The cloud VM a host is (`CloudHostMachineJSON`, `#14156`): Postgres links them as Node's
+    /// `CloudHostLinks` does (`cloud_host_links`); a store without the cloud inventory knows only
+    /// the resource a host record names.
     async fn get_host_cloud_machine(
         &self,
         project_id: &str,
@@ -3472,9 +3496,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         };
         Ok(host
             .cloud_resource_id
-            .map(|cid| json!({ "_id": cid, "cloudResourceId": cid })))
+            .map(|cid| json!({ "cloudResourceId": cid })))
     }
-    /// Matches a `CloudResource` VM to its 1-to-1 `Host` (`#14156`).
+    /// The host a cloud VM is (`CloudVmHostJSON`, `#14156`), as for `get_host_cloud_machine`.
     async fn get_host_of_cloud_resource(
         &self,
         project_id: &str,
@@ -3487,9 +3511,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         });
         Ok(host.map(|h| {
             json!({
-                "id": h.id,
-                "hostname": h.hostname,
-                "cloudResourceId": h.cloud_resource_id,
+                "hostId": h.id,
+                "name": h.hostname,
+                "hostIdentifier": h.hostname,
             })
         }))
     }
@@ -6557,25 +6581,6 @@ impl GitHubAppConfig {
 /// `EnterpriseFeature.HelpAndSupport`, as a license names it).
 pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
 
-/// Whether an Enterprise Edition feature works now (Node's
-/// `EnterpriseEdition.isFeatureActive`): its runtime, as opposed to whether
-/// its configuration may be changed. The Community Edition's answer is no
-/// ([`CommunityEditionFeatures`]); an Enterprise server answers by its license.
-pub trait EnterpriseFeatures: Send + Sync + std::fmt::Debug {
-    /// Whether `feature` (`"help-and-support"`) works now.
-    fn is_feature_active(&self, feature: &str) -> bool;
-}
-
-/// The Community Edition's features: no Enterprise feature works.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CommunityEditionFeatures;
-
-impl EnterpriseFeatures for CommunityEditionFeatures {
-    fn is_feature_active(&self, _feature: &str) -> bool {
-        false
-    }
-}
-
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
     /// Core runtime configuration.
@@ -6625,6 +6630,9 @@ pub struct CoreDomainState {
     /// What Code does with a GitHub webhook about a conversation, a pull request or its CI.
     /// None until a deployment wires it: such an event is then answered as not served.
     pub code_webhooks: Option<Arc<dyn crate::github::CodeWebhookHandler>>,
+    /// What starts OneUptime AI's Code tasks for a saving's pull request (`ou_ai`'s, as the
+    /// server wires them); none answers that the server does not open one.
+    pub cloud_savings_code_tasks: Option<Arc<dyn crate::cloud_savings::code_fix::SavingsCodeTasks>>,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
     pub server_products_env: String,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
@@ -6642,6 +6650,9 @@ pub struct CoreDomainState {
     pub reauthentication: Arc<dyn ReauthenticationStore>,
     /// The identity routes' attempt limits (Node's `IdentityRateLimit`).
     pub identity_rate_limit: Arc<IdentityRateLimit>,
+    /// How many codes a person may try, and ask for, for their notification methods
+    /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
+    pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6716,6 +6727,10 @@ impl CoreDomainState {
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 IdentityRateLimitConfig::default(),
             )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                VerificationCodeRateLimitConfig::default(),
+            )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
@@ -6749,6 +6764,7 @@ impl CoreDomainState {
                 private_key: None,
             },
             code_webhooks: None,
+            cloud_savings_code_tasks: None,
             server_products_env: String::new(),
             disable_telemetry_ingestion: false,
             env_let_projects_choose_call_voice: None,
@@ -6865,6 +6881,7 @@ impl CoreDomainState {
             clickhouse,
             github_app,
             code_webhooks: None,
+            cloud_savings_code_tasks: None,
             server_products_env,
             disable_telemetry_ingestion,
             env_let_projects_choose_call_voice,
@@ -6873,6 +6890,10 @@ impl CoreDomainState {
             identity_rate_limit: Arc::new(IdentityRateLimit::new(
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 IdentityRateLimitConfig::from_env(env),
+            )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                VerificationCodeRateLimitConfig::from_env(env),
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
@@ -6936,6 +6957,10 @@ impl CoreDomainState {
         self.identity_rate_limit = Arc::new(IdentityRateLimit::new(
             Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
             IdentityRateLimitConfig::default(),
+        ));
+        self.verification_rate_limit = Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+            VerificationCodeRateLimitConfig::default(),
         ));
         self.clock = clock;
     }

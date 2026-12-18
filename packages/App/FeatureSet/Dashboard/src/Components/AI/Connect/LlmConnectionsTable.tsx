@@ -253,10 +253,14 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
         showRefreshButton={true}
         cardProps={{
           title: isTool ? "Connected AI tools" : "Connected provider accounts",
-          // No connector reads them on this server yet (#14466).
+          /*
+           * No connector reads the company AI tools on this server yet, and only OpenAI's,
+           * Anthropic's, Azure OpenAI's, Google Vertex AI's and Amazon Bedrock's read the
+           * provider accounts (#14466).
+           */
           description: isTool
             ? "This server does not read company AI tools yet, so no conversation arrives from these tools."
-            : "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.",
+            : "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.",
         }}
         noItemsMessage={
           isTool

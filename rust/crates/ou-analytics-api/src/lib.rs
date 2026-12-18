@@ -56,8 +56,9 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 /// Default maximum bytes of source maps loaded in one resolve-stack-trace request
-/// (50 MiB, matching Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE`).
-pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize = 50 * 1024 * 1024;
+/// (512 MiB, Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` default).
+pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize =
+    ou_telemetry::source_maps::DEFAULT_MAX_BYTES_PER_RESOLVE;
 
 tokio::task_local! {
     static CURRENT_REQUEST_ID: Option<String>;
@@ -125,11 +126,7 @@ impl AnalyticsApiState {
     /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default
     /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
     pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
-        let source_map_max_bytes = std::env::var("SOURCE_MAP_MAX_BYTES_PER_RESOLVE")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE);
+        let source_map_max_bytes = ou_telemetry::source_maps::max_bytes_per_resolve();
         Self {
             client,
             cache: SnappedWindowCache::default(),

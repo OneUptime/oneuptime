@@ -19,8 +19,9 @@ use ou_db_pg::{
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_page_subscribers::{
-    unsubscribe_token_matches, ALREADY_SUBSCRIBED_MESSAGE, CONFIRMATION_LINK_EXPIRED_MESSAGE,
-    EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_PRIVATE_USER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
+    unsubscribe_token_matches, SubscriberMessageLimits, ALREADY_SUBSCRIBED_MESSAGE,
+    CONFIRMATION_LINK_EXPIRED_MESSAGE, EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE,
+    NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
     UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
 use parking_lot::Mutex;
@@ -295,7 +296,8 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
     assert_eq!(manage_unknown.status, StatusCode::OK);
     assert_eq!(notifier.messages().len(), 4);
 
-    // 10. Private-user restriction: non-email and non-private-user refused, private user allowed!
+    // 10. A page that takes only its private users subscribes the reader who is signed in to
+    //     it, with the address they sign in with, and tells nobody else who its readers are.
     let priv_page_id = Uuid::new_v4().to_string();
     store.seed_status_page(StatusPageRecord {
         id: priv_page_id.clone(),
@@ -312,7 +314,22 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         limit_subscribers_to_private_users: true,
         ..StatusPageSubscriberPolicy::default()
     });
-    store.seed_status_page_private_user(&priv_page_id, "vip@acme.test");
+    let (session_id, reader_id) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    store.seed_status_page_private_session(&priv_page_id, &session_id, &reader_id, "vip@acme.test");
+    let now = state.config.now().timestamp();
+    let session = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "userId": reader_id,
+            "statusPageId": priv_page_id,
+            "sessionId": session_id,
+            "purpose": "status-page-session",
+            "iat": now,
+            "exp": now + 900,
+        }),
+        &state.config.token_signing_key,
+    )?;
+    let session_cookie = format!("user-token-{priv_page_id}={session}");
+    let as_reader = [("cookie", session_cookie.as_str())];
 
     let priv_sms = send_json(
         &router,
@@ -328,26 +345,37 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         EMAIL_ONLY_PRIVATE_USERS_MESSAGE
     );
 
-    let priv_outsider = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/status-page/subscribe/{priv_page_id}"),
-        &[],
-        &json!({ "subscriberEmail": "outsider@acme.test" }),
-    )
-    .await?;
-    assert_eq!(priv_outsider.status, StatusCode::BAD_REQUEST);
-    assert_eq!(priv_outsider.json()?["message"], NOT_PRIVATE_USER_MESSAGE);
-
-    let priv_vip = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/status-page/subscribe/{priv_page_id}"),
-        &[],
-        &json!({ "subscriberEmail": "vip@acme.test" }),
-    )
-    .await?;
-    assert_eq!(priv_vip.status, StatusCode::OK);
+    for (headers, address, refused) in [
+        (
+            &[][..],
+            "outsider@acme.test",
+            Some(NOT_SIGNED_IN_READER_MESSAGE),
+        ),
+        // The same words for an address that is a private user's.
+        (&[][..], "vip@acme.test", Some(NOT_SIGNED_IN_READER_MESSAGE)),
+        (
+            &as_reader[..],
+            "somebody-else@acme.test",
+            Some(NOT_OWN_EMAIL_MESSAGE),
+        ),
+        (&as_reader[..], "VIP@acme.test", None),
+    ] {
+        let answer = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/subscribe/{priv_page_id}"),
+            headers,
+            &json!({ "subscriberEmail": address }),
+        )
+        .await?;
+        match refused {
+            Some(message) => {
+                assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{address}");
+                assert_eq!(answer.json()?["message"], message, "{address}");
+            }
+            None => assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?),
+        }
+    }
 
     // 11. Expired unconfirmed confirmation link (>24h) refused with 400!
     let expired_id = Uuid::new_v4().to_string();
@@ -823,5 +851,112 @@ async fn subscriber_envelopes_languages_urls_and_empty_update_refusal() -> TestR
     assert_eq!(priv_res_body["count"], 1);
     assert_eq!(priv_res_body["data"][0]["_id"], res_id);
 
+    Ok(())
+}
+
+/// What a page sends to a contact that a visitor names is counted, per client and per contact
+/// (`PublicMessageRateLimit`): a sign-up's confirmation, and a subscription's manage link,
+/// asked for with any address - the same answer whether or not it is subscribed.
+#[tokio::test]
+async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let (mut platform, store) = common::platform_parts();
+    platform.config.subscriber_message_limits = SubscriberMessageLimits {
+        sign_ups: (4, 2),
+        manage_links: (3, 2),
+        ..SubscriberMessageLimits::default()
+    };
+    let platform =
+        platform.with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
+    let router = common::router(Arc::new(platform));
+    let mut pages = Vec::new();
+    for _ in 0..5 {
+        let page_id = Uuid::new_v4().to_string();
+        store.seed_status_page(StatusPageRecord {
+            id: page_id.clone(),
+            project_id: page_id.clone(),
+            name: "Acme Cloud".to_string(),
+            is_public: true,
+            ..StatusPageRecord::default()
+        });
+        store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+            status_page_id: page_id.clone(),
+            project_id: page_id.clone(),
+            page_title: "Acme Cloud".to_string(),
+            enable_email_subscribers: true,
+            show_subscriber_page_on_status_page: true,
+            ..StatusPageSubscriberPolicy::default()
+        });
+        pages.push(page_id);
+    }
+    let ask = |route: &str, page: &str, from: &str, contact: serde_json::Value| {
+        let path = format!("/api/status-page/{route}/{page}");
+        let from = from.to_string();
+        let router = router.clone();
+        async move {
+            let headers = [("x-forwarded-for", from.as_str())];
+            let answer = send_json(&router, Method::POST, &path, &headers, &contact).await?;
+            let body = answer.json()?;
+            TestResult::Ok((answer.status, body["message"].clone()))
+        }
+    };
+    let email = |address: &str| json!({ "subscriberEmail": address });
+    let per_contact = "Too many subscription requests for this contact. Please try again later.";
+    let per_client = "Too many subscription requests. Please try again later.";
+
+    // One address signs up twice; a third time it is refused, from anywhere.
+    for page in &pages[0..2] {
+        let (status, _) = ask("subscribe", page, "203.0.113.7", email("ada@example.com")).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, message) = ask(
+        "subscribe",
+        &pages[2],
+        "198.51.100.9",
+        email("ada@example.com"),
+    )
+    .await?;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some(per_contact))
+    );
+    assert_eq!(notifier.messages().len(), 2);
+
+    // One client signs up four contacts; a fifth is refused.
+    for (page, address) in pages[0..2]
+        .iter()
+        .zip(["bea@example.com", "cy@example.com"])
+    {
+        let (status, _) = ask("subscribe", page, "203.0.113.7", email(address)).await?;
+        assert_eq!(status, StatusCode::OK, "{address}");
+    }
+    let (status, message) = ask(
+        "subscribe",
+        &pages[3],
+        "203.0.113.7",
+        email("di@example.com"),
+    )
+    .await?;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some(per_client))
+    );
+    assert_eq!(notifier.messages().len(), 4);
+
+    // A manage link is counted whether or not the address is subscribed, and says the same.
+    for address in ["ada@example.com", "nobody@example.com"] {
+        let from = format!("192.0.2.{}", address.len());
+        for _ in 0..2 {
+            let (status, _) = ask("manage-subscription", &pages[0], &from, email(address)).await?;
+            assert_eq!(status, StatusCode::OK, "{address}");
+        }
+        let (status, message) =
+            ask("manage-subscription", &pages[0], &from, email(address)).await?;
+        assert_eq!(
+            (status, message.as_str()),
+            (StatusCode::TOO_MANY_REQUESTS, Some(per_contact)),
+            "{address}"
+        );
+    }
     Ok(())
 }

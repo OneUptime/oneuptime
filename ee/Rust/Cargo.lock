@@ -360,6 +360,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -935,6 +950,17 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -2121,6 +2147,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-wire",
  "parking_lot",
@@ -2135,6 +2162,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -2154,6 +2182,7 @@ dependencies = [
  "ou-ai",
  "ou-base-api",
  "ou-cache",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-model-hooks",
@@ -2191,6 +2220,7 @@ dependencies = [
  "ou-billing",
  "ou-blob",
  "ou-cache",
+ "ou-code-host",
  "ou-codegen",
  "ou-config",
  "ou-crypto",
@@ -2444,6 +2474,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-databases"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ou-db-ch"
 version = "18.8.0"
 dependencies = [
@@ -2510,6 +2547,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "flate2",
  "fred",
  "futures",
  "hex",
@@ -2552,6 +2590,7 @@ dependencies = [
  "subtle",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -2580,6 +2619,7 @@ dependencies = [
  "ou-i18n",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor-text",
  "ou-notifications",
  "ou-schema-ir",
  "ou-tz",
@@ -2615,18 +2655,22 @@ dependencies = [
  "http",
  "http-body-util",
  "md-5 0.10.6",
+ "ou-ai",
  "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-i18n",
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-monitor",
  "ou-notifications",
@@ -2666,11 +2710,15 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-domain-platform",
+ "ou-http-kit",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-notifications",
  "ou-workers",
+ "reqwest",
  "serde_json",
  "sqlx",
  "tokio",
@@ -2708,6 +2756,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-log-redaction",
+ "ou-model-hooks",
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",
@@ -2763,6 +2812,7 @@ dependencies = [
  "ou-http-kit",
  "ou-notifications",
  "ou-schema-ir",
+ "ou-security",
  "parking_lot",
  "percent-encoding",
  "pulldown-cmark",
@@ -3002,6 +3052,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-message-queues"
+version = "18.8.0"
+
+[[package]]
 name = "ou-model-hooks"
 version = "18.8.0"
 dependencies = [
@@ -3055,6 +3109,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-monitor-text",
  "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
@@ -3075,10 +3130,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-monitor-text"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-config",
+ "ou-markdown",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "regex-automata",
+ "serde",
  "serde_json",
 ]
 
@@ -3297,6 +3365,7 @@ dependencies = [
  "axum",
  "chrono",
  "http",
+ "http-body-util",
  "parking_lot",
  "serde",
  "serde_json",
@@ -3366,6 +3435,7 @@ dependencies = [
  "ou-network-events",
  "parking_lot",
  "percent-encoding",
+ "regex-automata",
  "reqwest",
  "serde",
  "serde_json",
@@ -3446,6 +3516,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "fancy-regex",
  "flate2",
  "fred",
  "futures",
@@ -3460,12 +3531,15 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-data-classifier",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-runtime",
  "ou-tz",
  "ou-workers",
  "parking_lot",
@@ -3494,8 +3568,11 @@ dependencies = [
  "hmac 0.12.1",
  "ou-cache",
  "ou-config",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",
@@ -3568,6 +3645,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-notifications",
  "ou-realtime",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-tz",
@@ -5612,7 +5690,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
  "time",
 ]
 

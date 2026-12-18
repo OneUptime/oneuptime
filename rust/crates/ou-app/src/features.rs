@@ -71,6 +71,7 @@ use ou_domain_core::cloud_cost_reports::routes::{
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
+use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -97,6 +98,7 @@ use ou_notifications::teams::{
 use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
 use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
     PgRunbookServerState, RunbookStep, RunbookStepExecutionState, RunnerJobResult,
@@ -106,7 +108,8 @@ use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
-    RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit,
+    OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
+    RequestBodyLimit, WrongClusterKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -331,6 +334,9 @@ impl Composition {
         // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
         self.database
             .set_project_llm(build_ai_service_for_composition(self, &signing_key));
+        // A playbook step's approval buttons are signed under the installation's key.
+        self.database
+            .set_approval_signing_key(signing_key.active_key());
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
         let auth = self
             .started
@@ -388,6 +394,34 @@ impl Composition {
                     .await
                     .map(Some),
                     None => Ok(None),
+                }
+            })
+            .await?;
+        // Telemetry's ingest before the workers, so what a job reads of a cloud's metrics goes
+        // through it (#14927).
+        let otlp = self
+            .started
+            .otlp
+            .get_or_try_init(|| async {
+                if self
+                    .config
+                    .enabled_features
+                    .contains(&FeatureSet::Telemetry)
+                {
+                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
+                        self,
+                        &signing_key,
+                    )?);
+                    // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
+                    let delivery = ingest::wal_delivery_client(self, &signing_key)?;
+                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                    let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
+                    let mut bg = self.started.background.lock().await;
+                    bg.otlp_shutdown = Some(shutdown_tx);
+                    bg.otlp_tasks = handles;
+                    Ok::<_, String>(Some(runtime))
+                } else {
+                    Ok(None)
                 }
             })
             .await?;
@@ -449,31 +483,6 @@ impl Composition {
         } else {
             EmailEventSecrets::default()
         };
-        let otlp = self
-            .started
-            .otlp
-            .get_or_try_init(|| async {
-                if self
-                    .config
-                    .enabled_features
-                    .contains(&FeatureSet::Telemetry)
-                {
-                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
-                        self,
-                        &signing_key,
-                    )?);
-                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let handles = runtime
-                        .spawn_background_tasks(self.datastores.clickhouse.clone(), shutdown_rx);
-                    let mut bg = self.started.background.lock().await;
-                    bg.otlp_shutdown = Some(shutdown_tx);
-                    bg.otlp_tasks = handles;
-                    Ok::<_, String>(Some(runtime))
-                } else {
-                    Ok(None)
-                }
-            })
-            .await?;
         let rum_metrics = self
             .started
             .rum_metrics
@@ -1028,6 +1037,9 @@ pub struct Builder {
     report: FeatureMounts,
     /// The app's router once every router is mounted, for what calls the app's own routes.
     app: AppRouterApiClient,
+    /// The Code product's state, once the API's routers made it: the MCP server's
+    /// `start_code_task` asks AI in a repository through it, as Code's routes do.
+    code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1168,7 +1180,9 @@ impl Builder {
         });
     }
 
-    /// The routers, the frontends behind them and the 404 behind those.
+    /// The routers, the frontends behind them and the 404 behind those. The server hands
+    /// each request on to them unrouted ([`Routes::router`]), so the route each matched is
+    /// noted here for the HTTP metrics (`http.route`), as Express's `req.route` named it.
     fn finish(self) -> (Router, FeatureMounts) {
         let frontend = self.frontend;
         let fallback = move |request: Request| {
@@ -1178,7 +1192,10 @@ impl Builder {
         let router = self
             .routes
             .fallback(fallback.clone())
-            .method_not_allowed_fallback(fallback);
+            .method_not_allowed_fallback(fallback)
+            .layer(axum::middleware::from_fn(
+                ou_runtime::http_metrics_middleware,
+            ));
         (router, self.report)
     }
 }
@@ -1434,6 +1451,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.database.licensing(),
         crate::billing_enabled(context.env),
     )));
+    // Which Enterprise features work now: the custom channels are spoken of only while active.
+    let state = state.with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    ));
     // Where the server's WhatsApp and Telegram stand, for when either fails.
     let state = state.with_extended_channel_source(Arc::new(
         ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
@@ -1519,6 +1542,8 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
     let bot_verifier = env
         .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
         .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
+    // What the bot signs in with to answer a press of a card's button where it was pressed.
+    let teams_app = TeamsAppCredentials::from_settings(|setting| env.get_non_empty(setting));
 
     // Twilio's SMS status, call status and answering machine callbacks are checked against the
     // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
@@ -1562,7 +1587,17 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         slack_client: Some(Arc::new(SlackClient::default())),
         slack_signing_secret: env.get_non_empty("SLACK_APP_SIGNING_SECRET"),
         teams_client,
+        teams_app,
         bot_verifier,
+        token_signing_key: Some(context.signing_key.active_key().to_string()),
+        // A press of a playbook step's approval buttons is decided by the run's own decision.
+        playbook_approvals: Some(Arc::new(
+            PlatformPlaybookApprovalPresses::new(
+                context.datastores.postgres.clone(),
+                context.database.service(),
+            )
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+        )),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
@@ -1789,13 +1824,14 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
     }
     let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
-    ai(
+    let code_tasks = ai(
         context,
         builder,
         Arc::clone(&resolver),
         ai_core,
         code_fix_readiness,
     );
+    builder.code_tasks = Some(Arc::clone(&code_tasks));
     let app_cache = context.datastores.app_cache();
     let (platform, platform_wiring) = crate::platform::router(
         context,
@@ -1811,6 +1847,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         app_cache,
         billing_provider_for_core,
         Some(ai_service_for_core),
+        Some(code_tasks),
     );
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
@@ -1923,7 +1960,7 @@ fn ai(
     resolver: Arc<dyn AuthResolver>,
     ai_core: AiCore,
     code_fix_readiness: Arc<CodeFixReadiness>,
-) {
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = ou_ai::api::AiApiState::new(
         Arc::clone(&resolver),
@@ -1989,21 +2026,37 @@ fn ai(
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry));
     let code_state = Arc::new(code_state);
+    // A saving's pull request starts its task through Code's own state (#14929).
+    let for_savings = Arc::clone(&code_state);
     // The fix pull request of an investigation, from the record's AI card: Code's gate,
     // repositories and runs, its repository resolved as a fix's is.
     let suggested_fixes = ou_ai::code_fix::suggested_fixes::SuggestedFixes::new(
         Arc::clone(&code_state),
         Arc::clone(&code_fix_readiness),
     );
+    // What OneUptime AI learned about a service, on its page, read with the viewer's own
+    // permissions (#14411).
+    let service_knowledge = ou_ai::service_knowledge::build_service_knowledge_router(Arc::new(
+        ou_ai::service_knowledge::ServiceKnowledgeState::new(
+            Arc::clone(&resolver),
+            context.database.service(),
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
-        not_served_yet(Router::new().nest(
-            "/api",
-            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state)).merge(
-                build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
+        not_served_yet(
+            Router::new().nest(
+                "/api",
+                ou_ai::code_task::build_code_task_router(Arc::clone(&code_state))
+                    .merge(build_ai_readiness_router(
+                        Arc::clone(&resolver),
+                        code_fix_readiness,
+                    ))
+                    .merge(service_knowledge),
             ),
-        )),
+        ),
     );
     // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
     // guard.
@@ -2084,6 +2137,12 @@ fn ai(
     // Test connection and Ask AI reach the projects' own MCP servers, directly or through
     // their Runners (#14466).
     .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
+    // Test connection of an AI provider account asks its admin API through the egress guard
+    // (#14466).
+    .with_llm_connector_transport(ou_ai::llm_connections::guarded_transport(
+        block_private,
+        &context.env.app_version(),
+    ))
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
@@ -2172,6 +2231,7 @@ fn ai(
             AI_CHARGES_LACK,
         );
     }
+    for_savings
 }
 
 /// What the approval inbox reads and decides with: the runbook engine on the runbook store,
@@ -2515,6 +2575,10 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             .with_server_products(server_products)
             // What is normal for a metric is read where no route answers it.
             .with_analytics(analytics_state(context, Arc::clone(&resolver)));
+    // start_code_task asks AI in Code as Code's own routes do; without them, it says so.
+    if let Some(code_tasks) = builder.code_tasks.clone() {
+        backend = backend.with_code_tasks(code_tasks);
+    }
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
@@ -2775,7 +2839,11 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
             client_ip: ClientIpResolver::from_env(env),
         },
     )
-    .with_http_protocol(context.config.http_protocol.clone());
+    .with_http_protocol(context.config.http_protocol.clone())
+    .with_calendar_limits(OnCallCalendarFeedRateLimit::new(
+        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+        OnCallCalendarFeedRateLimitConfig::from_env(env),
+    ));
     if let Some(module) = context.edition.module() {
         host = host.with_branding(Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(
             module,

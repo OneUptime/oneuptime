@@ -13,6 +13,8 @@ use crate::pipelines::trim_js;
 use crate::service_resolution::TelemetryServiceResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -89,6 +91,16 @@ fn hash(value: &str) -> String {
 
 /// `getCloudResourceTypeDescriptor`: a type as the catalogue writes it, and what it is
 /// called.
+/// A resource type as the catalog spells it, whatever case it came in - so one type is stored
+/// and filtered under one spelling; a type the catalog does not list as it came, trimmed
+/// (`getCanonicalCloudResourceType`).
+pub fn canonical_cloud_resource_type(provider: &str, resource_type: &str) -> String {
+    catalogued_type(provider, resource_type).map_or_else(
+        || trim_js(resource_type).to_string(),
+        |(name, _)| name.to_string(),
+    )
+}
+
 fn catalogued_type(provider: &str, resource_type: &str) -> Option<(&'static str, &'static str)> {
     let resource_type = trim_js(resource_type);
     TYPE_LABELS
@@ -445,7 +457,7 @@ impl MonitoredResource {
 
     /// `isCloudProviderOwnResourceId`: whether its ID is its cloud's, and not one made of
     /// its labels.
-    fn has_its_own_id(&self) -> bool {
+    pub fn has_its_own_id(&self) -> bool {
         let id = &self.provider_resource_id;
         !id.contains(' ')
             && match self.provider {
@@ -677,18 +689,7 @@ impl TelemetryServiceResolver {
                 .claim_maintenance_fence("cloud-monitored-resource", &id, None)
                 .await
             {
-                let mut columns = resource.columns();
-                if resource.has_its_own_id() {
-                    columns.push((
-                        "providerResourceId",
-                        MetadataValue::Text(resource.provider_resource_id.clone()),
-                    ));
-                }
-                let said = columns
-                    .into_iter()
-                    .map(|(column, value)| (column, Some(value)))
-                    .collect();
-                heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, &id, &said).await;
+                record_sighting(pool, &id, &resource).await;
             }
         }
         if let Some(first) = failures.first() {
@@ -700,9 +701,28 @@ impl TelemetryServiceResolver {
     }
 }
 
+/// `recordMonitoredResourceSighting`: the row `id` of `resource` is seen now, with what its
+/// cloud's monitoring says of it - its provider ID only where it is the cloud's own, so a row
+/// a listing gave its ARN never goes back to a stand-in. Its name is never touched.
+pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResource) {
+    let mut columns = resource.columns();
+    if resource.has_its_own_id() {
+        columns.push((
+            "providerResourceId",
+            MetadataValue::Text(resource.provider_resource_id.clone()),
+        ));
+    }
+    let said = columns
+        .into_iter()
+        .map(|(column, value)| (column, Some(value)))
+        .collect();
+    heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, id, &said).await;
+}
+
 /// `findOrCreateMonitoredResource`: the resource's row, made when there is none; none when
-/// the project has as many as it may.
-async fn find_or_create(
+/// the project has as many as it may. A cloud connection's read makes its resources' rows
+/// through this too, before their readings arrive.
+pub async fn find_or_create(
     pool: &PgPool,
     project_id: &str,
     resource: &MonitoredResource,
@@ -758,7 +778,13 @@ async fn find_or_create(
         }
         created => created,
     };
-    Ok(Some(created?))
+    let id = created?;
+    // What `CloudResourceService.onCreateSuccess` did for a resource it made: its feed line,
+    // then its project's label and owner rules, which match its tags. Neither fails the reading.
+    let record = id.to_string();
+    write_discovered_line_in(pool, "CloudResource", &record).await;
+    apply_rules_to_discovered_resource(pool, "CloudResource", project_id, &record).await;
+    Ok(Some(id))
 }
 
 async fn find_row(
@@ -872,5 +898,52 @@ mod tests {
         ] {
             assert_eq!(google_region(location), region);
         }
+    }
+
+    /// A resource a cloud's monitoring tells of first is listed under Cloud with the line its
+    /// feed gets, and takes its project's label and owner rules, as
+    /// `CloudResourceService.onCreateSuccess` gave them to the row it made (#14664).
+    #[tokio::test]
+    async fn a_resource_a_clouds_monitoring_adds_is_told_and_takes_its_rules() -> TestResult {
+        use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = "11111111-1111-4111-8111-111111111111";
+        let row = serde_json::json!({ "_id": project, "name": "Cloud", "slug": "cloud" });
+        seed(&pool, project, "Project", row).await?;
+        let rules = rules_for_every_new(&pool, project, "CloudResource").await?;
+        let attributes: Attributes = [(
+            AZURE_RESOURCE_ID.to_string(),
+            "/subscriptions/s-1/resourceGroups/rg-1/providers/Microsoft.Compute/virtualMachines/vm-1"
+                .to_string(),
+        )]
+        .into();
+        let resource = MonitoredResource::of("Percentage CPU", &attributes).ok_or("no resource")?;
+        let id = find_or_create(&pool, project, &resource)
+            .await?
+            .ok_or("the resource was not made")?;
+        assert_eq!(
+            ruled(&pool, "CloudResource", &id.to_string()).await?,
+            took(&rules)
+        );
+        let told: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "cloudResourceFeedEventType" FROM "CloudResourceFeed"
+               WHERE "cloudResourceId" = $1 ORDER BY "postedAt""#,
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            told.first().map(String::as_str),
+            Some("CloudResourceCreated")
+        );
+        // Found again: made once, told once.
+        assert_eq!(find_or_create(&pool, project, &resource).await?, Some(id));
+        let made: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "CloudResource""#)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(made, 1);
+        Ok(())
     }
 }

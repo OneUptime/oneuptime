@@ -620,6 +620,13 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert!(unchecked
         .iter()
         .all(|u| !checked.contains(&u["check"].as_str().unwrap_or_default())));
+    // The queues are in PostgreSQL (#14694): there is no queue Valkey, so it is
+    // neither said to be checked nor listed as a check this release does not make.
+    assert!(!checked.contains(&"queue-valkey"), "{ah_body}");
+    assert!(
+        unchecked.iter().all(|u| u["check"] != "queue-valkey"),
+        "{ah_body}"
+    );
     assert_eq!(ah_body["version"]["current"], ou_config::BUILD_VERSION);
     assert_eq!(ah_body["installKind"], "unknown");
     assert!(ah_body["products"]["switchableCount"].as_u64().unwrap_or(0) > 0);
@@ -3706,5 +3713,453 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
             .len(),
         1
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn global_probes_that_stopped_are_read_with_what_they_leave_of_their_monitors() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Probes Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("probes-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "priority") VALUES ($1, NOW(), NOW(), 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (only_eu, both) = (Uuid::new_v4(), Uuid::new_v4());
+    for (monitor, slug) in [(only_eu, "only-eu"), (both, "both")] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId") VALUES ($1, NOW(), NOW(), 1, $2, $3, $3, 'Website', $4)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(slug)
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+    }
+    let (us, eu, never, old) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query(
+        r#"
+        INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+        VALUES ($1, NOW(), NOW(), 1, 'k1', 'Probe-US', 'probe-us', '18.7.0', true, 'connected', NOW()),
+               ($2, NOW(), NOW(), 1, 'k2', 'Probe-EU', 'probe-eu', '18.7.0', true, 'disconnected', NOW() - INTERVAL '10 minutes'),
+               ($3, NOW(), NOW(), 1, 'k3', 'Never', 'never', '18.7.0', true, 'disconnected', NULL),
+               ($4, NOW(), NOW(), 1, 'k4', 'Old key', 'old-key', '18.7.0', true, 'disconnected', NOW() - INTERVAL '40 days')
+        "#,
+    )
+    .bind(us)
+    .bind(eu)
+    .bind(never)
+    .bind(old)
+    .execute(&pool)
+    .await?;
+    // The EU probe checks both monitors; the US probe, which reports, one of them.
+    for (probe, monitor) in [(eu, only_eu), (eu, both), (us, both)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("_id", "createdAt", "updatedAt", "version", "projectId", "probeId", "monitorId", "isEnabled")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(probe)
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
+    }
+
+    let facts = ou_admin::global_probes_disconnected::read_global_probes_disconnected(
+        &pool,
+        chrono::Utc::now(),
+    )
+    .await?;
+    assert_eq!(
+        facts
+            .reporting
+            .iter()
+            .map(|probe| probe.id)
+            .collect::<Vec<_>>(),
+        vec![us]
+    );
+    // Never reported: not stopped; a month silent with no monitor: a row left behind.
+    assert_eq!(facts.disconnected.len(), 1, "{facts:?}");
+    let stopped = &facts.disconnected[0];
+    assert_eq!((stopped.id, stopped.name.as_str()), (eu, "Probe-EU"));
+    assert_eq!((stopped.monitors, stopped.unchecked), (2, 1));
+    Ok(())
+}
+
+/// OneUptime Health > Capacity (#14868): `GET /api/admin/health/capacity`
+/// answers each limit judged from the server, in the keys the page parses
+/// (`InstanceCapacityUtil.parseAnswer`), with its trend and forecast from
+/// the Workers' hourly samples and its notification's hysteresis.
+#[tokio::test]
+async fn the_capacity_page_reads_each_limit_with_its_trend_and_when_it_runs_out() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    // A global probe that checks twelve monitors, eleven of them late.
+    let project_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Capacity Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("capacity-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "priority") VALUES ($1, NOW(), NOW(), 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'cap-k1', 'Probe-EU', 'probe-eu', '18.7.0', true, 'connected', NOW())"#,
+    )
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    for index in 0..12 {
+        let monitor = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId") VALUES ($1, NOW(), NOW(), 1, $2, $3, $3, 'Website', $4)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(format!("monitor-{index}"))
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+        let next_ping = if index < 11 {
+            Utc::now() - ChronoDuration::minutes(10)
+        } else {
+            Utc::now() + ChronoDuration::minutes(1)
+        };
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("_id", "createdAt", "updatedAt", "version", "projectId", "probeId", "monitorId", "isEnabled", "nextPingAt")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, true, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(probe_id)
+        .bind(monitor)
+        .bind(next_ping)
+        .execute(&pool)
+        .await?;
+    }
+    // A Worker job waiting for 15 minutes.
+    let jobs = PgJobQueue::new(pool.clone());
+    jobs.ensure_schema().await?;
+    jobs.enqueue(&EnqueueJob::new("Worker", json!({ "jobName": "Capacity" })))
+        .await?;
+    sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() - INTERVAL '15 minutes' WHERE "queue" = 'Worker'"#)
+        .execute(&pool)
+        .await?;
+    // The Workers' hourly samples of PostgreSQL's connections: one more a day.
+    for days_ago in 0..5_i64 {
+        sqlx::query(
+            r#"INSERT INTO "InstanceCapacitySample" ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt")
+               VALUES ($1, NOW(), NOW(), 1, 'postgres-connections', 'postgres', $2, 1000, $3)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(20.0 - days_ago as f64)
+        .bind(Utc::now() - ChronoDuration::days(days_ago) - ChronoDuration::minutes(5))
+        .execute(&pool)
+        .await?;
+    }
+    // The global probes' notification is open: their monitors stay near the
+    // limit down to 2% late.
+    sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog" ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message")
+           VALUES ($1, NOW() - INTERVAL '1 hour', NOW(), 1, 'ProbeBacklogNotification', 'NotificationActive', 'Probes behind'),
+                  ($2, NOW() - INTERVAL '2 hours', NOW(), 1, 'ValkeyCapacityNotification', 'NotificationActive', 'Valkey'),
+                  ($3, NOW() - INTERVAL '1 hour', NOW(), 1, 'ValkeyCapacityNotification', 'Resolved', 'Valkey')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let before = ou_admin::instance_capacity_read::read_near_limit_before(&pool)
+        .await
+        .ok_or("the instance health log")?;
+    assert_eq!(
+        before.get(&ou_admin::instance_capacity::CapacityCheck::ProbeBacklog),
+        Some(&true)
+    );
+    // Its last row is resolved: closed.
+    assert_eq!(
+        before.get(&ou_admin::instance_capacity::CapacityCheck::ValkeyMemory),
+        Some(&false)
+    );
+
+    let auth = Arc::new(InMemoryAuthResolver::new("capacity-jwt-secret"));
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
+    let router = build_admin_router(state);
+    let (_, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let (status, text, body) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        body["checkedAt"]
+            .as_str()
+            .is_some_and(|at| at.ends_with('Z')),
+        "{body}"
+    );
+    let results = body["results"].as_array().ok_or("results")?;
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result["check"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            json!("valkey-memory"),
+            json!("queue-backlog"),
+            json!("postgres-connections"),
+            json!("postgres-disk"),
+            json!("clickhouse-disk"),
+            json!("probe-backlog"),
+        ]
+    );
+
+    // No Valkey attached: Unknown, never healthy.
+    assert_eq!(results[0]["state"], "unknown", "{body}");
+    assert!(results[0].get("valkey").is_none());
+
+    // The Worker queue's job has waited past its ten minutes.
+    assert_eq!(results[1]["state"], "near-limit", "{body}");
+    assert_eq!(results[1]["queue"]["queue"], "Worker");
+    assert!(results[1]["queue"]["oldestWaitingMs"]
+        .as_f64()
+        .is_some_and(|waited| waited >= 15.0 * 60.0 * 1000.0));
+    assert_eq!(results[1]["setting"], "workers");
+    assert_eq!(results[1]["queueJobsRunBy"], "app");
+
+    // PostgreSQL's connections, read live, with their 30 days and when they run out.
+    assert_eq!(results[2]["state"], "healthy", "{body}");
+    assert!(results[2]["postgres"]["max"]
+        .as_f64()
+        .is_some_and(|max| max > 0.0));
+    assert_eq!(
+        results[2]["trend"].as_array().map(Vec::len),
+        Some(5),
+        "{body}"
+    );
+    assert_eq!(results[2]["forecast"]["basis"], "samples", "{body}");
+    assert_eq!(results[2]["forecast"]["perDay"], 1.0, "{body}");
+
+    // The install does not tell PostgreSQL's volume: nothing to measure.
+    assert_eq!(results[3]["state"], "unknown");
+    assert_eq!(results[3]["isNotApplicable"], true);
+
+    // No ClickHouse attached: Unknown, at the page's default line.
+    assert_eq!(results[4]["state"], "unknown");
+    assert_eq!(results[4]["nearLimitPercent"], 80.0);
+
+    // Eleven of the probe's twelve monitors are late.
+    assert_eq!(results[5]["state"], "near-limit", "{body}");
+    assert_eq!(results[5]["probe"]["probeName"], "Probe-EU");
+    assert_eq!(results[5]["probe"]["probeId"], probe_id.to_string());
+    assert_eq!(results[5]["probe"]["monitors"], 12.0);
+    assert_eq!(results[5]["probe"]["late"], 11.0);
+    assert_eq!(results[5]["connectedProbes"], 1);
+    assert_eq!(results[5]["setting"], "probe-capacity");
+
+    // One late of twelve: below the 10% line, but the open notification
+    // holds it near the limit until fewer than 2% are late.
+    sqlx::query(
+        r#"UPDATE "MonitorProbe" SET "nextPingAt" = NOW() + INTERVAL '1 minute'
+            WHERE "_id" IN (SELECT "_id" FROM "MonitorProbe" WHERE "probeId" = $1 AND "nextPingAt" <= NOW() LIMIT 10)"#,
+    )
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    let (_, _, held) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(held["results"][5]["probe"]["late"], 1.0, "{held}");
+    assert_eq!(held["results"][5]["state"], "near-limit", "{held}");
+    Ok(())
+}
+
+/// OneUptime Health > Capacity plan (#14868): `GET /api/admin/health/capacity/plan`
+/// reads the telemetry the metering job counted in `TelemetryUsageBilling`,
+/// the monitors and probes and the capacity checks, and answers the plan in
+/// the keys the page parses (`CapacityPlanUtil.parse`).
+#[tokio::test]
+async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_that_fits(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Plan Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("plan-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    // Five complete days of 20 GB each, kept 15 days; today's is not counted yet.
+    let today = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|midnight| midnight.and_utc())
+        .ok_or("today's midnight")?;
+    for days_ago in 0..=5_i64 {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling" ("_id", "createdAt", "updatedAt", "version", "projectId", "day", "productType", "retainTelemetryDataForDays", "dataIngestedInGB", "totalCostInUSD", "primaryEntityId")
+               VALUES ($1, $2, NOW(), 1, $3, $4, 'Logs', 15, 20, 0, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(today - ChronoDuration::days(days_ago))
+        .bind(project_id)
+        .bind((today - ChronoDuration::days(days_ago)).format("%Y-%m-%d").to_string())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'plan-k1', 'Probe-EU', 'probe-eu', '18.7.0', true, 'connected', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new("plan-jwt-secret"));
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
+    let router = build_admin_router(state);
+    let (_, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let (status, text, plan) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let telemetry = &plan["measured"]["telemetry"];
+    assert_eq!(telemetry["days"], 5, "{plan}");
+    assert_eq!(telemetry["totalGb"], 100.0, "{plan}");
+    assert_eq!(telemetry["perDayGb"], 20.0, "{plan}");
+    assert_eq!(telemetry["busiestDayGb"], 20.0, "{plan}");
+    assert_eq!(telemetry["retentionDays"], 15.0, "{plan}");
+    assert_eq!(plan["measured"]["monitors"], 0, "{plan}");
+    assert_eq!(
+        plan["measured"]["probes"],
+        json!({"total": 1, "connected": 1})
+    );
+    // How this server was installed could not be told: the profile that fits,
+    // and the change for each install.
+    assert_eq!(plan["install"]["kind"], "unknown");
+    assert_eq!(plan["isCurrentKnown"], false);
+    assert_eq!(plan["telemetryProfile"], "medium");
+    assert_eq!(plan["recommended"], "medium");
+    assert_eq!(plan["reason"], "current-unknown");
+    assert_eq!(
+        plan["fits"][0],
+        json!({"resource": "telemetry", "fit": "ok"})
+    );
+    assert_eq!(plan["fits"][1]["resource"], "clickhouse-disk");
+    assert_eq!(plan["disk"]["basis"], "formula");
+    let kinds: Vec<Value> = plan["changes"]
+        .as_array()
+        .ok_or("changes")?
+        .iter()
+        .map(|change| change["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![json!("helm-upgrade"), json!("config-env")],
+        "{plan}"
+    );
+    assert_eq!(plan["changes"][0]["isForEitherInstall"], true);
+    assert!(plan["changes"][0]["code"]
+        .as_str()
+        .is_some_and(|code| code.contains("--set scale=medium")));
+
+    // A Docker Compose server that runs the scale overlay's tiers (#15298):
+    // docker-compose.base.yml and the overlay tell the app how npm start ran
+    // Compose, and the plan finds medium runs, with nothing to change.
+    let compose_env = EnvSource::from_pairs([
+        ("INSTALLED_WITH", "docker-compose"),
+        (
+            "ONEUPTIME_COMPOSE_FILE",
+            "docker-compose.yml:docker-compose.scale.yml",
+        ),
+        (
+            "ONEUPTIME_COMPOSE_PROFILES",
+            "worker,critical-worker,telemetry-writer,pgbouncer",
+        ),
+        ("ONEUPTIME_COMPOSE_PATH_SEPARATOR", ""),
+        ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
+        ("DISABLE_QUEUE_WORKERS", "true"),
+        ("WORKER_QUEUES", "-critical"),
+        ("TELEMETRY_WRITER_URL", "http://telemetry-writer:3002"),
+        ("DATABASE_HOST", "pgbouncer"),
+    ]);
+    let compose_state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_health_settings(ou_admin::HealthSettings::from_env(&compose_env, false));
+    let (status, text, plan) = send(
+        &build_admin_router(compose_state),
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(plan["install"]["kind"], "docker-compose", "{plan}");
+    assert_eq!(
+        plan["install"]["compose"],
+        json!({
+            "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+            "composeProfiles": "worker,critical-worker,telemetry-writer,pgbouncer",
+            "pathSeparator": null,
+            "hasScaleOverlay": true,
+            "tiersHandedWork": ["worker", "critical-worker", "telemetry-writer", "pgbouncer"],
+        })
+    );
+    assert_eq!(plan["isCurrentKnown"], true, "{plan}");
+    assert_eq!(plan["current"], "medium", "{plan}");
+    assert_eq!(plan["recommended"], "medium", "{plan}");
+    assert_eq!(plan["changes"], json!([]), "{plan}");
     Ok(())
 }

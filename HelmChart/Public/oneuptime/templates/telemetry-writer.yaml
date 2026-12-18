@@ -10,7 +10,7 @@
 {{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv "Root" $) }}
 # OneUptime telemetry-writer Deployment
 #
-# Runs the SAME image as `app` (App/Index.ts) but as the "telemetry writer"
+# Runs the SAME image as `app` but as the "telemetry writer"
 # role: a deliberately FIXED-SIZE tier that owns all high-volume ClickHouse
 # telemetry inserts. Pods that process telemetry ingest (app/worker) get
 # TELEMETRY_WRITER_URL (see oneuptime.env.telemetryWriterUrl) and ship each
@@ -30,7 +30,8 @@
 # at /metrics/telemetry-writer-shed-rate from a Valkey-backed counter).
 # NEVER scale this tier on queue depth: queue growth is the WORKER fleet's
 # signal, and reacting to it here would hand ClickHouse the very burst this
-# tier exists to absorb (overload is shed with 429 and parked in BullMQ).
+# tier exists to absorb (overload is shed with 429, and the pod that sent the
+# rows keeps them on its disk and sends them again).
 # Whatever scaler is used, cap maxReplicas so replicas x
 # telemetryFanInMaxConcurrentInserts stays inside the ClickHouse budget.
 apiVersion: apps/v1
@@ -178,7 +179,7 @@ spec:
             - name: ENABLED_FEATURES
               value: {{ include "oneuptime.envValue" $.Values.telemetryWriter.enabledFeatures }}
             {{- end }}
-            # Writer pods never consume BullMQ queues — they only serve the
+            # Writer pods take no queued jobs — they only serve the
             # insert endpoint. (TELEMETRY_WRITER_URL is deliberately absent:
             # that is what makes this pod insert into ClickHouse directly.)
             - name: DISABLE_QUEUE_WORKERS
@@ -213,7 +214,6 @@ spec:
               value: {{ $.Values.telemetryWriter.clickhouseMaxOpenConnections | default 100 | squote }}
             - name: CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS
               value: {{ $.Values.telemetryWriter.clickhouseIngestMaxOpenConnections | default ($.Values.telemetryWriter.clickhouseMaxOpenConnections | default 100) | squote }}
-            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.telemetryWriter.nodeMaxHeapMb "Resources" $twEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.telemetryWriter.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.telemetryWriter.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $twExtraEnv) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $twExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $twExtraEnv }}
