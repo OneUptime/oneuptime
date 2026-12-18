@@ -29,6 +29,7 @@ use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
 pub mod code;
+pub mod commits;
 pub mod conversation;
 pub mod failing_checks;
 pub mod pull_request_lessons;
