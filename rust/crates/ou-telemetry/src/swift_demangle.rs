@@ -64,8 +64,10 @@ const MANGLING_PREFIXES: [&str; 4] = ["_$s", "$s", "_$S", "$S"];
 /// The end of the text, where Node's demangler reads `""`. No mangling holds it.
 const END: u8 = 0;
 
-/// What a node is.
+/// What a node is: Swift's own node kinds, named as its `DemangleNodes.def` names them, one of
+/// which (`FunctionSignatureSpecializationParamKind`) ends in this enum's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 enum Kind {
     Allocator,
     ArgumentTuple,

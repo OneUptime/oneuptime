@@ -341,85 +341,113 @@ const FRAME_PIECES: &[&str] = &[
     "x",
 ];
 
-/// The slots of a frame line, each with what KSCrash and MetricKit write there and what breaks
-/// it: its number, its binary, the instruction's address, its position, a symbol beside it.
-const FRAME_NUMBERS: &[&str] = &["0", "12", "99999", "123456", "", "x"];
-const FRAME_BINARIES: &[&str] = &[
-    "MyApp",
-    "My App",
-    "UIKitCore",
-    "libsystem_kernel.dylib",
-    "",
-    "0x1",
-    "(null)",
-];
-const FRAME_GAPS: &[&str] = &["   ", " ", "\t", "  \t", "", LINE_SEPARATOR, "\r"];
-const FRAME_ADDRESSES: &[&str] = &[
-    "0x0000000102a4c5d8",
-    "0x102a4c5d8",
-    "0x12345678901234567",
-    "0x",
-    "0xZZ",
-    "",
-];
-const FRAME_POSITIONS: &[&str] = &[
-    "0x102a20000 + 181720",
-    "0x102a20000 +181720",
-    "0x102a20000 + 123456789012345678901",
-    "main + 52",
-    "-[UIApplication sendEvent:] + 120",
-    "$s5MyApp4CartV3addyyAA4ItemVF + 8",
-    "(null) + 4",
-    "<redacted> + 8",
-    "MyApp + 6948",
-    "UIKitCore + 1",
-    "My App + 2",
-    "x + 1 + 2",
-    "",
-];
+/// The slots of a frame line: what KSCrash and MetricKit write in each, and what breaks it.
+struct Slot {
+    written: &'static [&'static str],
+    broken: &'static [&'static str],
+}
+
+const FRAME_NUMBER: Slot = Slot {
+    written: &["0", "12", "99999"],
+    broken: &["123456", "", "x"],
+};
+const FRAME_GAP: Slot = Slot {
+    written: &["   ", " ", "\t", "  \t"],
+    broken: &["", LINE_SEPARATOR, "\r"],
+};
+const FRAME_BINARY: Slot = Slot {
+    written: &[
+        "MyApp",
+        "My App",
+        "UIKitCore",
+        "libsystem_kernel.dylib",
+        "(null)",
+        "0x1",
+    ],
+    broken: &[""],
+};
+const FRAME_ADDRESS: Slot = Slot {
+    written: &["0x0000000102a4c5d8", "0x102a4c5d8"],
+    broken: &["0x12345678901234567", "0x", "0xZZ", ""],
+};
+const FRAME_POSITION: Slot = Slot {
+    written: &[
+        "0x102a20000 + 181720",
+        "main + 52",
+        "-[UIApplication sendEvent:] + 120",
+        "$s5MyApp4CartV3addyyAA4ItemVF + 8",
+        "(null) + 4",
+        "<redacted> + 8",
+        "MyApp + 6948",
+        "UIKitCore + 1",
+        "My App + 2",
+        "x + 1 + 2",
+    ],
+    broken: &[
+        "0x102a20000 +181720",
+        "0x102a20000 + 123456789012345678901",
+        "",
+    ],
+};
 /// What follows a binary's name the second time, in a frame drawn with no address.
-const FRAME_OFFSETS: &[&str] = &[" + 6948", " + 0", " +6948", " + 123456789012345678901", ""];
-const FRAME_SYMBOLS: &[&str] = &[
-    "",
-    "",
-    " (main + 52)",
-    " ((null) + 2)",
-    " (<redacted> + 2)",
-    " (a\u{2028}b + 7)",
-    "(main + 52)",
-    " (main + 52",
-    "\t(-[A b] + 3)",
-    " (x + 123456789012345678901)",
-];
+const FRAME_OFFSET: Slot = Slot {
+    written: &[" + 6948", " + 0"],
+    broken: &[" +6948", " + 123456789012345678901", ""],
+};
+const FRAME_SYMBOL: Slot = Slot {
+    written: &[
+        "",
+        " (main + 52)",
+        " ((null) + 2)",
+        " (<redacted> + 2)",
+        "\t(-[A b] + 3)",
+    ],
+    broken: &[
+        " (a\u{2028}b + 7)",
+        "(main + 52)",
+        " (main + 52",
+        " (x + 123456789012345678901)",
+    ],
+};
+
+/// What a slot holds, at random: what is written there most of the time, else what breaks it.
+fn fill(random: &mut StdRng, slot: &Slot) -> &'static str {
+    let pieces = if random.gen_range(0..100) < 85 {
+        slot.written
+    } else {
+        slot.broken
+    };
+    pick(random, pieces)
+}
 
 /// `count` frame lines, the same on every run: each a frame by its address, or one drawn with
-/// none, its binary named twice over, its slots filled with what is written there or what breaks
-/// it, and one line in three with a piece of `FRAME_PIECES` put in anywhere.
+/// none and its binary named twice over (once in five another binary the second time), and one
+/// line in three with a piece of `FRAME_PIECES` put in anywhere.
 fn drawn_frame_lines(count: usize, seed: u64) -> Vec<String> {
     let mut random = StdRng::seed_from_u64(seed);
     let mut lines = Vec::with_capacity(count);
     for at in 0..count {
-        let number = pick(&mut random, FRAME_NUMBERS);
-        let gap = pick(&mut random, FRAME_GAPS);
-        let binary = pick(&mut random, FRAME_BINARIES);
+        let number = fill(&mut random, &FRAME_NUMBER);
+        let gap = fill(&mut random, &FRAME_GAP);
+        let binary = fill(&mut random, &FRAME_BINARY);
         let mut line = if at % 2 == 0 {
-            let before_address = pick(&mut random, FRAME_GAPS);
-            let address = pick(&mut random, FRAME_ADDRESSES);
-            let before_position = pick(&mut random, FRAME_GAPS);
-            let position = pick(&mut random, FRAME_POSITIONS);
-            let symbol = pick(&mut random, FRAME_SYMBOLS);
+            let before_address = fill(&mut random, &FRAME_GAP);
+            let address = fill(&mut random, &FRAME_ADDRESS);
+            let before_position = fill(&mut random, &FRAME_GAP);
+            let position = fill(&mut random, &FRAME_POSITION);
+            let symbol = fill(&mut random, &FRAME_SYMBOL);
             format!(
                 "{number}{gap}{binary}{before_address}{address}{before_position}{position}{symbol}"
             )
         } else {
-            let between = pick(&mut random, FRAME_GAPS);
-            let again = if at % 3 == 0 {
-                pick(&mut random, FRAME_BINARIES)
+            let between = fill(&mut random, &FRAME_GAP);
+            let again = if at % 5 == 1 {
+                fill(&mut random, &FRAME_BINARY)
             } else {
                 binary
             };
-            let offset = pick(&mut random, FRAME_OFFSETS);
-            let symbol = pick(&mut random, FRAME_SYMBOLS);
+            let offset = fill(&mut random, &FRAME_OFFSET);
+            let symbol = fill(&mut random, &FRAME_SYMBOL);
             format!("{number}{gap}{binary}{between}{again}{offset}{symbol}")
         };
         if at % 3 == 1 {
@@ -438,8 +466,8 @@ fn drawn_frame_lines(count: usize, seed: u64) -> Vec<String> {
 }
 
 /// One of a slot's pieces, at random.
-fn pick(random: &mut StdRng, slot: &[&'static str]) -> &'static str {
-    slot[random.gen_range(0..slot.len())]
+fn pick(random: &mut StdRng, pieces: &[&'static str]) -> &'static str {
+    pieces[random.gen_range(0..pieces.len())]
 }
 
 #[test]

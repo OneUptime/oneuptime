@@ -287,11 +287,11 @@ fn read_architecture_and_uuid(
     ))
 }
 
-/// `^0x([0-9a-fA-F]{1,16})\s+-\s+0x([0-9a-fA-F]{1,16})\s+(.+?)\s+(\S+)\s+<([0-9a-fA-F-]{32,36})>\s*(.*)$`
-/// - a binary image as KSCrash writes it, or `None`. The name is the shortest that leaves an
-/// architecture and a UUID after it, and may hold spaces. Only when no run of white space after
-/// its first word leads to them may the name be one white space character of the run before it,
-/// as the pattern let it be.
+/// A binary image as KSCrash writes it, or `None`:
+/// `^0x([0-9a-fA-F]{1,16})\s+-\s+0x([0-9a-fA-F]{1,16})\s+(.+?)\s+(\S+)\s+<([0-9a-fA-F-]{32,36})>\s*(.*)$`.
+/// The name is the shortest that leaves an architecture and a UUID after it, and may hold
+/// spaces. Only when no run of white space after its first word leads to them may the name be
+/// one white space character of the run before it, as the pattern let it be.
 fn read_kscrash_image(line: &[char]) -> Option<KsCrashImage> {
     let load_end = address_end(line, 0)?;
     let dash = run_end(line, load_end, is_ws);
@@ -558,9 +558,7 @@ pub fn read_apple_frame_line(line: &str, line_index: usize) -> Option<AppleCrash
         let binary_name = js_trim(&string_of(&spaced[..address_start])).to_string();
         let address = read_hex(&hex);
         let mut position = js_trim(&string_of(&spaced[match_end..])).to_string();
-        let Some(address) = address.filter(|_| !binary_name.is_empty()) else {
-            return None;
-        };
+        let address = address.filter(|_| !binary_name.is_empty())?;
 
         let position_chars: Vec<char> = position.chars().collect();
         if let Some(beside) = read_side_by_side_symbol(&position_chars) {
