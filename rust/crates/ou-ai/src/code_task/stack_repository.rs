@@ -54,7 +54,7 @@ fn location_end(line: &[u8], first_dot: usize, run_end: usize) -> Option<usize> 
 
 /// The paths a line names with a line number after them (`findPathsWithLineNumber`):
 /// `/app/src/x.ts:12`, as Node, Ruby, Go and Java write a frame.
-fn paths_with_line_number(line: &str) -> Vec<&str> {
+pub(crate) fn paths_with_line_number(line: &str) -> Vec<&str> {
     let bytes = line.as_bytes();
     let mut paths = Vec::new();
     let mut position = 0usize;
@@ -222,17 +222,36 @@ pub(crate) fn merge_candidate_paths(primary: &[String], secondary: &[String]) ->
     merged
 }
 
-/// A repository's files by the name each ends with.
-struct Files<'a> {
-    by_name: HashMap<&'a str, Vec<&'a str>>,
+/// A repository's files by the name each ends with (`RepositoryMatchState`'s `basenameCounts`
+/// and `treePathsByBasename`): indexed once, then looked through for as many traces as are
+/// asked about.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IndexedFiles {
+    by_name: HashMap<String, Vec<String>>,
 }
 
-impl<'a> Files<'a> {
-    fn of(paths: &'a [String]) -> Self {
-        let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+/// The longest end of a trace's path found among a repository's files
+/// (`CandidateSuffixMatch`).
+#[derive(Debug)]
+struct SuffixMatch<'a> {
+    /// The end of the path that was found (`matchedSuffix`).
+    suffix: String,
+    /// How many segments it has (`matchedSegmentCount`).
+    segments: usize,
+    /// The files it is the end of (`matchedTreePaths`).
+    files: Vec<&'a str>,
+}
+
+impl IndexedFiles {
+    /// `paths`, by the name each ends with (`buildRepositoryMatchState`).
+    pub(crate) fn of(paths: &[String]) -> Self {
+        let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
         for path in paths {
             let name = path.rsplit('/').next().unwrap_or(path);
-            by_name.entry(name).or_default().push(path);
+            by_name
+                .entry(name.to_string())
+                .or_default()
+                .push(path.clone());
         }
         Self { by_name }
     }
@@ -241,57 +260,141 @@ impl<'a> Files<'a> {
         self.by_name.get(name).map_or(0, Vec::len)
     }
 
-    /// How many segments the longest end of `path` found here has
-    /// (`matchCandidateAgainstRepository`).
-    fn matched_segments(&self, path: &str) -> Option<usize> {
+    /// The longest end of `path` found here (`matchCandidateAgainstRepository`):
+    /// `src/billing/charge.ts` is tried whole, then `billing/charge.ts`, then `charge.ts`.
+    fn longest_match(&self, path: &str) -> Option<SuffixMatch<'_>> {
         let segments: Vec<&str> = path.split('/').collect();
-        let named = self.by_name.get(segments.last()?)?;
+        let name = segments.last().filter(|name| !name.is_empty())?;
+        let named = self.by_name.get(*name)?;
         (0..segments.len()).find_map(|start| {
             let suffix = segments.get(start..)?.join("/");
             let within = format!("/{suffix}");
-            named
+            let files: Vec<&str> = named
                 .iter()
-                .any(|known| **known == suffix || known.ends_with(&within))
-                .then_some(segments.len() - start)
+                .map(String::as_str)
+                .filter(|known| *known == suffix || known.ends_with(&within))
+                .collect();
+            (!files.is_empty()).then(|| SuffixMatch {
+                segments: segments.len() - start,
+                suffix,
+                files,
+            })
         })
     }
+}
+
+/// How a trace's files matched the repository they are in (the winner of
+/// `resolveViaStackTrace`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TraceMatch {
+    /// The repository, by its place among those looked through.
+    pub(crate) index: usize,
+    /// The ends of the trace's paths found in its files, each once, in the trace's order
+    /// (`matchedSuffixes`): what the evidence names.
+    pub(crate) matched: Vec<String>,
+    /// The folder every file they matched is in, by whole segments (`deepestCommonPrefix`):
+    /// `services/checkout` for `services/checkout/src/x.ts` matched by `src/x.ts`. None when
+    /// one of them is at the repository's root, or they share none.
+    pub(crate) folder: Option<String>,
 }
 
 /// The repository `candidates` are in (`resolveViaStackTrace`), by its place among
 /// `repositories` - each one's files; none when they are in none of them, or in two alike.
 pub(crate) fn repository_of(candidates: &[String], repositories: &[&[String]]) -> Option<usize> {
-    let files: Vec<Files<'_>> = repositories.iter().map(|paths| Files::of(paths)).collect();
-    let mut scored: Vec<(usize, usize, usize)> = files
+    let indexed: Vec<IndexedFiles> = repositories
+        .iter()
+        .map(|paths| IndexedFiles::of(paths))
+        .collect();
+    let indexed: Vec<&IndexedFiles> = indexed.iter().collect();
+    match_of(candidates, &indexed).map(|found| found.index)
+}
+
+/// The repository `candidates` are in, with the ends of their paths it has and the folder
+/// they are in (`resolveViaStackTrace`): none when they are in none of `repositories`, or in
+/// two alike.
+pub(crate) fn match_of(
+    candidates: &[String],
+    repositories: &[&IndexedFiles],
+) -> Option<TraceMatch> {
+    let mut scored: Vec<(usize, usize, usize, Vec<SuffixMatch<'_>>)> = repositories
         .iter()
         .enumerate()
         .filter_map(|(index, own)| {
-            let matches: Vec<usize> = candidates
+            let matches: Vec<SuffixMatch<'_>> = candidates
                 .iter()
                 .filter_map(|path| {
-                    let segments = own.matched_segments(path)?;
-                    if segments >= STRONG_MATCH_MIN_SEGMENTS {
-                        return Some(segments);
+                    let found = own.longest_match(path)?;
+                    if found.segments >= STRONG_MATCH_MIN_SEGMENTS {
+                        return Some(found);
                     }
-                    let name = path.rsplit('/').next().unwrap_or(path);
+                    // A bare name, the whole of what was found, is weak evidence.
+                    let name = found.suffix.as_str();
                     let is_only_here = own.count_named(name) == 1
-                        && files
+                        && repositories
                             .iter()
                             .enumerate()
                             .all(|(other, files)| other == index || files.count_named(name) == 0);
-                    is_only_here.then_some(segments)
+                    is_only_here.then_some(found)
                 })
                 .collect();
-            (!matches.is_empty()).then(|| (matches.len(), matches.iter().sum(), index))
+            let depth = matches.iter().map(|found| found.segments).sum();
+            (!matches.is_empty()).then_some((matches.len(), depth, index, matches))
         })
         .collect();
-    scored.sort_by_key(|&(count, depth, _)| Reverse((count, depth)));
-    match scored.as_slice() {
-        [(found, depth, _), (next, next_depth, _), ..] if (found, depth) == (next, next_depth) => {
-            None
-        }
-        [(_, _, index), ..] => Some(*index),
-        [] => None,
+    scored.sort_by_key(|(count, depth, _, _)| Reverse((*count, *depth)));
+    let mut scored = scored.into_iter();
+    let (count, depth, index, matches) = scored.next()?;
+    // A tie is not guessed at.
+    if scored
+        .next()
+        .is_some_and(|(next, next_depth, _, _)| (next, next_depth) == (count, depth))
+    {
+        return None;
     }
+    let mut matched: Vec<String> = Vec::new();
+    let mut folders: Vec<&str> = Vec::new();
+    for found in &matches {
+        for file in &found.files {
+            folders.push(
+                file.strip_suffix(found.suffix.as_str())
+                    .and_then(|folder| folder.strip_suffix('/'))
+                    .unwrap_or(""),
+            );
+        }
+        if !matched.contains(&found.suffix) {
+            matched.push(found.suffix.clone());
+        }
+    }
+    Some(TraceMatch {
+        index,
+        matched,
+        folder: deepest_common_folder(&folders),
+    })
+}
+
+/// The folder all of `folders` are in, by whole segments (`deepestCommonPrefix`): a file at the
+/// root is in "", which has none in common with any other.
+fn deepest_common_folder(folders: &[&str]) -> Option<String> {
+    let mut common: Option<Vec<&str>> = None;
+    for folder in folders {
+        let segments: Vec<&str> = if folder.is_empty() {
+            Vec::new()
+        } else {
+            folder.split('/').collect()
+        };
+        common = Some(match common {
+            None => segments,
+            Some(common) => common
+                .iter()
+                .zip(&segments)
+                .take_while(|(shared, other)| shared == other)
+                .map(|(shared, _)| *shared)
+                .collect(),
+        });
+    }
+    common
+        .filter(|common| !common.is_empty())
+        .map(|common| common.join("/"))
 }
 
 #[cfg(test)]
@@ -358,6 +461,67 @@ mod tests {
             None
         );
         assert_eq!(repository_of(&[], &repositories), None);
+    }
+
+    #[test]
+    fn a_match_names_the_ends_of_the_paths_it_found_and_the_folder_they_are_in() {
+        let checkout = files(&[
+            "services/checkout/src/cart/total.ts",
+            "services/checkout/src/server.ts",
+            "README.md",
+        ]);
+        let billing = files(&["src/billing/charge.ts", "src/billing/refund.ts"]);
+        let indexed = [IndexedFiles::of(&checkout), IndexedFiles::of(&billing)];
+        let repositories: Vec<&IndexedFiles> = indexed.iter().collect();
+        assert_eq!(
+            match_of(
+                &files(&["src/cart/total.ts", "src/server.ts", "src/cart/total.ts"]),
+                &repositories
+            ),
+            Some(TraceMatch {
+                index: 0,
+                matched: files(&["src/cart/total.ts", "src/server.ts"]),
+                folder: Some("services/checkout".to_string()),
+            })
+        );
+        // Files at the repository's root are in no folder.
+        assert_eq!(
+            match_of(&files(&["app/src/billing/charge.ts"]), &repositories),
+            Some(TraceMatch {
+                index: 1,
+                matched: files(&["src/billing/charge.ts"]),
+                folder: None,
+            })
+        );
+        // A bare name found once, and nowhere else, counts; its folder is where it is.
+        assert_eq!(
+            match_of(&files(&["dist/total.ts"]), &repositories).map(|found| found.folder),
+            Some(Some("services/checkout/src/cart".to_string()))
+        );
+        assert_eq!(match_of(&files(&["gone.ts"]), &repositories), None);
+    }
+
+    #[test]
+    fn the_folder_of_files_in_two_folders_is_the_part_they_share() {
+        assert_eq!(
+            deepest_common_folder(&["services/checkout", "services/checkout"]),
+            Some("services/checkout".to_string())
+        );
+        assert_eq!(
+            deepest_common_folder(&["services/checkout/src", "services/billing"]),
+            Some("services".to_string())
+        );
+        assert_eq!(
+            deepest_common_folder(&["services/checkout", "apps/web"]),
+            None
+        );
+        assert_eq!(deepest_common_folder(&["services/checkout", ""]), None);
+        assert_eq!(deepest_common_folder(&[]), None);
+        // By whole segments: billing-v2 is not billing.
+        assert_eq!(
+            deepest_common_folder(&["services/billing", "services/billing-v2"]),
+            Some("services".to_string())
+        );
     }
 
     fn frame(file_name: &str, original: Option<&str>) -> ResolvedStackFrame {

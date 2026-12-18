@@ -6,7 +6,9 @@
 //! OneUptime asked AI to do in the code of the repositories the caller may read, as Code lists
 //! it, and `list_auto_remediation_suggestions`, which
 //! lists the fixes OneUptime AI proposed for the incidents and alerts the caller sees, and
-//! `confirm_or_dismiss_insight`, which records whether an insight the caller may read was real.
+//! `confirm_or_dismiss_insight`, which records whether an insight the caller may read was real,
+//! and `start_code_task`, which asks AI to work in a repository's code as Code's request box
+//! does, held to what asking there is held to.
 //!
 //! As in Node, a tool runs as its caller - a project's API key, or a client signed in to a
 //! project with read and write access - and in that project alone: never as the Master API Key,
@@ -28,6 +30,7 @@ use ou_ai::code_task::task_list::{
     read_task_list, read_task_search, TaskList, TaskListRepositories, TaskListRequest, ALL_TASKS,
     TASK_LIST_FILTERS,
 };
+use ou_ai::code_task::{read_task_branch, read_task_message, CodeTaskApiState};
 use ou_ai::{
     AiInsightAction, AiPipelineStore, PgAiPipelinesStore, RedactionOptions, ToolResultSerializer,
 };
@@ -151,6 +154,7 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
             | LIST_CODE_TASKS_TOOL_NAME
             | LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME
             | CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME
+            | START_CODE_TASK_TOOL_NAME
     )
 }
 
@@ -251,6 +255,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         required_permissions: Vec::new(),
         readable_columns: Vec::new(),
         is_analytics: false,
+    }, McpToolDescriptor {
+        name: START_CODE_TASK_TOOL_NAME.to_owned(),
+        description: "Start an AI Code Task in a connected repository to investigate or fix code and open a pull request. Checks CodeTaskAccess and Project.enableAi.".to_owned(),
+        input_schema: start_code_task_input_schema(),
+        // `writeToolAnnotations({ openWorld: true })`.
+        annotations: ToolAnnotations {
+            title: "Start Code Task".to_owned(),
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: true,
+        },
+        access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
     }]
 }
 
@@ -305,6 +328,9 @@ pub(crate) struct ClosedLoopTools<'a> {
     pub(crate) dashboard_base_url: Option<&'a str>,
     /// The products this server switches off; all are on without it.
     pub(crate) products: Option<&'a ServerProducts>,
+    /// The Code product, which `start_code_task` asks AI in a repository through; none on a
+    /// server that does not serve Code's routes.
+    pub(crate) code_tasks: Option<&'a CodeTaskApiState>,
 }
 
 impl ClosedLoopTools<'_> {
@@ -326,6 +352,7 @@ impl ClosedLoopTools<'_> {
             CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME => {
                 Some(self.confirm_or_dismiss_insight(ctx, arguments).await)
             }
+            START_CODE_TASK_TOOL_NAME => Some(self.start_code_task(ctx, arguments).await),
             _ => None,
         }
     }
@@ -1653,46 +1680,8 @@ impl ClosedLoopTools<'_> {
             })?;
 
         // The insight as the caller reads it, in their project, and only if they may read the
-        // AI runs that triaged and fixed it (`AIRunOutputReadFilter.applyToRunKey`).
-        let reader = AiRunReader::of(&caller.props);
-        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
-            true => Vec::new(),
-            false => INSIGHT_RUN_KEYS
-                .iter()
-                .map(|column| {
-                    ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
-                        column: (*column).to_owned(),
-                        reader: reader.clone(),
-                    })
-                })
-                .collect(),
-        };
-        let table = find_table("AIInsight")
-            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
-        let query = Map::from_iter([
-            ("_id".to_owned(), json!(insight_id.to_string())),
-            ("projectId".to_owned(), json!(caller.project_id)),
-        ]);
-        let mut find = FindBy::new(query, caller.props.clone());
-        find.select = Some(
-            ["_id", "projectId", "title", "status"]
-                .into_iter()
-                .map(|column| (column.to_owned(), json!(true)))
-                .collect(),
-        );
-        find.limit = 1;
-        find.narrowed_by = narrowing;
-        let found = self
-            .service
-            .find_with(table, find)
-            .await
-            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
-        let seen = found.rows.first().is_some_and(|row| {
-            row.get("projectId")
-                .and_then(ou_db_pg::relation_id::read)
-                .is_none_or(|project| project.eq_ignore_ascii_case(&caller.project_id))
-        });
-        if !seen {
+        // AI runs that triaged and fixed it.
+        if !self.sees_insight(&caller, insight_id).await? {
             return Err(refusal(404, INSIGHT_NOT_FOUND));
         }
 
@@ -1731,6 +1720,205 @@ impl ClosedLoopTools<'_> {
             "status": updated.status,
             "citation": citation,
         }))
+    }
+}
+
+// ============================================================================
+// `start_code_task` (`handleStartCodeTask`)
+// ============================================================================
+
+/// `start_code_task`: asks AI to investigate or fix code in a repository, as Code's own request
+/// box asks.
+pub const START_CODE_TASK_TOOL_NAME: &str = "start_code_task";
+
+/// The arguments `start_code_task` takes (`assertAllowedKeys`).
+const START_CODE_TASK_ARGUMENTS: [&str; 6] = [
+    "repositoryId",
+    "message",
+    "baseBranch",
+    "incidentId",
+    "alertId",
+    "aiInsightId",
+];
+
+fn start_code_task_input_schema() -> Value {
+    let id = |description: &str| json!({ "type": "string", "description": description });
+    json!({
+        "type": "object",
+        "properties": {
+            "repositoryId": id("CodeRepository UUID."),
+            "message": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Instructions for the AI agent.",
+            },
+            "baseBranch": id("Optional base branch name."),
+            "incidentId": id("Incident UUID context."),
+            "alertId": id("Alert UUID context."),
+            "aiInsightId": id("AIInsight UUID context."),
+        },
+        "required": ["repositoryId", "message"],
+        "additionalProperties": false,
+    })
+}
+
+impl ClosedLoopTools<'_> {
+    /// Whether the caller may read the insight `insight_id` of their project: as they read it,
+    /// and only if they may read the AI runs that triaged and fixed it
+    /// (`AIRunOutputReadFilter.applyToRunKey` on `triageAiRunId` and `fixAiRunId`).
+    async fn sees_insight(
+        &self,
+        caller: &ToolCaller,
+        insight_id: Uuid,
+    ) -> Result<bool, McpToolFailure> {
+        let reader = AiRunReader::of(&caller.props);
+        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
+            true => Vec::new(),
+            false => INSIGHT_RUN_KEYS
+                .iter()
+                .map(|column| {
+                    ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
+                        column: (*column).to_owned(),
+                        reader: reader.clone(),
+                    })
+                })
+                .collect(),
+        };
+        let table = find_table("AIInsight")
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let query = Map::from_iter([
+            ("_id".to_owned(), json!(insight_id.to_string())),
+            ("projectId".to_owned(), json!(caller.project_id)),
+        ]);
+        let mut find = FindBy::new(query, caller.props.clone());
+        find.select = Some(
+            ["_id", "projectId", "title", "status"]
+                .into_iter()
+                .map(|column| (column.to_owned(), json!(true)))
+                .collect(),
+        );
+        find.limit = 1;
+        find.narrowed_by = narrowing;
+        let found = self
+            .service
+            .find_with(table, find)
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
+        Ok(found.rows.first().is_some_and(|row| {
+            row.get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_none_or(|project| project.eq_ignore_ascii_case(&caller.project_id))
+        }))
+    }
+
+    /// `start_code_task` (`handleStartCodeTask`): a task in a repository the caller may read and
+    /// ask AI to work in, while AI can work there - with the incident and alert it names as its
+    /// context, read as the caller reads them, on behalf of an insight they may read.
+    async fn start_code_task(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            START_CODE_TASK_TOOL_NAME,
+            &START_CODE_TASK_ARGUMENTS,
+            arguments,
+        )?;
+        let (Some(auth), Some(code)) = (self.auth, self.code_tasks) else {
+            return Err(McpToolFailure::from(not_run_message(
+                START_CODE_TASK_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, FAMILY).await?;
+        // `ServerProducts.assertProductIsOn(ProductKey.Code)`.
+        if let Some(products) = self.products {
+            if let Some(off) = products.first_off(&[ProductKey::Code]).await {
+                return Err(refusal(403, product_off_message(off)));
+            }
+        }
+        let read_failed = |error: DbError| redacted_refusal(status_of(&error), &error.to_string());
+        let repository_id = read_required_uuid(arguments, "repositoryId")?;
+        let message = read_task_message(arguments.get("message")).map_err(read_failed)?;
+        let picked_branch = read_task_branch(arguments.get("baseBranch")).map_err(read_failed)?;
+        let incident_id = read_optional_uuid(arguments, "incidentId")?;
+        let alert_id = read_optional_uuid(arguments, "alertId")?;
+        let insight_id = read_optional_uuid(arguments, "aiInsightId")?;
+        let project = Uuid::parse_str(&caller.project_id)
+            .map_err(|_| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+
+        // The repository as the caller reads it, held to what asking in Code is held to, and
+        // the incident and alert read into the task's context as the caller reads them.
+        let records: Vec<(&'static str, Uuid)> = incident_id
+            .map(|id| ("Incident", id))
+            .into_iter()
+            .chain(alert_id.map(|id| ("Alert", id)))
+            .collect();
+        let prepared = code
+            .prepare_agent_task(&caller.props, project, repository_id, &records)
+            .await
+            .map_err(read_failed)?;
+        // The insight, only when the caller may read it and the runs behind it.
+        if let Some(id) = insight_id {
+            if !self.sees_insight(&caller, id).await? {
+                return Err(refusal(404, INSIGHT_NOT_FOUND));
+            }
+        }
+        let repository = prepared.repository_id().to_string();
+        let repository_name = prepared.repository_name().map(str::to_owned);
+        let started = code
+            .start_prepared_task(
+                &caller.props,
+                project,
+                prepared,
+                &message,
+                picked_branch,
+                insight_id,
+            )
+            .await
+            .map_err(read_failed)?;
+
+        let task_id = started.task_id.to_string();
+        let title = redact_text(Some(&started.title), None);
+        let mut answer = Map::new();
+        answer.insert("success".to_owned(), json!(true));
+        answer.insert("tool".to_owned(), json!(START_CODE_TASK_TOOL_NAME));
+        answer.insert("taskId".to_owned(), json!(task_id));
+        answer.insert("repositoryId".to_owned(), json!(repository));
+        answer.insert(
+            "repositoryName".to_owned(),
+            repository_name
+                .filter(|name| !name.is_empty())
+                .map_or(Value::Null, |name| json!(name)),
+        );
+        answer.insert("status".to_owned(), json!(started.status));
+        answer.insert(
+            "title".to_owned(),
+            match title.text.is_empty() {
+                true => Value::Null,
+                false => json!(title.text),
+            },
+        );
+        if let Some(branch) = &started.base_branch {
+            answer.insert("baseBranch".to_owned(), json!(branch));
+        }
+        if let Some(id) = insight_id {
+            answer.insert("aiInsightId".to_owned(), json!(id.to_string()));
+        }
+        answer.insert("redactionCount".to_owned(), json!(title.count));
+        let label = match title.text.is_empty() {
+            true => task_id.clone(),
+            false => title.text.clone(),
+        };
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!("Code Task started: {label}")),
+        )]);
+        let sub_path = format!("code/task/{}", encode_uri_component(&task_id));
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        answer.insert("citation".to_owned(), Value::Object(citation));
+        Ok(Value::Object(answer))
     }
 }
 
@@ -2092,7 +2280,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 5] = [
+        let tools: [(&str, Value, &[&str]); 6] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -2118,6 +2306,11 @@ mod tests {
                 confirm_or_dismiss_insight_input_schema(),
                 &CONFIRM_OR_DISMISS_INSIGHT_ARGUMENTS,
             ),
+            (
+                START_CODE_TASK_TOOL_NAME,
+                start_code_task_input_schema(),
+                &START_CODE_TASK_ARGUMENTS,
+            ),
         ];
         for (tool, schema, arguments) in tools {
             let mut named: Vec<&str> = schema["properties"]
@@ -2135,7 +2328,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 5);
+        assert_eq!(listed.len(), 6);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
     }
 

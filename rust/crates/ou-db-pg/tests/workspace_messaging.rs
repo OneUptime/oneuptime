@@ -323,3 +323,41 @@ fn an_slo_record_carries_what_moved_for_it() {
         SloChanges::default()
     );
 }
+
+/// A message about many records counts them in its heading and names the first twenty, as
+/// Node's `getMarkdownOfMany` did: only the heading's first `{count}`, so a name that has the
+/// word in it is left as it is.
+#[test]
+fn a_message_of_many_names_twenty_and_counts_the_rest() {
+    let record = WorkspaceRecord::new(PROJECT, WorkspaceEventType::Monitor, "m");
+    let said: Vec<WorkspaceMessageOfMany> = (1..=23)
+        .map(|n| WorkspaceMessageOfMany {
+            message: WorkspaceMessage::new(record.clone(), format!("Monitor {n} alone")),
+            say_together_as: "offline".to_string(),
+            heading: "🔴 Changed the State of **{count} Monitors** to **{count}**:".to_string(),
+            line: format!("[Monitor {n}](https://ou.test/{n})"),
+        })
+        .collect();
+    let all: Vec<&WorkspaceMessageOfMany> = said.iter().collect();
+
+    let markdown = WorkspaceMessageOfMany::markdown_of(&all);
+    assert!(
+        markdown.starts_with(
+            "🔴 Changed the State of **23 Monitors** to **{count}**:\n- [Monitor 1](https://ou.test/1)\n"
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.ends_with("- [Monitor 20](https://ou.test/20)\n\n_And 3 more._"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("Monitor 21"), "{markdown}");
+
+    assert_eq!(
+        WorkspaceMessageOfMany::markdown_of(&all[..2]),
+        "🔴 Changed the State of **2 Monitors** to **{count}**:\n\
+         - [Monitor 1](https://ou.test/1)\n\
+         - [Monitor 2](https://ou.test/2)"
+    );
+    assert_eq!(WorkspaceMessageOfMany::markdown_of(&[]), "");
+}

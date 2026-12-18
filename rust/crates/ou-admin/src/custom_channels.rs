@@ -11,9 +11,14 @@
 //! that are on, and says of each that is failing: to fix when it pages
 //! everyone, worth a look otherwise. Only OneUptime's own words are kept in
 //! the column, never the service's answer, which can carry the URL.
+//!
+//! Custom channels are an Enterprise feature: while it is not active, nothing
+//! is sent to them, so nothing is read of them either
+//! ([`read_custom_channels_that_are_on`]).
 
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
+use ou_db_pg::enterprise_features::{custom_channels_are_active, EnterpriseFeatures};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -118,7 +123,20 @@ pub fn fact_of(
 /// A channel as read: its id, name, whether it pages everyone, and its health.
 type ChannelRow = (Uuid, Option<String>, Option<bool>, Option<Value>);
 
-/// The channels that are on (`CustomChannelHealthReader.readChannelsThatAreOn`).
+/// The channels that are on, and how their pages go, while custom channels are active
+/// (`CustomChannelHealthReader.readChannelsThatAreOn`): `None` while they are not - nothing is
+/// sent to them then, so how their pages last went is not news.
+pub async fn read_custom_channels_that_are_on(
+    pool: &PgPool,
+    features: &dyn EnterpriseFeatures,
+) -> Result<Option<Vec<CustomChannelFact>>, String> {
+    if !custom_channels_are_active(features) {
+        return Ok(None);
+    }
+    read_custom_channels(pool).await.map(Some)
+}
+
+/// The channels that are on, whether custom channels are active or not.
 pub async fn read_custom_channels(pool: &PgPool) -> Result<Vec<CustomChannelFact>, String> {
     let rows: Vec<ChannelRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "pageEveryoneByDefault", "deliveryHealth"

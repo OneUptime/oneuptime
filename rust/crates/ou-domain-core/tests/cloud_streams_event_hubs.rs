@@ -7,7 +7,11 @@
 //! - a later read carries on from the stored offsets, and from the earliest again where an
 //!   offset is no longer the partition's;
 //! - a refused token is no access, said on the namespace; events the caller could not take fail
-//!   the read, and their partition's offset stays.
+//!   the read, and their partition's offset stays;
+//! - a connection's read (`CloudStream:ReadEventHubs`, on PostgreSQL) ingests its events as the
+//!   project's metrics and logs, keeps where it got to and says what came from where on the
+//!   connection; the next read carries on from there; a project that may not take telemetry is
+//!   not read, and events the ingest could not take are read again.
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -25,6 +29,10 @@ use ou_domain_core::cloud_streams::event_hubs::{
 };
 use ou_domain_core::cloud_streams::kafka_client::KafkaClientError;
 use ou_domain_core::cloud_streams::kafka_protocol::{crc32c, KafkaReader, KafkaWriter};
+use ou_domain_core::cloud_streams::reader::{
+    self, read_azure, CloudStreamReadOutcome, StreamAdmission, StreamReadDeps, StreamReadStatus,
+};
+use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -109,6 +117,18 @@ async fn handle(
                 { "name": "oneuptime-00000000-eastus", "properties": { "provisioningState": "Succeeded" } },
                 { "name": "OneUptime-8f3c2a1b-EastUS", "properties": { "provisioningState": "Succeeded" } },
                 { "name": "oneuptime-8f3c2a1b-centralus" }
+            ]}),
+        );
+    }
+    if path
+        == format!(
+            "/azure/subscriptions/{READ_SUBSCRIPTION}/resourceGroups/oneuptime-stream-8f3c2a1b/providers/Microsoft.EventHub/namespaces"
+        )
+    {
+        return answer(
+            StatusCode::OK,
+            json!({ "value": [
+                { "name": NAMESPACE, "properties": { "provisioningState": "Succeeded" } }
             ]}),
         );
     }
@@ -667,5 +687,286 @@ async fn a_refused_token_is_no_access_and_events_not_taken_fail_the_read() -> Te
         Err("Events read could not be handed on: the telemetry queue is full".to_string())
     );
     assert!(full.offsets.lock().is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The read of a connection, end to end (#14928, Node's `CloudStreamReader.readAzure`)
+// ---------------------------------------------------------------------------------------
+
+/// The subscription a reader test's event hubs are in: its group holds the one namespace.
+const READ_SUBSCRIPTION: &str = "22222222-2222-3333-4444-555555555555";
+const SECRET: &str = "event-hubs-test-secret";
+const VM: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01";
+const METRIC_EVENT: &str = r#"{"records":[{"resourceId":"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/RESOURCEGROUPS/WEB/PROVIDERS/MICROSOFT.COMPUTE/VIRTUALMACHINES/WEB-01","metricName":"Percentage CPU","timeGrain":"PT1M","time":"2026-12-18T10:00:00.0000000Z","count":1,"total":42.5,"average":42.5}]}"#;
+const LOG_EVENT: &str = r#"{"records":[{"time":"2026-12-18T10:00:01Z","resourceId":"/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01","category":"Administrative","operationName":"Microsoft.Compute/virtualMachines/restart/action","resultType":"Success","level":"Informational"}]}"#;
+
+/// What the read handed the ingest; it refuses all while `refuse` is set.
+#[derive(Debug, Default)]
+struct RecordingIngest {
+    metrics: Mutex<Vec<Value>>,
+    logs: Mutex<Vec<Value>>,
+    refuse: Mutex<bool>,
+}
+
+#[async_trait]
+impl TelemetryImporter for RecordingIngest {
+    async fn import_metrics(
+        &self,
+        _project_id: Uuid,
+        _source_id: &str,
+        payload: &Value,
+    ) -> Result<usize, String> {
+        if *self.refuse.lock() {
+            return Err("the telemetry queue is full".to_string());
+        }
+        self.metrics.lock().push(payload.clone());
+        Ok(1)
+    }
+
+    async fn import_logs(
+        &self,
+        _project_id: Uuid,
+        _source_id: &str,
+        payload: &Value,
+    ) -> Result<usize, String> {
+        if *self.refuse.lock() {
+            return Err("the telemetry queue is full".to_string());
+        }
+        self.logs.lock().push(payload.clone());
+        Ok(1)
+    }
+
+    async fn admit(&self, _project_id: Uuid) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// Admits a project while `admit` is set.
+struct Admission {
+    admit: Mutex<bool>,
+}
+
+#[async_trait]
+impl StreamAdmission for Admission {
+    async fn is_admitted(&self, _project_id: Uuid) -> Result<bool, String> {
+        Ok(*self.admit.lock())
+    }
+}
+
+struct World {
+    pool: sqlx::PgPool,
+    clouds: Clouds,
+    connector: FakeConnector,
+    ingest: RecordingIngest,
+    admission: Admission,
+}
+
+impl World {
+    async fn read(&self) -> CloudStreamReadOutcome {
+        let deps = StreamReadDeps {
+            pool: &self.pool,
+            clouds: &self.clouds,
+            connector: &self.connector,
+            importer: &self.ingest,
+            admission: &self.admission,
+            cache: None,
+            encryption_secret: SECRET,
+            previous_encryption_secret: None,
+        };
+        reader::reset();
+        read_azure(
+            &deps,
+            Uuid::parse_str(CONNECTION).unwrap_or_default(),
+            chrono::Utc::now(),
+        )
+        .await
+    }
+
+    async fn stream(&self) -> Result<(Value, Value), AnyError> {
+        let row: (Option<Value>, Option<Value>) = sqlx::query_as(
+            r#"SELECT "streamState", "streamSummary" FROM "CloudConnection" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(CONNECTION)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((row.0.unwrap_or(Value::Null), row.1.unwrap_or(Value::Null)))
+    }
+}
+
+async fn world(pool: sqlx::PgPool) -> Result<World, AnyError> {
+    let (_fake, base) = start_fake_azure().await?;
+    let project_id = Uuid::new_v4();
+    let connection_id = Uuid::parse_str(CONNECTION)?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Streams', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("streams-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
+               "config", "secrets", "isEnabled", "streamKeyCreatedAt", "streamState", "pullState")
+           VALUES ($1, 1, $2, 'Production Azure', 'azure', $3, $4, TRUE, now(), $5, $6)"#,
+    )
+    .bind(connection_id)
+    .bind(project_id)
+    .bind(json!({ "tenantId": "contoso.onmicrosoft.com", "clientId": "22222222-3333-4444-5555-666666666666" }))
+    .bind(ou_crypto::encrypt(&json!({ "clientSecret": "s3cret" }).to_string(), SECRET))
+    .bind(json!({ "hostSubscriptionId": READ_SUBSCRIPTION, "offsets": {} }))
+    .bind(json!({ "azureMetricDefinitions": { "Microsoft.Compute/virtualMachines": { "metrics": [
+        { "name": "Percentage CPU", "aggregation": "Average", "unit": "Percent", "grain": "PT1M" }
+    ]}}}))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudResourceType", "providerResourceId",
+               "telemetryAttributes", "cloudRegion", "cloudAccountId", "cloudResourceGroup",
+               "cloudConnectionId", "version")
+           VALUES ($1, 'web-01', 'web-01', 'azure:web-01', 'resource', 'azure',
+               'Microsoft.Compute/virtualMachines', $2, $3, 'westeurope',
+               '11111111-2222-3333-4444-555555555555', 'web', $4, 1)"#,
+    )
+    .bind(project_id)
+    .bind(VM)
+    .bind(json!({ "azuremonitor.resource_id": VM }))
+    .bind(connection_id)
+    .execute(&pool)
+    .await?;
+    Ok(World {
+        pool,
+        clouds: clouds(&base)?,
+        connector: FakeConnector {
+            broker: Arc::new(Broker {
+                partitions: BTreeMap::from([
+                    (0, (0, vec![METRIC_EVENT, LOG_EVENT])),
+                    (1, (0, vec![])),
+                ]),
+                token: HUB_TOKEN,
+                tokens: Mutex::new(Vec::new()),
+            }),
+            dialed: Mutex::new(Vec::new()),
+        },
+        ingest: RecordingIngest::default(),
+        admission: Admission {
+            admit: Mutex::new(true),
+        },
+    })
+}
+
+fn attribute<'a>(attributes: &'a Value, key: &str) -> Option<&'a Value> {
+    attributes
+        .as_array()?
+        .iter()
+        .find(|attribute| attribute["key"] == key)
+        .map(|attribute| &attribute["value"])
+}
+
+#[tokio::test]
+async fn a_read_ingests_the_connections_events_and_keeps_where_it_got_to() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+
+    let outcome = w.read().await;
+    assert_eq!(
+        outcome,
+        CloudStreamReadOutcome {
+            status: StreamReadStatus::Read,
+            events: 2,
+            reason: None,
+        }
+    );
+    // The metric is the read's own series, on the connection's telemetry service.
+    let metrics = w.ingest.metrics.lock().clone();
+    assert_eq!(metrics.len(), 1);
+    let resource = &metrics[0]["resourceMetrics"][0];
+    let metric = &resource["scopeMetrics"][0]["metrics"][0];
+    assert_eq!(metric["name"], "azure_percentage_cpu_average");
+    assert_eq!(metric["gauge"]["dataPoints"][0]["asDouble"], 42.5);
+    assert_eq!(
+        attribute(
+            &resource["resource"]["attributes"],
+            "oneuptime.cloud.connection.id"
+        ),
+        Some(&json!({ "stringValue": CONNECTION }))
+    );
+    assert!(
+        attribute(&resource["resource"]["attributes"], "service.name")
+            .and_then(|value| value["stringValue"].as_str())
+            .is_some_and(|name| !name.is_empty())
+    );
+    // The log is filed under the resource the reads hold, its record kept whole.
+    let logs = w.ingest.logs.lock().clone();
+    assert_eq!(logs.len(), 1);
+    let log = &logs[0]["resourceLogs"][0];
+    assert_eq!(
+        attribute(&log["resource"]["attributes"], "cloud.resource_id"),
+        Some(&json!({ "stringValue": VM }))
+    );
+    assert!(log["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"]
+        .as_str()
+        .is_some_and(|body| body.contains("\"Administrative\"")));
+
+    // Where it got to is kept, and the connection says what came from where.
+    let (state, summary) = w.stream().await?;
+    assert_eq!(
+        state,
+        json!({ "hostSubscriptionId": READ_SUBSCRIPTION, "offsets": { NAMESPACE: { "0": 2, "1": 0 } } })
+    );
+    assert!(summary["lastDeliveryAt"].is_string(), "{summary}");
+    assert!(summary["lastReadAt"].is_string(), "{summary}");
+    assert_eq!(
+        summary["metricSources"][0]["region"], "westeurope",
+        "{summary}"
+    );
+    assert_eq!(
+        summary["logSources"][0]["logGroups"],
+        json!(["Administrative"]),
+        "{summary}"
+    );
+
+    // The next read carries on from there: nothing is ingested twice.
+    let outcome = w.read().await;
+    assert_eq!(
+        (outcome.status, outcome.events),
+        (StreamReadStatus::Read, 0)
+    );
+    assert_eq!(w.ingest.metrics.lock().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_project_or_ingest_moves_no_offset() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+
+    // A project that may not take telemetry is not read, and the connection says why.
+    *w.admission.admit.lock() = false;
+    let outcome = w.read().await;
+    assert_eq!(outcome.status, StreamReadStatus::Skipped);
+    let (state, summary) = w.stream().await?;
+    assert_eq!(summary["lastRefusal"]["reason"], "not-allowed", "{summary}");
+    assert_eq!(state["offsets"], json!({}));
+    assert!(w.connector.dialed.lock().is_empty());
+
+    // Events the ingest could not take are read again: their offset stays.
+    *w.admission.admit.lock() = true;
+    *w.ingest.refuse.lock() = true;
+    let outcome = w.read().await;
+    assert_eq!(
+        (outcome.status, outcome.reason),
+        (StreamReadStatus::Failed, Some("queue"))
+    );
+    let (state, _) = w.stream().await?;
+    assert_eq!(state["offsets"], json!({}));
+
+    *w.ingest.refuse.lock() = false;
+    let outcome = w.read().await;
+    assert_eq!(
+        (outcome.status, outcome.events),
+        (StreamReadStatus::Read, 2)
+    );
     Ok(())
 }

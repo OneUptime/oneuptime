@@ -28,11 +28,16 @@ use ou_telemetry::auth::{
 };
 use ou_telemetry::cache_generations::CacheGenerations;
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::cloud_stream_summary::{
+    clamp_stream_name, merge_stream_summary, merge_unique_names, write_merged,
+    CloudStreamLogSource, CloudStreamMetricSource, CloudStreamRefusalNote, CloudStreamSummary,
+    CLOUD_STREAM_MAX_LOG_GROUPS_PER_SOURCE, CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE,
+    CLOUD_STREAM_MAX_SOURCES,
+};
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, PgIngestionKeys, KEY_GENERATION_TTL};
 use ou_telemetry::ttl_cache::TtlCache;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -68,11 +73,6 @@ pub const CLOUD_STREAM_MAX_KEYED_CONNECTIONS: usize = 50_000;
 
 /// Throttle between Postgres writes of `CloudConnection.streamSummary` per connection (60s).
 pub const CLOUD_STREAM_SUMMARY_WRITE_INTERVAL: Duration = Duration::from_secs(60);
-const CLOUD_STREAM_SOURCE_RETENTION_DAYS: i64 = 7;
-const CLOUD_STREAM_MAX_SOURCES: usize = 200;
-const CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE: usize = 150;
-const CLOUD_STREAM_MAX_LOG_GROUPS_PER_SOURCE: usize = 100;
-const CLOUD_STREAM_MAX_NAME_LENGTH: usize = 512;
 const CLOUD_STREAM_MAX_TRACKED_CONNECTIONS: usize = 2_000;
 
 /// The namespace of the throttle on recording a device's connection (`LAST_CONNECTED_CACHE_NAMESPACE`).
@@ -84,8 +84,6 @@ const DEVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c."iotFlee
 const STREAM_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.provider, c."isEnabled" AS is_enabled, c."streamKeyHashes" AS stream_key_hashes, c."serviceId"::text AS service_id, s.name AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
 const KEYED_CONNECTIONS_SQL: &str = r#"SELECT _id::text FROM "CloudConnection" WHERE provider IN ('aws', 'gcp') AND ("streamKeyCreatedAt" IS NOT NULL OR "streamKeyHashes" IS NOT NULL) AND "deletedAt" IS NULL ORDER BY _id ASC LIMIT $1"#;
 const TELEMETRY_ALLOWED_SQL: &str = r#"SELECT p."resellerId"::text AS reseller_id, r."enableTelemetryFeatures" AS enable_telemetry_features FROM "Project" p LEFT JOIN "Reseller" r ON r._id = p."resellerId" AND r."deletedAt" IS NULL WHERE p._id = $1::uuid AND p."deletedAt" IS NULL LIMIT 1"#;
-const READ_STREAM_SUMMARY_SQL: &str = r#"SELECT "streamSummary" FROM "CloudConnection" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
-const WRITE_STREAM_SUMMARY_SQL: &str = r#"UPDATE "CloudConnection" SET "streamSummary" = $1 WHERE _id = $2::uuid AND "deletedAt" IS NULL"#;
 const MARK_CONNECTED_SQL: &str = r#"UPDATE "IoTDeviceCredential" SET "lastConnectedAt" = $1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2::uuid"#;
 
 /// A cloud stream connection as kept (`CachedStreamConnection`).
@@ -189,52 +187,6 @@ impl CloudStreamKeyedConnections {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloudStreamMetricSource {
-    account_id: String,
-    region: String,
-    #[serde(default)]
-    namespaces: Vec<String>,
-    last_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    template_version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    every_metric: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloudStreamLogSource {
-    account_id: String,
-    region: String,
-    #[serde(default)]
-    log_groups: Vec<String>,
-    last_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloudStreamRefusalNote {
-    at: String,
-    reason: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloudStreamSummary {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_delivery_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_read_at: Option<String>,
-    #[serde(default)]
-    metric_sources: Vec<CloudStreamMetricSource>,
-    #[serde(default)]
-    log_sources: Vec<CloudStreamLogSource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_refusal: Option<CloudStreamRefusalNote>,
-}
-
 #[derive(Debug, Clone, Default)]
 struct TrackedCloudStreamActivity {
     seen: CloudStreamSummary,
@@ -242,169 +194,13 @@ struct TrackedCloudStreamActivity {
     is_writing: bool,
 }
 
-fn clamp_stream_name(raw: &str) -> String {
-    raw.trim()
-        .chars()
-        .take(CLOUD_STREAM_MAX_NAME_LENGTH)
-        .collect()
-}
-
-fn newest_iso(a: Option<&str>, b: Option<&str>) -> Option<String> {
-    match (a, b) {
-        (Some(x), Some(y)) => {
-            let tx = DateTime::parse_from_rfc3339(x).ok();
-            let ty = DateTime::parse_from_rfc3339(y).ok();
-            match (tx, ty) {
-                (Some(dx), Some(dy)) => {
-                    if dx >= dy {
-                        Some(x.to_string())
-                    } else {
-                        Some(y.to_string())
-                    }
-                }
-                (Some(_), None) => Some(x.to_string()),
-                (None, Some(_)) => Some(y.to_string()),
-                (None, None) => Some(y.to_string()),
-            }
-        }
-        (Some(x), None) => Some(x.to_string()),
-        (None, Some(y)) => Some(y.to_string()),
-        (None, None) => None,
-    }
-}
-
-fn merge_unique_names(preferred: &[String], existing: &[String], limit: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for item in preferred.iter().chain(existing.iter()) {
-        let cleaned = clamp_stream_name(item);
-        if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
-            out.push(cleaned);
-            if out.len() >= limit {
-                break;
-            }
-        }
-    }
-    out
-}
-
-fn merge_stream_summary(
-    stored: &CloudStreamSummary,
-    seen: &CloudStreamSummary,
-    now: DateTime<Utc>,
-) -> CloudStreamSummary {
-    let cutoff = now - ChronoDuration::days(CLOUD_STREAM_SOURCE_RETENTION_DAYS);
-    let is_fresh = |iso: &str| {
-        DateTime::parse_from_rfc3339(iso)
-            .map(|dt| dt.with_timezone(&Utc) >= cutoff)
-            .unwrap_or(false)
-    };
-
-    let mut metric_map: HashMap<(String, String), CloudStreamMetricSource> = HashMap::new();
-    for src in stored
-        .metric_sources
-        .iter()
-        .chain(seen.metric_sources.iter())
-    {
-        if src.account_id.is_empty() || !is_fresh(&src.last_at) {
-            continue;
-        }
-        let key = (src.account_id.clone(), src.region.clone());
-        match metric_map.get_mut(&key) {
-            Some(cur) => {
-                let incoming_newer = newest_iso(Some(&cur.last_at), Some(&src.last_at)).as_deref()
-                    == Some(src.last_at.as_str());
-                if incoming_newer {
-                    cur.namespaces = merge_unique_names(
-                        &src.namespaces,
-                        &cur.namespaces,
-                        CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE,
-                    );
-                    cur.last_at = src.last_at.clone();
-                    if src.template_version.is_some() {
-                        cur.template_version = src.template_version;
-                        cur.every_metric = src.every_metric;
-                    }
-                } else {
-                    cur.namespaces = merge_unique_names(
-                        &cur.namespaces,
-                        &src.namespaces,
-                        CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE,
-                    );
-                }
-            }
-            None => {
-                metric_map.insert(key, src.clone());
-            }
-        }
-    }
-    let mut metric_sources: Vec<CloudStreamMetricSource> = metric_map.into_values().collect();
-    metric_sources.sort_by(|a, b| b.last_at.cmp(&a.last_at));
-    metric_sources.truncate(CLOUD_STREAM_MAX_SOURCES);
-
-    let mut log_map: HashMap<(String, String), CloudStreamLogSource> = HashMap::new();
-    for src in stored.log_sources.iter().chain(seen.log_sources.iter()) {
-        if src.account_id.is_empty() || !is_fresh(&src.last_at) {
-            continue;
-        }
-        let key = (src.account_id.clone(), src.region.clone());
-        match log_map.get_mut(&key) {
-            Some(cur) => {
-                let incoming_newer = newest_iso(Some(&cur.last_at), Some(&src.last_at)).as_deref()
-                    == Some(src.last_at.as_str());
-                if incoming_newer {
-                    cur.log_groups = merge_unique_names(
-                        &src.log_groups,
-                        &cur.log_groups,
-                        CLOUD_STREAM_MAX_LOG_GROUPS_PER_SOURCE,
-                    );
-                    cur.last_at = src.last_at.clone();
-                } else {
-                    cur.log_groups = merge_unique_names(
-                        &cur.log_groups,
-                        &src.log_groups,
-                        CLOUD_STREAM_MAX_LOG_GROUPS_PER_SOURCE,
-                    );
-                }
-            }
-            None => {
-                log_map.insert(key, src.clone());
-            }
-        }
-    }
-    let mut log_sources: Vec<CloudStreamLogSource> = log_map.into_values().collect();
-    log_sources.sort_by(|a, b| b.last_at.cmp(&a.last_at));
-    log_sources.truncate(CLOUD_STREAM_MAX_SOURCES);
-
-    let last_refusal = match (&stored.last_refusal, &seen.last_refusal) {
-        (Some(a), Some(b)) => {
-            if newest_iso(Some(&a.at), Some(&b.at)).as_deref() == Some(b.at.as_str()) {
-                Some(b.clone())
-            } else {
-                Some(a.clone())
-            }
-        }
-        (Some(a), None) => Some(a.clone()),
-        (None, Some(b)) => Some(b.clone()),
-        (None, None) => None,
-    };
-
-    CloudStreamSummary {
-        last_delivery_at: newest_iso(
-            stored.last_delivery_at.as_deref(),
-            seen.last_delivery_at.as_deref(),
-        ),
-        last_read_at: newest_iso(stored.last_read_at.as_deref(), seen.last_read_at.as_deref()),
-        metric_sources,
-        log_sources,
-        last_refusal,
-    }
-}
-
 /// Process-local throttled writer for `CloudConnection.streamSummary` (`CloudStreamActivity`).
 #[derive(Debug, Default)]
 struct CloudStreamActivityTracker {
     tracked: Mutex<HashMap<String, TrackedCloudStreamActivity>>,
+    /// One write at a time: each reads the stored summary, merges and writes it back, so two at
+    /// once would lose the first one's notes.
+    writing: tokio::sync::Mutex<()>,
 }
 
 impl CloudStreamActivityTracker {
@@ -517,7 +313,10 @@ impl CloudStreamActivityTracker {
             let tracker = Arc::clone(self);
             let conn_id = key.to_string();
             tokio::spawn(async move {
-                Self::write_one(&pool, &conn_id, &seen, now).await;
+                {
+                    let _one_at_a_time = tracker.writing.lock().await;
+                    Self::write_one(&pool, &conn_id, &seen, now).await;
+                }
                 if let Some(entry) = tracker.tracked.lock().get_mut(&conn_id) {
                     entry.is_writing = false;
                 }
@@ -533,6 +332,7 @@ impl CloudStreamActivityTracker {
             .map(|(k, v)| (k.clone(), v.seen.clone()))
             .collect();
         for (conn_id, seen) in entries {
+            let _one_at_a_time = self.writing.lock().await;
             Self::write_one(pool, &conn_id, &seen, now).await;
             if let Some(entry) = self.tracked.lock().get_mut(&conn_id) {
                 entry.written_at = Some(now);
@@ -549,33 +349,7 @@ impl CloudStreamActivityTracker {
         if !is_uuid(connection_id) {
             return;
         }
-        let stored_val: Option<Value> = match sqlx::query_scalar(READ_STREAM_SUMMARY_SQL)
-            .bind(connection_id)
-            .fetch_optional(pool)
-            .await
-        {
-            Ok(Some(v)) => v,
-            Ok(None) => return,
-            Err(err) => {
-                tracing::warn!(
-                    connection_id,
-                    error = %err,
-                    "Cloud stream summary read failed"
-                );
-                return;
-            }
-        };
-        let stored = stored_val
-            .and_then(|v| serde_json::from_value::<CloudStreamSummary>(v).ok())
-            .unwrap_or_default();
-        let merged = merge_stream_summary(&stored, seen, now);
-        let payload = serde_json::to_value(&merged).unwrap_or_else(|_| json!({}));
-        if let Err(err) = sqlx::query(WRITE_STREAM_SUMMARY_SQL)
-            .bind(payload)
-            .bind(connection_id)
-            .execute(pool)
-            .await
-        {
+        if let Err(err) = write_merged(pool, connection_id, seen, now).await {
             tracing::warn!(
                 connection_id,
                 error = %err,

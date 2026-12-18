@@ -12,6 +12,7 @@ use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy};
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -3760,6 +3761,19 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "noteId": note_id.to_string() }), 1))
     }
 
+    /// Applies its project's label and owner rules to the `table` row `id` a tool has just
+    /// created with its own SQL, as the service Node's tool created it through did
+    /// (`applyRulesTo<Resource>` in its `onCreateSuccess`).
+    async fn apply_resource_rules(&self, table: &str, id: Uuid) {
+        apply_rules_to_discovered_resource(
+            &self.pool,
+            table,
+            &self.caller.project_id.to_string(),
+            &id.to_string(),
+        )
+        .await;
+    }
+
     async fn tool_create_workflow(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
         let desc = arg_str(args, "description").unwrap_or("");
@@ -3778,6 +3792,7 @@ impl PgClickHouseToolExecutor {
         .execute(&self.pool)
         .await
         .map_err(|e| format!("create_workflow failed: {e}"))?;
+        self.apply_resource_rules("Workflow", wf_id).await;
         Ok(json_outcome(
             json!({ "workflowId": wf_id.to_string(), "isEnabled": false }),
             1,
@@ -3805,6 +3820,7 @@ impl PgClickHouseToolExecutor {
         .execute(&self.pool)
         .await
         .map_err(|e| format!("create_monitor failed: {e}"))?;
+        self.apply_resource_rules("Monitor", mon_id).await;
         Ok(json_outcome(
             json!({ "monitorId": mon_id.to_string(), "name": name }),
             1,
@@ -3827,6 +3843,7 @@ impl PgClickHouseToolExecutor {
         .execute(&self.pool)
         .await
         .map_err(|e| format!("publish_status_page failed: {e}"))?;
+        self.apply_resource_rules("StatusPage", sp_id).await;
         Ok(json_outcome(
             json!({ "statusPageId": sp_id.to_string(), "name": name }),
             1,
@@ -3854,6 +3871,8 @@ impl PgClickHouseToolExecutor {
         .execute(&self.pool)
         .await
         .map_err(|e| format!("set_up_slo failed: {e}"))?;
+        self.apply_resource_rules("ServiceLevelObjective", slo_id)
+            .await;
         Ok(json_outcome(
             json!({ "sloId": slo_id.to_string(), "name": name, "targetPercentage": target }),
             1,
