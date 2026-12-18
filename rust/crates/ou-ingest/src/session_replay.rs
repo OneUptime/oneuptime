@@ -8,8 +8,9 @@
 //! BrowserRecorder build the image carries (`replay_artifacts`).
 
 use crate::auth::{
-    authenticate_telemetry_token, read_oneuptime_token, stamp_key_use, thrown_refusal, KeyType,
-    TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryKeyStore,
+    authenticate_telemetry_token, ingestion_disabled_ok_response, read_oneuptime_token,
+    stamp_key_use, thrown_refusal, KeyType, TelemetryIngestSurface, TelemetryKeyPolicy,
+    TelemetryKeyStore,
 };
 use crate::product_analytics::product_analytics_events;
 use crate::replay_artifacts::{
@@ -47,6 +48,8 @@ use http_body_util::BodyExt;
 use ou_blob::{BlobError, BlobStore};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::IngestBuffer;
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::{
     extract_ingestion_token, is_mobile_key_pinned_to_app, parse_session_replay_recorder_kind,
     resolve_telemetry_client_origin, OriginAllowList, DISABLED_INGESTION_KEY_MESSAGE,
@@ -62,6 +65,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 use uuid::Uuid;
@@ -2151,6 +2155,7 @@ impl SessionReplayChunkStorage {
             retry_after_seconds: Some(seconds),
             reason,
             policy: Some(Arc::new(policy.clone())),
+            policy_refusal: None,
         };
         let charged = match valkey {
             Some(valkey) => valkey.charge(&counters).await,
@@ -2531,6 +2536,100 @@ pub fn router(state: SessionReplayState) -> Router {
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            session_replay_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
+}
+
+/// Product analytics events are counted in the telemetry ingestion metrics as Node counted them
+/// (`ingestMetricsMiddleware("events", SessionReplay)`). A replay chunk is counted by its route
+/// itself, by the replay's own outcomes ([`record_replay_answer`]).
+fn session_replay_ingest_route(method: &axum::http::Method, path: &str) -> Option<IngestRoute> {
+    if method != axum::http::Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[(
+            "/session-replay/v1/events",
+            IngestRoute::new("events", TelemetryIngestSurface::SessionReplay.as_slug()),
+        )],
+    )
+}
+
+/// The route a replay chunk is counted under.
+fn replay_chunk_route() -> IngestRoute {
+    IngestRoute::new(
+        "session-replay",
+        TelemetryIngestSurface::SessionReplay.as_slug(),
+    )
+}
+
+/// Why a chunk request was answered as it was, for its metrics (Node's
+/// `res.locals.replayGateReason` and `replayGateReasonDetail`): the gate's reason, or the code
+/// of the refusal, and which "not enabled" switch it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplayGateReason {
+    reason: String,
+    detail: Option<&'static str>,
+}
+
+/// A replay chunk request's outcome, by the replay's own vocabulary: 202 `accepted`, 204
+/// `refused` (the gate chose not to record it: no failure, and no stored chunk either), 4xx
+/// `rejected`, 5xx `error`, and anything else `other`.
+fn replay_outcome(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        202 => "accepted",
+        204 => "refused",
+        400..=499 => "rejected",
+        500..=599 => "error",
+        _ => "other",
+    }
+}
+
+/// Counts one chunk request, answered with `response`, as Node's replay metrics counted it:
+/// by outcome, with the gate's reason and the switch that refused it.
+fn record_replay_answer(response: &Response, started: Instant) {
+    let found = response.extensions().get::<ReplayGateReason>();
+    let mut more: Vec<(&str, &str)> = Vec::new();
+    if let Some(found) = found.filter(|found| !found.reason.is_empty()) {
+        more.push(("reason", found.reason.as_str()));
+    }
+    if let Some(detail) = found.and_then(|found| found.detail) {
+        more.push(("reason.detail", detail));
+    }
+    telemetry_ingest::record_answer(
+        replay_chunk_route(),
+        replay_outcome(response.status()),
+        started.elapsed().as_secs_f64() * 1000.0,
+        &more,
+    );
+}
+
+/// Counts a chunk taken in and then dropped, with why (`SessionReplayIngestService.recordDrop`).
+fn record_replay_drop(reason: &str) {
+    telemetry_ingest::REQUEST_COUNT.add(
+        1.0,
+        &[
+            ("telemetry.signal", "session-replay"),
+            ("outcome", "dropped"),
+            ("drop.reason", reason),
+        ],
+    );
+}
+
+/// `response` with why it was given, for its metrics.
+fn with_gate_reason(
+    mut response: Response,
+    reason: &str,
+    detail: Option<&'static str>,
+) -> Response {
+    response.extensions_mut().insert(ReplayGateReason {
+        reason: reason.to_string(),
+        detail,
+    });
+    response
 }
 
 // ============================================================================
@@ -2557,6 +2656,8 @@ struct GateDecision {
     retry_after_seconds: Option<u64>,
     reason: &'static str,
     policy: Option<Arc<SessionReplayGatePolicy>>,
+    /// Which switch refused replay, when it is not enabled (`policyRefusal`).
+    policy_refusal: Option<&'static str>,
 }
 
 impl GateDecision {
@@ -2568,6 +2669,7 @@ impl GateDecision {
             retry_after_seconds: None,
             reason,
             policy,
+            policy_refusal: None,
         }
     }
 }
@@ -2610,11 +2712,20 @@ async fn decide_chunk_request(state: &SessionReplayState, input: &GateInput<'_>)
                 retry_after_seconds: Some(30),
                 reason: "policy-unavailable",
                 policy: None,
+                policy_refusal: None,
             };
         }
     };
     let Some(policy) = resolution.policy else {
-        return GateDecision::stop("not-enabled", None);
+        return GateDecision {
+            policy_refusal: Some(
+                resolution
+                    .refusal
+                    .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown)
+                    .as_str(),
+            ),
+            ..GateDecision::stop("not-enabled", None)
+        };
     };
     if !is_origin_allowed(&policy, input.origin.as_deref()) {
         return GateDecision {
@@ -2704,7 +2815,7 @@ fn send_chunk_directive(status: StatusCode, decision: &GateDecision) -> Response
             .headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
     }
-    response
+    with_gate_reason(response, decision.reason, decision.policy_refusal)
 }
 
 /// A chunk request too big to take (`rejectTooLarge`).
@@ -2814,7 +2925,7 @@ pub(crate) async fn admit_recorder(
 ) -> Result<(TelemetryKeyPolicy, Vec<u8>), Box<Response>> {
     if state.settings.telemetry_ingestion_disabled {
         drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
-        return Err(Box::new((StatusCode::OK, Json(json!({}))).into_response()));
+        return Err(Box::new(ingestion_disabled_ok_response()));
     }
     let token = read_oneuptime_token(headers);
     let key = match authenticate_telemetry_token(
@@ -2844,9 +2955,25 @@ async fn session_replay_chunk(
         Ok(admitted) => admitted,
         Err(response) => return *response,
     };
+    // Counted from here, as Node mounted the replay's metrics after the key check and the body
+    // read: the payload as it came, and the answer by the replay's own outcomes.
+    let started = Instant::now();
+    telemetry_ingest::record_payload(replay_chunk_route(), body.len() as u64);
+    let response = answer_chunk(&state, &headers, key_policy, body).await;
+    record_replay_answer(&response, started);
+    response
+}
+
+/// The answer to a chunk request a recorder was admitted with (`body`, as read).
+async fn answer_chunk(
+    state: &SessionReplayState,
+    headers: &HeaderMap,
+    key_policy: TelemetryKeyPolicy,
+    body: Vec<u8>,
+) -> Response {
     let received_at = Utc::now();
 
-    let (app_id, recorder_kind) = match read_replay_headers(&headers) {
+    let (app_id, recorder_kind) = match read_replay_headers(headers) {
         Ok(read) => read,
         Err((error, message)) => return deterministic_rejection(error, &message),
     };
@@ -2855,11 +2982,12 @@ async fn session_replay_chunk(
         Ok(ok) => ok,
         // One chunk too big, or placed past any session: the next is fine.
         Err(err) if err.error.status_code() == StatusCode::UNPROCESSABLE_ENTITY => {
-            return (
+            let response = (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({ "error": err.error.as_code(), "message": err.message })),
             )
                 .into_response();
+            return with_gate_reason(response, err.error.as_code(), None);
         }
         Err(err) => return deterministic_rejection(err.error.as_code(), &err.message),
     };
@@ -2899,12 +3027,12 @@ async fn session_replay_chunk(
     // Node falls back to the Origin header when no origin was resolved;
     // one is resolved whenever there is an Origin header.
     let origin = resolve_telemetry_client_origin(
-        &headers,
+        headers,
         TelemetryIngestSurface::SessionReplay,
         key_policy.key_type != KeyType::Server,
     );
     let decision = decide_chunk_request(
-        &state,
+        state,
         &GateInput {
             project_id: &key_policy.project_id,
             app_identifier: app_id,
@@ -3005,7 +3133,7 @@ async fn session_replay_chunk(
         }
     }
 
-    let country_code = trusted_country_code(&headers, state.settings.trusted_geo_header.as_deref());
+    let country_code = trusted_country_code(headers, state.settings.trusted_geo_header.as_deref());
     for frame in &staged {
         // A chunk of a session erasure took is dropped, never written: it
         // would bring part of an erased recording back (`isSessionErased`).
@@ -3014,7 +3142,10 @@ async fn session_replay_chunk(
                 .await
             {
                 Ok(false) => {}
-                Ok(true) => continue,
+                Ok(true) => {
+                    record_replay_drop("session-erased");
+                    continue;
+                }
                 Err(_) => {
                     return send_chunk_directive(
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -3053,7 +3184,7 @@ async fn session_replay_chunk(
             );
         }
         // Only now that it is stored: a chunk sent again counts nothing twice.
-        count_signals(&state, &accepted, &frame.envelope, received_at).await;
+        count_signals(state, &accepted, &frame.envelope, received_at).await;
     }
 
     state.mark_application_alive(&accepted.rum_application_id);
@@ -3653,7 +3784,7 @@ fn deterministic_rejection(error: &str, message: &str) -> Response {
         reason: &'a str,
         config_epoch: i64,
     }
-    (
+    let response = (
         StatusCode::BAD_REQUEST,
         Json(Rejection {
             error,
@@ -3664,7 +3795,8 @@ fn deterministic_rejection(error: &str, message: &str) -> Response {
             config_epoch: 0,
         }),
     )
-        .into_response()
+        .into_response();
+    with_gate_reason(response, error, None)
 }
 
 /// The application and recorder a replay request names, as Node's chunk

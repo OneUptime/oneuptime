@@ -54,7 +54,7 @@ fn location_end(line: &[u8], first_dot: usize, run_end: usize) -> Option<usize> 
 
 /// The paths a line names with a line number after them (`findPathsWithLineNumber`):
 /// `/app/src/x.ts:12`, as Node, Ruby, Go and Java write a frame.
-fn paths_with_line_number(line: &str) -> Vec<&str> {
+pub(crate) fn paths_with_line_number(line: &str) -> Vec<&str> {
     let bytes = line.as_bytes();
     let mut paths = Vec::new();
     let mut position = 0usize;

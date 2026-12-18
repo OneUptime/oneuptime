@@ -13,6 +13,7 @@ use ou_domain_platform::state::{
     PlatformDomainState, PlatformStore,
 };
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_defaults;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -47,6 +48,13 @@ impl Platform {
         register_model_hooks(
             &mut hooks,
             &SecurityDataHookDeps::new(Some(pool.clone()), None),
+        )?;
+        // What a route makes as its caller - a data product's monitor and SLO - starts as the
+        // server's own hooks start it: a new monitor in the project's operational status.
+        hooks.register("Monitor", Arc::new(resource_defaults::MonitorHooks))?;
+        hooks.register(
+            "ServiceLevelObjective",
+            Arc::new(resource_defaults::ServiceLevelObjectiveHooks),
         )?;
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

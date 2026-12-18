@@ -139,6 +139,9 @@ pub struct AdminState {
     monitored_queues: Vec<String>,
     self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
+    /// What the Delivery page's counts are kept under in Valkey: "" for the
+    /// Node release's keys, a test's own prefix otherwise.
+    delivery_ledger_prefix: Arc<str>,
     clock: Clock,
     started_at: Instant,
     telemetry_env_endpoint_set: bool,
@@ -430,6 +433,7 @@ impl AdminState {
             monitored_queues: Vec::new(),
             self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
+            delivery_ledger_prefix: Arc::from(""),
             clock,
             started_at: Instant::now(),
             telemetry_env_endpoint_set: false,
@@ -702,6 +706,22 @@ impl AdminState {
     pub fn with_probe_scheduling_cache_key(mut self, key: impl Into<String>) -> Self {
         self.probe_scheduling_key = Arc::from(key.into());
         self
+    }
+
+    /// Reads the Delivery page's counts under keys that start with `prefix`
+    /// (for isolated tests).
+    pub fn with_delivery_ledger_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.delivery_ledger_prefix = Arc::from(prefix.into());
+        self
+    }
+
+    /// The Delivery page's counts in the attached Valkey, if any.
+    pub fn delivery_ledger(&self) -> Option<delivery_ledger::DeliveryLedger> {
+        let valkey = self.cache.as_ref()?.as_valkey()?;
+        Some(
+            delivery_ledger::DeliveryLedger::new(Arc::new(valkey.clone()))
+                .with_prefix(&self.delivery_ledger_prefix),
+        )
     }
 
     /// Returns the attached PostgreSQL pool, if any.

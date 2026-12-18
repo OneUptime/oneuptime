@@ -33,11 +33,11 @@ use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rat
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
-    map_wire_codec_error, parse_multipart_form, unexplained_refusal_response, verify_hmac_sha1_hex,
-    verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    map_wire_codec_error, parse_multipart_form, read_body_within, unexplained_refusal_response,
+    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_rows_http, BodyReadRefusal,
+    ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -68,10 +68,13 @@ use ou_network_events::syslog::normalizer::{
 };
 use ou_network_events::syslog::vendor::{SyslogParseInput, SyslogParserId};
 use ou_network_events::{mark_network_event, network_event_name, NetworkEventAttribute};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
+use ou_security::request_body_too_large_response;
 use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision};
 use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
@@ -91,7 +94,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
@@ -245,6 +248,76 @@ async fn key_before_body(
     }
 }
 
+/// What each secondary route's requests are counted under in the telemetry ingestion metrics, as
+/// Node mounted `ingestMetricsMiddleware(signal, surface)` on each: none for OpAMP, the Android
+/// agent's log sessions, MQTT over WebSocket (counted by the broker, message by message) and the
+/// telemetry writer.
+fn secondary_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != Method::POST {
+        return None;
+    }
+    let webhooks = IngestRoute::new("webhooks", S::SyncWebhooks.as_slug());
+    let pyroscope = IngestRoute::new("profiles", S::Pyroscope.as_slug());
+    route_ending(
+        path,
+        &[
+            (
+                "/fluentd/v1/logs",
+                IngestRoute::new("logs", S::Fluent.as_slug()),
+            ),
+            (
+                "/syslog/v1/logs",
+                IngestRoute::new("logs", S::Syslog.as_slug()),
+            ),
+            (
+                "/aws-firehose/v1/metrics",
+                IngestRoute::new("metrics", "aws-firehose"),
+            ),
+            (
+                "/aws-firehose/v1/logs",
+                IngestRoute::new("logs", "aws-firehose"),
+            ),
+            (
+                "/gcp-pubsub/v1/logs",
+                IngestRoute::new("logs", "gcp-pubsub"),
+            ),
+            (
+                "/vercel/v1/logs",
+                IngestRoute::new("logs", S::VercelLogDrain.as_slug()),
+            ),
+            ("/pyroscope/ingest", pyroscope),
+            ("/pyroscope/push.v1.PusherService/Push", pyroscope),
+            (
+                "/change-events/v1/ingest",
+                IngestRoute::new("change-events", S::ChangeEvents.as_slug()),
+            ),
+            (
+                "/security-events/v1/ingest",
+                IngestRoute::new("security-events", S::SecurityEvents.as_slug()),
+            ),
+            (
+                "/openlineage/api/v1/lineage",
+                IngestRoute::new("lineage", S::OpenLineage.as_slug()),
+            ),
+            (
+                "/dbt/v1/artifacts",
+                IngestRoute::new("artifacts", S::DbtArtifacts.as_slug()),
+            ),
+            (
+                "/kubernetes-cost/ingest",
+                IngestRoute::new("kubernetes-cost", S::KubernetesCost.as_slug()),
+            ),
+            ("/fivetran/v1/webhook/{ingestionKeyId}", webhooks),
+            ("/airbyte/v1/webhook/{ingestionKey}", webhooks),
+            (
+                "/dsyms/v1/upload",
+                IngestRoute::new("symbols", S::Dsym.as_slug()),
+            ),
+        ],
+    )
+}
+
 async fn authorize_cluster_key_middleware(
     State(key_store): State<Arc<dyn TelemetryKeyStore>>,
     req: Request,
@@ -330,6 +403,10 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            secondary_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -1835,6 +1912,29 @@ impl std::fmt::Debug for MqttBroker {
 /// Whether Node's key guard refuses `policy` over MQTT
 /// (`TelemetryIngestionKeyGuard.getRefusal`): a key that is off or expired,
 /// and a browser or mobile key, which MQTT is not a surface of.
+/// A client counted in `oneuptime.telemetry.mqtt.active_connections` from its accepted CONNECT
+/// until its connection ends, as Node counted it (aedes' `clientReady` and `clientDisconnect`).
+#[derive(Debug, Default)]
+struct ReadyClient(bool);
+
+impl ReadyClient {
+    /// The client's CONNECT was accepted, if `auth` says so: counted once.
+    fn note(&mut self, auth: &Option<MqttSessionAuth>) {
+        if auth.is_some() && !self.0 {
+            self.0 = true;
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        }
+    }
+}
+
+impl Drop for ReadyClient {
+    fn drop(&mut self) {
+        if self.0 {
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
+        }
+    }
+}
+
 fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
     !policy.enabled || policy.expired || policy.key_type != KeyType::Server
 }
@@ -2003,6 +2103,17 @@ impl MqttBroker {
         if !self.revalidate_session(auth).await.unwrap_or(false) {
             return false;
         }
+        // Each publish is a request taken in, as Node counted it
+        // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
+        let started = Instant::now();
+        let counted = |outcome: &str| {
+            telemetry_ingest::record_request(
+                IngestRoute::new("metrics", TelemetryIngestSurface::Mqtt.as_slug()),
+                outcome,
+                started.elapsed().as_secs_f64() * 1000.0,
+                payload.len() as u64,
+            );
+        };
 
         let (project_id, source_id, allowed_scope) = match auth {
             MqttSessionAuth::ServerKey {
@@ -2030,6 +2141,7 @@ impl MqttBroker {
                 || parts[2] != device
             {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
+                counted("rejected");
                 return true;
             }
             Some(fleet)
@@ -2039,6 +2151,8 @@ impl MqttBroker {
 
         let otlp_req = mqtt_payload_to_otlp_metrics(topic, payload, stored_fleet, Utc::now());
         if otlp_req.resource_metrics.is_empty() {
+            // Nothing to read in it: dropped, as MQTT has no NACK.
+            counted("rejected");
             return true;
         }
         let taken = ingest_otlp_metrics_raw(
@@ -2053,6 +2167,7 @@ impl MqttBroker {
         )
         .await
         .is_ok();
+        counted(if taken { "accepted" } else { "error" });
         // A publish taken with a key is a use of the key, as Node stamps it
         // (`TelemetryIngestionKeyLastUsed.stamp`), without holding the publish.
         if let (true, MqttSessionAuth::ServerKey { key_id, .. }) = (taken, auth) {
@@ -2221,6 +2336,7 @@ impl MqttBroker {
         let mut suppress_will = false;
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
+        let mut ready = ReadyClient::default();
 
         'session: loop {
             // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
@@ -2255,6 +2371,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             stream.write_all(&out.encode()).await?;
                         }
@@ -2306,6 +2423,7 @@ impl MqttBroker {
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
         let mut buf = Vec::new();
+        let mut ready = ReadyClient::default();
 
         'ws: loop {
             let next_msg = if keep_alive_secs > 0 {
@@ -2339,6 +2457,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             let _ = ws.send(WsMessage::Binary(out.encode().into())).await;
                         }
@@ -2425,6 +2544,11 @@ pub const PUBSUB_UNSUPPORTED_ENCODING_MESSAGE: &str =
 /// Node's answer to a push that failed: Pub/Sub pushes it again.
 pub const PUBSUB_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this push. Pub/Sub pushes it again.";
+/// Node's refusal of a delivery larger than Firehose may send (`STREAM_TOO_LARGE_MESSAGE`).
+pub const FIREHOSE_TOO_LARGE_MESSAGE: &str = "This delivery is larger than OneUptime takes: 4 MiB as sent and 32 MiB decompressed. Set the Firehose stream's buffer size to 1 MiB and its content encoding to GZIP, as the OneUptime template does.";
+/// Node's refusal of a push larger than Pub/Sub may send (`PUBSUB_TOO_LARGE_MESSAGE`).
+pub const PUBSUB_TOO_LARGE_MESSAGE: &str =
+    "A push is at most 1 MiB: a Cloud Logging entry is far smaller.";
 
 /// A Pub/Sub push answer, in Node's exact envelope (`sendPubSubResponse`):
 /// `Cache-Control: no-store, no-transform` and `{ "error": ... }`.
@@ -2518,7 +2642,7 @@ fn read_gcp_subscription_project(subscription: Option<&str>) -> String {
 async fn firehose_metrics_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_firehose(state, headers, body, true).await
 }
@@ -2526,15 +2650,18 @@ async fn firehose_metrics_ingest(
 async fn firehose_logs_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     handle_firehose(state, headers, body, false).await
 }
 
+/// One Firehose delivery (`AwsFirehoseIngestService.ingest`): its sender, its rate and its
+/// project's backlog are decided from its headers before a byte of its body is read, and the body
+/// is then read no further than a delivery may be.
 async fn handle_firehose(
     state: TelemetryState,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
     is_metrics: bool,
 ) -> Response {
     let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id")
@@ -2580,7 +2707,7 @@ async fn handle_firehose(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return firehose_response(
             StatusCode::FORBIDDEN,
             &hdr_request_id,
@@ -2704,6 +2831,29 @@ async fn handle_firehose(
         );
     }
 
+    // 7. Its body, as sent (`readCloudStreamBody`): at most 4 MiB, a declared length past it
+    // refused before a byte is read, and a body that grows past it at the chunk that does.
+    let body = match read_body_within(&headers, body, FIREHOSE_MAX_WIRE_BYTES).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return firehose_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &hdr_request_id,
+                Some(FIREHOSE_TOO_LARGE_MESSAGE),
+            );
+        }
+        // Node's answer to a delivery that failed: Firehose sends it again.
+        Err(BodyReadRefusal::Broken) => {
+            return firehose_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &hdr_request_id,
+                Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+            );
+        }
+    };
     let decoded_wire = match decode_http_body(
         &headers,
         &body,
@@ -2719,7 +2869,7 @@ async fn handle_firehose(
             return firehose_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &hdr_request_id,
-                Some("Firehose delivery exceeds 4 MiB wire or 32 MiB decoded ceiling."),
+                Some(FIREHOSE_TOO_LARGE_MESSAGE),
             );
         }
         Err(err) => {
@@ -3059,10 +3209,13 @@ struct PubSubMessage {
     attributes: HashMap<String, String>,
 }
 
+/// One Pub/Sub push (`GcpPubSubIngestService.ingest`): its sender, its rate and its project's
+/// backlog are decided from its headers before a byte of its body is read, and the body is then
+/// read no further than a push may be.
 async fn gcp_pubsub_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if state.shedding.is_ingestion_disabled() {
         return pubsub_no_content();
@@ -3136,7 +3289,7 @@ async fn gcp_pubsub_ingest(
     if !conn.enabled {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TurnedOff);
         return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
     }
 
@@ -3237,15 +3390,21 @@ async fn gcp_pubsub_ingest(
         return pubsub_answer(StatusCode::BAD_REQUEST, PUBSUB_UNSUPPORTED_ENCODING_MESSAGE);
     }
 
-    if body.len() > PUBSUB_MAX_WIRE_BYTES {
-        state
-            .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
-        return pubsub_answer(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Pub/Sub push exceeds 1 MiB wire limit.",
-        );
-    }
+    // 10. Its body, as sent (`readCloudStreamBody`): at most 1 MiB, a declared length past it
+    // refused before a byte is read, and a body that grows past it at the chunk that does.
+    let body = match read_body_within(&headers, body, PUBSUB_MAX_WIRE_BYTES).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, PUBSUB_TOO_LARGE_MESSAGE);
+        }
+        // Node's answer to a push that failed: Pub/Sub pushes it again.
+        Err(BodyReadRefusal::Broken) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+        }
+    };
 
     let envelope: PubSubEnvelope = match serde_json::from_slice(&body) {
         Ok(e) => e,
@@ -3525,8 +3684,29 @@ impl AzureEventHubsProcessor {
         Ok(self.process_records(project_id, raw_events).await?)
     }
 
-    /// Processes a batch of raw Event Hubs event payloads for `project_id`.
+    /// Processes a batch of raw Event Hubs event payloads for `project_id`, counted as one
+    /// request taken in, as Node counted each delivery (`AzureEventHubsIngestService.deliver`).
     pub async fn process_records(
+        &self,
+        project_id: &str,
+        raw_events: &[&[u8]],
+    ) -> Result<AzureEventHubsBatchSummary, WireCodecError> {
+        let started = Instant::now();
+        let processed = self.process_records_uncounted(project_id, raw_events).await;
+        telemetry_ingest::record_request(
+            IngestRoute::new("logs", "azure-event-hubs"),
+            if processed.is_ok() {
+                "accepted"
+            } else {
+                "error"
+            },
+            started.elapsed().as_secs_f64() * 1000.0,
+            raw_events.iter().map(|event| event.len() as u64).sum(),
+        );
+        processed
+    }
+
+    async fn process_records_uncounted(
         &self,
         project_id: &str,
         raw_events: &[&[u8]],
@@ -4759,11 +4939,14 @@ async fn kubernetes_cost_ingest(
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
+/// A Fivetran delivery (`verifyFivetranDelivery`): its body is read only to check the signature
+/// over it, of a delivery whose URL names a key that is there and that carries a signature - one
+/// that names no key, or carries none, is refused with its body unread.
 async fn fivetran_webhook_ingest(
     State(state): State<TelemetryState>,
     Path(ingestion_key_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
         return Ok(ingestion_disabled_ok_response());
@@ -4791,7 +4974,18 @@ async fn fivetran_webhook_ingest(
     let Some(sig) = header_str(&headers, "x-fivetran-signature-256") else {
         return Err(refuse());
     };
-    if key.secret_key.is_empty() || !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
+    if key.secret_key.is_empty() {
+        return Err(refuse());
+    }
+    // Read as a large route's body is (`LARGE_REQUEST_BODY_LIMIT`), now that it names a key.
+    let body = match read_body_within(&headers, body, LARGE_BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(BodyReadRefusal::TooLarge) => {
+            return Err(request_body_too_large_response(LARGE_BODY_LIMIT));
+        }
+        Err(BodyReadRefusal::Broken) => return Err(StatusCode::BAD_REQUEST.into_response()),
+    };
+    if !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
         return Err(refuse());
     }
     // Signed with the key: it is then checked as every ingest route's is.
