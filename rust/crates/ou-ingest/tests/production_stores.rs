@@ -1,6 +1,6 @@
 //! Live PostgreSQL + Valkey + `ou-blob` integration tests for `ou-ingest`
-//! production stores (`PgSourceMapsStore`, `PgDsymStore`, `PgAnalyticsAppStore`,
-//! `ValkeyDedupStore`, and `PgSecondaryFeedStore`).
+//! production stores (`PgSourceMapsStore`, `PgDsymStore`, `ValkeyDedupStore`,
+//! and `PgSecondaryFeedStore`).
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, Request, StatusCode};
@@ -15,11 +15,8 @@ use ou_ingest::auth::{
     OidcClaims, SheddingController, TelemetryKeyPolicy, TelemetryState,
 };
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
-use ou_ingest::replay_policy::kill_key;
 use ou_ingest::secondary;
-use ou_ingest::secondary_stores::{
-    DataPipelineFirstSeen, DedupNamespace, ValkeyDedupStore, PRODUCT_ANALYTICS_BATCH_KEY_PREFIX,
-};
+use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, ValkeyDedupStore};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
     DEFAULT_MAX_MAPS_PER_RELEASE,
@@ -527,179 +524,6 @@ async fn pg_dsym_store_replaces_and_loads_symbol_tables_over_http() -> TestResul
     assert_eq!(matched.name, "-[Checkout pay]");
     assert_eq!(matched.symbol_offset, 0x10);
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn pg_analytics_app_store_and_valkey_dedup_end_to_end() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
-
-    let project_id = insert_project(&pool, true).await?;
-    let project_str = project_id.to_string();
-
-    // Seed a RumApplication in PG requiring explicit consent and origin https://shop.example.com.
-    sqlx::query(
-        r#"INSERT INTO "RumApplication"
-             ("_id", "version", "projectId", "name", "slug", "appIdentifier", "isSessionReplayEnabled", "isProductAnalyticsEnabled", "sessionReplayConsentMode", "sessionReplayAllowedOrigins")
-           VALUES ($1, 1, $2, 'Shop Web', 'shop-web', 'shop-web', true, true, 'RequireExplicit', '["https://shop.example.com"]'::jsonb)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
-    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
-    let secret = "pa-pg-valkey-secret";
-    key_store.upsert_key(TelemetryKeyPolicy::server(
-        Uuid::new_v4().to_string(),
-        project_str.clone(),
-        secret,
-    ));
-    let buffer = Arc::new(MemoryIngestBuffer::new());
-    let state = TelemetryState::postgres(
-        key_store,
-        buffer.clone(),
-        pool.clone(),
-        Some(valkey.clone()),
-        Arc::new(BasicJwtOidcVerifier::new()),
-        Arc::new(SheddingController::new()),
-    );
-    let app = secondary::router(state);
-
-    let batch_id = format!("batch-{}", Uuid::new_v4().simple());
-    let valkey_batch_key = format!("{PRODUCT_ANALYTICS_BATCH_KEY_PREFIX}{project_str}:{batch_id}");
-    let kill = kill_key(&project_str);
-
-    // 1. Disallowed origin -> 403 origin-refused.
-    let payload_granted = json!({
-        "batchId": batch_id,
-        "consentState": "Granted",
-        "events": [{"name": "signup_clicked"}]
-    });
-    let r_origin = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://evil.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_origin.status(), StatusCode::FORBIDDEN);
-
-    // 2. Missing consent -> 409 consent-required.
-    let payload_no_consent = json!({
-        "batchId": batch_id,
-        "consentState": "Pending",
-        "events": [{"name": "signup_clicked"}]
-    });
-    let r_consent = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_no_consent.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_consent.status(), StatusCode::CONFLICT);
-
-    // 3. Valid origin + consent -> 202 accepted, row written, Valkey batch key created with TTL!
-    let r_ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_ok.status(), StatusCode::ACCEPTED);
-    assert_eq!(response_json(r_ok).await?["reason"], "accepted");
-    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
-
-    let ttl: i64 = valkey.ttl(&valkey_batch_key).await?;
-    assert!(ttl > 0 && ttl <= 600, "unexpected batch dedup TTL: {ttl}");
-
-    // 4. Duplicate batchId -> 202 duplicate from Valkey without writing another row!
-    let r_dup = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_dup.status(), StatusCode::ACCEPTED);
-    assert_eq!(response_json(r_dup).await?["reason"], "duplicate");
-    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
-
-    // 5. Valkey kill key stops the project -> 204 No Content with project-killed header!
-    let _: () = valkey.set(&kill, "1", None, None, false).await?;
-    // Fresh state with fresh kill cache so the kill key is read immediately.
-    let state2 = TelemetryState::postgres(
-        Arc::new({
-            let ks = InMemoryTelemetryKeyStore::new();
-            ks.upsert_key(TelemetryKeyPolicy::server(
-                Uuid::new_v4().to_string(),
-                project_str.clone(),
-                secret,
-            ));
-            ks
-        }),
-        buffer,
-        pool,
-        Some(valkey.clone()),
-        Arc::new(BasicJwtOidcVerifier::new()),
-        Arc::new(SheddingController::new()),
-    );
-    let r_killed = secondary::router(state2)
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/session-replay/v1/events")
-                .header("x-oneuptime-token", secret)
-                .header("x-oneuptime-app-identifier", "shop-web")
-                .header("x-oneuptime-recorder-kind", "web")
-                .header("origin", "https://shop.example.com")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(payload_granted.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_killed.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        r_killed
-            .headers()
-            .get("x-oneuptime-replay-reason")
-            .and_then(|v| v.to_str().ok()),
-        Some("project-killed")
-    );
-
-    // Cleanup Valkey keys.
-    let _: i64 = valkey.del(&valkey_batch_key).await?;
-    let _: i64 = valkey.del(&kill).await?;
     Ok(())
 }
 

@@ -7620,5 +7620,10 @@
   "Grace period ended": "Respijtperiode afgelopen",
   "Partly sent": "Deels verzonden",
   "No recipients": "Geen ontvangers",
-  "People": "Personen"
+  "People": "Personen",
+  "Blocked Email Domains": "Geblokkeerde e-maildomeinen",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Niemand kan zich registreren met een e-mailadres op deze domeinen of hun subdomeinen. Accounts die al bestaan, kunnen nog steeds inloggen.",
+  "Edit Blocked Domains": "Geblokkeerde domeinen bewerken",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "Eén domein per regel, zoals example.com. Een wijziging geldt vanaf de volgende registratie.",
+  "No domains are blocked.": "Er zijn geen domeinen geblokkeerd."
 }
