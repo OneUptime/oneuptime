@@ -24,6 +24,7 @@ pub mod database_discovery;
 pub mod entity_jobs;
 pub mod liveness_sweeps;
 pub mod measurement_backfill;
+pub mod message_queue_discovery;
 pub mod rum;
 pub mod telemetry_usage;
 

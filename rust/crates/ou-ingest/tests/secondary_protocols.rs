@@ -958,7 +958,8 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
          "source": {"ip": "192.0.2.44", "scope": "Ip", "value": "192.0.2.44"},
          "decisions": [{"type": "ban", "duration": "4h", "origin": "crowdsec", "scope": "Ip", "value": "192.0.2.44"}],
          "start_at": "2026-11-28T10:00:00Z", "stop_at": "2026-11-28T10:00:02Z"},
-        {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "message": "NeuVector CVE", "level": "Error", "client_ip": "192.0.2.88"},
+        {"cluster_name": "prod", "name": "Container.Suspicious.Process", "level": "Error", "reported_at": "2026-11-28T10:00:00Z",
+         "host_name": "worker-1", "workload_name": "web", "workload_domain": "shop", "proc_name": "nc", "message": "NeuVector CVE", "client_ip": "192.0.2.88"},
         {"title": "Generic finding", "severity": "Low", "user": "carol", "ip": "192.0.2.99"}
     ])
     .to_string();
@@ -1007,6 +1008,13 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     );
     assert_eq!(sec_rows[3]["message"], "NeuVector CVE");
     assert_eq!(sec_rows[3]["principalIp"], "192.0.2.88");
+    // Read as a NeuVector connection reads it: a runtime incident on its workload.
+    assert_eq!(sec_rows[3]["vendorName"], "NeuVector");
+    assert_eq!(sec_rows[3]["severityName"], "High");
+    assert_eq!(
+        sec_rows[3]["attributes"]["neuvector.workload.entity"],
+        "shop/web"
+    );
     assert_eq!(sec_rows[4]["message"], "Generic finding");
     assert_eq!(sec_rows[4]["principalUser"], "carol");
     assert_eq!(sec_rows[4]["principalIp"], "192.0.2.99");

@@ -1,26 +1,32 @@
 //! AI provider accounts a project connects (Node's `Utils/LlmObservability`): what "Test
 //! connection" reads of an account, and the pieces a read of it is made of.
 //!
-//! Ported so far: the test of an OpenAI or an Anthropic organization's admin key
-//! (`POST /llm-observability-connection/test`). It reads the last
-//! [`test_results::LLM_CONNECTION_TEST_DAYS`] days of usage and cost, through the guarded
-//! connector transport, and says whether the key works and what a read would bring in; it
-//! imports and stores nothing. The other providers' tests, and the reads that keep usage
-//! (`LlmObservability:PullConnection`), are not ported yet (#14466).
+//! Ported so far: OpenAI and Anthropic organizations, read with an admin key, the Azure
+//! OpenAI and Microsoft Foundry resources of an Azure subscription, read as an app
+//! registration, a Google Cloud project's Vertex AI models, read as a service account, and
+//! Amazon Bedrock in an AWS account's Regions, read with an access key. "Test connection" (`POST /llm-observability-connection/test`) reads the last
+//! [`test_results::LLM_CONNECTION_TEST_DAYS`] days through the guarded connector transport and
+//! stores nothing; a read ([`read`]) keeps the usage as daily metrics. The other providers'
+//! connectors are not ported yet (#14466).
 //!
 //! - [`error`]: the one error a provider call ends with (`LlmProviderError`).
 //! - [`http`]: one request to a provider's API (`LlmProviderHttp`).
 //! - [`usage`]: what a read brings in, the bill shared among the usage (`LlmCostAllocation`).
 //! - [`test_results`]: what a test answers (`LlmConnectorTestResults`).
-//! - [`openai`], [`anthropic`]: the two connectors' clients and readers.
+//! - [`openai`], [`anthropic`], [`azure`], [`vertex`], [`bedrock`]: the connectors' clients and
+//!   readers; [`entra`] the Microsoft sign-in.
 
 pub mod anthropic;
+pub mod azure;
+pub mod bedrock;
+pub mod entra;
 pub mod error;
 pub mod http;
 pub mod openai;
 pub mod read;
 pub mod test_results;
 pub mod usage;
+pub mod vertex;
 pub mod writer;
 
 use std::sync::Arc;
@@ -49,19 +55,105 @@ pub fn guarded_transport(
     ))
 }
 
-/// A provider whose connections this server tests.
+/// A provider whose connections this server tests and reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestedProvider {
     /// An OpenAI organization (`LlmConnectionProvider.OpenAI`).
     OpenAi,
     /// An Anthropic organization (`LlmConnectionProvider.Anthropic`).
     Anthropic,
+    /// The Azure OpenAI and Foundry resources of a subscription
+    /// (`LlmConnectionProvider.AzureOpenAI`).
+    AzureOpenAi,
+    /// The Vertex AI models of a Google Cloud project (`LlmConnectionProvider.GoogleVertexAI`).
+    GoogleVertexAi,
+    /// Amazon Bedrock in an AWS account's Regions (`LlmConnectionProvider.AwsBedrock`).
+    AwsBedrock,
 }
 
-/// The admin key both read with (`secretFields` of `LlmConnectionCatalog`).
+/// The admin key OpenAI and Anthropic read with (`secretFields` of `LlmConnectionCatalog`).
 const ADMIN_KEY_FIELDS: [ConnectorField; 1] = [ConnectorField {
     key: "adminKey",
     title: "Admin key",
+    kind: FieldKind::Password,
+    required: true,
+}];
+
+/// The clouds an Azure connection reads (`MICROSOFT_CLOUD_OPTIONS`).
+const MICROSOFT_CLOUDS: [&str; 2] = ["public", "usgov"];
+
+/// What an Azure connection reads with (`configFields` of `LlmConnectionCatalog`).
+const AZURE_CONFIG_FIELDS: [ConnectorField; 4] = [
+    ConnectorField {
+        key: "tenantId",
+        title: "Directory (tenant) ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "clientId",
+        title: "Application (client) ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "subscriptionId",
+        title: "Subscription ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "cloud",
+        title: "Cloud",
+        kind: FieldKind::Dropdown(&MICROSOFT_CLOUDS),
+        required: true,
+    },
+];
+
+/// The app registration's secret (`AZURE_CLIENT_SECRET_FIELD`).
+const AZURE_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
+    key: "clientSecret",
+    title: "Client secret",
+    kind: FieldKind::Password,
+    required: true,
+}];
+
+/// The Google Cloud project a Vertex AI connection reads.
+const VERTEX_CONFIG_FIELDS: [ConnectorField; 1] = [ConnectorField {
+    key: "projectId",
+    title: "Project ID",
+    kind: FieldKind::Text,
+    required: true,
+}];
+
+/// The service account's key it reads with.
+const VERTEX_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
+    key: "serviceAccountJson",
+    title: "Service account key (JSON)",
+    kind: FieldKind::Json,
+    required: true,
+}];
+
+/// The access key and the Regions an Amazon Bedrock connection reads.
+const BEDROCK_CONFIG_FIELDS: [ConnectorField; 2] = [
+    ConnectorField {
+        key: "accessKeyId",
+        title: "Access key ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "regions",
+        title: "Regions",
+        kind: FieldKind::Text,
+        required: true,
+    },
+];
+
+/// The access key's secret.
+const BEDROCK_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
+    key: "secretAccessKey",
+    title: "Secret access key",
     kind: FieldKind::Password,
     required: true,
 }];
@@ -72,6 +164,9 @@ impl TestedProvider {
         match value {
             "openai" => Some(Self::OpenAi),
             "anthropic" => Some(Self::Anthropic),
+            "azure-openai" => Some(Self::AzureOpenAi),
+            "google-vertex-ai" => Some(Self::GoogleVertexAi),
+            "aws-bedrock" => Some(Self::AwsBedrock),
             _ => None,
         }
     }
@@ -81,6 +176,9 @@ impl TestedProvider {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::AzureOpenAi => "azure-openai",
+            Self::GoogleVertexAi => "google-vertex-ai",
+            Self::AwsBedrock => "aws-bedrock",
         }
     }
 
@@ -89,7 +187,38 @@ impl TestedProvider {
         match self {
             Self::OpenAi => "OpenAI",
             Self::Anthropic => "Anthropic",
+            Self::AzureOpenAi => "Azure OpenAI and Microsoft Foundry",
+            Self::GoogleVertexAi => "Google Vertex AI",
+            Self::AwsBedrock => "Amazon Bedrock",
         }
+    }
+
+    /// The settings it reads with (`configFields`).
+    pub fn config_fields(self) -> &'static [ConnectorField] {
+        match self {
+            Self::OpenAi | Self::Anthropic => &[],
+            Self::AzureOpenAi => &AZURE_CONFIG_FIELDS,
+            Self::GoogleVertexAi => &VERTEX_CONFIG_FIELDS,
+            Self::AwsBedrock => &BEDROCK_CONFIG_FIELDS,
+        }
+    }
+
+    /// The credentials it reads with (`secretFields`).
+    pub fn secret_fields(self) -> &'static [ConnectorField] {
+        match self {
+            Self::OpenAi | Self::Anthropic => &ADMIN_KEY_FIELDS,
+            Self::AzureOpenAi => &AZURE_SECRET_FIELDS,
+            Self::GoogleVertexAi => &VERTEX_SECRET_FIELDS,
+            Self::AwsBedrock => &BEDROCK_SECRET_FIELDS,
+        }
+    }
+
+    /// Whether OneUptime prices its tokens, the provider naming no cost (`costIsEstimated`).
+    pub const fn cost_is_estimated(self) -> bool {
+        matches!(
+            self,
+            Self::AzureOpenAi | Self::GoogleVertexAi | Self::AwsBedrock
+        )
     }
 }
 
@@ -127,11 +256,27 @@ impl Settings {
 
     /// The admin key, trimmed (`readSetting(secrets, "adminKey")`).
     pub(crate) fn admin_key(&self) -> String {
-        self.secrets
-            .get("adminKey")
-            .and_then(Value::as_str)
-            .map(|key| key.trim().to_string())
-            .unwrap_or_default()
+        self.secret_text("adminKey")
+    }
+
+    /// A setting, as text (`readSetting(config, key)`).
+    pub fn config_text(&self, key: &str) -> String {
+        read_setting(&self.config, key)
+    }
+
+    /// A credential, as text (`readSetting(secrets, key)`).
+    pub fn secret_text(&self, key: &str) -> String {
+        read_setting(&self.secrets, key)
+    }
+}
+
+/// `readSetting`: text trimmed, a number or a boolean as its text, `""` for anything else.
+fn read_setting(values: &Map<String, Value>, key: &str) -> String {
+    match values.get(key) {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
     }
 }
 
@@ -148,10 +293,16 @@ pub fn validate_settings(
     secrets: Map<String, Value>,
     require_required_secrets: bool,
 ) -> Result<Settings, String> {
-    validate_fields(provider.title(), &[], &config, "Settings", true)?;
     validate_fields(
         provider.title(),
-        &ADMIN_KEY_FIELDS,
+        provider.config_fields(),
+        &config,
+        "Settings",
+        true,
+    )?;
+    validate_fields(
+        provider.title(),
+        provider.secret_fields(),
         &secrets,
         "Credentials",
         require_required_secrets,
@@ -165,11 +316,15 @@ pub fn validate_settings(
     Ok(settings)
 }
 
-/// The connector's own rules (`validateSettings` of the connector): an admin key of its kind.
+/// The connector's own rules (`validateSettings` of the connector): an admin key of its kind,
+/// or an Azure tenant, client, subscription and cloud.
 pub(crate) fn validate_connector_settings(settings: &Settings) -> Result<(), String> {
     match settings.provider {
         TestedProvider::OpenAi => openai::validate_admin_key(&settings.admin_key()),
         TestedProvider::Anthropic => anthropic::validate_admin_key(&settings.admin_key()),
+        TestedProvider::AzureOpenAi => azure::validate(settings),
+        TestedProvider::GoogleVertexAi => vertex::validate(settings),
+        TestedProvider::AwsBedrock => bedrock::validate(settings),
     }
 }
 
@@ -188,7 +343,10 @@ pub fn merge_secrets(
     for (key, value) in provided {
         match value {
             Value::Null => {
-                let is_known = ADMIN_KEY_FIELDS.iter().any(|field| field.key == key);
+                let is_known = provider
+                    .secret_fields()
+                    .iter()
+                    .any(|field| field.key == key);
                 if !is_known && !stored.contains_key(key) {
                     return Err(format!(
                         "Credentials contains an unknown setting \"{key}\" for {}.",
@@ -232,20 +390,81 @@ pub async fn test_connection(
     let read = match settings.provider {
         TestedProvider::OpenAi => {
             let mut client = openai::client(transport, &settings.admin_key(), timeout, None);
-            openai::read_test_window(&mut client, start, end).await
+            openai::read_test_window(&mut client, start, end)
+                .await
+                .map(|records| (records, None))
         }
         TestedProvider::Anthropic => {
             let mut client = anthropic::client(transport, &settings.admin_key(), timeout, None);
-            anthropic::read_test_window(&mut client, start, end).await
+            anthropic::read_test_window(&mut client, start, end)
+                .await
+                .map(|records| (records, None))
+        }
+        TestedProvider::AzureOpenAi => {
+            let mut client = match azure::MonitorClient::new(transport, settings, timeout) {
+                Ok(client) => client,
+                Err(message) => {
+                    return from_error(
+                        provider,
+                        &TestFailure::Settings(message),
+                        &settings.secret_values(),
+                        elapsed(started),
+                    )
+                }
+            };
+            let window = usage::UsageWindow {
+                start_day: start,
+                end_day: end,
+            };
+            azure::fetch_usage(&mut client, &settings.config_text("subscriptionId"), window)
+                .await
+                .map(|fetched| (fetched.records, fetched.resources))
+        }
+        TestedProvider::GoogleVertexAi => {
+            let mut client = match vertex::MonitoringClient::new(transport, settings, timeout) {
+                Ok(client) => client,
+                Err(message) => {
+                    return from_error(
+                        provider,
+                        &TestFailure::Settings(message),
+                        &settings.secret_values(),
+                        elapsed(started),
+                    )
+                }
+            };
+            let window = usage::UsageWindow {
+                start_day: start,
+                end_day: end,
+            };
+            vertex::fetch_usage(&mut client, window, now)
+                .await
+                .map(|fetched| (fetched.records, None))
+        }
+        TestedProvider::AwsBedrock => {
+            let window = usage::UsageWindow {
+                start_day: start,
+                end_day: end,
+            };
+            bedrock::fetch_usage(transport, settings, window, timeout, now)
+                .await
+                .map(|fetched| (fetched.records, None))
         }
     };
     match read {
-        Ok(records) => from_usage(
-            provider,
-            &records,
-            LLM_CONNECTION_TEST_DAYS,
-            elapsed(started),
-        ),
+        Ok((records, resources)) => {
+            let mut result = from_usage(
+                provider,
+                &records,
+                LLM_CONNECTION_TEST_DAYS,
+                elapsed(started),
+            );
+            // Every resource read, used or not: a test that finds none fails, with the role to
+            // give.
+            if let (Some(counts), Some(resources)) = (result.counts.as_mut(), resources) {
+                counts.resources = Some(resources);
+            }
+            result
+        }
         Err(error) => from_error(
             provider,
             &TestFailure::Provider(error),

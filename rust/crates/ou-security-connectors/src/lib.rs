@@ -21,7 +21,7 @@ pub mod cloudflare;
 pub mod crowdsec;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
-mod google;
+pub mod google;
 pub mod google_secops;
 pub mod google_workspace;
 mod microsoft;

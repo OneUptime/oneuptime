@@ -510,6 +510,7 @@ async fn an_oidc_providers_link_confirms_too() -> TestResult {
         default_team_ids: vec![TEAM.to_string()],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],
+        sign_out_of_identity_provider: false,
     });
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.is_email_verified = false;

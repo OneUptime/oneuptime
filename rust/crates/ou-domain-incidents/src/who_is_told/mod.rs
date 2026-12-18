@@ -8,14 +8,21 @@
 //! - [`people`]: how a page of a kind and severity reaches one person (`getPersonPreview`, the
 //!   fallback, Readiness).
 //! - [`paging`]: the policies a page runs, and whom each reaches (`resolvePaging`).
+//! - [`criteria`]: what a monitor's criteria say they open, at which severity, with which
+//!   words (`getMonitorCriteria`, `pickSeverity`, `MonitorRecordText`).
+//! - [`oncall_rules`]: which incident and alert on-call rules match what opens.
+//! - [`resolve`]: every monitor's chain at once (`resolveProject`).
 //!
-//! What a monitor's criteria open - their incidents and alerts, the rules that make them
-//! private, label them, give them owners, match their on-call rules, declare an incident from
-//! an alert and group them into episodes - is the rest of the resolve, not here yet: Setup
-//! Health refuses an answer it would change (`setup_health::NOT_SERVED_CHAINS`) until it is.
+//! The rules that make what opens private, label it and give it owners, the owners no Created
+//! email reaches, the incident an alert incident rule declares and the episode a grouping rule
+//! opens are the rest of the resolve, not here yet: Setup Health refuses an answer a chain
+//! would change (`setup_health::NOT_SERVED_CHAINS`) until they are.
 
 pub mod context;
+pub mod criteria;
 pub mod levels;
 pub mod model;
+pub mod oncall_rules;
 pub mod paging;
 pub mod people;
+pub mod resolve;
