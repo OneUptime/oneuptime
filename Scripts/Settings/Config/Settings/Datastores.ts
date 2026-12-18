@@ -635,15 +635,13 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_PORT",
       type: SettingType.Integer,
-      description:
-        "The port of CLICKHOUSE_READ_HOST; unset, CLICKHOUSE_PORT.",
+      description: "The port of CLICKHOUSE_READ_HOST; unset, CLICKHOUSE_PORT.",
       helm: "externalClickhouse.readReplica.port",
     },
     {
       name: "CLICKHOUSE_READ_USER",
       type: SettingType.String,
-      description:
-        "CLICKHOUSE_READ_USERNAME's other name, which it wins over.",
+      description: "CLICKHOUSE_READ_USERNAME's other name, which it wins over.",
       isSecret: true,
     },
     {
