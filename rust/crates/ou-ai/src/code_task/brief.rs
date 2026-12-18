@@ -16,8 +16,8 @@
 //! An exception's frames are told as the source maps uploaded for its release name them
 //! ([`crate::stack_frame_enricher`]).
 //!
-//! Not told yet, as Node tells it: what OneUptime remembers of the repository (`memoryBrief`,
-//! which the Runner leaves out when it is missing).
+//! What OneUptime remembers of the repository goes with it (`memoryBrief`): the repository's
+//! lessons for the files the task is about ([`crate::code_fix::lessons::brief`]).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -82,6 +82,56 @@ pub(crate) struct BriefInput<'a> {
     /// Runner).
     pub(crate) repository: Map<String, Value>,
     pub(crate) repository_id: Uuid,
+    /// Where the repository's lessons are kept; none tells none.
+    pub(crate) lessons: Option<&'a crate::code_fix::lessons::store::LessonStore>,
+}
+
+/// The files a task is about, as its memory is read for them (`collectCandidateFilePaths`):
+/// those its request names, the code locations it carries, and those its earlier turns changed.
+fn candidate_paths(request: &[Value], task: &Turn, earlier_turns: &[Turn]) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for item in request {
+        for key in ["path", "fileName"] {
+            if let Some(path) = item
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+            {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    let locations = task
+        .task_context
+        .as_ref()
+        .and_then(|context| context.get("codeLocations"))
+        .and_then(Value::as_array);
+    for location in locations.into_iter().flatten() {
+        if let Some(path) = location
+            .get("filePath")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+        {
+            paths.push(path.to_string());
+        }
+    }
+    for turn in earlier_turns {
+        let changed = turn
+            .task_outcome
+            .as_ref()
+            .and_then(|outcome| outcome.get("filesChanged"))
+            .and_then(Value::as_array);
+        for file in changed.into_iter().flatten() {
+            if let Some(path) = file
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+            {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    crate::code_fix::lessons::brief::candidate_file_paths(paths.iter().map(String::as_str))
 }
 
 /// Redacted the way the AI toolbox redacts what it gives a model (`redact`).
@@ -884,6 +934,20 @@ pub(crate) async fn build(input: BriefInput<'_>) -> Result<Value, DbError> {
         }),
     );
     brief.insert("conversation".to_string(), Value::Array(conversation));
+    // What OneUptime remembers of the repository, for the files the task is about.
+    if let Some(lessons) = input.lessons {
+        let memory = crate::code_fix::lessons::brief::build_for_code_fix_task(
+            lessons,
+            &input.project_id.to_string(),
+            &input.repository_id.to_string(),
+            &candidate_paths(&request.context, &task, &earlier_turns),
+            chrono::Utc::now(),
+        )
+        .await;
+        if !memory.is_empty() {
+            brief.insert("memoryBrief".to_string(), json!(memory));
+        }
+    }
     // What the conversation leaves out, in its own entries: the ones cut to fit, and each
     // older turn not read - a request and its reply.
     brief.insert(

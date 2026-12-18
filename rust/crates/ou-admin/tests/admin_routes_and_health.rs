@@ -2225,17 +2225,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(running["stoppedReporting"], json!([]));
     assert!(running.get("allSameVersion").is_none());
 
-    // POST /api/admin/health/network populates cache for GET /api/admin/health/network.
-    let (st, _, net_post) = send(
-        &router,
-        Method::POST,
-        "/api/admin/health/network",
-        &auth_hdr,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(net_post["checked"], true);
+    // GET /api/admin/health/network: no check in the last day, so no result,
+    // and the page around it; POST cannot check without the server's settings.
     let (st, _, net_get) = send(
         &router,
         Method::GET,
@@ -2245,7 +2236,18 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(net_get["checked"], true);
+    assert_eq!(net_get["result"], Value::Null);
+    assert!(net_get["page"]["readAt"].is_string(), "{net_get}");
+    assert_eq!(net_get["page"]["network"], Value::Null);
+    let (st, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // POST /api/admin/health/actions/{kind}: the page's fields, Node's answer.
     let (st, _, act_refused) = send(
@@ -4161,5 +4163,129 @@ async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_tha
     assert_eq!(plan["current"], "medium", "{plan}");
     assert_eq!(plan["recommended"], "medium", "{plan}");
     assert_eq!(plan["changes"], json!([]), "{plan}");
+    Ok(())
+}
+
+/// The server's settings, as a test hands them to the Network check.
+#[derive(Debug)]
+struct NetworkSettingsOf(ou_admin::network_targets::NetworkCheckSettings);
+
+#[async_trait::async_trait]
+impl ou_admin::network_targets::NetworkSettingsSource for NetworkSettingsOf {
+    async fn read(&self) -> Result<ou_admin::network_targets::NetworkCheckSettings, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The Network check runs on the admin's POST, for the hosts the settings use,
+/// and answers Node's `{ result, page }` (#14868): a host that answers is
+/// reachable with the time it took, one that refuses is a finding of the
+/// Outbound part, titled by the feature it is for. What it found is kept, so
+/// the page's GET reads it back without checking again.
+#[tokio::test]
+async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads_it() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let auth = Arc::new(InMemoryAuthResolver::new("network-jwt-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-network".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    // One host that answers, and one that refuses: a port nothing listens on any more.
+    let open = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let open_port = open.local_addr()?.port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = open.accept().await {
+            drop(socket);
+        }
+    });
+    let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await?
+        .local_addr()?
+        .port();
+    let settings = ou_admin::network_targets::NetworkCheckSettings {
+        update_check_url: Some(format!("http://127.0.0.1:{open_port}/releases")),
+        llm_base_urls: vec![format!("http://127.0.0.1:{closed_port}/v1")],
+        ..ou_admin::network_targets::NetworkCheckSettings::default()
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&cache))
+            .with_network_settings(Arc::new(NetworkSettingsOf(settings))),
+    );
+    let headers = [("authorization", auth_hdr.as_str())];
+
+    let (st, _, checked) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &headers,
+        Some(json!({ "address": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{checked}");
+    let hosts = checked["result"]["hosts"].as_array().ok_or("hosts")?;
+    assert_eq!(hosts.len(), 2, "{checked}");
+    let updates = &hosts[0];
+    assert_eq!(updates["service"], "updates");
+    assert_eq!(updates["host"], "127.0.0.1");
+    assert_eq!(updates["port"], open_port);
+    assert_eq!(updates["isTls"], false);
+    assert_eq!(updates["outcome"], "reachable", "{checked}");
+    assert!(updates["latencyMs"].is_u64(), "{updates}");
+    assert_eq!(updates["addresses"], json!(["127.0.0.1"]));
+    let ai = &hosts[1];
+    assert_eq!(ai["service"], "ai");
+    assert_eq!(ai["outcome"], "refused", "{checked}");
+    assert_eq!(ai["error"], "ECONNREFUSED");
+    // The page, built around it: the Outbound part's finding, in the catalogue's words.
+    let page = &checked["page"];
+    assert_eq!(page["network"], checked["result"]);
+    assert_eq!(page["address"], Value::Null);
+    // HTTP_PROTOCOL is http unless set.
+    assert_eq!(page["publicAddress"], "http://admin.example.test");
+    let outbound = page["findings"]["outbound"].as_array().ok_or("outbound")?;
+    assert_eq!(outbound.len(), 1, "{page}");
+    assert_eq!(
+        outbound[0]["id"],
+        format!("network-unreachable-ai-127.0.0.1-{closed_port}")
+    );
+    assert_eq!(outbound[0]["title"], "LLM provider");
+    assert_eq!(outbound[0]["level"], "warn");
+    assert_eq!(
+        outbound[0]["sentence"],
+        format!("OneUptime could not connect to 127.0.0.1 on port {closed_port}: the connection was refused.")
+    );
+    assert!(page["visitors"]["trustedProxyHops"].is_u64(), "{page}");
+    assert_eq!(page["visitors"]["windowDays"], 30);
+    assert_eq!(page["customDomains"]["total"], 0, "{page}");
+
+    // Kept: the page's GET reads what the check found, never a new one.
+    let (st, _, read) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(read["result"], checked["result"]);
+    assert_eq!(
+        read["page"]["findings"]["outbound"],
+        page["findings"]["outbound"]
+    );
+    let kept = cache
+        .get(ou_admin::network_check::NETWORK_CHECK_CACHE_KEY)
+        .await?
+        .ok_or("the check was not kept")?;
+    assert!(kept.contains("\"outcome\":\"refused\""), "{kept}");
     Ok(())
 }

@@ -544,9 +544,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
-/// to and closes a closed case's alerts in them, and, for Data Security, finds each project's
-/// data stores, evaluates them, samples their content, groups their issues and tells their
-/// owners (`ou_domain_platform::data_security::executor::JOBS`),
+/// to and closes a closed case's alerts in them, follows the pull requests linked to security
+/// cases on their code hosts, and, for Data Security, finds each project's data stores,
+/// evaluates them, samples their content, groups their issues and tells their owners
+/// (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
@@ -624,6 +625,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Rum:PublishSessionReplayBudgetMetrics",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "SecurityCases:CloseSourceAlerts",
+    "SecurityCases:FollowLinkedPullRequests",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
     "SecurityPlaybooks:RecoverRuns",

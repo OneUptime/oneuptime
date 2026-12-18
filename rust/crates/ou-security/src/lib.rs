@@ -24,6 +24,7 @@ pub mod subscriber_messages;
 pub mod telemetry_signals;
 mod valkey_counters;
 pub mod watchlist;
+pub mod wrong_key_limit;
 
 pub use auth_middleware::{
     sign_mcp_delegation_token, verify_mcp_delegation_token, AllowAllMcpPolicyCheck,
@@ -74,4 +75,10 @@ pub use rate_limit::{
     VerificationCodeRateLimitConfig, VerificationCodeRateLimitScope, WrongClusterKeyLimit,
     WrongClusterKeyRefusal, MAX_KEY_SEGMENT_LENGTH, RATE_LIMIT_TTL_MULTIPLIER,
     SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
+};
+pub use wrong_key_limit::{
+    ComponentKeyCheck, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyCount, WrongKeyLimit,
+    WrongKeyLimitSpec, WrongKeyRefusal, WRONG_AGENT_KEYS_MESSAGE, WRONG_COMPONENT_KEYS_PER_ADDRESS,
+    WRONG_COMPONENT_KEY_DIGEST_LABEL, WRONG_COMPONENT_KEY_WINDOW_SECONDS, WRONG_KEY_COUNT_TIMEOUT,
+    WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
 };

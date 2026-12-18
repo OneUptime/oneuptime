@@ -152,6 +152,7 @@ const RUN_HERE: &[&str] = &[
     "list_auto_remediation_suggestions",
     "confirm_or_dismiss_insight",
     "start_code_task",
+    "get_ai_outcomes",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -1093,6 +1094,63 @@ fn start_code_task_is_offered_as_a_write_of_the_closed_loop_toolset() -> TestRes
     assert!(catalog
         .resolve_callable_tool("start_code_task", None, read_only)
         .is_err());
+    Ok(())
+}
+
+#[test]
+fn get_ai_outcomes_is_offered_read_only_in_the_closed_loop_and_sre_toolsets() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("get_ai_outcomes")
+        .ok_or("get_ai_outcomes")?;
+    // `readOnlyToolAnnotations({ idempotent: true })`.
+    assert_eq!(tool.access, McpToolAccess::Read);
+    assert!(!tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Get AI Outcomes");
+    assert!(tool.annotations.read_only_hint);
+    assert!(!tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["closed-loop", "sre"]);
+    // Node's input schema: a part of AI Results, one of its outcomes, and a page.
+    let schema = &tool.input_schema;
+    assert_eq!(
+        schema["properties"]["part"]["enum"],
+        serde_json::json!([
+            "pages",
+            "remediationFixes",
+            "pullRequestFixes",
+            "rootCauses",
+            "dataSecurityAnalyses",
+            "dataSecurityChanges",
+            "dataSecurityProposals",
+            "issueVerdicts",
+            "leaks"
+        ])
+    );
+    assert_eq!(schema["properties"]["limit"]["maximum"], 50);
+    assert_eq!(schema["properties"]["skip"]["maximum"], 1000);
+    assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+    assert!(schema.get("required").is_none());
+    // A read-only server offers it too.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    for toolset in ["closed-loop", "sre", "all"] {
+        assert!(
+            catalog
+                .list_tools(Some(&[toolset]), read_only)
+                .iter()
+                .any(|t| t.name == "get_ai_outcomes"),
+            "{toolset}"
+        );
+    }
+    assert!(catalog
+        .resolve_callable_tool("get_ai_outcomes", None, read_only)
+        .is_ok());
     Ok(())
 }
 
