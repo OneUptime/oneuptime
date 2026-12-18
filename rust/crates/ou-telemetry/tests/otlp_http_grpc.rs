@@ -2250,3 +2250,175 @@ async fn a_hash_rule_keeps_nothing_of_what_it_hid() -> TestResult {
     }
     Ok(())
 }
+
+/// Each OTLP request is counted in the telemetry ingestion metrics under its signal and its own
+/// surface, as Node counted it: over HTTP under the route's surface (`otel-logs`), over gRPC under
+/// `grpc`, with the size of the payload as it came. One refused for its key is rejected; over
+/// HTTP, one answered while ingestion is switched off is not counted, and over gRPC it is
+/// accepted, as Node answered both. The counters are this process's, and nextest runs each test
+/// in a process of its own.
+#[tokio::test]
+async fn each_otlp_request_is_counted_under_its_signal_and_surface() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{BYTES, REQUEST_COUNT};
+    let counted = |signal: &str, surface: &str, outcome: &str| {
+        REQUEST_COUNT.sum_of(&[
+            ("telemetry.signal", signal),
+            ("telemetry.surface", surface),
+            ("outcome", outcome),
+        ])
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let logs = sample_logs_pb();
+    let send_logs = |token: Option<&'static str>, body: Vec<u8>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf");
+            if let Some(token) = token {
+                request = request.header(HEADER_ONEUPTIME_TOKEN, token);
+            }
+            let response = app.oneshot(request.body(Body::from(body))?).await?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(response.status())
+        }
+    };
+
+    assert_eq!(
+        send_logs(Some("srv-token"), logs.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(counted("logs", "otel-logs", "accepted"), 1.0);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "logs"),
+            ("telemetry.surface", "otel-logs")
+        ]),
+        logs.len() as f64
+    );
+    // No key: refused before the body is read.
+    assert_eq!(
+        send_logs(None, logs.clone()).await?,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(counted("logs", "otel-logs", "rejected"), 1.0);
+    // The key check of `/otlp/v1/validate` takes nothing in.
+    let validate = Request::builder()
+        .method(Method::GET)
+        .uri("/otlp/v1/validate")
+        .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+        .body(Body::empty())?;
+    app.clone().oneshot(validate).await?;
+    // Switched off: answered, and not counted.
+    h.switch.set_disabled(true);
+    assert_eq!(
+        send_logs(Some("srv-token"), logs.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(counted("logs", "otel-logs", "accepted"), 1.0);
+    assert_eq!(counted("logs", "otel-logs", "rejected"), 1.0);
+
+    // Over gRPC, switched off: accepted, as Node answered it.
+    let handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = handle.local_addr;
+    let traces = sample_traces_pb();
+    let frame = encode_grpc_frame(&traces, false);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(counted("traces", "grpc", "accepted"), 1.0);
+    h.switch.set_disabled(false);
+    // Taken, with its message's size.
+    let (_, _, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+    assert_eq!(counted("traces", "grpc", "accepted"), 2.0);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "traces"),
+            ("telemetry.surface", "grpc")
+        ]),
+        traces.len() as f64
+    );
+    // No key: rejected.
+    send_h2_grpc(addr, GRPC_PATH_TRACES, &[], frame).await?;
+    assert_eq!(counted("traces", "grpc", "rejected"), 1.0);
+    handle.shutdown().await;
+    Ok(())
+}
+
+/// What becomes of an OTLP batch is counted as Node's workers counted it: its size once decoded,
+/// by signal; the records kept (`telemetry.ingest.records`); and each record a project's drop
+/// filter discarded, by the project, the filter and its action. The counters are this process's,
+/// and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn an_otlp_batch_is_counted_decoded_kept_and_dropped_by_its_filter() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{
+        DECODED_BYTES, DECODED_SIZE, DROPPED_COUNT, RECORDS,
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let logs = sample_logs_pb();
+    let send = || {
+        let app = app.clone();
+        let logs = logs.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(logs))?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(app.oneshot(request).await?.status())
+        }
+    };
+    // A filter that drops the batch's one log line.
+    h.pipeline_cfg.set_config(
+        "proj-1",
+        ProjectPipelineConfig {
+            log_drop_filters: vec![ou_telemetry::pipelines::DropFilterRule {
+                id: "drop-errors".into(),
+                name: "drop errors".into(),
+                filter_query: "severityText = 'Error'".into(),
+                action: ou_telemetry::pipelines::DropFilterAction::Drop,
+                sample_percentage: None,
+                sort_order: 1,
+            }],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+    assert_eq!(send().await?, StatusCode::OK);
+    assert_eq!(
+        DROPPED_COUNT.sum_of(&[
+            ("telemetry.signal", "logs"),
+            ("oneuptime.drop_filter.action", "drop"),
+            ("oneuptime.project.id", "proj-1"),
+            ("oneuptime.drop_filter.id", "drop-errors"),
+        ]),
+        1.0
+    );
+    assert_eq!(RECORDS.sum_of(&[("telemetry.signal", "logs")]), 0.0);
+    // Without it, the line is kept.
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+    assert_eq!(send().await?, StatusCode::OK);
+    assert_eq!(RECORDS.sum_of(&[("telemetry.signal", "logs")]), 1.0);
+    // Both were decoded.
+    let decoded = [("telemetry.signal", "logs")];
+    assert_eq!(DECODED_BYTES.sum_of(&decoded), 2.0 * logs.len() as f64);
+    assert_eq!(DECODED_SIZE.count_of(&decoded), 2);
+    Ok(())
+}

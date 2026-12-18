@@ -16,6 +16,9 @@ use sha2::{Digest as _, Sha256};
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -143,6 +146,109 @@ async fn an_inflated_body_reaches_the_route_with_its_own_length() -> TestResult 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await?;
     assert_eq!(&body[..], b"11 false {\"ok\":true}");
+    Ok(())
+}
+
+/// What `app` answers, over a real connection, a request whose body comes in chunks with no
+/// length - `sent` of it, and never the chunk that ends it: an answer that comes was given with
+/// the rest of the body unread. `None` when none came, the server still waiting for more of it.
+async fn answer_with_the_rest_unsent(
+    app: Router,
+    head: &str,
+    sent: &[u8],
+) -> Result<Option<(u16, String)>, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+    let (mut reading, mut writing) = TcpStream::connect(address).await?.into_split();
+    let mut request = head.as_bytes().to_vec();
+    for chunk in sent.chunks(16 * 1024) {
+        request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        request.extend_from_slice(chunk);
+        request.extend_from_slice(b"\r\n");
+    }
+    // Written beside the read, and held open after: the body never ends.
+    let writer = tokio::spawn(async move {
+        let _ = writing.write_all(&request).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(writing);
+    });
+    let mut answer: Vec<u8> = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buffer = [0u8; 8192];
+        while complete_answer_length(&answer).is_none_or(|length| answer.len() < length) {
+            match reading.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => answer.extend_from_slice(&buffer[..read]),
+            }
+        }
+    })
+    .await;
+    writer.abort();
+    server.abort();
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let Some(status) = text
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+    else {
+        return Ok(None);
+    };
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    Ok(Some((status, body)))
+}
+
+/// How long an answer is - its head and the body its Content-Length gives - once its head is in.
+fn complete_answer_length(answer: &[u8]) -> Option<usize> {
+    let head_end = answer.windows(4).position(|four| four == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&answer[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(head_end + length)
+}
+
+/// A body sent with no length is read no further than its route's limit, as Node's body parsers
+/// read every body before routing: Slack's signature check, which reads whatever body it is
+/// handed, stops at the ordinary route's 1 MiB, and the request is refused as too large while
+/// the rest of the body has not even been sent - it is not read on to the 50 MiB the check
+/// itself would take before it looks at the signature.
+#[tokio::test]
+async fn a_body_sent_with_no_length_is_read_no_further_than_its_routes_limit() -> TestResult {
+    let guard = GzipRequestBody::new(RequestBodyLimit::ordinary());
+    let slack = Arc::new(SlackAuthorization::new(
+        Some("slack-signing-secret".to_string()),
+        Arc::new(InMemoryRateLimitStore::new()),
+    ));
+    let app = Router::new()
+        .route("/api/slack/events", post(|| async { StatusCode::OK }))
+        .layer(from_fn(move |req, next| {
+            Arc::clone(&slack).authorize_request(req, next)
+        }))
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let head = format!(
+        "POST /api/slack/events HTTP/1.1\r\nHost: oneuptime.test\r\nTransfer-Encoding: chunked\r\nx-slack-request-timestamp: {now}\r\nx-slack-signature: v0={}\r\n\r\n",
+        "0".repeat(64)
+    );
+    let sent = vec![b'x'; DEFAULT_REQUEST_BODY_BYTES + 16 * 1024];
+
+    let (status, body) = answer_with_the_rest_unsent(app, &head, &sent)
+        .await?
+        .ok_or("the server waited for more of the body than its route takes")?;
+
+    assert_eq!(status, 413, "{body}");
     Ok(())
 }
 

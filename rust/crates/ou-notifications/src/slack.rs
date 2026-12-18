@@ -66,6 +66,18 @@ pub enum SlackError {
     Transport(String),
 }
 
+/// Why a Slack message failed, as OneUptime Health > Delivery counts it: Slack's own error
+/// code (`slackCode`, "channel_not_found"). `None` for a refusal of OneUptime's or a Slack
+/// that was not reached.
+pub fn slack_failure_reason(error: &SlackError) -> Option<String> {
+    match error {
+        SlackError::Api { code, .. } => {
+            ou_delivery_ledger::reason::of(ou_delivery_ledger::reason::ReasonSource::Slack, code)
+        }
+        _ => None,
+    }
+}
+
 // ============================================================================
 // 1. Block Kit Builder (`Header`, `Markdown`, `Context`, `Buttons`+overflow, `Divider`, `Image`)
 // ============================================================================

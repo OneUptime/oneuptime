@@ -70251,13 +70251,12 @@
   "Sent To": "Verzonden naar",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "De e-mails die de klant van een Enterprise-licentie kreeg en wat die op de licentiepagina deed.",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Deze server leest de AI-tools van je bedrijf nog niet, dus van deze tools komen geen gesprekken binnen.",
-  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.",
-  "What each account used and what it cost, by day, model, project, key and person. This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; nothing arrives yet from the others connected here.": "What each account used and what it cost, by day, model, project, key and person. This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; nothing arrives yet from the others connected here.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Deze server leest tot nu toe accounts van OpenAI, Anthropic, Azure OpenAI, Google Vertex AI en Amazon Bedrock; van de andere komen nog geen gebruik en kosten binnen.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Wat je mensen de AI-tools vragen waarvoor je bedrijf betaalt, als gesprekken per persoon. Alleen Projecteigenaren en Projectbeheerders kunnen ze lezen, tenzij je anders kiest. Deze server leest nog geen enkele AI-tool.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Tot nu toe zoekt deze server alleen naar nieuwe en stijgende uitzonderingen en pieken in foutlogs, nog niet naar vertragingen, regressies, afwijkingen of andere problemen.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Deze server controleert logs nog niet op herhaalde fouten, niet-gelogde storingen of luidruchtige regels.",
   "This server does not look for metrics to improve or missing metrics yet.": "Deze server zoekt nog niet naar metrieken om te verbeteren of ontbrekende metrieken.",
-  "This server does not look through profiles for slow code yet.": "Deze server doorzoekt profielen nog niet op trage code.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "Deze server doorzoekt traces nog niet op trage en falende bewerkingen of ontbrekende tracing.",
-  "Blocked Email Domains": "Geblokkeerde e-maildomeinen"
+  "Blocked Email Domains": "Geblokkeerde e-maildomeinen",
+  "What each account used and what it cost, by day, model, project, key and person.": "Wat elk account gebruikte en kostte, per dag, model, project, sleutel en persoon."
 }
