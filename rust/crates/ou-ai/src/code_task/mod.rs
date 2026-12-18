@@ -41,6 +41,7 @@ pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
+mod revert;
 mod routes;
 pub(crate) mod runner;
 mod runners;
@@ -54,7 +55,7 @@ mod writes;
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
 pub(crate) use source_links::{match_frames, normalize_path, Frame};
 pub(crate) use writes::{
-    read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+    read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
 };
 
 use std::collections::HashMap;

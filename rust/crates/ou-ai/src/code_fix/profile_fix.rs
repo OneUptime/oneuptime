@@ -44,6 +44,7 @@ use crate::code_task::context::{ContextBuilder, ContextInput, ProfileInput, Prof
 use crate::code_task::gate::Blocker;
 use crate::code_task::{
     match_frames, normalize_path, read_message, start_task, CodeTaskApiState, Frame, StartedTask,
+    TurnLinks,
 };
 use crate::governance::AI_DISABLED_MESSAGE;
 
@@ -821,6 +822,7 @@ pub async fn create_fix_task(
                 request.file_name,
             )],
             base_branch: None,
+            links: TurnLinks::default(),
         },
     )
     .await?;
