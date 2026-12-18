@@ -21,9 +21,12 @@ use super::auth::{
 };
 use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, TestedCallSmsConfig};
 use super::NotificationRouterState;
+use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
 use crate::twilio_numbers::{failure_words, twilio_refusal, TwilioUse};
-use crate::voice_sms::{TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep};
+use crate::voice_sms::{
+    telephony_failure_reason, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
+};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -31,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_base_api::router::route_error_answer;
 use ou_db_pg::DbError;
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
 use ou_setup::node_values::phone;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
@@ -226,6 +230,15 @@ impl TestSend<'_> {
         answers::unexplained_answer(self.request_id)
     }
 
+    /// What OneUptime Health > Delivery counts it as.
+    fn channel(&self) -> DeliveryChannel {
+        if self.calls {
+            DeliveryChannel::Call
+        } else {
+            DeliveryChannel::Sms
+        }
+    }
+
     /// A project that has SMS, or calls, turned off has none sent, a test among them.
     async fn check_channel_is_on(&self) -> Result<(), Response> {
         let is_on = self
@@ -238,6 +251,14 @@ impl TestSend<'_> {
         }
         let who = "A Project Owner, a Billing Admin or someone with Manage Billing can turn";
         let place = "on in Project Settings > Notifications > Notification Channels.";
+        // Not sent, on the project's own account (`SmsService`'s and `CallService`'s
+        // `markNotSent`), for OneUptime Health > Delivery.
+        ou_delivery_ledger::count_not_sent(
+            self.channel(),
+            DeliveryConfig::Project,
+            false,
+            Some(self.project_id.clone()),
+        );
         Err(self.refuse(&if self.calls {
             format!("Call not placed: Phone calls are off in this project. {who} them {place}")
         } else {
@@ -289,6 +310,15 @@ impl TestSend<'_> {
         sent: &Result<Option<String>, TelephonyError>,
         taken: &str,
     ) {
+        // How it went, on the project's own account, for OneUptime Health > Delivery: a test
+        // goes through the senders a real message goes through (`SmsService`, `CallService`).
+        let mut dispatch = DeliveryDispatch::start(self.channel())
+            .on_settings(DeliveryConfig::Project)
+            .for_project(Some(&self.project_id));
+        if let Err(error) = sent {
+            dispatch.set_failure_reason(telephony_failure_reason(error));
+        }
+        dispatch.end_as_sent(sent.is_ok());
         let (store, id) = (self.store, log.id.as_str());
         let (status, why) = match sent {
             Ok(_) => (taken, None),
@@ -340,9 +370,13 @@ impl TestSend<'_> {
         let log = self.log(Some(&from), "Twilio").await?;
         let base = self.state.twilio_public_base_url.trim_end_matches('/');
         let kind = if self.calls { "call" } else { "sms" };
-        let callback = format!(
-            "{base}/notification/{kind}/status-callback/{}/{}",
-            log.id, log.callback_token
+        // Its callback says it went out on the project's own account (`withProviderConfig`).
+        let callback = with_provider_config(
+            &format!(
+                "{base}/notification/{kind}/status-callback/{}/{}",
+                log.id, log.callback_token
+            ),
+            true,
         );
         let api = self.state.twilio_api_base_url_override.clone();
         let client = TwilioClient::new(sid, token, from.clone(), api);
@@ -400,6 +434,7 @@ impl TestSend<'_> {
                 &log.callback_token,
                 self.calls,
             )
+            .map(|url| with_provider_config(&url, true))
         });
         config.call_id = self.calls.then(|| log.id.clone());
         let text = if self.calls { TEST_CALL } else { TEST_SMS };
