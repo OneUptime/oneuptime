@@ -725,21 +725,21 @@ mod tests {
         let plan = json!({
             "commands": [
                 {
-                    "sequence": 1, "stepType": "Kubectl", "runnerId": "r", "runnerNameSnapshot": "r",
+                    "sequence": 1, "stepType": "Bash", "runnerId": "r", "runnerNameSnapshot": "r",
                     "command": "kubectl rollout restart deploy/api", "timeoutInMs": 1000,
-                    "rationale": "x", "expectedEffect": "y", "policyVerdict": "Allowed",
+                    "rationale": "x", "expectedEffect": "y", "policyVerdict": "AutoApproved",
                     "wasAutoExecuted": false, "execution": { "status": "Succeeded" }
                 },
                 {
-                    "sequence": 2, "stepType": "Kubectl", "runnerId": "r", "runnerNameSnapshot": "r",
+                    "sequence": 2, "stepType": "Bash", "runnerId": "r", "runnerNameSnapshot": "r",
                     "command": "kubectl scale deploy/api --replicas=`4`", "timeoutInMs": 1000,
-                    "rationale": "x", "expectedEffect": "y", "policyVerdict": "Allowed",
+                    "rationale": "x", "expectedEffect": "y", "policyVerdict": "AutoApproved",
                     "wasAutoExecuted": false, "execution": { "status": "Succeeded" }
                 },
                 {
-                    "sequence": 3, "stepType": "Kubectl", "runnerId": "r", "runnerNameSnapshot": "r",
+                    "sequence": 3, "stepType": "Bash", "runnerId": "r", "runnerNameSnapshot": "r",
                     "command": "kubectl delete pod x", "timeoutInMs": 1000,
-                    "rationale": "x", "expectedEffect": "y", "policyVerdict": "Allowed",
+                    "rationale": "x", "expectedEffect": "y", "policyVerdict": "AutoApproved",
                     "wasAutoExecuted": false, "execution": { "status": "Failed" }
                 }
             ]
