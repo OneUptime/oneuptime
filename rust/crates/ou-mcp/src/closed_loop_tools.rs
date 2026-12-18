@@ -1,8 +1,9 @@
 //! The closed-loop tools of Node's MCP server (`ClosedLoopTools`) that this server runs (#14465,
 //! #14784): `record_deployment`, which records a deployment or another change as a change event
 //! of the caller's project - the marker deploy regressions and incidents are lined up against -
-//! and `list_ai_insights`, which lists OneUptime AI's insights as far as the caller may read them
-//! and the AI runs that triaged and fixed them.
+//! `list_ai_insights`, which lists OneUptime AI's insights as far as the caller may read them
+//! and the AI runs that triaged and fixed them, and `list_auto_remediation_suggestions`, which
+//! lists the fixes OneUptime AI proposed for the incidents and alerts the caller sees.
 //!
 //! As in Node, a tool runs as its caller - a project's API key, or a client signed in to a
 //! project with read and write access - and in that project alone: never as the Master API Key,
@@ -133,7 +134,12 @@ const MS_PER_MINUTE: f64 = 60_000.0;
 
 /// Whether `name` is a closed-loop tool this server runs.
 pub fn is_closed_loop_tool(name: &str) -> bool {
-    matches!(name, RECORD_DEPLOYMENT_TOOL_NAME | LIST_AI_INSIGHTS_TOOL_NAME)
+    matches!(
+        name,
+        RECORD_DEPLOYMENT_TOOL_NAME
+            | LIST_AI_INSIGHTS_TOOL_NAME
+            | LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME
+    )
 }
 
 /// The closed-loop tools this server offers, as Node's `CLOSED_LOOP_TOOL_SPECS` describe them.
@@ -164,6 +170,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         // `readOnlyToolAnnotations({ idempotent: true })`.
         annotations: ToolAnnotations {
             title: "List AI Insights".to_owned(),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
+    }, McpToolDescriptor {
+        name: LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME.to_owned(),
+        description: "List AI Auto-Remediation suggestions, proposed runbooks, command plans, and verification outcomes for visible incidents and alerts.".to_owned(),
+        input_schema: list_suggestions_input_schema(),
+        // `readOnlyToolAnnotations({ idempotent: true })`.
+        annotations: ToolAnnotations {
+            title: "List Auto-Remediation Suggestions".to_owned(),
             read_only_hint: true,
             destructive_hint: false,
             idempotent_hint: true,
@@ -242,6 +267,9 @@ impl ClosedLoopTools<'_> {
         match tool_name {
             RECORD_DEPLOYMENT_TOOL_NAME => Some(self.record_deployment(ctx, arguments).await),
             LIST_AI_INSIGHTS_TOOL_NAME => Some(self.list_ai_insights(ctx, arguments).await),
+            LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME => {
+                Some(self.list_auto_remediation_suggestions(ctx, arguments).await)
+            }
             _ => None,
         }
     }
@@ -830,6 +858,330 @@ impl ClosedLoopTools<'_> {
             "isTruncated": is_truncated,
             "redactionCount": redaction_count,
             "insights": insights,
+            "citation": citation,
+        }))
+    }
+}
+
+// ============================================================================
+// `list_auto_remediation_suggestions` (`handleListAutoRemediationSuggestions`)
+// ============================================================================
+
+/// `list_auto_remediation_suggestions`: lists the fixes OneUptime AI proposed, with their plans
+/// and how they went.
+pub const LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME: &str = "list_auto_remediation_suggestions";
+
+/// The arguments `list_auto_remediation_suggestions` takes: its input schema's properties.
+const LIST_SUGGESTIONS_ARGUMENTS: [&str; 6] = [
+    "incidentId",
+    "alertId",
+    "status",
+    "verificationStatus",
+    "limit",
+    "skip",
+];
+
+/// `AutoRemediationSuggestionStatus` and `AutoRemediationVerificationStatus`, in Node's order.
+const SUGGESTION_STATUSES: [&str; 6] = [
+    "Planning",
+    "Suggested",
+    "Approved",
+    "AutoExecuted",
+    "Dismissed",
+    "NoneApplicable",
+];
+const VERIFICATION_STATUSES: [&str; 4] = ["Pending", "Verified", "Failed", "Skipped"];
+
+/// What a suggestion is read with (`handleListAutoRemediationSuggestions`' select).
+const SUGGESTION_SELECT: [&str; 24] = [
+    "_id",
+    "status",
+    "executionMode",
+    "suggestionType",
+    "verificationStatus",
+    "verificationCompletedAt",
+    "verificationNote",
+    "incidentId",
+    "alertId",
+    "runbookId",
+    "runbookNameSnapshot",
+    "savedAsRunbookId",
+    "ruleNameSnapshot",
+    "kubernetesClusterId",
+    "resourceType",
+    "resourceId",
+    "aiRunId",
+    "runbookExecutionId",
+    "rationaleMarkdown",
+    "commandPlan",
+    "mcpToolCallPlan",
+    "approvedAt",
+    "dismissedAt",
+    "createdAt",
+];
+
+fn list_suggestions_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "incidentId": { "type": "string", "description": "Incident UUID." },
+            "alertId": { "type": "string", "description": "Alert UUID." },
+            "status": { "type": "string", "enum": SUGGESTION_STATUSES },
+            "verificationStatus": { "type": "string", "enum": VERIFICATION_STATUSES },
+            "limit": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": MAX_LIST_LIMIT,
+                "description": "Max results (default 20).",
+            },
+            "skip": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": MAX_LIST_SKIP,
+                "description": "Pagination offset.",
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// The answer for a subject the caller does not see: no suggestion, as Node answers it.
+fn no_suggestions(skip: i64, limit: i64) -> Value {
+    json!({
+        "success": true,
+        "tool": LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+        "returnedCount": 0,
+        "totalCount": 0,
+        "skip": skip,
+        "limit": limit,
+        "hasMore": false,
+        "isTruncated": false,
+        "redactionCount": 0,
+        "suggestions": [],
+        "citation": { "label": "Auto-Remediation Suggestions (0)" },
+    })
+}
+
+impl ClosedLoopTools<'_> {
+    /// Whether the caller sees the incident or alert `id` of their project: read as they read
+    /// it, its privacy included (`IncidentService.findOneBy`/`AlertService.findOneBy` under
+    /// their props).
+    async fn sees_subject(
+        &self,
+        caller: &ToolCaller,
+        table_name: &str,
+        id: Uuid,
+    ) -> Result<bool, McpToolFailure> {
+        let table = find_table(table_name)
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let query = Map::from_iter([
+            ("_id".to_owned(), json!(id.to_string())),
+            ("projectId".to_owned(), json!(caller.project_id)),
+        ]);
+        let select = Map::from_iter([("_id".to_owned(), json!(true))]);
+        let found = self
+            .service
+            .find_by(table, query, Some(&select), None, 0, 1, &caller.props, false)
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
+        Ok(!found.rows.is_empty())
+    }
+
+    /// `list_auto_remediation_suggestions` (`handleListAutoRemediationSuggestions`): the fixes
+    /// OneUptime AI proposed, the latest first - as the caller may read them, the privacy of
+    /// their incident or alert included (the service's own filters), and none whose AI run the
+    /// caller may not read (`AIRunOutputReadFilter`).
+    async fn list_auto_remediation_suggestions(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+            &LIST_SUGGESTIONS_ARGUMENTS,
+            arguments,
+        )?;
+        let Some(auth) = self.auth else {
+            return Err(McpToolFailure::from(not_run_message(
+                LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, READ_FAMILY).await?;
+
+        let incident_id = read_optional_uuid(arguments, "incidentId")?;
+        let alert_id = read_optional_uuid(arguments, "alertId")?;
+        let status = read_optional_enum(arguments, "status", &SUGGESTION_STATUSES)?;
+        let verification =
+            read_optional_enum(arguments, "verificationStatus", &VERIFICATION_STATUSES)?;
+        let limit = read_bounded_int(
+            arguments.get("limit"),
+            DEFAULT_LIST_LIMIT,
+            1,
+            MAX_LIST_LIMIT,
+        )?;
+        let skip = read_bounded_int(arguments.get("skip"), 0, 0, MAX_LIST_SKIP)?;
+
+        // The subject asked about, as the caller sees it: none for one they do not.
+        for (table_name, id) in [("Incident", incident_id), ("Alert", alert_id)] {
+            if let Some(id) = id {
+                if !self.sees_subject(&caller, table_name, id).await? {
+                    return Ok(no_suggestions(skip, limit));
+                }
+            }
+        }
+
+        let mut query = Map::from_iter([("projectId".to_owned(), json!(caller.project_id))]);
+        for (column, value) in [
+            ("incidentId", incident_id.map(|id| id.to_string())),
+            ("alertId", alert_id.map(|id| id.to_string())),
+            ("status", status.map(ToOwned::to_owned)),
+            ("verificationStatus", verification.map(ToOwned::to_owned)),
+        ] {
+            if let Some(value) = value {
+                query.insert(column.to_owned(), json!(value));
+            }
+        }
+        // The service holds the read to the incidents and alerts the caller sees; the AI run
+        // behind a suggestion is read only by whoever may read it
+        // (`AIRunOutputReadFilter.applyToRunKey`).
+        let reader = AiRunReader::of(&caller.props);
+        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
+            true => Vec::new(),
+            false => vec![ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
+                column: "aiRunId".to_owned(),
+                reader: reader.clone(),
+            })],
+        };
+        let table = find_table("AutoRemediationSuggestion")
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let mut find = FindBy::new(query.clone(), caller.props.clone());
+        find.select = Some(
+            SUGGESTION_SELECT
+                .iter()
+                .map(|column| ((*column).to_owned(), json!(true)))
+                .collect(),
+        );
+        find.sort = Some(Map::from_iter([("createdAt".to_owned(), json!("DESC"))]));
+        find.skip = u64::try_from(skip).unwrap_or(0);
+        find.limit = u32::try_from(limit).unwrap_or(1);
+        find.narrowed_by = narrowing.clone();
+        let mut count = CountBy::new(query, caller.props.clone());
+        count.narrowed_by = narrowing;
+        let (found, counted) = futures::join!(
+            self.service.find_with(table, find),
+            self.service.count_with(table, count, None, false),
+        );
+        let failed = |error: DbError| redacted_refusal(status_of(&error), &error.to_string());
+        let rows = found.map_err(failed)?.rows;
+        let total = counted.map_err(failed)?.count;
+
+        let mut redaction_count = 0;
+        let mut is_truncated = false;
+        let suggestions: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                let text = |column: &str| row.get(column).and_then(Value::as_str);
+                let id_of = |column: &str| {
+                    row.get(column)
+                        .and_then(ou_db_pg::relation_id::read)
+                        .map_or(Value::Null, Value::String)
+                };
+                let or_null = |text: String| match text.is_empty() {
+                    true => Value::Null,
+                    false => json!(text),
+                };
+                let rationale = redact_text(text("rationaleMarkdown"), Some(MAX_MARKDOWN_FIELD_LENGTH));
+                let note = redact_text(text("verificationNote"), Some(MAX_SUMMARY_SNIPPET_LENGTH));
+                let rule = redact_text(text("ruleNameSnapshot"), None);
+                let runbook = redact_text(text("runbookNameSnapshot"), None);
+                let (command_plan, command_count, command_cut) =
+                    redact_optional_json(row.get("commandPlan"), MAX_PLAN_JSON_LENGTH);
+                let (mcp_plan, mcp_count, mcp_cut) =
+                    redact_optional_json(row.get("mcpToolCallPlan"), MAX_PLAN_JSON_LENGTH);
+                redaction_count +=
+                    rationale.count + note.count + rule.count + runbook.count + command_count + mcp_count;
+                is_truncated |= rationale.is_cut || note.is_cut || command_cut || mcp_cut;
+
+                let id = ou_db_pg::relation_id::read(row.get("_id").unwrap_or(&Value::Null))
+                    .unwrap_or_default();
+                let incident = id_of("incidentId");
+                let alert = id_of("alertId");
+                let subject_path = match (incident.as_str(), alert.as_str()) {
+                    (Some(incident), _) => Some(format!("incidents/{}", encode_uri_component(incident))),
+                    (None, Some(alert)) => Some(format!("alerts/{}", encode_uri_component(alert))),
+                    (None, None) => None,
+                };
+                let mut item = Map::from_iter([
+                    ("id".to_owned(), json!(id)),
+                    ("status".to_owned(), text_or_null(row, "status")),
+                    ("executionMode".to_owned(), text_or_null(row, "executionMode")),
+                    ("suggestionType".to_owned(), text_or_null(row, "suggestionType")),
+                    ("verificationStatus".to_owned(), text_or_null(row, "verificationStatus")),
+                    ("verificationCompletedAt".to_owned(), iso_of(row, "verificationCompletedAt")),
+                ]);
+                if !note.text.is_empty() {
+                    item.insert("verificationNote".to_owned(), json!(note.text));
+                }
+                item.extend([
+                    ("incidentId".to_owned(), incident),
+                    ("alertId".to_owned(), alert),
+                    ("runbookId".to_owned(), id_of("runbookId")),
+                    ("runbookName".to_owned(), or_null(runbook.text)),
+                    ("savedAsRunbookId".to_owned(), id_of("savedAsRunbookId")),
+                    ("ruleName".to_owned(), or_null(rule.text)),
+                    ("kubernetesClusterId".to_owned(), id_of("kubernetesClusterId")),
+                    ("resourceType".to_owned(), text_or_null(row, "resourceType")),
+                    ("resourceId".to_owned(), id_of("resourceId")),
+                    ("aiRunId".to_owned(), id_of("aiRunId")),
+                    ("runbookExecutionId".to_owned(), id_of("runbookExecutionId")),
+                ]);
+                if !rationale.text.is_empty() {
+                    item.insert("rationaleMarkdown".to_owned(), json!(rationale.text));
+                }
+                if let Some(plan) = command_plan {
+                    item.insert("commandPlan".to_owned(), plan);
+                }
+                if let Some(plan) = mcp_plan {
+                    item.insert("mcpToolCallPlan".to_owned(), plan);
+                }
+                item.extend([
+                    ("approvedAt".to_owned(), iso_of(row, "approvedAt")),
+                    ("dismissedAt".to_owned(), iso_of(row, "dismissedAt")),
+                    ("createdAt".to_owned(), iso_of(row, "createdAt")),
+                ]);
+                if let Some(url) = subject_path.and_then(|path| {
+                    dashboard_url(self.dashboard_base_url, &caller.project_id, &path)
+                }) {
+                    item.insert("url".to_owned(), json!(url));
+                }
+                Value::Object(item)
+            })
+            .collect();
+
+        let returned = suggestions.len();
+        let sub_path = match (incident_id, alert_id) {
+            (Some(id), _) => format!("incidents/{}", encode_uri_component(&id.to_string())),
+            (None, Some(id)) => format!("alerts/{}", encode_uri_component(&id.to_string())),
+            (None, None) => "ai".to_owned(),
+        };
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!("Auto-Remediation Suggestions ({returned} of {total})")),
+        )]);
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        Ok(json!({
+            "success": true,
+            "tool": LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+            "returnedCount": returned,
+            "totalCount": total,
+            "skip": skip,
+            "limit": limit,
+            "hasMore": (skip as u64) + (returned as u64) < total,
+            "isTruncated": is_truncated,
+            "redactionCount": redaction_count,
+            "suggestions": suggestions,
             "citation": citation,
         }))
     }
