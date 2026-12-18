@@ -49,7 +49,7 @@ pub mod telemetry;
 pub mod telemetry_ai;
 mod writes;
 
-pub(crate) use present::is_valid_branch_name;
+pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
 pub(crate) use source_links::{match_frames, normalize_path, Frame};
 pub(crate) use writes::{
     read_message, start_task, StartedTask, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,

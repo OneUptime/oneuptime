@@ -89,6 +89,7 @@ pub mod run_limits;
 pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
+pub mod stack_frame_enricher;
 pub mod store;
 pub mod telemetry;
 pub mod telemetry_ai;

@@ -755,6 +755,7 @@ async fn read_context(
         props,
         project_id,
         telemetry: state.telemetry.as_deref(),
+        source_maps: Some(state.pool()),
     }
     .build(&inputs)
     .await
