@@ -1784,6 +1784,11 @@ impl RunbookExecutionEngine {
         self.runbooks.read().get(&runbook_id).cloned()
     }
 
+    /// Forgets a runbook that was deleted: nothing starts it from here any more.
+    pub fn forget_runbook(&self, runbook_id: Uuid) {
+        self.runbooks.write().remove(&runbook_id);
+    }
+
     /// Registers ownership of a linked incident, alert, or scheduled maintenance record.
     pub fn register_linked_record(&self, record_id: Uuid, project_id: Uuid) {
         self.linked_record_projects

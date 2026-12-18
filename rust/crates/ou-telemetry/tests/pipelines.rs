@@ -20,7 +20,9 @@ use ou_telemetry::pipelines::{
     TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
     TraceScrubRuleService, SCRUB_REDACTED_TEXT,
 };
-use ou_telemetry::pipelines::{compared_scrub_rule_key, ScrubRuleKeyMatcher};
+use ou_telemetry::pipelines::{
+    compared_scrub_rule_key, does_scrub_rule_find, is_sensitive_attribute_key, ScrubRuleKeyMatcher,
+};
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use serde_json::json;
 
@@ -3138,4 +3140,54 @@ fn a_retention_of_any_number_of_days_makes_a_date() {
         ou_telemetry::otlp_codec::format_retention_date(now, i64::MIN),
         "2026-12-18 09:33:20"
     );
+}
+
+/// What a rule finds in a text is what ingest scrubs of it: the readers lookup asks this of the
+/// values a saved query filters on.
+#[test]
+fn a_rule_finds_in_a_text_what_ingest_scrubs_of_it() {
+    let rule = |pattern_type: ScrubPatternType, custom_regex: Option<&str>| {
+        compile_scrub_rules(vec![ScrubRule {
+            id: "r".into(),
+            name: "r".into(),
+            pattern_type,
+            custom_regex: custom_regex.map(str::to_string),
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec!["user.email".into()],
+            sort_order: 1,
+        }])
+    };
+    let email = rule(ScrubPatternType::Email, None);
+    assert!(does_scrub_rule_find(&email[0], "alice@example.com"));
+    assert!(does_scrub_rule_find(&email[0], "to=alice%40example.com"));
+    assert!(!does_scrub_rule_find(&email[0], "alice"));
+    // An IP Address rule hides public and documentation addresses, and keeps a private one.
+    let ip = rule(ScrubPatternType::IpAddress, None);
+    assert!(does_scrub_rule_find(&ip[0], "203.0.113.7"));
+    assert!(does_scrub_rule_find(&ip[0], "2001:db8::1"));
+    assert!(!does_scrub_rule_find(&ip[0], "10.0.0.1"));
+    // A card number written in groups is one; a bare run of digits must pass Luhn and start as a
+    // card's does, so an order id is no card number.
+    let card = rule(ScrubPatternType::CreditCard, None);
+    assert!(does_scrub_rule_find(&card[0], "4111 1111 1111 1112"));
+    assert!(does_scrub_rule_find(&card[0], "4111111111111111"));
+    assert!(!does_scrub_rule_find(&card[0], "4111111111111112"));
+    let custom = rule(ScrubPatternType::Custom, Some("ord-[0-9]+"));
+    assert!(does_scrub_rule_find(&custom[0], "paid ord-1234"));
+    assert!(!does_scrub_rule_find(&custom[0], "paid"));
+    // A rule of keys finds nothing in a text: its key says what it hides.
+    for keyed in [
+        rule(ScrubPatternType::SensitiveKeys, None),
+        rule(ScrubPatternType::NamedKeys, None),
+    ] {
+        assert!(!does_scrub_rule_find(&keyed[0], "password=hunter2"));
+    }
+
+    assert!(is_sensitive_attribute_key(
+        "http.request.header.authorization"
+    ));
+    assert!(is_sensitive_attribute_key("user.API_KEY"));
+    assert!(!is_sensitive_attribute_key("user.email"));
 }
