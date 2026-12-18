@@ -6,7 +6,7 @@
 
 use super::container_host::{point_time, point_value};
 use super::js::js_number_to_string;
-use crate::otlp_codec::{AnyValue, KeyValue, NumberDataPoint, OtlpMetricData, ResourceMetrics};
+use crate::otlp_codec::{AnyValue, KeyValue, NumberDataPoint, ResourceMetrics};
 use crate::pipelines::trim_js;
 use chrono::{DateTime, Utc};
 
@@ -184,7 +184,9 @@ pub fn numeric(value: Option<f64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::otlp_codec::{InstrumentationScope, NumberValue, OtlpMetric, ScopeMetrics};
+    use crate::otlp_codec::{
+        InstrumentationScope, NumberValue, OtlpMetric, OtlpMetricData, ScopeMetrics,
+    };
 
     fn label(key: &str, value: AnyValue) -> KeyValue {
         KeyValue {
