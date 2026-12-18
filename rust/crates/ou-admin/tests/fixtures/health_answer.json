@@ -193,6 +193,56 @@
         "time": "2026-12-16 09:30 UTC"
       },
       "words": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it."
+    },
+    {
+      "adminPath": null,
+      "fix": "On the server, run npm run doctor -- --report: it says why it cannot report. Then run npm start, which puts its schedule back, or set DOCTOR_SCHEDULE=off in config.env and run npm start to stop it.",
+      "fixSentence": "On the server, run npm run doctor -- --report: it says why it cannot report. Then run npm start, which puts its schedule back, or set DOCTOR_SCHEDULE=off in config.env and run npm start to stop it.",
+      "guidePath": "/docs/self-hosted/oneuptime-health#no-report-from-the-scheduled-doctor",
+      "id": "host-checks-overdue",
+      "level": "warn",
+      "plurals": {
+        "every": {
+          "count": 15,
+          "one": "{{count}} minute",
+          "other": "{{count}} minutes"
+        }
+      },
+      "sentence": "npm run doctor runs on the server every 15 minutes, but has not reported since 2026-12-16 08:45 UTC, so what only the server sees is not checked: its containers, its disk and the certificate people get.",
+      "times": {
+        "time": "2026-12-16T08:45:00.000Z"
+      },
+      "title": "Seen from the host",
+      "values": {
+        "every": "15 minutes",
+        "time": "2026-12-16 08:45 UTC"
+      },
+      "words": "npm run doctor runs on the server every {{every}}, but has not reported since {{time}}, so what only the server sees is not checked: its containers, its disk and the certificate people get."
+    },
+    {
+      "adminPath": null,
+      "fix": "Read the app's logs: docker compose logs app.",
+      "fixSentence": "Read the app's logs: docker compose logs app.",
+      "guidePath": "/docs/self-hosted/oneuptime-health#seen-from-the-host-or-the-cluster",
+      "id": "host-check-container-restarting",
+      "level": "warn",
+      "sentence": "On the server, npm run doctor found: app: Restarted 4 times in the last hour.",
+      "title": "Seen from the host",
+      "values": {
+        "findings": "app: Restarted 4 times in the last hour."
+      },
+      "words": "On the server, npm run doctor found: {{findings}}"
+    }
+  ],
+  "hostChecks": [
+    {
+      "everyMinutes": 15,
+      "isOverdue": true,
+      "receivedAt": "2026-12-16T08:45:00.000Z",
+      "skipped": [
+        "disk-space"
+      ],
+      "source": "host"
     }
   ],
   "installKind": "docker-compose",

@@ -224,6 +224,23 @@ async fn a_scan_stores_the_security_records_of_every_line_that_arrived_and_opens
         .iter()
         .all(|e| e.get("primaryEntityId").and_then(Value::as_str)
             == Some(service.to_string().as_str())));
+    // Its feed says how it came, once, as Node's `ServiceService` wrote it for ingest.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "serviceFeedEventType", "feedInfoInMarkdown" FROM "ServiceFeed" WHERE "serviceId" = $1"#,
+    )
+    .bind(service)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "ServiceCreated"
+                && line.starts_with("🤖 [Service OneUptime Logs](")
+                && line.ends_with(&format!("/service/{service}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
 
     // The threat opened a case as a connected product's alert does.
     let case = sqlx::query(
