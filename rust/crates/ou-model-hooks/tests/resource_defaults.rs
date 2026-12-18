@@ -1991,7 +1991,10 @@ async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestR
     .bind(session)
     .fetch_one(&pool)
     .await?;
-    assert_eq!((revoked, reason.as_deref()), (true, Some("Password changed")));
+    assert_eq!(
+        (revoked, reason.as_deref()),
+        (true, Some("Password changed"))
+    );
     let link: Option<String> = sqlx::query_scalar(
         r#"SELECT "resetPasswordToken" FROM "StatusPagePrivateUser" WHERE "_id" = $1::uuid"#,
     )

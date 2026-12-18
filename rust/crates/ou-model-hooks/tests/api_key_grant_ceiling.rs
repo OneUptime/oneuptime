@@ -1085,8 +1085,14 @@ async fn a_custom_roles_permission_taken_out_is_taken_from_its_teams_members(
         let read = read.clone();
         let (header, token) = signed_in(&reader);
         async move {
-            let answer = ask(world, Method::POST, "/api/incident/get-list", (header, &token), read)
-                .await?;
+            let answer = ask(
+                world,
+                Method::POST,
+                "/api/incident/get-list",
+                (header, &token),
+                read,
+            )
+            .await?;
             TestResult::<bool>::Ok(answer.status == StatusCode::OK)
         }
     };
