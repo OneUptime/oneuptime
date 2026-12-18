@@ -1,0 +1,1327 @@
+//! `AIAgent:VerifyFixesInProduction` (Node's `FixProductionVerifier`) over OneUptime's tables on
+//! live PostgreSQL and ClickHouse, with a GitHub on this machine: a merged fix is watched from
+//! its merge, its deploy found among the recorded changes - by its own commit, or a later one
+//! GitHub says is ahead of it - and what it was for watched there. Each test checks what was
+//! written to the fix's row, its exception and its insight, the lessons its repository keeps,
+//! what GitHub was asked, and what was announced - never a date the check stamped alone.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use base64::Engine as _;
+use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_fix::fix_production::verifier::{FixProductionVerifier, VerifyReport};
+use ou_ai::code_fix::fix_pull_request_read::{
+    FixPullRequestRead, FixPullRequestReads, FixPullRequestRow, RunTaskTypes,
+};
+use ou_ai::code_fix::lessons::capture::LessonCapture;
+use ou_ai::code_fix::lessons::model::{LessonCategory, LessonSource};
+use ou_ai::code_fix::lessons::store::LessonStore;
+use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore};
+use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
+use ou_cache::LocalCacheBackend;
+use ou_code_host::pull_request_state::PullRequestState;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The installation the test project is bound to.
+const INSTALLATION: &str = "4242";
+
+/// The commit a fix merged as.
+const FIX_SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+
+/// A later commit, which GitHub says is ahead of the fix.
+const LATER_SHA: &str = "ffeeddccbbaa99887766554433221100ffeeddcc";
+
+/// A commit GitHub says is behind the fix.
+const EARLIER_SHA: &str = "0011223344556677889900aabbccddeeff001122";
+
+/// The tables the checks read.
+const CLICKHOUSE_TABLES: [&str; 5] = [
+    "ChangeEventV1",
+    "ExceptionItemV3",
+    "SpanItemV3",
+    "LogItemV3",
+    "SloHistory",
+];
+
+fn precise(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
+}
+
+fn to_the_second(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// One request GitHub was sent.
+#[derive(Debug, Clone)]
+struct Seen {
+    method: String,
+    path: String,
+    authorization: String,
+    body: Value,
+}
+
+fn answer(status: u16, body: Value) -> Response {
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(body),
+    )
+        .into_response()
+}
+
+/// A GitHub that answers installation tokens and compares, and keeps every request.
+#[derive(Clone, Default)]
+struct FakeGitHub {
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl FakeGitHub {
+    fn compares(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.path.contains("/compare/"))
+            .map(|seen| seen.path.clone())
+            .collect()
+    }
+
+    /// How each compare was asked: its method and its token.
+    fn compare_calls(&self) -> Vec<(String, String)> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.path.contains("/compare/"))
+            .map(|seen| (seen.method.clone(), seen.authorization.clone()))
+            .collect()
+    }
+
+    fn tokens(&self) -> Vec<Value> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.path.starts_with("/app/installations/"))
+            .map(|seen| seen.body.clone())
+            .collect()
+    }
+
+    fn answer(method: &Method, path: &str) -> Response {
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (method.as_str(), segments.as_slice()) {
+            ("POST", ["app", "installations", installation, "access_tokens"]) => {
+                answer(201, json!({ "token": format!("ghs-{installation}") }))
+            }
+            ("GET", ["repos", "acme", "api", "compare", range]) => match range.split_once("...") {
+                Some((FIX_SHA, LATER_SHA)) => answer(200, json!({ "status": "ahead" })),
+                Some((FIX_SHA, EARLIER_SHA)) => answer(200, json!({ "status": "behind" })),
+                _ => answer(404, json!({ "message": "Not Found" })),
+            },
+            _ => answer(404, json!({ "message": "Not Found" })),
+        }
+    }
+
+    async fn serve(&self) -> Result<GitHubApp, Box<dyn std::error::Error>> {
+        async fn github(
+            State(mock): State<FakeGitHub>,
+            method: Method,
+            uri: Uri,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> Response {
+            mock.seen.lock().push(Seen {
+                method: method.to_string(),
+                path: uri.path().to_string(),
+                authorization: headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string(),
+                body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+            });
+            FakeGitHub::answer(&method, uri.path())
+        }
+        let router = Router::new().fallback(github).with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+            .map_err(|_| "could not make an RSA key")?;
+        let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> =
+            aws_lc_rs::encoding::AsDer::as_der(&key).map_err(|_| "could not encode the key")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        Ok(GitHubApp::new("10001", pem).with_api_base(format!("http://{address}")))
+    }
+}
+
+/// What was announced to the agents following the project.
+#[derive(Debug, Default)]
+struct Announced {
+    events: Mutex<Vec<ClosedLoopEventNotification>>,
+}
+
+#[async_trait]
+impl ClosedLoopEventPublisher for Announced {
+    async fn publish(&self, event: ClosedLoopEventNotification) {
+        self.events.lock().push(event);
+    }
+}
+
+struct Harness {
+    _db: ou_testkit::TestPgDatabase,
+    _ch: ou_testkit::TestClickHouseDatabase,
+    pool: PgPool,
+    service: Arc<PgService>,
+    store: PgAiPipelinesStore,
+    clickhouse: ClickHouseClient,
+    project_id: Uuid,
+    service_id: Uuid,
+    repository_id: Uuid,
+}
+
+async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    let Some((ch, clickhouse)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&CLICKHOUSE_TABLES).await?
+    else {
+        return Ok(None);
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "gitHubAppInstallationId")
+           VALUES ($1, 1, 'Acme', $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{project_id}"))
+    .bind(INSTALLATION)
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout', $3)"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("checkout-{service_id}"))
+    .execute(&pool)
+    .await?;
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName",
+               "gitHubAppInstallationId", "mainBranchName")
+           VALUES ($1, 1, $2, 'api', $3, 'GitHub', 'acme', 'api', $4, 'main')"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("api-{repository_id}"))
+    .bind(INSTALLATION)
+    .execute(&pool)
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ["fix", "production", "verify"].join("-"),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let store = PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&service));
+    Ok(Some(Harness {
+        _db: db,
+        _ch: ch,
+        pool,
+        service,
+        store,
+        clickhouse,
+        project_id,
+        service_id,
+        repository_id,
+    }))
+}
+
+/// A fix's row, as the checks left it.
+#[derive(Debug)]
+struct FixRow {
+    production_check: Option<String>,
+    production_status: Option<String>,
+    production_summary: Option<String>,
+    production_status_at: Option<DateTime<Utc>>,
+    deployed_at: Option<DateTime<Utc>>,
+    deployed_version: Option<String>,
+    deployed_commit_sha: Option<String>,
+    merge_commit_sha: Option<String>,
+    baseline: Option<Value>,
+}
+
+impl Harness {
+    fn verifier(&self) -> FixProductionVerifier {
+        FixProductionVerifier::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            self.clickhouse.clone(),
+        )
+    }
+
+    async fn verify(
+        &self,
+        verifier: &FixProductionVerifier,
+    ) -> Result<VerifyReport, Box<dyn std::error::Error>> {
+        Ok(verifier.verify_all(&|| false).await?)
+    }
+
+    /// An exception of the checkout service, resolved as a merged fix leaves it.
+    async fn exception(&self, fingerprint: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+                   "message", "exceptionType", "fingerprint", "occuranceCount", "firstSeenAt",
+                   "lastSeenAt", "isResolved", "markedAsResolvedAt")
+               VALUES ($1, 1, $2, $3, 'card declined', 'TypeError', $4, 30, NOW() - INTERVAL '30 days',
+                   NOW(), TRUE, NOW())"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(self.service_id)
+        .bind(fingerprint)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// An insight of the project, of `insight_type`.
+    async fn insight(
+        &self,
+        insight_type: &str,
+        evidence: Value,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AIInsight" ("_id", "version", "projectId", "insightType", "status",
+                   "severity", "fingerprint", "title", "detailMarkdown", "firstSeenAt", "lastSeenAt",
+                   "telemetryServiceId", "serviceName", "evidence")
+               VALUES ($1, 1, $2, $3, 'FixOpened', 'High', $4, 'An insight', 'What it found.',
+                   NOW() - INTERVAL '10 days', NOW(), $5, 'checkout', $6)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(insight_type)
+        .bind(format!("insight:{id}"))
+        .bind(self.service_id)
+        .bind(evidence)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A code fix of `task_type` that ended, triggered by `exception_id` and `insight_id`.
+    async fn run(
+        &self,
+        task_type: &str,
+        exception_id: Option<Uuid>,
+        insight_id: Option<Uuid>,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        let mut run = AiRunRecord::new(
+            id.to_string(),
+            self.project_id.to_string(),
+            "CodeFix",
+            "Completed",
+        );
+        run.code_fix_task_type = Some(task_type.to_string());
+        run.triggered_by_telemetry_exception_id = exception_id.map(|id| id.to_string());
+        run.triggered_by_ai_insight_id = insight_id.map(|id| id.to_string());
+        self.store.create_run(run).await?;
+        Ok(id)
+    }
+
+    /// A fix pull request of run `run_id` that merged as [`FIX_SHA`] `merged_ago` ago and
+    /// whose watch started then, with `check`.
+    async fn merged_fix(
+        &self,
+        run_id: Option<Uuid>,
+        merged_ago: Duration,
+        check: Option<&str>,
+        merge_commit_sha: Option<&str>,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        let merged_at = Utc::now() - merged_ago;
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+                   "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "aiRunId",
+                   "repoOrganizationName", "repoName", "mergeCommitSha", "mergedAt",
+                   "productionCheck", "productionStatus", "productionStatusAt", "productionSummary")
+               VALUES ($1, 1, $2, $3, 'Fix the checkout', 'https://github.com/acme/api/pull/41', 41,
+                   'merged', $4, 'acme', 'api', $5, $6, $7, 'AwaitingDeploy', $6,
+                   'Merged. Waiting for a recorded deploy of the service that contains the fix.')"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(self.repository_id)
+        .bind(run_id)
+        .bind(merge_commit_sha)
+        .bind(merged_at)
+        .bind(check)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// An open pull request of run `run_id`, as the sweep reads one.
+    async fn open_fix(
+        &self,
+        run_id: Uuid,
+    ) -> Result<FixPullRequestRow, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+                   "title", "pullRequestNumber", "pullRequestState", "aiRunId")
+               VALUES ($1, 1, $2, $3, 'Fix', 7, 'open', $4)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(self.repository_id)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(FixPullRequestRow {
+            id,
+            project_id: self.project_id,
+            ai_run_id: Some(run_id),
+            number: Some(7),
+            ci_status: None,
+        })
+    }
+
+    async fn fix_row(&self, id: Uuid) -> Result<FixRow, Box<dyn std::error::Error>> {
+        let row = sqlx::query(
+            r#"SELECT "productionCheck", "productionStatus", "productionSummary", "productionStatusAt",
+                      "deployedAt", "deployedVersion", "deployedCommitSha", "mergeCommitSha",
+                      "productionBaseline"
+               FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(FixRow {
+            production_check: row.try_get("productionCheck")?,
+            production_status: row.try_get("productionStatus")?,
+            production_summary: row.try_get("productionSummary")?,
+            production_status_at: row.try_get("productionStatusAt")?,
+            deployed_at: row.try_get("deployedAt")?,
+            deployed_version: row.try_get("deployedVersion")?,
+            deployed_commit_sha: row.try_get("deployedCommitSha")?,
+            merge_commit_sha: row.try_get("mergeCommitSha")?,
+            baseline: row.try_get("productionBaseline")?,
+        })
+    }
+
+    async fn exception_state(
+        &self,
+        id: Uuid,
+    ) -> Result<(bool, Option<DateTime<Utc>>), Box<dyn std::error::Error>> {
+        let row = sqlx::query(
+            r#"SELECT "isResolved", "regressedAt" FROM "TelemetryException" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((row.try_get("isResolved")?, row.try_get("regressedAt")?))
+    }
+
+    async fn insight_status(&self, id: Uuid) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(
+            sqlx::query_scalar(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// A deploy recorded at `at`, of `service_id` (none: the whole project), with `attributes`.
+    async fn change(
+        &self,
+        at: DateTime<Utc>,
+        service_id: Option<Uuid>,
+        attributes: Value,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": self.project_id.to_string(),
+            "primaryEntityId": service_id.map(|id| id.to_string()),
+            "primaryEntityType": service_id.map(|_| "OpenTelemetry"),
+            "time": precise(at),
+            "eventType": "deployment",
+            "title": "Deploy",
+            "attributes": attributes,
+            "retentionDate": to_the_second(at + Duration::days(365)),
+            "createdAt": to_the_second(at),
+        });
+        self.clickhouse
+            .insert_json_each_row_bytes("ChangeEventV1Local", format!("{row}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// One occurrence of `fingerprint` at each of `times`, of the checkout service.
+    async fn occurrences(
+        &self,
+        fingerprint: &str,
+        times: &[DateTime<Utc>],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = times
+            .iter()
+            .map(|time| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "primaryEntityId": self.service_id.to_string(),
+                        "primaryEntityType": "OpenTelemetry",
+                        "time": precise(*time),
+                        "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
+                        "exceptionType": "TypeError",
+                        "fingerprint": fingerprint,
+                        "duplicateOf": "",
+                        "retentionDate": to_the_second(*time + Duration::days(30)),
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("ExceptionItemV3Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// `count` spans of the checkout service's `name` from `at`, the first `errors` failed.
+    async fn spans(
+        &self,
+        name: &str,
+        at: DateTime<Utc>,
+        count: i64,
+        errors: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = (0..count)
+            .map(|index| {
+                let start = at + Duration::seconds(index);
+                let nanos = start.timestamp_nanos_opt().unwrap_or_default();
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "primaryEntityId": self.service_id.to_string(),
+                        "primaryEntityType": "OpenTelemetry",
+                        "startTime": precise(start),
+                        "endTime": precise(start + Duration::milliseconds(20)),
+                        "startTimeUnixNano": nanos,
+                        "endTimeUnixNano": nanos + 20_000_000,
+                        "durationUnixNano": 20_000_000,
+                        "traceId": Uuid::new_v4().simple().to_string(),
+                        "spanId": format!("{index:016x}"),
+                        "statusCode": if index < errors { 2 } else { 1 },
+                        "name": name,
+                        "kind": "SPAN_KIND_SERVER",
+                        "isRootSpan": true,
+                        "attributes": {},
+                        "retentionDate": to_the_second(start + Duration::days(30)),
+                        "createdAt": to_the_second(start),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("SpanItemV3Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+}
+
+/// `n` times evenly spread over the `days` before `end`.
+fn spread(end: DateTime<Utc>, days: i64, n: i64) -> Vec<DateTime<Utc>> {
+    let step = Duration::days(days).num_seconds() / (n + 1);
+    (1..=n)
+        .map(|index| end - Duration::seconds(step * index))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_merged_fix_is_watched_from_its_merge_only_with_a_check_this_server_runs() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let exception_id = h.exception("fp-merge").await?;
+    let reads = FixPullRequestReads::new(h.pool.clone(), Arc::clone(&h.service));
+    let mut task_types = RunTaskTypes::new();
+    let merged = |sha: &str| FixPullRequestRead {
+        state: PullRequestState::Merged,
+        merge_commit_sha: Some(sha.to_string()),
+        merged_at: Some(Utc::now() - Duration::minutes(3)),
+        ci: None,
+        label: "acme/api#7".to_string(),
+    };
+
+    // An exception's fix: watched from its merge, waiting for the deploy that ships it.
+    let exception_fix = h
+        .open_fix(h.run("FixException", Some(exception_id), None).await?)
+        .await?;
+    reads
+        .record(&exception_fix, merged(FIX_SHA), None, &mut task_types)
+        .await?;
+    let row = h.fix_row(exception_fix.id).await?;
+    assert_eq!(row.merge_commit_sha.as_deref(), Some(FIX_SHA));
+    assert_eq!(row.production_check.as_deref(), Some("Exception"));
+    assert_eq!(row.production_status.as_deref(), Some("AwaitingDeploy"));
+    assert_eq!(
+        row.production_summary.as_deref(),
+        Some("Merged. Waiting for a recorded deploy of the service that contains the fix.")
+    );
+    assert!(row.production_status_at.is_some());
+
+    // A request in Code asked from an exception insight: its insight's check.
+    let insight_id = h.insight("ExceptionSpike", json!({})).await?;
+    let insight_fix = h
+        .open_fix(h.run("CodeRequest", None, Some(insight_id)).await?)
+        .await?;
+    reads
+        .record(&insight_fix, merged(FIX_SHA), None, &mut task_types)
+        .await?;
+    assert_eq!(
+        h.fix_row(insight_fix.id)
+            .await?
+            .production_status
+            .as_deref(),
+        Some("AwaitingDeploy")
+    );
+
+    // A regression test changes nothing production shows; a slow operation's fix is watched
+    // with a check this server does not run: neither is said to be watched.
+    for task_type in ["WriteRegressionTest", "FixPerformance", "CodeRequest"] {
+        let fix = h.open_fix(h.run(task_type, None, None).await?).await?;
+        reads
+            .record(&fix, merged(FIX_SHA), None, &mut task_types)
+            .await?;
+        let row = h.fix_row(fix.id).await?;
+        assert_eq!(
+            row.merge_commit_sha.as_deref(),
+            Some(FIX_SHA),
+            "{task_type}"
+        );
+        assert_eq!(
+            (
+                row.production_check,
+                row.production_status,
+                row.production_summary
+            ),
+            (None, None, None),
+            "{task_type}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deploy_of_the_fixs_commit_ships_it_and_an_occurrence_since_reopens_its_exception(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let exception_id = h.exception("fp-regressed").await?;
+    let run_id = h.run("FixException", Some(exception_id), None).await?;
+    let fix_id = h
+        .merged_fix(Some(run_id), merged_ago, Some("Exception"), Some(FIX_SHA))
+        .await?;
+    // Before the merge: 21 occurrences in its week. A deploy of the service with the fix's own
+    // commit an hour after the merge; one occurrence a day later.
+    h.occurrences("fp-regressed", &spread(merged_at, 7, 21))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.occurrences("fp-regressed", &[deployed_at + Duration::days(1)])
+        .await?;
+
+    let announced = Arc::new(Announced::default());
+    let verifier = h.verifier().with_publisher(Some(
+        Arc::clone(&announced) as Arc<dyn ClosedLoopEventPublisher>
+    ));
+    let report = h.verify(&verifier).await?;
+    assert_eq!(
+        (report.due, report.checked, report.failed),
+        (1, 1, 0),
+        "{report:?}"
+    );
+
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(row.production_status.as_deref(), Some("Regressed"));
+    assert_eq!(
+        row.production_summary.as_deref(),
+        Some("The exception happened once after version 2.3.2 shipped the fix, so the fix did not stop it.")
+    );
+    assert_eq!(row.deployed_version.as_deref(), Some("2.3.2"));
+    assert_eq!(row.deployed_commit_sha.as_deref(), Some(FIX_SHA));
+    let deployed = row.deployed_at.ok_or("no deploy recorded")?;
+    assert!(
+        (deployed - deployed_at).num_milliseconds().abs() < 1000,
+        "{deployed}"
+    );
+    // The fix that did not hold is the exception coming back.
+    let (is_resolved, regressed_at) = h.exception_state(exception_id).await?;
+    assert!(!is_resolved);
+    assert!(regressed_at.is_some());
+    // Announced to the agents following the project.
+    let events = announced.events.lock();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, "fix.regressed");
+    assert_eq!(events[0].project_id, h.project_id.to_string());
+    assert_eq!(events[0].pull_request_number, Some(41));
+    assert_eq!(
+        events[0].details.get("pullRequestRecordId"),
+        Some(&json!(fix_id.to_string()))
+    );
+    assert_eq!(
+        events[0].details.get("deployedVersion"),
+        Some(&json!("2.3.2"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_frequent_exception_quiet_long_enough_is_fixed_and_resolves_its_insight() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let exception_id = h.exception("fp-fixed").await?;
+    sqlx::query(r#"UPDATE "TelemetryException" SET "isResolved" = FALSE WHERE "_id" = $1"#)
+        .bind(exception_id)
+        .execute(&h.pool)
+        .await?;
+    let insight_id = h.insight("NewException", json!({})).await?;
+    let run_id = h
+        .run("FixException", Some(exception_id), Some(insight_id))
+        .await?;
+    let fix_id = h
+        .merged_fix(Some(run_id), merged_ago, Some("Exception"), Some(FIX_SHA))
+        .await?;
+    h.occurrences("fp-fixed", &spread(merged_at, 7, 70)).await?;
+    // Deployed by a commit, no version, a project-wide change; another repository's deploy and
+    // OneUptime's own change before it are not the fix's.
+    let deployed_at = merged_at + Duration::hours(2);
+    h.change(
+        merged_at + Duration::minutes(10),
+        None,
+        json!({ "vcs.ref.head.revision": FIX_SHA, "vcs.repository.url.full": "https://github.com/acme/web" }),
+    )
+    .await?;
+    h.change(
+        merged_at + Duration::minutes(20),
+        Some(h.service_id),
+        json!({ "commit": FIX_SHA, "oneuptime.change.source": "oneuptime-ai" }),
+    )
+    .await?;
+    h.change(
+        deployed_at,
+        None,
+        json!({ "git.sha": FIX_SHA, "repository": "acme/api" }),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!(report.checked, 1, "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("No occurrence in the ")
+            && summary.contains(" since commit 1a2b3c4 shipped the fix; before the fix it happened 70 times in 7 days."),
+        "{summary}"
+    );
+    let deployed = row.deployed_at.ok_or("no deploy recorded")?;
+    assert!((deployed - deployed_at).num_milliseconds().abs() < 1000);
+    assert_eq!(row.deployed_version, None);
+    assert!(h.exception_state(exception_id).await?.0);
+    assert_eq!(h.insight_status(insight_id).await?, "Resolved");
+    // Decided: the next run finds nothing to check.
+    assert_eq!(h.verify(&h.verifier()).await?.due, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_deploy_is_waited_for_and_none_in_fourteen_days_cannot_be_verified() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let exception_id = h.exception("fp-waiting").await?;
+    let waiting = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            Duration::days(2),
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let late = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            Duration::days(15),
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let no_commit = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            Duration::days(1),
+            Some("Exception"),
+            None,
+        )
+        .await?;
+    let gone = h
+        .merged_fix(
+            Some(h.run("FixException", Some(Uuid::new_v4()), None).await?),
+            Duration::days(1),
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    // A deploy of another commit, before the fixes merged: none ships them.
+    h.change(
+        Utc::now() - Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": EARLIER_SHA }),
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!(
+        (report.due, report.checked, report.failed),
+        (4, 4, 0),
+        "{report:?}"
+    );
+    let waiting_row = h.fix_row(waiting).await?;
+    assert_eq!(
+        waiting_row.production_status.as_deref(),
+        Some("AwaitingDeploy")
+    );
+    assert_eq!(waiting_row.deployed_at, None);
+    assert_eq!(
+        h.fix_row(late).await?.production_summary.as_deref(),
+        Some("No recorded deploy of the service contained the fix in the 14 days after it merged. Record deploys with their commit (the oneuptime deploy command, or the vcs.ref.head.revision resource attribute) to verify fixes in production.")
+    );
+    assert_eq!(
+        h.fix_row(no_commit).await?.production_summary.as_deref(),
+        Some("GitHub did not say which commit the pull request merged as, so no deploy can be matched to the fix.")
+    );
+    assert_eq!(
+        h.fix_row(gone).await?.production_summary.as_deref(),
+        Some("The exception this fix was opened for no longer exists, so it cannot be watched.")
+    );
+    for id in [late, no_commit, gone] {
+        assert_eq!(
+            h.fix_row(id).await?.production_status.as_deref(),
+            Some("Unverifiable")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_later_commit_ships_the_fix_when_github_says_it_is_ahead_and_is_asked_once() -> TestResult
+{
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let merged_ago = Duration::hours(30);
+    let merged_at = Utc::now() - merged_ago;
+    let exception_id = h.exception("fp-ahead").await?;
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    // A deploy of an older commit, then one of a later commit.
+    h.change(
+        merged_at + Duration::minutes(30),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": EARLIER_SHA, "service.version": "2.3.1" }),
+    )
+    .await?;
+    h.change(
+        merged_at + Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": LATER_SHA, "service.version": "2.3.3" }),
+    )
+    .await?;
+    h.occurrences("fp-ahead", &[merged_at + Duration::hours(3)])
+        .await?;
+
+    let verifier = h.verifier().with_github_app(Arc::clone(&app));
+    h.verify(&verifier).await?;
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    assert_eq!(row.deployed_commit_sha.as_deref(), Some(LATER_SHA));
+    assert_eq!(row.deployed_version.as_deref(), Some("2.3.3"));
+    assert_eq!(
+        github.compares(),
+        [
+            format!("/repos/acme/api/compare/{FIX_SHA}...{EARLIER_SHA}"),
+            format!("/repos/acme/api/compare/{FIX_SHA}...{LATER_SHA}"),
+        ]
+    );
+    // One installation-wide token that reads commits and pull requests, nothing else.
+    assert_eq!(
+        github.tokens(),
+        [
+            json!({ "permissions": { "contents": "read", "metadata": "read", "pull_requests": "read" } })
+        ]
+    );
+    assert!(
+        github
+            .compare_calls()
+            .iter()
+            .all(|(method, authorization)| method == "GET" && authorization == "Bearer ghs-4242"),
+        "{:?}",
+        github.compare_calls()
+    );
+    assert_eq!(verifier.known_compares().lock().len(), 2);
+
+    // A second fix of the same commit: the answers are remembered, GitHub is not asked again.
+    let second = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.verify(&verifier).await?;
+    assert_eq!(
+        h.fix_row(second).await?.deployed_commit_sha.as_deref(),
+        Some(LATER_SHA)
+    );
+    assert_eq!(github.compares().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_installation_not_bound_to_the_project_is_never_asked_so_only_the_fixs_commit_ships_it(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    sqlx::query(r#"UPDATE "Project" SET "gitHubAppInstallationId" = '9999' WHERE "_id" = $1"#)
+        .bind(h.project_id)
+        .execute(&h.pool)
+        .await?;
+    let merged_ago = Duration::hours(30);
+    let exception_id = h.exception("fp-unbound").await?;
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.change(
+        Utc::now() - merged_ago + Duration::hours(1),
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": LATER_SHA }),
+    )
+    .await?;
+    h.verify(&h.verifier().with_github_app(app)).await?;
+    assert!(github.tokens().is_empty());
+    assert!(github.compares().is_empty());
+    assert_eq!(
+        h.fix_row(fix_id).await?.production_status.as_deref(),
+        Some("AwaitingDeploy")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_watched_with_a_check_this_server_does_not_run_is_left_as_it_is() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("FixPerformance", None, None).await?),
+            Duration::days(20),
+            Some("Performance"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let newer = h
+        .merged_fix(
+            None,
+            Duration::days(20),
+            Some("SomethingNewer"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!(
+        (report.due, report.checked, report.not_checked_here),
+        (2, 0, 2)
+    );
+    for id in [fix_id, newer] {
+        let row = h.fix_row(id).await?;
+        assert_eq!(row.production_status.as_deref(), Some("AwaitingDeploy"));
+        assert_eq!(
+            row.production_summary.as_deref(),
+            Some("Merged. Waiting for a recorded deploy of the service that contains the fix.")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_operations_fix_keeps_its_baseline_and_a_thin_one_cannot_be_verified(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let merged_ago = Duration::days(2);
+    let merged_at = Utc::now() - merged_ago;
+    let evidence =
+        json!({ "trace": { "serviceId": h.service_id.to_string(), "operationName": "POST /pay" } });
+    let insight_id = h.insight("TraceFailingOperation", evidence.clone()).await?;
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, Some(insight_id)).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    // 200 spans of the operation in the week before the merge, 40 failed.
+    h.spans("POST /pay", merged_at - Duration::days(1), 200, 40)
+        .await?;
+    h.verify(&h.verifier()).await?;
+    let row = h.fix_row(fix_id).await?;
+    let baseline = row.baseline.ok_or("no baseline kept")?;
+    let operation = &baseline["operationFailure"];
+    assert_eq!(operation["serviceId"], json!(h.service_id.to_string()));
+    assert_eq!(operation["spanName"], json!("POST /pay"));
+    assert_eq!(operation["insightId"], json!(insight_id.to_string()));
+    assert_eq!(operation["spanCount"], json!(200));
+    assert_eq!(operation["failedSpanCount"], json!(40));
+    // No deploy yet: still waiting.
+    assert_eq!(row.production_status.as_deref(), Some("AwaitingDeploy"));
+
+    // An operation that failed too rarely before the merge cannot show a fix.
+    let rare_insight = h
+        .insight(
+            "TraceFailingOperation",
+            json!({ "trace": { "serviceId": h.service_id.to_string(), "operationName": "GET /rare" } }),
+        )
+        .await?;
+    let rare = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, Some(rare_insight)).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.spans("GET /rare", merged_at - Duration::days(1), 150, 3)
+        .await?;
+    h.verify(&h.verifier()).await?;
+    let rare_row = h.fix_row(rare).await?;
+    assert_eq!(rare_row.production_status.as_deref(), Some("Unverifiable"));
+    assert_eq!(
+        rare_row.production_summary.as_deref(),
+        Some("Operation \"GET /rare\" had 3 failed spans out of 150 in the 7 days before the fix merged: too few to compare failure rates against.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_verified_fix_whose_service_burns_an_slo_much_faster_is_regressed() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let exception_id = h.exception("fp-collateral").await?;
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("FixException", Some(exception_id), None).await?),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.occurrences("fp-collateral", &spread(merged_at, 7, 70))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+    // An SLO of the service, burning 0.2x before the deploy and 4.5x after it.
+    let slo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug",
+               "targetPercentage", "isEnabled", "isArchived")
+           VALUES ($1, 1, $2, 'Checkout Availability', $3, 99.9, TRUE, FALSE)"#,
+    )
+    .bind(slo_id)
+    .bind(h.project_id)
+    .bind(format!("checkout-availability-{slo_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId") VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(h.service_id)
+    .execute(&h.pool)
+    .await?;
+    let history: String = (1..=12)
+        .flat_map(|hour| {
+            [
+                (deployed_at - Duration::hours(hour), 0.2),
+                (
+                    deployed_at + Duration::minutes(10) + Duration::hours(hour),
+                    4.5,
+                ),
+            ]
+        })
+        .map(|(bucket, value)| {
+            format!(
+                "{}\n",
+                json!({
+                    "projectId": h.project_id.to_string(),
+                    "sloId": slo_id.to_string(),
+                    "metricName": "burn.rate",
+                    "bucketStart": to_the_second(bucket),
+                    "value": value,
+                    "version": 1,
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": to_the_second(bucket),
+                })
+            )
+        })
+        .collect();
+    h.clickhouse
+        .insert_json_each_row_bytes("SloHistoryLocal", history.as_bytes())
+        .await?;
+
+    h.verify(&h.verifier()).await?;
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("Regressed due to collateral side effects after commit 1a2b3c4 shipped the fix: SLO \"Checkout Availability\" error-budget burn 0.2x → 4.5x. (Target check passed: No occurrence in the "),
+        "{summary}"
+    );
+    assert!(!h.exception_state(exception_id).await?.0);
+    Ok(())
+}
+
+/// A fix production showed made things worse teaches its repository not to repeat it - what was
+/// watched, what production showed and the version it shipped in, bound to the files OneUptime
+/// AI changed and their folder - and a fix of a private incident teaches nothing, failing closed
+/// (`captureFromProductionRegression`).
+#[tokio::test]
+async fn a_regressed_fix_teaches_its_repository_a_lesson_and_one_of_a_private_incident_none(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let exception_id = h.exception("fp-lesson").await?;
+    let run_id = h.run("FixException", Some(exception_id), None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "codeChanges" = $2 WHERE "_id" = $1"#)
+        .bind(run_id)
+        .bind(json!({ "files": [{
+            "path": "src/checkout/Card.ts",
+            "status": "Modified",
+            "additions": 3,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-card.charge()\n+card?.charge()",
+        }] }))
+        .execute(&h.pool)
+        .await?;
+    let fix_id = h
+        .merged_fix(Some(run_id), merged_ago, Some("Exception"), Some(FIX_SHA))
+        .await?;
+    // Before the merge: 21 occurrences in its week. A deploy with the fix an hour after the
+    // merge, and one occurrence a day later.
+    h.occurrences("fp-lesson", &spread(merged_at, 7, 21))
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    h.occurrences("fp-lesson", &[deployed_at + Duration::days(1)])
+        .await?;
+
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let verifier = h.verifier().with_lessons(LessonCapture::new(
+        lessons.clone(),
+        h.pool.clone(),
+        Arc::clone(&h.service),
+    ));
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    assert_eq!(
+        h.fix_row(fix_id).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    let (project, repository) = (h.project_id.to_string(), h.repository_id.to_string());
+    let kept = lessons.list(&project, &repository, Utc::now()).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let lesson = &kept[0];
+    assert_eq!(lesson.source, LessonSource::ProductionRegression);
+    assert_eq!(lesson.category, LessonCategory::ErrorHandling);
+    assert_eq!(
+        lesson.summary,
+        "Avoid repeating regressed Exception fix: Fix the checkout"
+    );
+    assert_eq!(
+        lesson.guidance,
+        "A previously merged AI fix regressed in production (Exception). Production verdict: The exception happened once after version 2.3.2 shipped the fix, so the fix did not stop it.. Deployed version: 2.3.2. Regressed files: src/checkout/Card.ts. Verify root-cause fix and add regression coverage before modifying these files."
+    );
+    assert_eq!(
+        lesson.file_patterns,
+        vec![
+            "src/checkout/Card.ts".to_string(),
+            "src/checkout".to_string()
+        ]
+    );
+    assert_eq!(lesson.pull_request_number, Some(41));
+    assert_eq!(
+        lesson.pull_request_url.as_deref(),
+        Some("https://github.com/acme/api/pull/41")
+    );
+    // A regressed fix is decided: the next check reads it no more, and keeps nothing again.
+    let report = h.verify(&verifier).await?;
+    assert_eq!(report.due, 0, "{report:?}");
+    assert_eq!(
+        lessons.list(&project, &repository, Utc::now()).await.len(),
+        1
+    );
+
+    // The fix of a private incident regresses too: what it teaches could tell a reader of the
+    // repository what they may not read.
+    let (incident_id, state_id, severity_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false)"#,
+    )
+    .bind(state_id)
+    .bind(h.project_id)
+    .bind(format!("created-{state_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(h.project_id)
+    .bind(format!("sev1-{severity_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+           VALUES ($1, 1, $2, 'Checkout down', $3, $4, $5, true)"#,
+    )
+    .bind(incident_id)
+    .bind(h.project_id)
+    .bind(format!("checkout-down-{incident_id}"))
+    .bind(state_id)
+    .bind(severity_id)
+    .execute(&h.pool)
+    .await?;
+    let private_exception = h.exception("fp-private").await?;
+    let private_run = h.run("FixException", Some(private_exception), None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "carriedIncidentIds" = $2 WHERE "_id" = $1"#)
+        .bind(private_run)
+        .bind(json!([incident_id.to_string()]))
+        .execute(&h.pool)
+        .await?;
+    let private_fix = h
+        .merged_fix(
+            Some(private_run),
+            merged_ago,
+            Some("Exception"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    h.occurrences("fp-private", &spread(merged_at, 7, 21))
+        .await?;
+    h.occurrences("fp-private", &[deployed_at + Duration::days(1)])
+        .await?;
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    assert_eq!(
+        h.fix_row(private_fix).await?.production_status.as_deref(),
+        Some("Regressed")
+    );
+    assert_eq!(
+        lessons.list(&project, &repository, Utc::now()).await.len(),
+        1
+    );
+    Ok(())
+}

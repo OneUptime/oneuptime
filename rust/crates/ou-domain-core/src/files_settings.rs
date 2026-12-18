@@ -1081,10 +1081,22 @@ async fn global_config_sending_status(
         call,
         push,
     } = server_channel_statuses(&cfg);
+    // What OneUptime Health found in the Workers' latest check, counted from
+    // the answer they keep (#12790, `readInstallationHealthCounts`): the
+    // banner on a master admin's pages, the count beside OneUptime Health,
+    // and where /admin lands. None when no check of the last 15 minutes is kept.
+    let health = match state.cache.as_deref() {
+        Some(cache) => {
+            let now =
+                chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+            ou_admin::stored_answer::read_health_finding_counts(cache, now).await
+        }
+        None => None,
+    };
     Ok(Json(json!({
         "channels": [email, sms, call, push],
         "globalProbes": Value::Null,
-        "health": Value::Null,
+        "health": health,
         "emailConfigured": cfg.email_configured,
         "twilioConfigured": cfg.twilio_configured,
     })))

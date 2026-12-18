@@ -798,6 +798,24 @@ pub fn request_body_too_large_response(limit: usize) -> Response<Body> {
     resp
 }
 
+/// What a request whose body stopped coming before it was all in is told
+/// (`REQUEST_BODY_REFUSAL_MESSAGES.cutOff`, raw-body's `request.aborted`).
+const BODY_CUT_OFF_MESSAGE: &str =
+    "The request body did not arrive in full, so this did not finish. Send the request again.";
+
+/// Node's `400` for a body that stopped coming before it was all in (`request.aborted`):
+/// `{"error": ...}` with `Connection: close`.
+fn body_cut_off_response() -> Response<Body> {
+    let mut resp = (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": BODY_CUT_OFF_MESSAGE })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    resp
+}
+
 /// What a body over `limit` bytes is told: `tooLargeForOneUptime` at the App's own
 /// 50 MiB, and `getTooLargeForRouteMessage` below it.
 fn too_large_message(limit: usize) -> String {
@@ -862,6 +880,18 @@ impl IntoResponse for GzipBodyError {
     }
 }
 
+/// The refusal of a body whose tally passed one of its ceilings: the one it passed.
+fn too_many_json_values(tally: &JsonElementTally) -> GzipBodyError {
+    let (passed, limit) = match tally.count().passed {
+        Some(JsonElementLimit::ObjectsArraysAndStrings) => (
+            JsonElementLimit::ObjectsArraysAndStrings,
+            tally.max_objects_arrays_and_strings,
+        ),
+        _ => (JsonElementLimit::Values, tally.max_values),
+    };
+    GzipBodyError::TooManyJsonValues { passed, limit }
+}
+
 struct LimitedDecompressWriter {
     max_bytes: usize,
     buf: Vec<u8>,
@@ -896,14 +926,7 @@ impl io::Write for LimitedDecompressWriter {
         }
         if let Some(ref mut tally) = self.tally {
             if !tally.add(data) {
-                let (passed, limit) = match tally.count().passed {
-                    Some(JsonElementLimit::ObjectsArraysAndStrings) => (
-                        JsonElementLimit::ObjectsArraysAndStrings,
-                        tally.max_objects_arrays_and_strings,
-                    ),
-                    _ => (JsonElementLimit::Values, tally.max_values),
-                };
-                self.exceeded = Some(GzipBodyError::TooManyJsonValues { passed, limit });
+                self.exceeded = Some(too_many_json_values(tally));
                 return Err(io::Error::other("json value limit exceeded"));
             }
         }
@@ -1008,6 +1031,37 @@ impl GzipRequestBody {
         Self::finish(decoder)
     }
 
+    /// Reads a JSON body that is not compressed before its route does, as Node's JSON parser
+    /// read every one before routing (`createJsonBodyParserOptions`' verify,
+    /// `RequestBodyJson`, #10183): held to the limit as it comes, and its values counted over
+    /// its bytes, so no route parses JSON holding more values than it reads. A refusal is the
+    /// answer: `413` in Node's words past either limit, `400` for a body that stopped coming
+    /// before it was all in.
+    pub async fn read_json_body(&self, mut body: Body) -> Result<Bytes, Response<Body>> {
+        let mut tally = JsonElementTally::new(self.limit);
+        let mut read: Vec<u8> = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else {
+                return Err(body_cut_off_response());
+            };
+            // A trailers frame holds no data.
+            let Ok(chunk) = frame.into_data() else {
+                continue;
+            };
+            if read.len().saturating_add(chunk.len()) > self.limit.bytes {
+                return Err(GzipBodyError::TooLarge {
+                    limit: self.limit.bytes,
+                }
+                .into_response());
+            }
+            if !tally.add(&chunk) {
+                return Err(too_many_json_values(&tally).into_response());
+            }
+            read.extend_from_slice(&chunk);
+        }
+        Ok(Bytes::from(read))
+    }
+
     /// Axum middleware transparently inflating `Content-Encoding: gzip` request bodies
     /// with decompression-bomb protection (`413` + `Connection: close`, or `400` on corrupt gzip).
     ///
@@ -1016,10 +1070,12 @@ impl GzipRequestBody {
     /// `", "`, *includes* `gzip`, case and all. So `x-gzip` and `gzip, br` are
     /// inflated, and `GZIP` is not.
     ///
-    /// Any other body is held to the limit as it is read, as Node's body parsers held every
-    /// body before routing (`RequestBodyParser`), whether it says its length or not: whatever
-    /// reads it after this - an extractor, a webhook's signature check over its bytes - stops at
-    /// the chunk that passes the limit, with the rest unread.
+    /// A JSON body that is not compressed is read here, and its values counted, before the
+    /// route sees it ([`Self::read_json_body`]), as Node's JSON parser read it. Any other body
+    /// is held to the limit as it is read, as Node's body parsers held every body before
+    /// routing (`RequestBodyParser`), whether it says its length or not: whatever reads it after
+    /// this - an extractor, a webhook's signature check over its bytes - stops at the chunk
+    /// that passes the limit, with the rest unread.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         let is_gzip = req
             .headers()
@@ -1028,6 +1084,18 @@ impl GzipRequestBody {
             .any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"));
 
         if !is_gzip {
+            let is_json = is_json_body_content_type(
+                req.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            if is_json {
+                let (parts, body) = req.into_parts();
+                return match self.read_json_body(body).await {
+                    Ok(read) => next.run(Request::from_parts(parts, Body::from(read))).await,
+                    Err(refusal) => refusal,
+                };
+            }
             let limit = self.limit.bytes;
             let held = req.map(|body| Body::new(Limited::new(body, limit)));
             return next.run(held).await;

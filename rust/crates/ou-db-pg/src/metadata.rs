@@ -2216,13 +2216,11 @@ mod tests {
         assert!(!is_server_owned_on_create(status_col));
         assert!(!is_server_owned_on_update(monitor, status_col));
         assert!(!status_col.update_permissions().is_empty());
-        // Kept from updates until its record's update hooks do what Node's did (#14949).
-        let domain = find_pg_table("Domain").ok_or("missing Domain")?;
-        let verified_col = domain
-            .find_column("isVerified")
-            .ok_or("missing isVerified")?;
-        assert!(!is_server_owned_on_create(verified_col));
-        assert!(is_server_owned_on_update(domain, verified_col));
+        // No permission may update a timeline row's end, which OneUptime writes.
+        let timeline = find_pg_table("IncidentStateTimeline").ok_or("missing timeline")?;
+        let ends_at_col = timeline.find_column("endsAt").ok_or("missing endsAt")?;
+        assert!(!is_server_owned_on_create(ends_at_col));
+        assert!(is_server_owned_on_update(timeline, ends_at_col));
 
         let created_at = incident
             .find_column("createdAt")

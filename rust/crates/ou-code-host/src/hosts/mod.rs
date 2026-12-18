@@ -12,6 +12,9 @@
 //! - [`smart_http`]: a plain Git repository, read with Git's own protocol; [`azure_devops`]: one
 //!   on Azure DevOps, whose tree is read through the file API beside it.
 //! - [`address`]: the addresses a person types, as OneUptime keeps them.
+//! - [`reviews`]: what a production review reads and writes beyond that - a repository's
+//!   visibility, the pull requests changed since a poll, commit statuses, and suggested changes
+//!   on their lines.
 //! - [`types`]: what the clients hand on, the same whichever server answered.
 //! - [`connection_api`]: a repository's server, reached through its connection.
 
@@ -25,6 +28,7 @@ pub mod failing_ci;
 pub mod forgejo;
 pub mod gitlab;
 pub mod http;
+pub mod reviews;
 pub mod smart_http;
 pub mod types;
 pub mod unified_diff;

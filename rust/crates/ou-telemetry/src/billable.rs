@@ -41,6 +41,19 @@ pub fn is_billing_excluded_entity_type(primary_entity_type: Option<&str>) -> boo
         .is_some_and(|kind| TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES.contains(&kind))
 }
 
+/// The attribute an exception occurrence says where it was found under, and so which product
+/// bills it (`EXCEPTION_SOURCE_ATTRIBUTE`, #6590): the product that ingested the record it was
+/// found in. A row without it was recorded from a span, as every exception was before.
+pub const EXCEPTION_SOURCE_ATTRIBUTE: &str = "exception.source";
+
+/// Found in a span's exception event: billed with Traces (`ExceptionSource.Span`). The traces
+/// ingest writes it over whatever the emitter's own event put under the key, so only the logs
+/// ingest can mark an occurrence as found in a log.
+pub const EXCEPTION_SOURCE_SPAN: &str = "span";
+
+/// Found in a log record: billed with Logs, beside the record (`ExceptionSource.Log`).
+pub const EXCEPTION_SOURCE_LOG: &str = "log";
+
 /// The session replay budget series (`SessionReplayBudgetMetricType`).
 pub const SESSION_REPLAY_BUDGET_METRIC_NAMES: [&str; 4] = [
     "oneuptime.rum.session.replay.budget.project.daily.used.bytes",

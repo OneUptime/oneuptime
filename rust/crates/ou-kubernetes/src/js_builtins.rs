@@ -636,6 +636,16 @@ pub fn locale_compare_default(a: &str, b: &str) -> Ordering {
         .then_with(|| letter_cases(a).cmp(&letter_cases(b)))
 }
 
+/// `a.localeCompare(b, undefined, { numeric: true })`, as ICU's root collation orders the
+/// names the rules sort: as [`locale_compare`] (`node-2` before `node-10`, a number's
+/// leading zeros aside), then, of texts equal so, the one whose first letter of another
+/// case is lowercase first (`web` before `Web`), as [`locale_compare_default`] breaks them.
+pub fn locale_compare_numeric(a: &str, b: &str) -> Ordering {
+    collation_units(a, true)
+        .cmp(&collation_units(b, true))
+        .then_with(|| letter_cases(a).cmp(&letter_cases(b)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -882,6 +892,36 @@ mod tests {
             locale_compare_default("2026-11-19T12:00:00.000Z", "2026-11-19T11:59:59.999Z"),
             Ordering::Greater
         );
+    }
+
+    #[test]
+    fn sorts_names_as_locale_compare_numeric_does() {
+        // As Node 26 (ICU, en-US) answered `a.localeCompare(b, undefined, { numeric: true })`.
+        for (a, b, node) in [
+            ("a01", "a1", Ordering::Equal),
+            ("a1", "A1", Ordering::Less),
+            ("A1", "a1", Ordering::Greater),
+            ("m1.small", "m1.large", Ordering::Greater),
+            ("m1.10", "m1.9", Ordering::Greater),
+            ("az10", "az9", Ordering::Greater),
+            ("a-b", "a_b", Ordering::Greater),
+            ("a_b", "ab", Ordering::Less),
+            ("a b", "a-b", Ordering::Less),
+            ("", "", Ordering::Equal),
+            ("", "a", Ordering::Less),
+            ("a", "a ", Ordering::Less),
+            ("a2b", "a02b", Ordering::Equal),
+            ("web", "Web", Ordering::Less),
+            ("a.b", "a,b", Ordering::Greater),
+            ("1a", "a1", Ordering::Less),
+            ("E", "e", Ordering::Greater),
+            ("10", "9", Ordering::Greater),
+            ("010", "10", Ordering::Equal),
+            ("Z", "a", Ordering::Greater),
+            ("1.5", "1.10", Ordering::Less),
+        ] {
+            assert_eq!(locale_compare_numeric(a, b), node, "{a:?} {b:?}");
+        }
     }
 
     #[test]

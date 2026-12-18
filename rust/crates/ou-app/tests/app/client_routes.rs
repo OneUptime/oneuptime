@@ -63,7 +63,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
-    ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: Test connection of the AI provider accounts and company AI tools whose connector
@@ -168,11 +167,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
-    // #14672: Setup Health, which refuses an answer a check it does not work
-    // out yet would change (ou_app::not_ported).
-    ("ANY", "/api/setup-health", "#14672"),
-    ("ANY", "/api/setup-health/record", "#14672"),
-    ("ANY", "/api/setup-health/summary", "#14672"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves

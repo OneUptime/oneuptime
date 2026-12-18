@@ -9,16 +9,26 @@
 //! production does with the repository's code, read once for all of its pull requests
 //! ([`repository_profile`]), and what production says about the code a pull request changes
 //! ([`findings`]); what a review task names and keeps ([`task_context`]), and the queue of the
-//! reviews waiting to be done ([`queue`]). This server does not review a pull request yet:
+//! reviews waiting to be done ([`queue`]); where a review reads its pull request and keeps its
+//! comment ([`host`]); OneUptime AI's read of what to watch ([`ai`]); and the comment and check
+//! run a review is said in ([`composer`]), with its Sensitive data section's shapes
+//! ([`sensitive_report`]). This server does not review a pull request yet:
 //! `review-pull-request` and `review-again` answer that it does not, and the
 //! `AIAgent:*PullRequestsInProduction` jobs are not run (#14464).
 
+pub mod ai;
 pub mod ask;
+pub mod composer;
 pub mod diff;
 pub mod findings;
+pub mod host;
 pub mod limits;
 pub mod queue;
 pub mod report;
 pub mod repository_profile;
 pub mod scope;
+pub mod sensitive_report;
 pub mod task_context;
+
+#[cfg(test)]
+mod test_fixtures;
