@@ -134,7 +134,7 @@ async fn test(
         request_timeout: Duration::from_secs(5),
         skip_availability: false,
     };
-    Ok(connector(Provider::CrowdSec, api.clone())?
+    Ok(connector(Provider::CrowdSec, api.clone())
         .test_connection(settings, &options)
         .await)
 }
@@ -148,7 +148,7 @@ fn statuses(tested: &TestResult) -> Vec<(&str, CheckStatus)> {
 }
 
 fn refusal(settings: &ConnectorSettings) -> Result<String, ConnectorError> {
-    let connector = connector(Provider::CrowdSec, FakeApi::new(|_, _| Ok(not_found())))?;
+    let connector = connector(Provider::CrowdSec, FakeApi::new(|_, _| Ok(not_found())));
     Ok(connector
         .validate_settings(settings)
         .err()
@@ -253,7 +253,7 @@ async fn nothing_is_polled_its_alerts_are_sent() -> Outcome {
         poll_interval_in_minutes: 5,
     };
     let api = Lapi::new().serve();
-    let read = connector(Provider::CrowdSec, api.clone())?
+    let read = connector(Provider::CrowdSec, api.clone())
         .fetch_events(
             &machine(false),
             FetchWindow {
