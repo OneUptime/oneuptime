@@ -28,6 +28,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::backup_api::build_pg_backup_router;
 pub use crate::pg_governance::*;
 
 /// Maximum decoded byte size for branding logo / darkLogo (`512 KiB`).

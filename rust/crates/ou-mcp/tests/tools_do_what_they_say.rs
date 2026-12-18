@@ -148,6 +148,7 @@ const RUN_HERE: &[&str] = &[
     "get_public_status_page_announcements",
     "record_deployment",
     "list_ai_insights",
+    "list_code_tasks",
     "list_auto_remediation_suggestions",
     "confirm_or_dismiss_insight",
     "search_docs",
@@ -1045,6 +1046,79 @@ fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_to
     assert!(!listed(None, WritePolicy::default()));
     assert!(catalog
         .resolve_callable_tool("list_ai_insights", None, read_only)
+        .is_ok());
+    Ok(())
+}
+
+#[test]
+fn list_code_tasks_is_offered_read_only_in_the_closed_loop_and_sre_toolsets() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("list_code_tasks")
+        .ok_or("list_code_tasks")?;
+    // `readOnlyToolAnnotations({ idempotent: true })`.
+    assert_eq!(tool.access, McpToolAccess::Read);
+    assert!(!tool.is_mutating());
+    assert_eq!(tool.annotations.title, "List Code Tasks");
+    assert!(tool.annotations.read_only_hint);
+    assert!(!tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["closed-loop", "sre"]);
+    // Node's input schema: its six arguments and no other.
+    let schema = &tool.input_schema;
+    let mut arguments: Vec<&str> = schema["properties"]
+        .as_object()
+        .map(|properties| properties.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    arguments.sort_unstable();
+    assert_eq!(
+        arguments,
+        [
+            "filter",
+            "includeProductionReviews",
+            "limit",
+            "repositoryId",
+            "search",
+            "skip"
+        ]
+    );
+    assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+    assert_eq!(
+        schema["properties"]["filter"]["enum"],
+        serde_json::json!([
+            "all",
+            "inProgress",
+            "waitingForYou",
+            "pullRequestOpen",
+            "failed",
+            "done"
+        ])
+    );
+    assert_eq!(
+        schema["properties"]["search"]["maxLength"],
+        serde_json::json!(200)
+    );
+    // A read-only server keeps it; it is not in the core listing, and is callable by name.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "list_code_tasks")
+    };
+    for toolset in ["closed-loop", "sre", "all"] {
+        assert!(listed(Some(&[toolset]), read_only), "{toolset}");
+    }
+    assert!(!listed(Some(&["incidents"]), read_only));
+    assert!(!listed(None, WritePolicy::default()));
+    assert!(catalog
+        .resolve_callable_tool("list_code_tasks", None, read_only)
         .is_ok());
     Ok(())
 }

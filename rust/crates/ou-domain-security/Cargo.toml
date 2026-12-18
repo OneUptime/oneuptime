@@ -33,6 +33,8 @@ ou-config.workspace = true
 # The test ClickHouse, for the steps that read threat intel and security events.
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# The incident hooks, which number an incident a step declares.
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 # A CA made as the tests run, for the CA certificate a Send Webhook step holds.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true

@@ -525,10 +525,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
 /// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
-/// the projects' OpenAI and Anthropic accounts with its connectors, `ou_domain_core`'s cloud
-/// budgets and commitments raise alerts from the costs read, its cloud cost reports read
-/// each reader's costs from ClickHouse, its cloud cost views get a group per value of their
-/// tag or per owner team, its cloud savings make changes in customers' clouds
+/// the projects' OpenAI, Anthropic and Azure OpenAI accounts with its connectors,
+/// `ou_domain_core`'s cloud budgets and commitments raise alerts from the costs read, its cloud
+/// cost reports read each reader's costs from ClickHouse, its cloud cost views get a group per
+/// value of their tag or per owner team, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), its cloud tag watch catches the resources missing a required
 /// tag and tells their people, it publishes the telemetry ingestion budgets as metrics, its
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their

@@ -2870,6 +2870,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
@@ -2930,6 +2931,7 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-incidents",
  "ou-domain-platform",
  "ou-http-kit",
  "ou-jobs",
@@ -3296,6 +3298,13 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-message-queues"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3819,6 +3828,7 @@ dependencies = [
  "ou-jobs",
  "ou-kubernetes",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
  "ou-testkit",
@@ -3857,6 +3867,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",

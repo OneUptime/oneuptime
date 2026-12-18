@@ -79,12 +79,54 @@ pub async fn get_json(
     timeout: Option<Duration>,
     step: Step<'_>,
 ) -> Result<Map<String, Value>, LlmProviderError> {
+    request_json(transport, Method::GET, url, headers, None, timeout, step).await
+}
+
+/// `POST url` with `headers` and a form of `fields` (`formUrlEncoded`), answered as a JSON
+/// object.
+///
+/// # Errors
+///
+/// As [`get_json`].
+pub async fn post_form_json(
+    transport: &dyn ConnectorTransport,
+    url: &str,
+    headers: &[(&str, String)],
+    fields: &[(&str, &str)],
+    timeout: Option<Duration>,
+    step: Step<'_>,
+) -> Result<Map<String, Value>, LlmProviderError> {
+    request_json(
+        transport,
+        Method::POST,
+        url,
+        headers,
+        Some(fields),
+        timeout,
+        step,
+    )
+    .await
+}
+
+/// One request, answered as a JSON object (`LlmProviderHttp.requestJson`).
+async fn request_json(
+    transport: &dyn ConnectorTransport,
+    method: Method,
+    url: &str,
+    headers: &[(&str, String)],
+    form: Option<&[(&str, &str)]>,
+    timeout: Option<Duration>,
+    step: Step<'_>,
+) -> Result<Map<String, Value>, LlmProviderError> {
     let timeout = timeout
         .filter(|timeout| !timeout.is_zero())
         .unwrap_or(LLM_PROVIDER_DEFAULT_TIMEOUT);
-    let mut request = HttpRequest::new(Method::GET, url, timeout);
+    let mut request = HttpRequest::new(method, url, timeout);
     for (name, value) in headers {
         request = request.header(name, value.clone());
+    }
+    if let Some(fields) = form {
+        request = request.form(fields);
     }
     // A transport that never settles cannot pin a read: a deadline of its own.
     let answer =
@@ -136,6 +178,14 @@ pub async fn get_json(
             Err(error)
         }
     }
+}
+
+/// The object `value` holds; an empty one for anything else (`readObject`).
+pub fn read_object(value: Option<&Value>) -> Map<String, Value> {
+    value
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The array `value` holds; none for anything else (`readArray`).
