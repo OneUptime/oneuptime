@@ -13,6 +13,7 @@ use crate::llm::{
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use async_trait::async_trait;
+use ou_runtime::app_metrics::automation;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "testkit"))]
@@ -2504,8 +2505,38 @@ impl StepRun<'_> {
     }
 
     /// Runs one tool call as Node's loop does, and gives what the model is shown and whether
-    /// it is an error; `None` when the run was cancelled while it ran.
+    /// it is an error; `None` when the run was cancelled while it ran. Counted in OneUptime's own
+    /// metrics as Node's chat agent counted each (`recordAiToolCallMetrics`): by the tool's name
+    /// and `outcome` (`success`, `error`, or `parse_error` for arguments the model garbled, which
+    /// has no duration).
     async fn dispatch(
+        &mut self,
+        call: &LLMToolCall,
+        tools: &ResolvedTools,
+        run_deadline: i64,
+    ) -> Option<(String, bool)> {
+        let started = std::time::Instant::now();
+        let dispatched = self.dispatch_uncounted(call, tools, run_deadline).await;
+        if let Some((_, is_error)) = &dispatched {
+            let tool = automation::bounded_name(&call.name);
+            let outcome = if call.arguments_parse_error.is_some() {
+                "parse_error"
+            } else if *is_error {
+                "error"
+            } else {
+                "success"
+            };
+            let attributes = [("ai.tool.name", tool.as_str()), ("outcome", outcome)];
+            automation::AI_TOOL_CALL_COUNT.add(1.0, &attributes);
+            if outcome != "parse_error" {
+                automation::AI_TOOL_CALL_DURATION
+                    .record(started.elapsed().as_secs_f64() * 1000.0, &attributes);
+            }
+        }
+        dispatched
+    }
+
+    async fn dispatch_uncounted(
         &mut self,
         call: &LLMToolCall,
         tools: &ResolvedTools,

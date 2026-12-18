@@ -308,9 +308,6 @@ available here" and nothing else changes.
 | `MICROSOFT_SIGN_IN_CLIENT_ID`                           | `microsoftSignInApp.clientId`                            | Multi-tenant Sign in with Microsoft app (public)                                              |
 | `MICROSOFT_SIGN_IN_CLIENT_SECRET`                       | `microsoftSignInApp.clientSecret`                        | Its client secret (or `existingSecret`)                                                       |
 
-Google Cloud's linked service account reports usage and reads entitlements back.
-The Rust server does not approve accounts or entitlements with it yet (#14755).
-
 The URLs each marketplace asks for (production):
 
 | Marketplace  | Field                       | URL                                                         |
