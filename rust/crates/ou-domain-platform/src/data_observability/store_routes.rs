@@ -38,7 +38,7 @@ use crate::data_observability::table_reads::{
     late_tables_of_ai_apps, spend_summary, table_dashboards, table_errors, table_sensitivity,
 };
 use crate::security_data::{DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY};
-use crate::security_data_hooks::normalized_watched_paths;
+use crate::security_data_hooks::data_store::normalized_watched_paths;
 use crate::served_route::{failed, route, Call};
 use crate::state::PlatformDomainState;
 use crate::unserved::Unserved;
