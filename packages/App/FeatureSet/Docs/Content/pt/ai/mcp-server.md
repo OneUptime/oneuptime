@@ -376,7 +376,7 @@ This server does not offer the following tools of OneUptime's MCP server yet. Th
 - **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
-- **AI and automation**: `get_ai_outcomes`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `trigger_runbook`, `trigger_workflow`
+- **AI and automation**: `get_ai_outcomes`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `trigger_runbook`, `trigger_workflow`
 - **Investigating**: `query_feature_flag_impact`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_change_details`
 
 Every other tool this page names works.
@@ -436,6 +436,8 @@ These tools find out what happened in your project, from its telemetry, its infr
 A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets, and personal data but for the security events', and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.
 
 The **`confirm_or_dismiss_insight`** tool does what the **Confirm** and **Dismiss** buttons of an insight do: `verdict: "Confirmed"` says the finding was worth raising, and `verdict: "Dismissed"` says it was not and closes the insight. Confirming a dismissed insight opens it again. Your answers tell OneUptime which of its findings help. It changes the insight, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+
+The **`start_code_task`** tool asks AI to work in a repository, as the request box in **Code** does: `message` says what to investigate or fix, and an `incidentId`, `alertId` or `aiInsightId` gives it what you are looking at. It is held to what asking in **Code** is held to: the project's plan, permission to edit the repository, AI switched on in the project, the repository's connection, an LLM provider, the day's limits and a Runner online. The task starts from the repository's main branch, or from `baseBranch`, and opens a pull request when it changes code; `list_code_tasks` shows how it goes. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
 
 ## Ferramentas para configurar
 

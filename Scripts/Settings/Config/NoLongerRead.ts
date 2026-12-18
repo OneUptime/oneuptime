@@ -174,16 +174,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_MIN_SPANS",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS",
       why: "OneUptime does not space out the writes of an unchanged probe result yet (#14693).",
       lastShippedIn: "18.7.0",

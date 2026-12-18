@@ -549,7 +549,7 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
         .await?
         .is_some());
     sqlx::query(
-        r#"UPDATE "StatusPage" SET "requireSsoForLogin" = true, "enableMagicLinkLogin" = false WHERE "_id" = $1::uuid"#,
+        r#"UPDATE "StatusPage" SET "requireSsoForLogin" = true, "enableMagicLinkLogin" = true WHERE "_id" = $1::uuid"#,
     )
     .bind(&sp_id)
     .execute(&pool)
@@ -559,7 +559,7 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
             .find_live_private_session(kind, &pw_sess.refresh_token)
             .await?
             .is_none(),
-        "non-SSO session must be invalidated when StatusPage switches to SSO-only"
+        "a session no provider signed in must end when the page asks for single sign-on, its emailed links on or not"
     );
     Ok(())
 }

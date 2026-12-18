@@ -626,6 +626,8 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW` |  | a whole number, 1 or more | `1500` |  | npm start / helm upgrade |
 | `MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | The message queues the spans and the brokers' metrics a project sends may add on their own; queues added by hand and archived ones do not count. 0 adds none. | a whole number, 0 or more | `500` |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_MIN_SPANS` | The spans a destination needs in one window before they add a message queue for it on their own. | a whole number, 1 or more | `3` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW` |  | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
@@ -778,10 +780,10 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `TELEMETRY_FANIN_RETRY_BASE_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `250` | `app.telemetryFanInRetryBaseDelayMs`, `worker.telemetryFanInRetryBaseDelayMs`, `telemetryWriter.telemetryFanInRetryBaseDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `10000` | `app.telemetryFanInRetryMaxDelayMs`, `worker.telemetryFanInRetryMaxDelayMs`, `telemetryWriter.telemetryFanInRetryMaxDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | Ack mode for telemetry ClickHouse inserts, and for every other analytics row OneUptime creates (audit log entries, incident and alert metrics, API creates). | true or false | `true` | `telemetryWaitForAsyncInsert` | npm start / helm upgrade |
-| `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end (writer batching + retries). | text |  | extraEnv | npm start / helm upgrade |
-| `TELEMETRY_WRITER_MAX_BODY_BYTES` | Split shipped batches whose JSON body would exceed this many bytes (stay under the 50 MB internal request-body limit. | text |  | extraEnv | npm start / helm upgrade |
-| `TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS` | Writer-side admission cap. | a whole number |  | `telemetryWriter.maxInflightRequests` | npm start / helm upgrade |
+| `TELEMETRY_WRITER_URL` | Dedicated telemetry-writer tier (advanced. | an address |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS` | How long a shipped insert may take end-to-end. | a whole number of milliseconds, 1 or more | `90000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_BODY_BYTES` | Split shipped batches of more than this many bytes of rows (stay under the 50 MB a writer reads at once). | a whole number, 1 or more | `30000000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS` | Writer-side admission cap. | a whole number, 1 or more | `100` | `telemetryWriter.maxInflightRequests` | npm start / helm upgrade |
 | `SESSION_REPLAY_INGEST_ENABLED` | Session replay ingest. | true or false | `true` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_ENABLED_BY_DEFAULT` | Whether this deployment offers session replay at all. | true or false | `false` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_DEBUG` | Ask every browser recorder this deployment serves to print its decisions to the console. | true or false | `false` | extraEnv | npm start / helm upgrade |
@@ -821,9 +823,9 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` | Inserts into the metric table wait until ClickHouse has delivered them to every shard (distributed_foreground_insert), so a read right after sees them. | true or false | `false` |  | npm start / helm upgrade |
 | `TELEMETRY_MONITOR_EVALUATION_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_COMPRESS` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_WRITER_NDJSON` |  | text |  |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_COMPRESS` | Whether the batches sent to TELEMETRY_WRITER_URL are gzipped. | true or false | `true` |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` | The bytes of insert requests a telemetry writer holds at once, as their headers tell them, before it refuses more with 429. | a whole number, 1 or more | `268435456` |  | npm start / helm upgrade |
+| `TELEMETRY_WRITER_NDJSON` | Whether the rows sent to TELEMETRY_WRITER_URL go as NDJSON, which the writer hands on as it came, or (false) in one JSON object, as releases before 18.4.0 read them. | true or false | `true` |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT` |  | text |  |  | npm start / helm upgrade |
 | `WORKER_CRITICAL_CONCURRENCY` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
 | `WORKER_CRON_STAGGER_ENABLED` | Whether the workers spread their scheduled jobs over each minute, rather than start them all at its first second. | true or false | `true` |  | npm start / helm upgrade |
@@ -1052,6 +1054,10 @@ Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분�
 | `NGINX_TRUSTED_EDGE_ONLY` |  | true or false |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
 | `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines the capacity plan on OneUptime Health &gt; Capacity prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for the capacity plan on OneUptime Health &gt; Capacity. | true or false | `false` |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
@@ -1118,8 +1124,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
 | `INGRESS_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `nginx.nodeMaxHeapMb` | 18.7.0 |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
-| `MESSAGE_QUEUE_MIN_SPANS` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |
 | `MONITOR_SWEEP_INLINE_ONLY` | OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off. |  | 18.7.0 |
 | `MQTT_BATCH_MAX_PENDING_MIB` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |

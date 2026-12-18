@@ -4113,5 +4113,53 @@ async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_tha
     assert!(plan["changes"][0]["code"]
         .as_str()
         .is_some_and(|code| code.contains("--set scale=medium")));
+
+    // A Docker Compose server that runs the scale overlay's tiers (#15298):
+    // docker-compose.base.yml and the overlay tell the app how npm start ran
+    // Compose, and the plan finds medium runs, with nothing to change.
+    let compose_env = EnvSource::from_pairs([
+        ("INSTALLED_WITH", "docker-compose"),
+        (
+            "ONEUPTIME_COMPOSE_FILE",
+            "docker-compose.yml:docker-compose.scale.yml",
+        ),
+        (
+            "ONEUPTIME_COMPOSE_PROFILES",
+            "worker,critical-worker,telemetry-writer,pgbouncer",
+        ),
+        ("ONEUPTIME_COMPOSE_PATH_SEPARATOR", ""),
+        ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
+        ("DISABLE_QUEUE_WORKERS", "true"),
+        ("WORKER_QUEUES", "-critical"),
+        ("TELEMETRY_WRITER_URL", "http://telemetry-writer:3002"),
+        ("DATABASE_HOST", "pgbouncer"),
+    ]);
+    let compose_state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_health_settings(ou_admin::HealthSettings::from_env(&compose_env, false));
+    let (status, text, plan) = send(
+        &build_admin_router(compose_state),
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(plan["install"]["kind"], "docker-compose", "{plan}");
+    assert_eq!(
+        plan["install"]["compose"],
+        json!({
+            "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+            "composeProfiles": "worker,critical-worker,telemetry-writer,pgbouncer",
+            "pathSeparator": null,
+            "hasScaleOverlay": true,
+            "tiersHandedWork": ["worker", "critical-worker", "telemetry-writer", "pgbouncer"],
+        })
+    );
+    assert_eq!(plan["isCurrentKnown"], true, "{plan}");
+    assert_eq!(plan["current"], "medium", "{plan}");
+    assert_eq!(plan["recommended"], "medium", "{plan}");
+    assert_eq!(plan["changes"], json!([]), "{plan}");
     Ok(())
 }

@@ -340,8 +340,8 @@ async fn public_dashboard_slo_parity_in_memory() -> TestResult {
     assert_eq!(summaries[2]["componentType"], "Text");
     assert_eq!(summaries[2]["text"], "Status banner");
 
-    // 5. Private dashboard returns 401 (NOT 404) for anonymous callers on read routes;
-    //    missing dashboard returns 404.
+    // 5. A dashboard that is not shared and one that does not exist are refused in the same
+    //    words, so trying links tells nobody which dashboards exist.
     for (method, uri, body) in [
         (
             Method::POST,
@@ -381,8 +381,8 @@ async fn public_dashboard_slo_parity_in_memory() -> TestResult {
             None
         )
         .await?
-        .status,
-        StatusCode::NOT_FOUND
+        .json()?["message"],
+        "This dashboard is not available."
     );
 
     // 6. Master password enforcement + unlock cookie lifecycle.

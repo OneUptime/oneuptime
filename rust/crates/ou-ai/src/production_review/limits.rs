@@ -19,3 +19,28 @@ pub const PRODUCTION_REVIEW_LIMITS: ProductionReviewLimits = ProductionReviewLim
     max_functions_per_file: 20,
     max_functions: 80,
 };
+
+/// How far back a production review reads each part of production
+/// (Node's `PRODUCTION_REVIEW_WINDOWS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProductionReviewWindows {
+    /// Exceptions thrown in the code a change touches.
+    pub exceptions_days: i64,
+    /// Traces: how busy the services and their operations are.
+    pub traces_hours: i64,
+    /// Profiles: where the services' time goes.
+    pub profiles_hours: i64,
+    /// Incidents of the services.
+    pub incidents_days: i64,
+    /// Deploys of the services OneUptime may suspect.
+    pub deploys_days: i64,
+}
+
+/// Node's windows.
+pub const PRODUCTION_REVIEW_WINDOWS: ProductionReviewWindows = ProductionReviewWindows {
+    exceptions_days: 7,
+    traces_hours: 1,
+    profiles_hours: 1,
+    incidents_days: 30,
+    deploys_days: 7,
+};

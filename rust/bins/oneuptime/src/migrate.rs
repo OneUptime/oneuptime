@@ -1260,6 +1260,7 @@ mod tests {
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
     use ou_http_kit::testing::{run_again, TestCa};
+    use ou_setup::change_event::{instance_change_names, migrations_ran_summary};
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
     use sqlx::ConnectOptions;
     use std::ffi::OsString;
@@ -1796,7 +1797,47 @@ mod tests {
         Ok(env)
     }
 
-    /// The database against what the Node release's run `run` left.
+    /// The names of this release's own schema migrations, in the order `oneuptime migrate` applies
+    /// them after the baseline.
+    fn own_migration_names() -> Vec<String> {
+        rust_schema_migrations()
+            .into_iter()
+            .map(|migration| migration.name)
+            .collect()
+    }
+
+    /// The Node release's change log entry for the schema migrations a new installation ran, with
+    /// this release's own after the Node release's: `oneuptime migrate` applies them after the
+    /// baseline, and its entry counts and names them as it does the baseline's
+    /// (`record_schema_migrations_ran`). Any other entry is the Node release's as it is.
+    fn with_this_releases_own_migrations(node_entry: &Value) -> Value {
+        let mut entry = node_entry.clone();
+        if entry["kind"] != "migrations-ran" {
+            return entry;
+        }
+        let own = own_migration_names();
+        let node_count = entry["metadata"]["migrationCount"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or_default();
+        let count = node_count + own.len();
+        let named: Vec<String> = entry["metadata"]["migrations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .chain(own)
+            .collect();
+        let named = instance_change_names(&named);
+        entry["summary"] = json!(migrations_ran_summary(&named, count));
+        entry["metadata"]["migrations"] = json!(named);
+        entry["metadata"]["migrationCount"] = json!(count);
+        entry
+    }
+
+    /// The database against what the Node release's run `run` left, and this release's own
+    /// schema migrations after the Node release's.
     async fn compare_with_node(pool: &PgPool, fixture: &Value, run: usize) -> TestResult {
         let secret = fixture["encryptionSecret"].as_str().unwrap_or_default();
         let node = &fixture["runs"][run]["rows"];
@@ -1809,7 +1850,10 @@ mod tests {
             ("MigrationFailure", "migrationFailures"),
         ] {
             let written = rows(pool, table).await?;
-            let left = node[rows_of].as_array().cloned().unwrap_or_default();
+            let mut left = node[rows_of].as_array().cloned().unwrap_or_default();
+            if table == "InstanceChangeEvent" {
+                left = left.iter().map(with_this_releases_own_migrations).collect();
+            }
             assert_eq!(written.len(), left.len(), "{table} after run {run}");
             for (rust, node) in written.iter().zip(&left) {
                 compare(rust, node, secret, &OWN);
@@ -2282,8 +2326,11 @@ mod tests {
         let pool = pg.connect().await?;
 
         // Shape the database identically to a released OneUptime 18.7.0 install:
-        // roll back the 2 post-18.7.0 TypeORM migrations and remove the deferred
-        // background worker `:Swept` data migration marker.
+        // roll back the 2 post-18.7.0 TypeORM migrations, remove the deferred
+        // background worker `:Swept` data migration marker, and take away what
+        // this release's own migrations made (a test database holds it,
+        // unrecorded): 18.7.0 had no `GlobalConfig.blockedEmailDomains`, and
+        // `DatabaseServerDiscoverySourceAsNode` rewrites rows, of which it has none.
         for stmt in [
             r#"ALTER TABLE public."EnterpriseLicenseActivity" DROP CONSTRAINT IF EXISTS "FK_f05342f8ee8f9746b8ce5cd542d""#,
             r#"ALTER TABLE public."EnterpriseLicenseAccessLink" DROP CONSTRAINT IF EXISTS "FK_09235788742ff0c9c16ea6df72f""#,
@@ -2295,18 +2342,37 @@ mod tests {
             r#"ALTER TABLE public."IncidentPostmortemDocument" DROP COLUMN IF EXISTS "mentionedByUserIds""#,
             r#"DELETE FROM public.migrations WHERE name IN ('AddPostmortemMentionedByUserIds1809352000000', 'AddEnterpriseLicenseCustomerAccess1809353779000')"#,
             r#"DELETE FROM public."DataMigrations" WHERE name = 'MergeBackExceptionsSplitByFailedLookups:Swept'"#,
+            r#"ALTER TABLE public."GlobalConfig" DROP COLUMN IF EXISTS "blockedEmailDomains""#,
         ] {
             sqlx::query(sqlx::AssertSqlSafe(stmt))
                 .execute(&pool)
                 .await?;
         }
+        // An upgrade applies the 2 post-18.7.0 migrations, then this release's own.
+        let bridge = [
+            "AddPostmortemMentionedByUserIds1809352000000",
+            "AddEnterpriseLicenseCustomerAccess1809353779000",
+        ];
+        let own = own_migration_names();
+        let upgrade: Vec<&str> = bridge
+            .iter()
+            .copied()
+            .chain(own.iter().map(String::as_str))
+            .collect();
+        let has_blocked_email_domains = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'GlobalConfig' AND column_name = 'blockedEmailDomains')",
+            )
+            .fetch_one(&pool)
+        };
+        assert!(!has_blocked_email_domains().await?);
 
         // Non-migrating pod refuses to mark ready while those 2 migrations are absent.
         let shutdown = ou_runtime::ShutdownController::new();
         let wait_before = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[],
+            &rust_schema_migrations(),
             SchemaWaitPolicy {
                 timeout: Duration::from_millis(60),
                 poll_interval: Duration::from_millis(15),
@@ -2323,28 +2389,21 @@ mod tests {
 
         let env = test_env(&pg, &ch, &[("APP_VERSION", "18.8.0")])?;
 
-        // Dry run succeeds and plans both post-18.7.0 migrations.
+        // Dry run succeeds and plans both post-18.7.0 migrations, then this release's own.
         let planned: Value = serde_json::from_str(&run_migrate(&env, DRY).await?)?;
         assert_eq!(planned["postgres"]["baseline"]["kind"], "alreadyApplied");
-        assert_eq!(
-            planned["postgres"]["pending"],
-            json!([
-                "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000"
-            ])
-        );
+        assert_eq!(planned["postgres"]["pending"], json!(upgrade));
+        assert!(!has_blocked_email_domains().await?);
 
-        // Wet run upgrades cleanly, creates the tables/columns, and records them in `migrations`.
+        // Wet run upgrades cleanly, creates the tables/columns, and records them in
+        // `migrations`, and this release's own in `ou_schema_migrations`.
         let report: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
         assert_eq!(report["postgres"]["existingDatabase"], true);
-        assert_eq!(
-            report["postgres"]["applied"],
-            json!([
-                "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000"
-            ])
-        );
+        assert_eq!(report["postgres"]["applied"], json!(upgrade));
         assert_eq!(report["records"]["schemaMigrationsRan"], true);
+        assert!(has_blocked_email_domains().await?);
+        let recorded = applied_rust_migrations(&mut *pool.acquire().await?).await?;
+        assert_eq!(recorded, own.iter().cloned().collect::<BTreeSet<_>>());
 
         let has_col: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'IncidentPostmortemDocument' AND column_name = 'mentionedByUserIds')",
@@ -2369,7 +2428,7 @@ mod tests {
         let wait_after = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[],
+            &rust_schema_migrations(),
             SchemaWaitPolicy {
                 timeout: Duration::from_secs(5),
                 poll_interval: Duration::from_millis(20),

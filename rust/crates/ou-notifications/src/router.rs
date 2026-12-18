@@ -817,10 +817,21 @@ async fn require_cluster_key(
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
-    let slack_auth = Arc::new(SlackAuthorization::new(
-        state.slack_signing_secret.clone(),
-        Arc::clone(&state.slack_replay_store),
-    ));
+    // Each request whose signature was checked says how the server's Slack
+    // app fares (#12944), for OneUptime Health.
+    let slack_auth = Arc::new(
+        SlackAuthorization::new(
+            state.slack_signing_secret.clone(),
+            Arc::clone(&state.slack_replay_store),
+        )
+        .with_outcome_hook(Arc::new(|is_accepted, content_type, raw_body| {
+            let _ = crate::workspace_app_outcomes::slack_request_checked(
+                is_accepted,
+                content_type,
+                raw_body,
+            );
+        })),
+    );
     let slack_webhooks = Router::new()
         .route(
             "/api/slack/events",

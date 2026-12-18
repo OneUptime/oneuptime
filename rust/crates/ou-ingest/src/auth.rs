@@ -6,6 +6,10 @@ use crate::secondary_stores::{
     DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore, SecondaryFeedStore,
     ValkeyDedupStore,
 };
+use crate::telemetry_writer::{
+    WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
+};
 use crate::wire::{
     ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
     UNEXPLAINED_SERVER_ERROR_MESSAGE,
@@ -53,6 +57,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 // ============================================================================
@@ -1329,7 +1334,6 @@ pub struct SheddingController {
     writer_max_inflight_bytes: AtomicU64,
     writer_inflight_requests: AtomicUsize,
     writer_inflight_bytes: AtomicU64,
-    writer_shed_count: AtomicU64,
     writer_forwarding_enabled: AtomicBool,
 }
 
@@ -1346,7 +1350,6 @@ impl std::fmt::Debug for SheddingController {
             .field("writer_max_inflight_bytes", &self.writer_max_inflight_bytes)
             .field("writer_inflight_requests", &self.writer_inflight_requests)
             .field("writer_inflight_bytes", &self.writer_inflight_bytes)
-            .field("writer_shed_count", &self.writer_shed_count)
             .field("writer_forwarding_enabled", &self.writer_forwarding_enabled)
             .finish()
     }
@@ -1365,11 +1368,10 @@ impl SheddingController {
             shed_signals: RwLock::new(HashMap::new()),
             queue_shedder: RwLock::new(None),
             ingestion_disabled: AtomicBool::new(false),
-            writer_max_inflight_requests: AtomicUsize::new(64),
-            writer_max_inflight_bytes: AtomicU64::new(256 * 1024 * 1024),
+            writer_max_inflight_requests: AtomicUsize::new(DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS),
+            writer_max_inflight_bytes: AtomicU64::new(DEFAULT_WRITER_MAX_INFLIGHT_BYTES),
             writer_inflight_requests: AtomicUsize::new(0),
             writer_inflight_bytes: AtomicU64::new(0),
-            writer_shed_count: AtomicU64::new(0),
             writer_forwarding_enabled: AtomicBool::new(false),
         }
     }
@@ -1446,7 +1448,9 @@ impl SheddingController {
         self.writer_forwarding_enabled.load(Ordering::SeqCst)
     }
 
-    /// Attempts to acquire a telemetry-writer inflight slot for `estimated_bytes`.
+    /// Attempts to acquire a telemetry-writer inflight slot for `estimated_bytes`
+    /// (`InflightGate.tryAcquire`): a post larger than the byte cap is let in when it is
+    /// the only one, as it would never be otherwise.
     pub fn try_acquire_writer(&self, estimated_bytes: u64) -> Option<WriterAdmissionGuard<'_>> {
         let max_req = self.writer_max_inflight_requests.load(Ordering::SeqCst);
         let max_bytes = self.writer_max_inflight_bytes.load(Ordering::SeqCst);
@@ -1454,22 +1458,17 @@ impl SheddingController {
         let cur_bytes = self
             .writer_inflight_bytes
             .fetch_add(estimated_bytes, Ordering::SeqCst);
-        if cur_req >= max_req || cur_bytes.saturating_add(estimated_bytes) > max_bytes {
+        let is_past_bytes = cur_bytes > 0 && cur_bytes.saturating_add(estimated_bytes) > max_bytes;
+        if cur_req >= max_req || is_past_bytes {
             self.writer_inflight_requests.fetch_sub(1, Ordering::SeqCst);
             self.writer_inflight_bytes
                 .fetch_sub(estimated_bytes, Ordering::SeqCst);
-            self.writer_shed_count.fetch_add(1, Ordering::SeqCst);
             return None;
         }
         Some(WriterAdmissionGuard {
             controller: self,
             estimated_bytes,
         })
-    }
-
-    /// Returns total shed events counted by the telemetry-writer gate.
-    pub fn writer_shed_count(&self) -> u64 {
-        self.writer_shed_count.load(Ordering::SeqCst)
     }
 }
 
@@ -1816,6 +1815,11 @@ pub struct TelemetryState {
     /// The most files one multipart dSYM upload may carry
     /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
     pub upload_max_files_per_request: usize,
+    /// The posts the telemetry writers refused as they were full, for KEDA.
+    pub writer_sheds: WriterSheds,
+    /// The turns of the posts a telemetry writer inserts at once
+    /// (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`, default 4).
+    pub writer_insert_turns: Arc<Semaphore>,
     /// What a request that names one of the project's connections hands its alerts to: the
     /// app's security connections (`PushedConnectionAlerts`). `None` keeps them as the project's
     /// events.
@@ -1876,6 +1880,8 @@ impl TelemetryState {
             budget_gate: None,
             pg_pool: None,
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            writer_sheds: WriterSheds::default(),
+            writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
@@ -1918,6 +1924,8 @@ impl TelemetryState {
             budget_gate: None,
             pg_pool: Some(pool),
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            writer_sheds: WriterSheds::default(),
+            writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
         }
     }
@@ -1973,6 +1981,19 @@ impl TelemetryState {
     /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`).
     pub fn with_upload_max_files_per_request(mut self, max_files: usize) -> Self {
         self.upload_max_files_per_request = max_files.max(1);
+        self
+    }
+
+    /// Counts the posts this telemetry writer refuses in `sheds`, the whole tier's.
+    pub fn with_writer_sheds(mut self, sheds: WriterSheds) -> Self {
+        self.writer_sheds = sheds;
+        self
+    }
+
+    /// Has this telemetry writer insert at most `inserts` posts at once
+    /// (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`).
+    pub fn with_writer_concurrent_inserts(mut self, inserts: usize) -> Self {
+        self.writer_insert_turns = Arc::new(Semaphore::new(inserts.max(1)));
         self
     }
 

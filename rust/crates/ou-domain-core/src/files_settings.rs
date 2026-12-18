@@ -502,7 +502,7 @@ pub fn parse_byte_range(range: Option<&str>, total: usize) -> ByteRange {
 /// is a raster image or a playable video and not asked for as an attachment,
 /// downloaded otherwise; with HTTP `Range` / `206 Partial Content` +
 /// `Accept-Ranges: bytes` support so Safari/iOS play uploaded videos (`#14421` Finding 8).
-fn build_file_response(
+pub(crate) fn build_file_response(
     file: &StoredFileRecord,
     as_attachment: bool,
     is_public: bool,

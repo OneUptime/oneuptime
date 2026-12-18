@@ -54,7 +54,7 @@
 //! kept as it was: the Slack app, the App replicas refusing probe work, and
 //! backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`). Nor is
 //! the Teams app told of when the Bot Framework refuses its bot or the bot
-//! refuses what Teams sends it: nothing here notes those yet (#14707).
+//! refuses what Teams sends it, which its entry notes (#14707).
 
 use std::collections::BTreeMap;
 
