@@ -26,6 +26,7 @@ ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-kubectl-policy.workspace = true
 ou-markdown.workspace = true
+ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
