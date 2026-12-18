@@ -661,18 +661,18 @@ pub fn security_case_summary_markdown(facts: &CaseSummary<'_>) -> MarkdownText {
     lines.push(if facts.url.is_empty() {
         FeedMarkdown::builder()
             .lit("**")
-            .text(&facts.number)
+            .text(facts.number)
             .lit("** ")
-            .text(&facts.title)
+            .text(facts.title)
             .build()
     } else {
         FeedMarkdown::builder()
             .lit("**[")
-            .text(&facts.number)
+            .text(facts.number)
             .lit("](")
-            .text(&facts.url)
+            .text(facts.url)
             .lit(")** ")
-            .text(&facts.title)
+            .text(facts.title)
             .build()
     });
     let assigned = match facts.assignee {
@@ -686,9 +686,9 @@ pub fn security_case_summary_markdown(facts: &CaseSummary<'_>) -> MarkdownText {
     lines.push(
         FeedMarkdown::builder()
             .lit("Priority **")
-            .text(&facts.priority)
+            .text(facts.priority)
             .lit("** · Status **")
-            .text(&facts.status)
+            .text(facts.status)
             .lit("** · ")
             .markdown(&assigned)
             .build(),
