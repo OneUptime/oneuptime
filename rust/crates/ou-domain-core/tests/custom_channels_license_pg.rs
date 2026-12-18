@@ -1,0 +1,350 @@
+//! Custom notification channels are an Enterprise feature (#15262): on a live PostgreSQL, a
+//! custom channel's test send is refused, in the edition's words, without a license that
+//! includes custom channels - nothing is read or sent, so the channel's delivery health is not
+//! touched - and the welcome checklist counts no responder reached through a custom channel
+//! while custom channels are not active (Node's `CustomChannelEdition`, `getChannelsThatAreOn`).
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::enterprise_features::{COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE};
+use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::{
+    build_router, CommunityEditionFeatures, CoreDomainConfig, CoreDomainState, EnterpriseFeatures,
+    ProjectStore,
+};
+use ou_testkit::or_skip;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type AnyError = Box<dyn std::error::Error>;
+
+const JWT_SECRET: &str = "custom-channels-license-pg-secret";
+
+/// An Enterprise server whose license includes custom channels.
+#[derive(Debug)]
+struct CustomChannelsLicensed;
+
+impl EnterpriseFeatures for CustomChannelsLicensed {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "custom-notification-channels"
+    }
+}
+
+/// An Enterprise server whose license leaves custom channels out.
+#[derive(Debug)]
+struct LicenseWithoutCustomChannels;
+
+impl EnterpriseFeatures for LicenseWithoutCustomChannels {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "help-and-support"
+    }
+}
+
+/// A row of `table` written as it is, with the defaults of the columns it leaves out.
+async fn written(pool: &PgPool, table: &str, mut data: Value) -> Result<Uuid, AnyError> {
+    let id = Uuid::new_v4();
+    data["_id"] = json!(id);
+    data["version"] = json!(1);
+    let columns: Vec<String> = data
+        .as_object()
+        .into_iter()
+        .flat_map(|row| row.keys())
+        .map(|column| format!("\"{column}\""))
+        .collect();
+    let columns = columns.join(", ");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ({columns})
+           SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+    )))
+    .bind(data)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A project, its owner Olga and the server's master admin, and a custom channel that pages
+/// everyone at an address the server refuses to call - so a test send that is tried fails, and
+/// says so in the channel's delivery health.
+struct World {
+    pool: PgPool,
+    project: Uuid,
+    channel: Uuid,
+    olga: Uuid,
+    olga_jwt: String,
+    admin_jwt: String,
+    resolver: Arc<InMemoryAuthResolver>,
+}
+
+async fn world(pool: PgPool) -> Result<World, AnyError> {
+    let project = written(
+        &pool,
+        "Project",
+        json!({ "name": "Acme", "slug": format!("acme-{}", Uuid::new_v4().simple()) }),
+    )
+    .await?;
+    let mut users = Vec::new();
+    for (name, email) in [("Olga", "olga@acme.test"), ("Ada", "ada@acme.test")] {
+        let slug = format!("{}-{}", name.to_lowercase(), Uuid::new_v4().simple());
+        let user = json!({ "name": name, "email": email, "slug": slug, "isEmailVerified": true });
+        users.push(written(&pool, "User", user).await?);
+    }
+    let [olga, admin] = users[..] else {
+        return Err("two people".into());
+    };
+    let channel = written(
+        &pool,
+        "CustomNotificationChannel",
+        json!({
+            "name": "Ops Relay", "secret": "relay-secret", "transport": "http",
+            "webhookUrl": "http://127.0.0.1:9/page", "isEnabled": true,
+            "pageEveryoneByDefault": true,
+        }),
+    )
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        olga.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        olga.to_string(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+    let jwt = |id: Uuid, is_master_admin: bool| {
+        resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: id.to_string(),
+            is_master_admin,
+            session_id: None,
+            exp: None,
+        })
+    };
+    let (olga_jwt, admin_jwt) = (jwt(olga, false)?, jwt(admin, true)?);
+    Ok(World {
+        pool,
+        project,
+        channel,
+        olga,
+        olga_jwt,
+        admin_jwt,
+        resolver,
+    })
+}
+
+impl World {
+    /// The server's routes, on a server whose features `features` says.
+    fn app(&self, features: Arc<dyn EnterpriseFeatures>) -> Router {
+        let mut state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            self.resolver.clone(),
+            Arc::new(PgCoreStore::new(self.pool.clone())),
+        );
+        state.config.billing_enabled = false;
+        state.enterprise_features = features;
+        build_router(Arc::new(state))
+    }
+
+    /// Posts `body` to `uri` as `jwt`, in the project: the status and the JSON answered.
+    async fn post(
+        &self,
+        app: &Router,
+        uri: &str,
+        jwt: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), AnyError> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(HEADER_PROJECT_ID, self.project.to_string())
+            .header("cookie", format!("user-token={jwt}"))
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let json = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, json))
+    }
+
+    /// What the channel's delivery health says: written by every send that is tried.
+    async fn delivery_health(&self) -> Result<Option<Value>, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE "_id" = $1"#,
+        )
+        .bind(self.channel)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    async fn forget_delivery_health(&self) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "CustomNotificationChannel" SET "deliveryHealth" = NULL WHERE "_id" = $1"#,
+        )
+        .bind(self.channel)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// A person's test and the master admin's: tried with a license that includes custom channels,
+/// and otherwise refused with a 402 in the edition's words, nothing read or sent.
+#[tokio::test]
+async fn a_custom_channels_test_send_is_refused_without_a_license_and_nothing_is_sent() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let person = "/api/custom-notification-channel/test";
+    let instance = "/api/custom-notification-channel/instance/test";
+    let tests = [
+        (
+            person,
+            world.olga_jwt.clone(),
+            json!({ "customNotificationChannelId": world.channel, "projectId": world.project }),
+        ),
+        (
+            instance,
+            world.admin_jwt.clone(),
+            json!({ "customNotificationChannelId": world.channel }),
+        ),
+    ];
+
+    // Licensed: each test is tried - at an address the server refuses to call - and the
+    // channel's delivery health says it failed.
+    let licensed = world.app(Arc::new(CustomChannelsLicensed));
+    for (uri, jwt, body) in &tests {
+        world.forget_delivery_health().await?;
+        let (status, answer) = world.post(&licensed, uri, jwt, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+        assert_eq!(answer["ok"], json!(false), "{uri}: {answer}");
+        let health = world
+            .delivery_health()
+            .await?
+            .ok_or("the health of a tried send")?;
+        assert!(health["failingSince"].is_string(), "{uri}: {health}");
+    }
+
+    // Without a license that includes custom channels: refused, in the edition's words, and the
+    // channel is never read or called.
+    world.forget_delivery_health().await?;
+    for (features, refusal) in [
+        (
+            Arc::new(CommunityEditionFeatures) as Arc<dyn EnterpriseFeatures>,
+            COMMUNITY_EDITION_MESSAGE,
+        ),
+        (
+            Arc::new(LicenseWithoutCustomChannels),
+            LICENSE_REQUIRED_MESSAGE,
+        ),
+    ] {
+        let app = world.app(features);
+        for (uri, jwt, body) in &tests {
+            let (status, answer) = world.post(&app, uri, jwt, body.clone()).await?;
+            assert_eq!(
+                (status, answer["message"].as_str()),
+                (StatusCode::PAYMENT_REQUIRED, Some(refusal)),
+                "{uri}: {answer}"
+            );
+        }
+        assert_eq!(world.delivery_health().await?, None);
+    }
+    Ok(())
+}
+
+/// Olga is on call for the project's only policy, which an enabled incident rule runs, and has
+/// no way to be reached but the channel that pages everyone: a policy pages somebody only while
+/// custom channels are active (Node's welcome checklist read readiness, which counts no custom
+/// channel while they are not).
+#[tokio::test]
+async fn a_policy_pages_somebody_through_a_custom_channel_only_while_custom_channels_are_active(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let pool = &world.pool;
+    let project = world.project;
+    let team = written(
+        pool,
+        "Team",
+        json!({ "projectId": project, "name": "Responders", "slug": "responders" }),
+    )
+    .await?;
+    written(
+        pool,
+        "TeamMember",
+        json!({
+            "projectId": project, "teamId": team, "userId": world.olga,
+            "hasAcceptedInvitation": true,
+        }),
+    )
+    .await?;
+    let policy = written(
+        pool,
+        "OnCallDutyPolicy",
+        json!({ "projectId": project, "name": "Payments", "slug": "payments" }),
+    )
+    .await?;
+    let level = written(
+        pool,
+        "OnCallDutyPolicyEscalationRule",
+        json!({
+            "projectId": project, "onCallDutyPolicyId": policy, "name": "Level 1", "order": 1,
+        }),
+    )
+    .await?;
+    written(
+        pool,
+        "OnCallDutyPolicyEscalationRuleUser",
+        json!({
+            "projectId": project, "onCallDutyPolicyId": policy,
+            "onCallDutyPolicyEscalationRuleId": level, "userId": world.olga,
+        }),
+    )
+    .await?;
+    let rule = written(
+        pool,
+        "IncidentOnCallRule",
+        json!({ "projectId": project, "name": "Every incident", "isEnabled": true }),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentOnCallRuleOnCallDutyPolicy" ("incidentOnCallRuleId", "onCallDutyPolicyId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(rule)
+    .bind(policy)
+    .execute(pool)
+    .await?;
+
+    let store = PgCoreStore::new(pool.clone());
+    let project = project.to_string();
+    assert!(store.has_policy_that_pages_someone(&project, true).await?);
+    assert!(!store.has_policy_that_pages_someone(&project, false).await?);
+    Ok(())
+}

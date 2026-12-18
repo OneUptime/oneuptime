@@ -32,7 +32,10 @@ use ou_domain_core::infra_jobs::connection_reads::{
     CLOUD_READ_ONE_JOB, EVENT_HUBS_READ_ONE_JOB,
 };
 use ou_domain_core::infra_jobs::openstack::{
-    run_openstack_refresh_capacity, run_openstack_refresh_usage, run_openstack_send_project_notices,
+    run_openstack_refresh_usage, run_openstack_send_project_notices,
+};
+use ou_domain_core::infra_jobs::openstack_capacity::{
+    run_openstack_refresh_capacity, CapacityStores,
 };
 use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
     record_xcp_ng_token_expiry_from_probe, resolve_xcp_ng_token_expiry_targets,
@@ -470,7 +473,19 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     }
 
     // Finding 5A: RefreshCapacity builds full snapshot with `zones` array (never breaks snapshot.zones.filter!).
-    assert_eq!(run_openstack_refresh_capacity(&pool, now).await?, 1);
+    let cache = ou_cache::LocalCacheBackend::new(100);
+    let run = run_openstack_refresh_capacity(
+        CapacityStores {
+            pool: &pool,
+            clickhouse: None,
+            importer: None,
+            cache: &cache,
+        },
+        &ou_workers::execution::JobDeadline::none(),
+        now,
+    )
+    .await?;
+    assert_eq!(run.refreshed, 1, "{}", run.summary());
     let snap: Value =
         sqlx::query_scalar(r#"SELECT "capacitySnapshot" FROM "OpenStackCloud" WHERE "_id" = $1"#)
             .bind(cloud_id)

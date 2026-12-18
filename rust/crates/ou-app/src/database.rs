@@ -16,8 +16,12 @@
 //! workflows of `@EnableWorkflow` models, writing their `WorkflowLog` rows and
 //! queueing their runs on PostgreSQL's `Workflow` job queue.
 //!
-//! Not there yet, for want of a Rust port: the read replica
-//! (`DATABASE_READ_REPLICA_*`): every read goes to the primary.
+//! With a PostgreSQL read replica (`DATABASE_READ_REPLICA_*`), the API's
+//! counts and the pages and records of the tables that only grow are read
+//! from it, while no write in the window could be missed: every write of the
+//! config's services, and every change told to open pages, leaves its marks
+//! ([`replica_router`]), in Valkey when there is one, so that the writes of
+//! every process count. Every other read goes to the primary.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -33,17 +37,17 @@ use ou_billing::{
     PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
-use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
-    InteractionProps, ModelEventEmitters, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay,
-    PgExecutor, PgHookRegistry, PgRow, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
-    RealtimeEventEmitter, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter,
-    WorkspaceMessagingRelay,
+    InteractionProps, MarkingRealtimeEmitter, ModelEventEmitters, ModelHooks, OnCreate, OnUpdate,
+    PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy,
+    WorkflowTriggerEmitter, WorkspaceMessagingRelay,
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
@@ -55,7 +59,7 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
-use ou_model_hooks::{DashboardUrl, ModelHookDeps};
+use ou_model_hooks::{DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay};
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1394,6 +1398,24 @@ pub(crate) fn linked_pull_request_reader(
     }
 }
 
+/// Which of the API's reads PostgreSQL's read replica may serve
+/// (`DATABASE_READ_REPLICA_HOST`), by the marks every write leaves: in Valkey,
+/// so that the writes of every process count, as Node's marks did; without
+/// Valkey, in this process, the one process of a single-node install. Without
+/// a replica, none.
+fn replica_router(datastores: &Datastores) -> ReadReplicaRouter {
+    match &datastores.read_replica {
+        Some(replica) => {
+            let router = ReadReplicaRouter::new(true).with_stats(Arc::clone(replica.stats()));
+            match &datastores.cache {
+                Some(valkey) => router.with_marks(Arc::clone(valkey) as Arc<dyn CacheBackend>),
+                None => router,
+            }
+        }
+        None => ReadReplicaRouter::new(false),
+    }
+}
+
 /// What the model hooks need beside the service, read from `env` and taken
 /// from `datastores` once, as Node reads its settings when it starts:
 /// whether the server bills its projects (`BILLING_ENABLED`), the app's pool
@@ -1469,6 +1491,9 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
+    /// What counts and sends a new private user's invitation: filled once the identity routes,
+    /// whose mail and counts it uses, are built.
+    private_user_invitations: PrivateUserInvitationsRelay,
     relays: HookRelays,
     /// The key a playbook step's approval buttons are signed under, once the installation's token
     /// signing key is loaded.
@@ -1512,8 +1537,10 @@ impl AppDatabase {
         // The hooks post to the workspaces through the relay the engine fills once the service
         // it reads is built, below.
         let workspace_messaging = WorkspaceMessagingRelay::new();
-        let deps =
-            model_hook_deps(env, datastores).with_workspace_messaging(workspace_messaging.clone());
+        let private_user_invitations = PrivateUserInvitationsRelay::new();
+        let deps = model_hook_deps(env, datastores)
+            .with_workspace_messaging(workspace_messaging.clone())
+            .with_private_user_invitations(private_user_invitations.clone());
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -1586,20 +1613,23 @@ impl AppDatabase {
             module.is_some(),
             licensing.clone(),
         ));
+        let replica_router = Arc::new(replica_router(datastores));
         let base_config = PgServiceConfig {
             encryption_secret: encryption_secret.clone(),
             previous_encryption_secret: previous_encryption_secret.clone(),
             rbac: RbacEngine::new()
                 .with_billing_enabled(billing_enabled)
                 .with_edition_gate(edition_gate),
-            replica_router: Arc::new(ReadReplicaRouter::new(false)),
+            replica_router: Arc::clone(&replica_router),
             audit_emitter: enterprise::audit_log_recorder(module, datastores),
             workflow_emitter: None,
             realtime_emitter: Some(Arc::clone(&realtime_emitter)),
             hooks,
         };
-        let executor: Arc<dyn PgExecutor> =
-            Arc::new(SqlxPgExecutor::new(datastores.postgres.clone(), None));
+        let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::new(
+            datastores.postgres.clone(),
+            datastores.read_replica.clone(),
+        ));
         // WorkflowLog rows are written through a service whose writes start no
         // workflow (preventing any circular reference while keeping hooks and
         // emitters consistent).
@@ -1633,10 +1663,12 @@ impl AppDatabase {
         let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = Arc::new(
             PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
         );
+        // What is written round the service and told to open pages marks its table for the
+        // read replica's routing as it is told; the service marks its own writes.
         let emitters = ModelEventEmitters {
             audit: base_config.audit_emitter.clone(),
             workflow: Arc::clone(&workflow_emitter),
-            realtime: realtime_emitter,
+            realtime: MarkingRealtimeEmitter::wrap(realtime_emitter, replica_router),
         };
         let config = PgServiceConfig {
             workflow_emitter: Some(workflow_emitter),
@@ -1674,6 +1706,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
+            private_user_invitations,
             relays,
             approval_signing_key,
             trial_gate,
@@ -1799,5 +1832,11 @@ impl AppDatabase {
     /// backed by PostgreSQL and the shared [`PgService`] (`#14450`).
     pub fn workspace_messaging(&self) -> WorkspaceMessagingRelay {
         self.workspace_messaging.clone()
+    }
+
+    /// Where the private users' hooks find what counts and sends their invitations, for the
+    /// identity routes to fill.
+    pub fn private_user_invitations(&self) -> PrivateUserInvitationsRelay {
+        self.private_user_invitations.clone()
     }
 }

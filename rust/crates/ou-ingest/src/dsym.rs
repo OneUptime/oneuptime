@@ -23,6 +23,13 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+/// A binary's symbols as ingest reads them back, kept beside the rest of Node's `AppleSymbols`
+/// since symbolication moved to ingest's own crate (`ou_telemetry::apple_symbols`).
+pub use ou_telemetry::apple_symbols::{
+    decode_apple_symbols, lookup_apple_symbol, normalize_apple_debug_id, AppleSymbolMatch,
+    AppleSymbolTable, APPLE_SYMBOLS_HEADER, MAX_APPLE_SYMBOLS,
+};
+use ou_telemetry::apple_symbols::{is_js_space, parse_int_hex, MAX_SAFE_INTEGER};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -34,10 +41,6 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-/// The first line of every symbol table.
-pub const APPLE_SYMBOLS_HEADER: &str = "oneuptime-apple-symbols 1";
-/// The most symbols a table holds.
-pub const MAX_APPLE_SYMBOLS: usize = 2_000_000;
 /// The most UTF-16 code units of a symbol's name that are kept.
 pub const MAX_APPLE_SYMBOL_NAME_LENGTH: usize = 4096;
 /// The most symbol files one request may send.
@@ -54,10 +57,6 @@ pub const DSYM_UPLOAD_READ_TIME_LIMIT: Duration = Duration::from_secs(120);
 const DWARF_FOLDER: &str = ".dSYM/Contents/Resources/DWARF/";
 /// Node's `ColumnLength.ShortText`: binary, architecture and app names are cut to it.
 const SHORT_TEXT: usize = 100;
-/// JavaScript's `Number.MAX_SAFE_INTEGER`: an offset past it ends a table.
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-/// `parseInt` reads past 256 significant hex digits as `Infinity`.
-const MAX_FINITE_HEX_DIGITS: usize = 256;
 
 /// Node's `PINNED_KEY_DSYM_REFUSAL`.
 pub const PINNED_KEY_DSYM_REFUSAL: &str = "This telemetry ingestion key is pinned to a single service, so it cannot upload dSYMs: a dSYM names the frames of every app in the project that ships its binary. Upload with an unpinned server ingestion key, your build's, not the key your app ships with.";
@@ -65,27 +64,6 @@ pub const PINNED_KEY_DSYM_REFUSAL: &str = "This telemetry ingestion key is pinne
 pub const NO_SYMBOL_FILES_MESSAGE: &str = "Send symbolFiles, as the OneUptime CLI reads them from your dSYMs, or the dSYMs themselves as multipart file parts.";
 /// Node's `REQUEST_BODY_REFUSAL_MESSAGES.invalidJson`.
 pub const INVALID_JSON_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
-
-/// A binary's symbol table: its symbols' offsets from the start of the binary,
-/// rising, their names, and where its text ends (`0` when unknown).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppleSymbolTable {
-    /// Each symbol's offset, rising.
-    pub offsets: Vec<u64>,
-    /// Each symbol's name, beside its offset.
-    pub names: Vec<String>,
-    /// Where the binary's text ends; no frame at or past it is named.
-    pub text_end_offset: u64,
-}
-
-/// The symbol a frame's offset falls in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppleSymbolMatch {
-    /// The symbol's name.
-    pub name: String,
-    /// How far into the symbol the offset is.
-    pub symbol_offset: u64,
-}
 
 /// One binary's symbols as an upload is kept: Node's `StoredAppleSymbolFile`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,49 +463,13 @@ impl DsymStoreBackend for PgDsymStore {
         project_id: &str,
         debug_ids: &[&str],
     ) -> Result<HashMap<String, AppleSymbolTable>, DsymStoreError> {
-        let mut normalized: Vec<String> = Vec::new();
-        for id in debug_ids {
-            if let Some(norm) = normalize_apple_debug_id(id) {
-                if !normalized.contains(&norm) {
-                    normalized.push(norm);
-                }
-            }
-        }
-        if normalized.is_empty() {
-            return Ok(HashMap::new());
-        }
-
-        let limit = i64::try_from(normalized.len().saturating_mul(2)).unwrap_or(i64::MAX);
-        let rows = sqlx::query(
-            r#"SELECT "debugId" AS debug_id, "symbols" AS symbols
-               FROM "TelemetryDsym"
-               WHERE "projectId" = $1::uuid
-                 AND "debugId" = ANY($2)
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT $3"#,
+        // The read ingest names a crash's frames with (`TelemetryDsymService.getSymbolTables`).
+        Ok(
+            ou_telemetry::apple_symbolication::read_symbol_tables(
+                &self.pool, project_id, debug_ids,
+            )
+            .await?,
         )
-        .bind(project_id)
-        .bind(&normalized)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut tables = HashMap::new();
-        for row in rows {
-            let raw_id: String = row.try_get("debug_id")?;
-            let Some(debug_id) = normalize_apple_debug_id(&raw_id) else {
-                continue;
-            };
-            if tables.contains_key(&debug_id) {
-                continue;
-            }
-            let symbols: String = row.try_get("symbols")?;
-            if let Some(table) = decode_apple_symbols(&symbols) {
-                tables.insert(debug_id, table);
-            }
-        }
-        Ok(tables)
     }
 }
 
@@ -1116,27 +1058,6 @@ fn normalize_symbol_files(files: Vec<SymbolFile>) -> Result<Vec<SymbolFile>, Str
     }
 }
 
-/// A binary UUID as Node keeps it: 32 hex digits, upper-case, dashed 8-4-4-4-12;
-/// dashes, braces and white space around them are read past. `None` when it is no UUID.
-pub fn normalize_apple_debug_id(value: &str) -> Option<String> {
-    let hex: String = value
-        .chars()
-        .filter(|&c| !matches!(c, '-' | '{' | '}') && !is_js_space(c))
-        .collect();
-    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let hex = hex.to_ascii_uppercase();
-    Some(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
-}
-
 /// Writes a symbol table as Node's `encodeAppleSymbols` does: the header, where
 /// the text ends, then each symbol by rising offset, as its distance from the
 /// one before (hex) and its name. One symbol per offset, the first given.
@@ -1208,108 +1129,6 @@ pub fn is_stored_apple_symbols(text: &str) -> bool {
     };
     let second_line = after_header.split('\n').next().unwrap_or("");
     matches!(parse_int_hex(second_line), Some((neg, val)) if !(neg && val > 0))
-}
-
-/// Reads a symbol table as Node's `decodeAppleSymbols` does: `None` when it is
-/// not one; reading stops at the first line that is not a symbol.
-pub fn decode_apple_symbols(text: &str) -> Option<AppleSymbolTable> {
-    let mut lines = text.split('\n');
-    if lines.next() != Some(APPLE_SYMBOLS_HEADER) {
-        return None;
-    }
-    let (negative, text_end_offset) = parse_int_hex(lines.next()?)?;
-    if negative && text_end_offset > 0 {
-        return None;
-    }
-    let mut table = AppleSymbolTable {
-        offsets: Vec::new(),
-        names: Vec::new(),
-        text_end_offset,
-    };
-    let mut offset: u64 = 0;
-    for (index, line) in lines.enumerate() {
-        let Some(space) = line.find(' ').filter(|&at| at > 0 && at + 1 < line.len()) else {
-            if line.is_empty() {
-                continue;
-            }
-            break;
-        };
-        let Some((negative, delta)) = parse_int_hex(&line[..space]) else {
-            break;
-        };
-        if (negative && delta > 0) || (index > 0 && delta == 0) {
-            break;
-        }
-        offset = offset.saturating_add(delta);
-        if offset > MAX_SAFE_INTEGER {
-            break;
-        }
-        table.offsets.push(offset);
-        table.names.push(line[space + 1..].to_string());
-        if table.offsets.len() >= MAX_APPLE_SYMBOLS {
-            break;
-        }
-    }
-    Some(table)
-}
-
-/// The symbol an offset into the binary falls in: Node's `lookupAppleSymbol`.
-pub fn lookup_apple_symbol(table: &AppleSymbolTable, offset: u64) -> Option<AppleSymbolMatch> {
-    if table.text_end_offset > 0 && offset >= table.text_end_offset {
-        return None;
-    }
-    let index = table
-        .offsets
-        .partition_point(|&start| start <= offset)
-        .checked_sub(1)?;
-    Some(AppleSymbolMatch {
-        name: table.names.get(index)?.clone(),
-        symbol_offset: offset - table.offsets.get(index)?,
-    })
-}
-
-/// What JavaScript's `parseInt(text, 16)` reads: white space, a sign, an
-/// optional `0x`, then hex digits up to the first that is not one. `None`
-/// where it reads `NaN` or `Infinity`; the sign beside the value, which
-/// saturates past `u64::MAX`.
-fn parse_int_hex(text: &str) -> Option<(bool, u64)> {
-    let text = text.trim_start_matches(is_js_space);
-    let (negative, text) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let text = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    let digits = text.bytes().take_while(u8::is_ascii_hexdigit).count();
-    let significant = text[..digits].trim_start_matches('0').len();
-    if digits == 0 || significant > MAX_FINITE_HEX_DIGITS {
-        return None;
-    }
-    let value = text[..digits]
-        .chars()
-        .filter_map(|c| c.to_digit(16))
-        .fold(0u64, |value, digit| {
-            value.saturating_mul(16).saturating_add(u64::from(digit))
-        });
-    Some((negative, value))
-}
-
-/// JavaScript's white space and line terminators, which `trim`, `parseInt` and `\s` read past.
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
 }
 
 /// JavaScript's `trim`.

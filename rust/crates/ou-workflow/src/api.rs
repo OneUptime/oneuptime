@@ -864,6 +864,7 @@ fn run_request(workflow_id: String, data: Value) -> ExecuteWorkflowRequest {
         started_by_user_id: None,
         caller_run_as: None,
         timeout_ms: None,
+        fail_on_unresolved_references: false,
     }
 }
 
@@ -1084,8 +1085,8 @@ async fn manual_run(
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
     assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
-    // `(req.body?.data as JSONObject) || {}`, and a dry run only when asked for with `true`.
-    // Not ported: failOnUnresolvedReferences, which ExecuteWorkflowRequest has no field for.
+    // `(req.body?.data as JSONObject) || {}`; a dry run, and failing on a reference that
+    // resolves to nothing, only when asked for with `true`.
     let data = request
         .body
         .get("data")
@@ -1106,6 +1107,7 @@ async fn manual_run(
     .map_err(error_answer)?;
     let run = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),
+        fail_on_unresolved_references: is_fail_on_unresolved_references_asked(&request.body),
         ..member_run(wf, member, data)?
     };
     enqueue_run(state, run).await?;
@@ -1115,6 +1117,11 @@ async fn manual_run(
 /// `req.body?.isDryRun === true`.
 fn is_dry_run_asked(body: &Value) -> bool {
     body.get("isDryRun") == Some(&Value::Bool(true))
+}
+
+/// `req.body?.failOnUnresolvedReferences === true`.
+fn is_fail_on_unresolved_references_asked(body: &Value) -> bool {
+    body.get("failOnUnresolvedReferences") == Some(&Value::Bool(true))
 }
 
 /// `WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE` (Common/Types/Workflow/WorkflowRunAgain.ts).
@@ -1245,6 +1252,7 @@ async fn run_step(
     let pinned_step_outputs = parse_pinned_step_outputs(request.body.get("pinnedStepOutputs"))?;
     let step = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),
+        fail_on_unresolved_references: is_fail_on_unresolved_references_asked(&request.body),
         run_only_component_id: Some(component_id.to_string()),
         pinned_step_outputs,
         ..member_run(wf, member, json!({}))?
@@ -2084,6 +2092,7 @@ async fn handle_public_webhook_trigger(
             started_by_user_id: None,
             caller_run_as: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
         },
         None,
     )
@@ -2374,6 +2383,7 @@ async fn handle_huntress_webhook(
             started_by_user_id: None,
             caller_run_as: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
         },
         None,
     )

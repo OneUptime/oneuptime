@@ -8,14 +8,18 @@
 //! touches, and the RUM applications the repository is the front end of ([`scope`]); and what
 //! production does with the repository's code, read once for all of its pull requests
 //! ([`repository_profile`]), and what production says about the code a pull request changes
-//! ([`findings`]). This
-//! server does not review a pull request yet: `review-pull-request` and `review-again` answer
-//! that it does not, and the `AIAgent:*PullRequestsInProduction` jobs are not run (#14464).
+//! ([`findings`]); what a review task names and keeps ([`task_context`]), and the queue of the
+//! reviews waiting to be done ([`queue`]). This server does not review a pull request yet:
+//! `review-pull-request` and `review-again` answer that it does not, and the
+//! `AIAgent:*PullRequestsInProduction` jobs are not run (#14464).
 
 pub mod ask;
 pub mod diff;
 pub mod findings;
+pub mod host;
 pub mod limits;
+pub mod queue;
 pub mod report;
 pub mod repository_profile;
 pub mod scope;
+pub mod task_context;
