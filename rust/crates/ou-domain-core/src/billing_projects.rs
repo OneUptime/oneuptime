@@ -31,6 +31,25 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// What the Enterprise Edition's marketplace billing does when a project's billing changes here
+/// (Node's `ProjectBillingHooks`, which `EnterpriseEdition.getProjectBillingHooks` gave
+/// `ProjectService`). Each is told after the change, and never fails it: what goes wrong is
+/// logged where it happens.
+#[async_trait]
+pub trait ProjectBillingHooks: Send + Sync {
+    /// A project billed through the cloud marketplace `billing_marketplace` (as the project's
+    /// `billingMarketplace` names it) was moved to the plan `payment_provider_plan_id`
+    /// (`afterMarketplacePlanChange`): on Vercel the plan is the resource's billing plan, which
+    /// the team sees in its Vercel dashboard, and it follows. The other marketplaces bill the
+    /// new plan's per-user price from the next hourly usage report on.
+    async fn after_marketplace_plan_change(
+        &self,
+        project_id: Uuid,
+        billing_marketplace: &str,
+        payment_provider_plan_id: &str,
+    );
+}
+
 #[derive(Debug, Clone)]
 struct PlanChangeMeteredPlan {
     price: MeteredPlanPrice,
@@ -443,10 +462,10 @@ async fn perform_change_plan(
         ));
     }
 
-    if project.billing_marketplace.is_some() {
+    if let Some(marketplace) = project.billing_marketplace.clone() {
+        let pid = Uuid::parse_str(project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
         if let Some(pool) = state.store.pg_pool() {
-            let pid = Uuid::parse_str(project_id)
-                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
             sqlx::query(
                 r#"UPDATE "Project"
                    SET "paymentProviderPlanId" = $2,
@@ -466,6 +485,13 @@ async fn perform_change_plan(
             project.plan = new_plan_type;
             project.is_yearly = is_yearly;
             state.store.upsert_project(project).await?;
+        }
+        // The marketplace billing in the Enterprise Edition hears of it (Node's
+        // `changeMarketplaceBilledPlan`): on Vercel the resource's plan follows.
+        if let Some(hooks) = &state.project_billing_hooks {
+            hooks
+                .after_marketplace_plan_change(pid, &marketplace, payment_provider_plan_id)
+                .await;
         }
         return Ok(());
     }

@@ -1,0 +1,992 @@
+{
+ "checkout": [
+  {
+   "templateId": "service-error-burst",
+   "monitor": {
+    "name": "checkout - Error Burst",
+    "description": "Alert when error-status spans exceed 25 in five minutes — a failure rate well past routine noise.",
+    "monitorType": "Traces",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "e2295e68-904a-486e-bbac-e05d9c188cd7",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "526d1c06-5b4d-4ccb-b3d3-736080c7c672",
+              "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Span Count",
+                "filterType": "Greater Than",
+                "value": 25
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] Error Burst - checkout",
+                "description": "The service is failing at a rate well above routine noise. Group the failing spans by operation and by downstream dependency to find the common factor, and check what deployed recently.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "33333333-3333-3333-3333-333333333333"
+                },
+                "autoResolveIncident": true,
+                "id": "82ec0e8a-4cf2-4232-8f42-a3b9e3953018",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] Error Burst - checkout",
+                "description": "The service is failing at a rate well above routine noise. Group the failing spans by operation and by downstream dependency to find the common factor, and check what deployed recently.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "44444444-4444-4444-4444-444444444444"
+                },
+                "autoResolveAlert": true,
+                "id": "d1ff524c-4e4b-4400-8d37-1cabd536fdb4",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Error spans above 25 in five minutes",
+              "description": "Triggers when more than 25 error-status spans are reported in five minutes."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "59a2730a-2355-4ff1-861b-7b1600aa6450",
+              "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Span Count",
+                "filterType": "Less Than Or Equal To",
+                "value": 25
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "checkout is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "traceMonitor": {
+          "attributes": {},
+          "spanName": "",
+          "spanStatuses": [
+           2
+          ],
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "55555555-5555-5555-5555-555555555555"
+           }
+          ],
+          "entityKeys": [],
+          "lastXSecondsOfSpans": 300
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"55555555-5555-5555-5555-555555555555\",\"traceMonitor\",[],[],[],[],[\"Span Count|Greater Than|25|\",\"Span Count|Less Than Or Equal To|25|\"],[\"attributes=\",\"entityKeys=\",\"lastXSecondsOfSpans=300\",\"spanName=\",\"spanStatuses=2\"]]"
+   ]
+  },
+  {
+   "templateId": "service-latency-p95",
+   "monitor": {
+    "name": "checkout - High Request Latency (p95)",
+    "description": "Alert when the 95th-percentile server request duration stays at or above one second. Reads http.server.request.duration; older SDKs report this as http.server.duration.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "5ec022b0-bd04-41e1-b738-f5f87c0ab573",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "c97bb8fb-48a1-4548-9b70-8e6455f96c05",
+              "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Metric Value",
+                "filterType": "Greater Than Or Equal To",
+                "value": 1000,
+                "metricMonitorOptions": {
+                 "metricAggregationType": "All Values",
+                 "metricAlias": "service_latency_p95",
+                 "thresholdUnit": "ms"
+                }
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] High Request Latency (p95) - checkout",
+                "description": "One in twenty requests is now taking a second or more. Break the latency down by route and by downstream call to find where the time is going.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "33333333-3333-3333-3333-333333333333"
+                },
+                "autoResolveIncident": true,
+                "id": "b0914a00-69d6-44db-8a6e-c1e9aec86c0b",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] High Request Latency (p95) - checkout",
+                "description": "One in twenty requests is now taking a second or more. Break the latency down by route and by downstream call to find where the time is going.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "44444444-4444-4444-4444-444444444444"
+                },
+                "autoResolveAlert": true,
+                "id": "ee487ea7-9b5c-42cc-9cc1-8643cfa76d00",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "High Request Latency (p95) - 1,000 ms or worse",
+              "description": "Triggers when http.server.request.duration stays at 1,000 ms or worse for the whole evaluation window."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "f0c4b2d6-bb23-4a40-a008-43ccf554a1d3",
+              "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Metric Value",
+                "filterType": "Less Than",
+                "value": 1000,
+                "metricMonitorOptions": {
+                 "metricAggregationType": "All Values",
+                 "metricAlias": "service_latency_p95",
+                 "thresholdUnit": "ms"
+                }
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "checkout is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "metricMonitor": {
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "55555555-5555-5555-5555-555555555555"
+           }
+          ],
+          "rollingTime": "Past 5 Minutes",
+          "metricViewConfig": {
+           "queryConfigs": [
+            {
+             "metricAliasData": {
+              "metricVariable": "service_latency_p95",
+              "title": "High Request Latency (p95)",
+              "description": "High Request Latency (p95)",
+              "legend": "High Request Latency (p95)",
+              "legendUnit": "ms"
+             },
+             "metricQueryData": {
+              "filterData": {
+               "metricName": "http.server.request.duration",
+               "attributes": {},
+               "aggegationType": "P95",
+               "aggregateBy": {}
+              }
+             }
+            }
+           ],
+           "formulaConfigs": []
+          }
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"55555555-5555-5555-5555-555555555555\",\"metricMonitor\",[\"http.server.request.duration\"],[],[\"service_latency_p95\"],[\"\"],[\"Metric Value|Greater Than Or Equal To|1000|service_latency_p95\",\"Metric Value|Less Than|1000|service_latency_p95\"],[\"rollingTime=Past 5 Minutes\"]]"
+   ]
+  },
+  {
+   "templateId": "service-unhandled-exceptions",
+   "monitor": {
+    "name": "checkout - Unhandled Exceptions",
+    "description": "Alert when the service reports any unresolved exception in ten minutes. Exceptions already marked resolved or archived are excluded, so acknowledging one closes the alert.",
+    "monitorType": "Exceptions",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "9859fafa-c34c-41ef-b929-6e9d185a8a63",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "c495eb4a-a78e-446f-85a0-03178a0a845a",
+              "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Exception Count",
+                "filterType": "Greater Than",
+                "value": 0
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] Unhandled exception - checkout",
+                "description": "The service reported an unresolved exception. Inspect the exception group, its stack trace, the release it appeared in, and how many distinct requests it affected.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "33333333-3333-3333-3333-333333333333"
+                },
+                "autoResolveIncident": true,
+                "id": "82b285c6-0f2e-46e2-929c-9ab59fc877c7",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] Unhandled exception - checkout",
+                "description": "The service reported an unresolved exception. Inspect the exception group, its stack trace, the release it appeared in, and how many distinct requests it affected.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "44444444-4444-4444-4444-444444444444"
+                },
+                "autoResolveAlert": true,
+                "id": "34addb38-4269-45c2-aebe-22058c835975",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Unhandled exception detected",
+              "description": "Triggers when at least one unresolved exception is reported in ten minutes."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "39fcf105-79ff-41f2-8f68-81469c8b1a48",
+              "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Exception Count",
+                "filterType": "Less Than Or Equal To",
+                "value": 0
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "checkout is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "exceptionMonitor": {
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "55555555-5555-5555-5555-555555555555"
+           }
+          ],
+          "entityKeys": [],
+          "environments": [],
+          "exceptionTypes": [],
+          "message": "",
+          "includeResolved": false,
+          "includeArchived": false,
+          "lastXSecondsOfExceptions": 600
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"55555555-5555-5555-5555-555555555555\",\"exceptionMonitor\",[],[],[],[],[\"Exception Count|Greater Than|0|\",\"Exception Count|Less Than Or Equal To|0|\"],[\"entityKeys=\",\"environments=\",\"exceptionTypes=\",\"includeArchived=false\",\"includeResolved=false\",\"lastXSecondsOfExceptions=600\",\"message=\"]]"
+   ]
+  },
+  {
+   "templateId": "service-error-log-spike",
+   "monitor": {
+    "name": "checkout - Error Log Spike",
+    "description": "Alert when the service writes more than 25 error or fatal logs in five minutes, far more than a handled failure now and then.",
+    "monitorType": "Logs",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "e09680aa-1692-4b43-8984-1e3edd2ddcd9",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "597e2c73-9098-4698-a8eb-e3875ec786a5",
+              "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Log Count",
+                "filterType": "Greater Than",
+                "value": 25
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] Error Log Spike - checkout",
+                "description": "The service is writing error logs far faster than usual. Open its Logs filtered to Error and Fatal to see which message rose, and check what deployed recently.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "33333333-3333-3333-3333-333333333333"
+                },
+                "autoResolveIncident": true,
+                "id": "d8f78c5f-3ba4-47fb-80ec-99db817f0a49",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] Error Log Spike - checkout",
+                "description": "The service is writing error logs far faster than usual. Open its Logs filtered to Error and Fatal to see which message rose, and check what deployed recently.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "44444444-4444-4444-4444-444444444444"
+                },
+                "autoResolveAlert": true,
+                "id": "0e6cb762-a516-42f3-8bff-2f1ebbbb7aaf",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Error logs above 25 in five minutes",
+              "description": "Triggers when the service writes more than 25 error or fatal logs in five minutes."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "f4251a5e-a83e-4a0c-bee8-01e52eb13d5f",
+              "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Log Count",
+                "filterType": "Less Than Or Equal To",
+                "value": 25
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "checkout is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "logMonitor": {
+          "attributes": {},
+          "body": "",
+          "severityTexts": [
+           "Error",
+           "Fatal"
+          ],
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "55555555-5555-5555-5555-555555555555"
+           }
+          ],
+          "entityKeys": [],
+          "lastXSecondsOfLogs": 300,
+          "groupByAttributes": [],
+          "resolvedByAttributes": {}
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"55555555-5555-5555-5555-555555555555\",\"logMonitor\",[],[],[],[],[\"Log Count|Greater Than|25|\",\"Log Count|Less Than Or Equal To|25|\"],[\"attributes=\",\"body=\",\"entityKeys=\",\"groupByAttributes=\",\"lastXSecondsOfLogs=300\",\"resolvedByAttributes=\",\"severityTexts=Error,Fatal\"]]"
+   ]
+  }
+ ],
+ "payments": [
+  {
+   "templateId": "service-error-burst",
+   "monitor": {
+    "name": "Payments API \"v2\" - Error Burst",
+    "description": "Alert when error-status spans exceed 25 in five minutes — a failure rate well past routine noise.",
+    "monitorType": "Traces",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "0aa7ed12-9661-49f2-9664-b8ba90efc71a",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "e423423f-195f-48a6-a740-fc3a10b48899",
+              "monitorStatusId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Span Count",
+                "filterType": "Greater Than",
+                "value": 25
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] Error Burst - Payments API \"v2\"",
+                "description": "The service is failing at a rate well above routine noise. Group the failing spans by operation and by downstream dependency to find the common factor, and check what deployed recently.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "cccccccc-cccc-cccc-cccc-cccccccccccc"
+                },
+                "autoResolveIncident": true,
+                "id": "3f05ab3e-4af7-470f-846f-de7aa158b3d0",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] Error Burst - Payments API \"v2\"",
+                "description": "The service is failing at a rate well above routine noise. Group the failing spans by operation and by downstream dependency to find the common factor, and check what deployed recently.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+                },
+                "autoResolveAlert": true,
+                "id": "147d6153-6a53-42c3-88b6-34fe4cc06f7c",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Error spans above 25 in five minutes",
+              "description": "Triggers when more than 25 error-status spans are reported in five minutes."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "69a324cf-05ed-47eb-bfef-c3793dce7ff4",
+              "monitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Span Count",
+                "filterType": "Less Than Or Equal To",
+                "value": 25
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "Payments API \"v2\" is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "traceMonitor": {
+          "attributes": {},
+          "spanName": "",
+          "spanStatuses": [
+           2
+          ],
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "66666666-6666-6666-6666-666666666666"
+           }
+          ],
+          "entityKeys": [],
+          "lastXSecondsOfSpans": 300
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"66666666-6666-6666-6666-666666666666\",\"traceMonitor\",[],[],[],[],[\"Span Count|Greater Than|25|\",\"Span Count|Less Than Or Equal To|25|\"],[\"attributes=\",\"entityKeys=\",\"lastXSecondsOfSpans=300\",\"spanName=\",\"spanStatuses=2\"]]"
+   ]
+  },
+  {
+   "templateId": "service-latency-p95",
+   "monitor": {
+    "name": "Payments API \"v2\" - High Request Latency (p95)",
+    "description": "Alert when the 95th-percentile server request duration stays at or above one second. Reads http.server.request.duration; older SDKs report this as http.server.duration.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "54fa089e-69da-49d4-883b-75fe92bdd3bf",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "b423e25f-d72e-436c-b4cd-4920bdf0ff6b",
+              "monitorStatusId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Metric Value",
+                "filterType": "Greater Than Or Equal To",
+                "value": 1000,
+                "metricMonitorOptions": {
+                 "metricAggregationType": "All Values",
+                 "metricAlias": "service_latency_p95",
+                 "thresholdUnit": "ms"
+                }
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] High Request Latency (p95) - Payments API \"v2\"",
+                "description": "One in twenty requests is now taking a second or more. Break the latency down by route and by downstream call to find where the time is going.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "cccccccc-cccc-cccc-cccc-cccccccccccc"
+                },
+                "autoResolveIncident": true,
+                "id": "63709b0c-f4ec-4fd4-818f-c6c1c083b891",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] High Request Latency (p95) - Payments API \"v2\"",
+                "description": "One in twenty requests is now taking a second or more. Break the latency down by route and by downstream call to find where the time is going.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+                },
+                "autoResolveAlert": true,
+                "id": "b007c9fe-152f-4db9-95d3-ccc732bb7165",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "High Request Latency (p95) - 1,000 ms or worse",
+              "description": "Triggers when http.server.request.duration stays at 1,000 ms or worse for the whole evaluation window."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "8db4200c-497c-4e07-a470-be9474195fdc",
+              "monitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Metric Value",
+                "filterType": "Less Than",
+                "value": 1000,
+                "metricMonitorOptions": {
+                 "metricAggregationType": "All Values",
+                 "metricAlias": "service_latency_p95",
+                 "thresholdUnit": "ms"
+                }
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "Payments API \"v2\" is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "metricMonitor": {
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "66666666-6666-6666-6666-666666666666"
+           }
+          ],
+          "rollingTime": "Past 5 Minutes",
+          "metricViewConfig": {
+           "queryConfigs": [
+            {
+             "metricAliasData": {
+              "metricVariable": "service_latency_p95",
+              "title": "High Request Latency (p95)",
+              "description": "High Request Latency (p95)",
+              "legend": "High Request Latency (p95)",
+              "legendUnit": "ms"
+             },
+             "metricQueryData": {
+              "filterData": {
+               "metricName": "http.server.request.duration",
+               "attributes": {},
+               "aggegationType": "P95",
+               "aggregateBy": {}
+              }
+             }
+            }
+           ],
+           "formulaConfigs": []
+          }
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"66666666-6666-6666-6666-666666666666\",\"metricMonitor\",[\"http.server.request.duration\"],[],[\"service_latency_p95\"],[\"\"],[\"Metric Value|Greater Than Or Equal To|1000|service_latency_p95\",\"Metric Value|Less Than|1000|service_latency_p95\"],[\"rollingTime=Past 5 Minutes\"]]"
+   ]
+  },
+  {
+   "templateId": "service-unhandled-exceptions",
+   "monitor": {
+    "name": "Payments API \"v2\" - Unhandled Exceptions",
+    "description": "Alert when the service reports any unresolved exception in ten minutes. Exceptions already marked resolved or archived are excluded, so acknowledging one closes the alert.",
+    "monitorType": "Exceptions",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "90274929-70fb-4e75-a8a5-6e04abcd77b8",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "e705e846-b27d-44e8-818d-06dbd570ccbd",
+              "monitorStatusId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Exception Count",
+                "filterType": "Greater Than",
+                "value": 0
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] Unhandled exception - Payments API \"v2\"",
+                "description": "The service reported an unresolved exception. Inspect the exception group, its stack trace, the release it appeared in, and how many distinct requests it affected.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "cccccccc-cccc-cccc-cccc-cccccccccccc"
+                },
+                "autoResolveIncident": true,
+                "id": "e2b8e197-cf10-4dbd-b7b5-6f62dd97f37f",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] Unhandled exception - Payments API \"v2\"",
+                "description": "The service reported an unresolved exception. Inspect the exception group, its stack trace, the release it appeared in, and how many distinct requests it affected.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+                },
+                "autoResolveAlert": true,
+                "id": "c7554164-7682-48dc-b2b3-614713baa652",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Unhandled exception detected",
+              "description": "Triggers when at least one unresolved exception is reported in ten minutes."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "282750d7-7a20-4835-b15d-4aca6389888d",
+              "monitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Exception Count",
+                "filterType": "Less Than Or Equal To",
+                "value": 0
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "Payments API \"v2\" is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "exceptionMonitor": {
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "66666666-6666-6666-6666-666666666666"
+           }
+          ],
+          "entityKeys": [],
+          "environments": [],
+          "exceptionTypes": [],
+          "message": "",
+          "includeResolved": false,
+          "includeArchived": false,
+          "lastXSecondsOfExceptions": 600
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"66666666-6666-6666-6666-666666666666\",\"exceptionMonitor\",[],[],[],[],[\"Exception Count|Greater Than|0|\",\"Exception Count|Less Than Or Equal To|0|\"],[\"entityKeys=\",\"environments=\",\"exceptionTypes=\",\"includeArchived=false\",\"includeResolved=false\",\"lastXSecondsOfExceptions=600\",\"message=\"]]"
+   ]
+  },
+  {
+   "templateId": "service-error-log-spike",
+   "monitor": {
+    "name": "Payments API \"v2\" - Error Log Spike",
+    "description": "Alert when the service writes more than 25 error or fatal logs in five minutes, far more than a handled failure now and then.",
+    "monitorType": "Logs",
+    "monitorSteps": {
+     "_type": "MonitorSteps",
+     "value": {
+      "monitorStepsInstanceArray": [
+       {
+        "_type": "MonitorStep",
+        "value": {
+         "id": "b0fb60d1-9ff2-4f8a-b8a8-ad8f2bec4bcf",
+         "monitorCriteria": {
+          "_type": "MonitorCriteria",
+          "value": {
+           "monitorCriteriaInstanceArray": [
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "febd6b1f-ab58-4eb3-a1cd-4ec97267b5e6",
+              "monitorStatusId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Log Count",
+                "filterType": "Greater Than",
+                "value": 25
+               }
+              ],
+              "incidents": [
+               {
+                "title": "[Service] Error Log Spike - Payments API \"v2\"",
+                "description": "The service is writing error logs far faster than usual. Open its Logs filtered to Error and Fatal to see which message rose, and check what deployed recently.",
+                "incidentSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "cccccccc-cccc-cccc-cccc-cccccccccccc"
+                },
+                "autoResolveIncident": true,
+                "id": "3c4eb925-2c7d-4b58-ab20-b93a1edc46df",
+                "onCallPolicyIds": []
+               }
+              ],
+              "alerts": [
+               {
+                "title": "[Service] Error Log Spike - Payments API \"v2\"",
+                "description": "The service is writing error logs far faster than usual. Open its Logs filtered to Error and Fatal to see which message rose, and check what deployed recently.",
+                "alertSeverityId": {
+                 "_type": "ObjectID",
+                 "value": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+                },
+                "autoResolveAlert": true,
+                "id": "2a05d82b-3c0f-4dae-868c-82e9839462df",
+                "onCallPolicyIds": []
+               }
+              ],
+              "createAlerts": true,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Error logs above 25 in five minutes",
+              "description": "Triggers when the service writes more than 25 error or fatal logs in five minutes."
+             }
+            },
+            {
+             "_type": "MonitorCriteriaInstance",
+             "value": {
+              "id": "53b38547-2661-4f2c-a64e-e18beec5b74d",
+              "monitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+              "filterCondition": "Any",
+              "filters": [
+               {
+                "checkOn": "Log Count",
+                "filterType": "Less Than Or Equal To",
+                "value": 25
+               }
+              ],
+              "incidents": [],
+              "alerts": [],
+              "createAlerts": false,
+              "changeMonitorStatus": true,
+              "createIncidents": false,
+              "name": "Healthy",
+              "description": "Payments API \"v2\" is within its recommended threshold."
+             }
+            }
+           ]
+          }
+         },
+         "requestType": "GET",
+         "logMonitor": {
+          "attributes": {},
+          "body": "",
+          "severityTexts": [
+           "Error",
+           "Fatal"
+          ],
+          "telemetryServiceIds": [
+           {
+            "_type": "ObjectID",
+            "value": "66666666-6666-6666-6666-666666666666"
+           }
+          ],
+          "entityKeys": [],
+          "lastXSecondsOfLogs": 300,
+          "groupByAttributes": [],
+          "resolvedByAttributes": {}
+         }
+        }
+       }
+      ],
+      "defaultMonitorStatusId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+     }
+    }
+   },
+   "fingerprints": [
+    "[\"66666666-6666-6666-6666-666666666666\",\"logMonitor\",[],[],[],[],[\"Log Count|Greater Than|25|\",\"Log Count|Less Than Or Equal To|25|\"],[\"attributes=\",\"body=\",\"entityKeys=\",\"groupByAttributes=\",\"lastXSecondsOfLogs=300\",\"resolvedByAttributes=\",\"severityTexts=Error,Fatal\"]]"
+   ]
+  }
+ ]
+}
