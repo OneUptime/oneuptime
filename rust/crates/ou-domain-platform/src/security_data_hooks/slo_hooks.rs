@@ -210,7 +210,7 @@ async fn close_what_sources_stop_raising(
 async fn close_what_deleted_sources_raised(
     db: SloRecordsDb<'_>,
     kind: SourceKind,
-    sources: impl IntoIterator<Item = (Uuid, Uuid, Uuid)>,
+    sources: Vec<(Uuid, Uuid, Uuid)>,
     root_cause: &str,
 ) {
     let both = [
@@ -449,11 +449,12 @@ impl ModelHooks for SloValidationAndCleanupHooks {
             pool,
         };
         for kind in [SourceKind::BurnRateRule, SourceKind::PolicyTier] {
-            let sources = carry
+            let sources: Vec<(Uuid, Uuid, Uuid)> = carry
                 .sources
                 .iter()
                 .filter(|(of, (_, slo_id, _))| *of == kind && deleted_ids.contains(slo_id))
-                .map(|(_, ids)| *ids);
+                .map(|(_, ids)| *ids)
+                .collect();
             close_what_deleted_sources_raised(
                 db,
                 kind,
@@ -649,11 +650,12 @@ impl ModelHooks for SloBurnRateRuleHooks {
                 service: ctx.service,
                 pool,
             };
-            let deleted = carry
+            let deleted: Vec<(Uuid, Uuid, Uuid)> = carry
                 .rows
                 .iter()
                 .filter_map(source_ids)
-                .filter(|(_, _, rule_id)| deleted_ids.contains(rule_id));
+                .filter(|(_, _, rule_id)| deleted_ids.contains(rule_id))
+                .collect();
             close_what_deleted_sources_raised(
                 db,
                 SourceKind::BurnRateRule,
@@ -818,11 +820,12 @@ impl ModelHooks for SloErrorBudgetPolicyTierHooks {
                 service: ctx.service,
                 pool,
             };
-            let deleted = carry
+            let deleted: Vec<(Uuid, Uuid, Uuid)> = carry
                 .rows
                 .iter()
                 .filter_map(source_ids)
-                .filter(|(_, _, tier_id)| deleted_ids.contains(tier_id));
+                .filter(|(_, _, tier_id)| deleted_ids.contains(tier_id))
+                .collect();
             close_what_deleted_sources_raised(
                 db,
                 SourceKind::PolicyTier,
