@@ -3,6 +3,7 @@
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use axum::http::StatusCode;
+use ou_db_pg::trial_features::TrialFeatureGate;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -537,6 +538,88 @@ async fn a_bucket_is_watched_by_the_paths_named_of_it() -> TestResult {
     assert_eq!(
         (status, answer),
         (StatusCode::BAD_REQUEST, refused("Bucket not found."))
+    );
+    Ok(())
+}
+
+/// OneUptime Cloud's gate for a project on a trial with no card on file: held back.
+#[derive(Debug)]
+struct NoCardOnFile;
+
+#[async_trait::async_trait]
+impl TrialFeatureGate for NoCardOnFile {
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    async fn may_use(&self, _project_id: &str) -> Result<bool, ou_db_pg::DbError> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn a_trial_without_a_card_reads_its_databases_but_connects_and_collects_nothing() -> TestResult
+{
+    let Some(platform) = Platform::start_with_gate(None, std::sync::Arc::new(NoCardOnFile)).await?
+    else {
+        return Ok(());
+    };
+    let ada = platform.member("TelemetryAdmin").await?;
+    let store = Uuid::new_v4();
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                 "provider", "isTableHealthEnabled", "isContentScanEnabled", "connectionString")
+               VALUES ('{store}', 1, '{{project}}', 'Orders', 'manual:orders', 'PostgreSQL',
+                 'self-managed', true, true, 'kept-encrypted')"#
+        )])
+        .await?;
+
+    // What the project has is still read.
+    let listed = platform.ask(&ada, "/stores", json!({})).await?;
+    assert_eq!(ids(&listed), vec![store.to_string().as_str()]);
+
+    // Connecting another, changing what is watched and having OneUptime connect now are refused
+    // with what to do, and nothing is written or queued.
+    for (path, body) in [
+        (
+            "/stores/connect".to_string(),
+            json!({ "name": "Refunds", "kind": "PostgreSQL", "connectionString": CONNECTION }),
+        ),
+        (
+            format!("/stores/{store}/watch"),
+            json!({ "isWatched": false }),
+        ),
+        (format!("/stores/{store}/collect-now"), json!({})),
+    ] {
+        let (status, answer) = platform.post(&ada, &path, body).await?;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{path}: {answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("Add a payment method")),
+            "{path}: {answer}"
+        );
+    }
+    // Nor is its content scanned now.
+    let sam = platform.member("SecurityAdmin").await?;
+    let (status, answer) = platform
+        .post_api(&sam, &format!("/data-store/{store}/scan-now"), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{answer}");
+    assert!(platform.take_collections().await?.is_empty());
+    assert!(platform
+        .take_jobs("DataSecurity:ScanStore")
+        .await?
+        .is_empty());
+    assert_eq!(
+        platform
+            .read(
+                r#"SELECT COUNT(*) AS "stores", bool_and("isTableHealthEnabled") AS "watched"
+                   FROM "DataStore" WHERE "projectId" = '{project}'"#
+            )
+            .await?,
+        vec![json!({ "stores": 1, "watched": true })]
     );
     Ok(())
 }

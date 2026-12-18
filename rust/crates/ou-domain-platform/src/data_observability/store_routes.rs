@@ -54,6 +54,7 @@ use ou_crypto::timing_safe_equal;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_db_pg::DbError;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -232,6 +233,8 @@ route!(
     connect_store,
     DO_CONNECT,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataStores)
+            .await?;
         let id = call.desk().connect(&call.body).await?;
         Ok(json!({ "dataStoreId": id.to_string() }))
     }
@@ -253,6 +256,8 @@ route!(
     update_store,
     DO_CONNECT,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataStores)
+            .await?;
         call.desk()
             .update(call.path_id(DATABASE_NOT_FOUND)?, &call.body)
             .await?;
@@ -289,6 +294,8 @@ route!(
     watch_store,
     DO_OPERATE,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataStores)
+            .await?;
         let (id, _) = call.store().await?;
         let is_watched = call.body.get("isWatched") == Some(&Value::Bool(true));
         let mut data = query([("isTableHealthEnabled", json!(is_watched))]);
@@ -312,6 +319,8 @@ route!(
     collect_store_now,
     DO_OPERATE,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataStores)
+            .await?;
         let (id, _) = call.store().await?;
         // Asked for by hand: every table the database refused is asked again at once.
         sqlx::query(r#"UPDATE "DataStore" SET "tableHealthSkippedTables" = NULL WHERE "_id" = $1"#)
@@ -353,6 +362,8 @@ route!(
     save_storage_paths,
     DO_CONNECT,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataStores)
+            .await?;
         let id = call.path_id("Not found.")?;
         let paths = normalized_watched_paths(call.body.get("watchedPaths").unwrap_or(&Value::Null));
         let no_longer_watched = call.desk().watch_paths(id, &paths).await?;
@@ -374,7 +385,9 @@ route!(
     list_bi_connections,
     DO_READ,
     |call| {
-        let found: Vec<(Uuid, Option<String>, Option<String>, Option<i32>)> = sqlx::query_as(
+        // A connection: its id, name, tool and how many dashboards it read.
+        type BiConnectionRow = (Uuid, Option<String>, Option<String>, Option<i32>);
+        let found: Vec<BiConnectionRow> = sqlx::query_as(
             r#"SELECT "_id", "name", "tool", "dashboardCount" FROM "DataBiConnection"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                ORDER BY "name" ASC, "_id" ASC LIMIT $2"#,
@@ -486,6 +499,8 @@ route!(
     run_check_now,
     DO_OPERATE,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataChecks)
+            .await?;
         let id = call.path_id("Not found.")?;
         assert_can_change_check(&call.service, call.project_id, id, &call.props).await?;
         let store: Option<Uuid> = sqlx::query_scalar(
@@ -528,6 +543,8 @@ route!(
     run_reconciliation_now,
     DO_OPERATE,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataChecks)
+            .await?;
         let id = call.path_id("Not found.")?;
         let sides: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             r#"SELECT "sourceDataCheckId", "targetDataCheckId" FROM "DataReconciliation"

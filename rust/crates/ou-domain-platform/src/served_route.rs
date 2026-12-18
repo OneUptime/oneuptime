@@ -9,14 +9,16 @@
 use crate::dashboards_integrations::map_db_error;
 use crate::state::{CallerPrincipal, PlatformDomainState};
 use crate::unserved::Unserved;
-use crate::RequestHeaders;
+use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::trial_features::{assert_may_use, TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
+use ou_wire::ExceptionCode;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -45,6 +47,8 @@ pub(crate) struct Call {
     pub(crate) secrets: (String, Option<String>),
     /// The telemetry database, once one is connected.
     pub(crate) clickhouse: Option<ClickHouseClient>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
+    pub(crate) trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl Call {
@@ -91,7 +95,24 @@ impl Call {
                 state.config.previous_encryption_secret.clone(),
             ),
             clickhouse: state.store.clickhouse_client().cloned(),
+            trial_gate: Arc::clone(&state.trial_gate),
         })
+    }
+
+    /// Refuses a trial without a card on OneUptime Cloud `feature`, which has OneUptime connect
+    /// to a store the project names or changes what it watches (`ou_db_pg::trial_features`), in
+    /// the words that say how to get it.
+    pub(crate) async fn assert_may_use(
+        &self,
+        feature: TrialHeldBackFeature,
+    ) -> Result<(), DbError> {
+        assert_may_use(
+            self.trial_gate.as_ref(),
+            Some(&self.project_id.to_string()),
+            feature,
+            &self.props,
+        )
+        .await
     }
 
     /// The path's `:id`, refused in `otherwise`'s words when it is malformed.
@@ -129,9 +150,17 @@ impl Call {
     }
 }
 
-/// An error as Node's route answers it.
+/// An error as Node's route answers it; a trial without a card refused what it is held back from
+/// answers 402, as the API's other refusals of it do.
 pub(crate) fn failed(error: DbError) -> Response {
-    map_db_error(error).into_response()
+    match error {
+        DbError::PaymentRequired(message) => PlatformError::Thrown {
+            code: ExceptionCode::PaymentRequiredException,
+            message,
+        }
+        .into_response(),
+        error => map_db_error(error).into_response(),
+    }
 }
 
 /// An answer, or the error its work ended with.

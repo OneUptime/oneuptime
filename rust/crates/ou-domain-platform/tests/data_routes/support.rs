@@ -4,6 +4,7 @@ use crate::common::{router, send, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -30,6 +31,14 @@ pub struct Platform {
 impl Platform {
     /// The platform, or none when no test PostgreSQL is configured.
     pub async fn start(clickhouse: Option<ClickHouseClient>) -> TestResult<Option<Self>> {
+        Self::start_with_gate(clickhouse, Arc::new(NothingHeldBack)).await
+    }
+
+    /// The platform of a server that holds a trial without a card back as `trial_gate` says.
+    pub async fn start_with_gate(
+        clickhouse: Option<ClickHouseClient>,
+        trial_gate: Arc<dyn TrialFeatureGate>,
+    ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -59,7 +68,8 @@ impl Platform {
             Arc::new(InMemoryOAuthProvider),
             Arc::new(InMemoryHealthProbe::default()),
         )
-        .with_hooked_service(service);
+        .with_hooked_service(service)
+        .with_trial_gate(trial_gate);
         let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
         let platform = Self {
             _database: database,

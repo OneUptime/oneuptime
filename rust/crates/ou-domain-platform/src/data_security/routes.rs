@@ -10,6 +10,7 @@ use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
 use axum::Router;
+use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_db_pg::DbError;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -102,6 +103,8 @@ route!(
     scan_store_now,
     DS_OPERATE,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataSecurityScans)
+            .await?;
         let id = call.path_id("Not found.")?;
         let facts = scan_facts(&call, id).await?;
         if let Some(refusal) = scan_now_refusal(&facts) {
