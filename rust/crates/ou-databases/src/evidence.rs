@@ -175,11 +175,12 @@ fn generated_name(row: &NameSource<'_>, system: &str, current_system: &str) -> O
             namespace: row.kubernetes_namespace,
         }),
     ];
-    forms
-        .into_iter()
-        .flatten()
-        .find(|form| short_text(&server_display_name(current_system, *form)) == name)
-        .map(|form| short_text(&server_display_name(system, form)))
+    for form in forms.into_iter().flatten() {
+        if short_text(&server_display_name(current_system, form)) == name {
+            return Some(short_text(&server_display_name(system, form)));
+        }
+    }
+    None
 }
 
 /// `renameForDatabaseSystem`: the row's name under its new engine, only while it carries the
