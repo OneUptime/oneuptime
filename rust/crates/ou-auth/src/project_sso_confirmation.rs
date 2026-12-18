@@ -536,7 +536,7 @@ async fn join_and_record_consent(
     if !user.is_email_verified {
         let mut verified = user.clone();
         verified.is_email_verified = true;
-        store.upsert_user(verified).await?;
+        store.update_user(user, &verified).await?;
         store.on_email_verified(&user.id).await?;
     }
     let accepted_invitations = store

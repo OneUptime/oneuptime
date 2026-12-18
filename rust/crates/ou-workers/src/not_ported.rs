@@ -188,10 +188,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
-        "Had OneUptime AI evaluate one Data Security issue; nothing here does.",
+        "Analyzes each new or reopened issue and records what each kind of work did, but proposes no owners for a store with none and no scrub rules for a telemetry issue, and the analysis names no code that declares the store, all of which Node did.",
     ),
     not_run(
         "DataSecurity:AssessExposure",
@@ -227,11 +227,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataSecurity:JudgeFindings",
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
-    partial(
-        "DataSecurity:NotifyOwners",
-        14516,
-        "Emails a store's owners about their issues still open; Node waited for OneUptime AI's analysis of them first and wrote it in the email.",
     ),
     not_run(
         "DataSecurity:ProposeOwnerRules",
@@ -521,17 +516,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, global probes behind, App replicas refusing probe work and backups.",
-    ),
-    partial(
-        "Slo:EvaluateSlos",
-        14514,
-        "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, App replicas refusing probe work and backups.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
         14440,
-        "Builds service-to-service edges only; Node also found the database servers and message queues services use, with their edges.",
+        "Builds the service map's edges and finds the database servers services call from their spans; Node also found the message queues services use, with their edges.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",

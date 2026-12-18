@@ -5,9 +5,12 @@
 //! ([`grouper`]) - where the data goes ([`flows`]) and who reaches it ([`access`],
 //! [`identities`]).
 //!
+//! OneUptime AI works on its issues ([`ai`]).
+//!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
 pub mod access;
+pub mod ai;
 pub mod checks;
 pub mod declared_stores;
 pub mod discovery;

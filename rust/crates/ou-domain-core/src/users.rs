@@ -35,6 +35,7 @@ use ou_auth::crypto_tokens::{
 };
 use ou_auth::password_rule::password_validation_error;
 pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
+use ou_auth::two_factor_wrong_codes;
 use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -1106,9 +1107,7 @@ pub(crate) async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_i
     let Some(cache) = state.cache.as_ref() else {
         return;
     };
-    let normalized = user_id.trim().to_ascii_lowercase();
-    for kind in ["authenticator-code", "backup-code"] {
-        let key = format!("identity:two-factor-wrong-codes:{{{normalized}}}:{kind}");
+    for key in two_factor_wrong_codes::count_keys(user_id.trim()) {
         if let Err(err) = cache.delete(&key).await {
             tracing::warn!(error = %err, key = %key, "Failed to clear two-factor wrong-code counter");
         }
@@ -2124,7 +2123,7 @@ async fn admin_set_password(
     state.store.upsert_user(user).await?;
     state
         .store
-        .revoke_all_user_sessions(&target_uid, "Password changed by admin")
+        .revoke_all_user_sessions(&target_uid, "Password changed")
         .await?;
     if !user_email.trim().is_empty() {
         if let Some(pool) = state.store.pg_pool() {
@@ -2351,7 +2350,7 @@ async fn admin_set_two_factor_auth_required(
     if required {
         state
             .store
-            .revoke_all_user_sessions(&target_uid, "Two-factor authentication required")
+            .revoke_all_user_sessions(&target_uid, "Two factor auth required by admin")
             .await?;
     }
     Ok(Json(json!({})))
@@ -2377,7 +2376,7 @@ async fn admin_reset_two_factor_auth(
     state.store.upsert_user(user).await?;
     state
         .store
-        .revoke_all_user_sessions(&target_uid, "Two-factor authentication reset")
+        .revoke_all_user_sessions(&target_uid, "Two factor auth reset by admin")
         .await?;
     clear_two_factor_wrong_codes(&state, &target_uid).await;
     Ok(Json(json!({})))
