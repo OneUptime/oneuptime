@@ -161,7 +161,7 @@ fn js_text_number(text: &str) -> Option<f64> {
 
 /// A facility or severity as a code: the number, when it is a whole one a code can be.
 pub fn syslog_code(value: f64) -> Option<u16> {
-    (value.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(&value)).then(|| value as u16)
+    (value.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(&value)).then_some(value as u16)
 }
 
 /// A facility or severity as the row builder takes it: the code, when a byte holds it, else
