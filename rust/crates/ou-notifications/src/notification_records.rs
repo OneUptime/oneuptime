@@ -72,7 +72,7 @@ pub enum KeypadAnswer {
 }
 
 /// Writes a key pressed on the call of an on-call page that another provider than Twilio placed
-/// - Sinch, Azure Communication Services, a SIP voice gateway - with `status_message`: an
+/// (Sinch, Azure Communication Services, a SIP voice gateway) with `status_message`: an
 /// acknowledgement while the notification has one of [`KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM`],
 /// a pass-on while it has any status but Acknowledged, and neither once it is acknowledged; at
 /// the version read, through `service` as OneUptime, so the table's hooks draw the run's chat
