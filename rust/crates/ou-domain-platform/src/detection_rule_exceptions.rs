@@ -4,11 +4,10 @@
 //! exception of its rule skips: the exceptions that apply to what it reads become one `NOT (...)`
 //! its every read ANDs in.
 
+use crate::security_value_match::{any_element, or_all, text_matches_value, WILDCARD};
 use chrono::{DateTime, Utc};
-use ou_db_ch::{
-    escape_ilike_pattern, format_clickhouse_datetime64, ChParamType, ParamOptions, Statement,
-};
-use ou_security::sigma::{resolve_sigma_field, ResolvedColumn};
+use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
+use ou_security::sigma::fields::{resolve_field, SigmaField};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -20,10 +19,8 @@ pub const KIND_VALUE: &str = "Value";
 /// `DetectionRuleExceptionKind.TimeWindow`.
 pub const KIND_TIME_WINDOW: &str = "Time Window";
 
-const WILDCARD: &str = "*";
 /// The most API keys one exception of a user names (`MAX_API_KEY_PRINCIPALS_PER_EXCEPTION`).
 const MAX_API_KEY_PRINCIPALS_PER_EXCEPTION: usize = 100;
-const ELEMENT: &str = "__exception_element";
 
 /// One exception of a rule, as a run reads it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,7 +112,7 @@ pub fn does_exception_name_users(exception: &DetectionRuleException) -> bool {
         KIND_ENTITY => exception.entity_type.as_deref() == Some("User"),
         KIND_VALUE => {
             let field = exception.field_name.as_deref().map(str::trim).unwrap_or("");
-            !field.is_empty() && resolve_sigma_field(field) == ResolvedColumn::Text("principalUser")
+            !field.is_empty() && resolve_field(field) == SigmaField::Text("principalUser")
         }
         _ => false,
     }
@@ -175,69 +172,6 @@ pub fn api_key_principals_named_by(
     principals
 }
 
-fn keep_out() -> ParamOptions {
-    ParamOptions::keep_out_of_plan()
-}
-
-/// `expression`'s text matches `value`: equal case aside, a `LIKE` of a pattern with `*`, or -
-/// an address range - an address in it (`buildTextMatchesValue`).
-fn text_matches(expression: &Statement, value: &str, is_address_range: bool) -> Statement {
-    let mut stmt = Statement::new();
-    if is_address_range {
-        stmt.push_sql("((isIPv4String(");
-        stmt.append(expression);
-        stmt.push_sql(") OR isIPv6String(");
-        stmt.append(expression);
-        stmt.push_sql(")) AND isIPAddressInRange(if((isIPv4String(");
-        stmt.append(expression);
-        stmt.push_sql(") OR isIPv6String(");
-        stmt.append(expression);
-        stmt.push_sql(")), ");
-        stmt.append(expression);
-        stmt.push_sql(", '::'), ");
-        stmt.push_text_param(value, keep_out());
-        stmt.push_sql("))");
-        return stmt;
-    }
-    let lowered = value.to_lowercase();
-    stmt.push_sql("lowerUTF8(");
-    stmt.append(expression);
-    if lowered.contains(WILDCARD) {
-        stmt.push_sql(") LIKE ");
-        let pattern: Vec<String> = lowered.split(WILDCARD).map(escape_ilike_pattern).collect();
-        stmt.push_text_param(&pattern.join("%"), keep_out());
-        return stmt;
-    }
-    stmt.push_sql(") = ");
-    stmt.push_text_param(&lowered, keep_out());
-    stmt
-}
-
-fn column(name: &str) -> Statement {
-    Statement::from_sql(name)
-}
-
-fn any_element_matches(array_column: &str, value: &str, is_address_range: bool) -> Statement {
-    let mut stmt = Statement::from_sql(format!("arrayExists({ELEMENT} -> "));
-    stmt.append(&text_matches(&column(ELEMENT), value, is_address_range));
-    stmt.push_sql(&format!(", {array_column})"));
-    stmt
-}
-
-fn or_all(parts: &[Statement]) -> Statement {
-    let mut stmt = Statement::from_sql("(");
-    for (index, part) in parts.iter().enumerate() {
-        if index > 0 {
-            stmt.push_sql(" OR ");
-        }
-        stmt.push_sql("(");
-        stmt.append(part);
-        stmt.push_sql(")");
-    }
-    stmt.push_sql(")");
-    stmt
-}
-
 fn principal_is_one_of(principals: &[String]) -> Statement {
     let lowered: Vec<String> = principals.iter().map(|p| p.to_lowercase()).collect();
     let mut stmt = Statement::from_sql("lowerUTF8(principalUser) IN ");
@@ -284,9 +218,12 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
         let is_address_range = entity_type == "IP Address" && is_exception_cidr(&value);
         let mut parts: Vec<Statement> = entity_fields(entity_type)
             .iter()
-            .map(|field| text_matches(&column(field), &value, is_address_range))
+            .map(|field| text_matches_value(&Statement::from_sql(*field), &value, is_address_range))
             .collect();
-        parts.push(any_element_matches("observables", &value, is_address_range));
+        parts.push(any_element(
+            &Statement::from_sql("observables"),
+            |element| text_matches_value(element, &value, is_address_range),
+        ));
         if entity_type == "User" {
             let principals = api_key_principals_of(exception);
             if !principals.is_empty() {
@@ -300,19 +237,18 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
         if field.is_empty() {
             return None;
         }
-        return Some(match resolve_sigma_field(field) {
-            ResolvedColumn::Attribute(key) => {
+        let matches = |expression: &Statement| text_matches_value(expression, &value, false);
+        return Some(match resolve_field(field) {
+            SigmaField::Attribute(key) => {
                 let mut expression = Statement::from_sql("attributes[");
                 expression.push_text_param(&key, ParamOptions::plain());
                 expression.push_sql("]");
-                text_matches(&expression, &value, false)
+                matches(&expression)
             }
-            ResolvedColumn::Number(name) => {
-                text_matches(&column(&format!("toString({name})")), &value, false)
-            }
-            ResolvedColumn::Array(name) => any_element_matches(name, &value, false),
-            ResolvedColumn::Text(name) => {
-                let matched = text_matches(&column(name), &value, false);
+            SigmaField::Number(name) => matches(&Statement::from_sql(format!("toString({name})"))),
+            SigmaField::Array(name) => any_element(&Statement::from_sql(name), matches),
+            SigmaField::Text(name) => {
+                let matched = matches(&Statement::from_sql(name));
                 let principals = if name == "principalUser" {
                     api_key_principals_of(exception)
                 } else {
@@ -329,16 +265,21 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
     None
 }
 
+/// The events any of `exceptions` skips; `None` when none skips anything
+/// (`buildDetectionRuleExceptionsMatch`).
+pub fn exceptions_match(exceptions: &[DetectionRuleException]) -> Option<Statement> {
+    let matches: Vec<Statement> = exceptions.iter().filter_map(exception_match).collect();
+    (!matches.is_empty()).then(|| or_all(&matches))
+}
+
 /// What a run ANDs into its reads: `NOT` the events any exception skips; `None` when none skips
 /// anything (`buildDetectionRuleExceptionsFilter`).
 pub fn exceptions_filter(exceptions: &[DetectionRuleException]) -> Option<Statement> {
-    let matches: Vec<Statement> = exceptions.iter().filter_map(exception_match).collect();
-    if matches.is_empty() {
-        return None;
-    }
-    let mut stmt = Statement::from_sql("NOT ");
-    stmt.append(&or_all(&matches));
-    Some(stmt)
+    exceptions_match(exceptions).map(|skipped| {
+        let mut stmt = Statement::from_sql("NOT ");
+        stmt.append(&skipped);
+        stmt
+    })
 }
 
 /// `(first) AND (second)`, either alone when the other is none (`andRestrictions`).

@@ -40,6 +40,10 @@ use crate::clickhouse_health::{
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
+use crate::custom_channels::{
+    custom_channel_findings, read_custom_channels, CustomChannelFact, CUSTOM_CHANNELS_CHECK,
+    CUSTOM_CHANNEL_FAILING,
+};
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
 use crate::delivery_ledger::{
@@ -49,6 +53,10 @@ use crate::delivery_ledger::{
 use crate::enterprise_license::{
     enterprise_license_findings, LicenseSource, ENTERPRISE_LICENSE_CHECK,
     ENTERPRISE_LICENSE_FINDING,
+};
+use crate::extended_channels::{
+    extended_sending_channel_findings, ExtendedChannelFacts, ExtendedChannelSource,
+    EXTENDED_SENDING_CHANNELS_CHECK, EXTENDED_SENDING_CHANNEL_FAILING,
 };
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
@@ -61,6 +69,9 @@ use crate::own_work::{
 use crate::postgres_health::{
     postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
     POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
+};
+use crate::probe_fleet::{
+    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
 };
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
@@ -76,6 +87,10 @@ use crate::scheduled_jobs::{
     scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
     SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
 };
+use crate::shared_visitor_addresses::{
+    read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
+    SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK,
+};
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
     InstallationHealthLevel, StatusHealth,
@@ -84,6 +99,10 @@ use crate::tls_certificates::{
     check_served_certificate, read_primary_host_tls_certificate_issues,
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
     TLS_CERTIFICATES_CHECK,
+};
+use crate::twilio_callbacks::{
+    read_twilio_callbacks, twilio_callback_findings, TwilioCallbacks, TWILIO_CALLBACKS_CHECK,
+    TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_REFUSED,
 };
 use crate::update_available::{update_available_finding, UpdateSource};
 use crate::valkey_health::{
@@ -136,6 +155,11 @@ pub const CHECKS_MADE: &[&str] = &[
     PROCESSES_CHECK,
     ENTERPRISE_LICENSE_CHECK,
     NOTIFICATION_DELIVERY_CHECK,
+    PROBE_FLEET_CHECK,
+    SHARED_VISITOR_ADDRESSES_CHECK,
+    CUSTOM_CHANNELS_CHECK,
+    EXTENDED_SENDING_CHANNELS_CHECK,
+    TWILIO_CALLBACKS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -172,6 +196,14 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
     (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
+    (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
+    (CUSTOM_CHANNEL_FAILING, CUSTOM_CHANNELS_CHECK),
+    (
+        EXTENDED_SENDING_CHANNEL_FAILING,
+        EXTENDED_SENDING_CHANNELS_CHECK,
+    ),
+    (TWILIO_CALLBACKS_REFUSED, TWILIO_CALLBACKS_CHECK),
+    (TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -216,6 +248,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if SCHEDULED_JOBS_FINDINGS.contains(&kind) {
         return Some(SCHEDULED_JOBS_CHECK);
+    }
+    if PROBE_FLEET_FINDINGS.contains(&kind) {
+        return Some(PROBE_FLEET_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -598,6 +633,7 @@ pub struct PgInstallationHealthFindings {
     updates: Option<Arc<dyn UpdateSource>>,
     process_registry_keys: ProcessRegistryKeys,
     license: Option<Arc<dyn LicenseSource>>,
+    extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
     delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
@@ -642,6 +678,7 @@ impl PgInstallationHealthFindings {
             updates: None,
             process_registry_keys: ProcessRegistryKeys::default(),
             license: None,
+            extended_channels: None,
             delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -680,6 +717,15 @@ impl PgInstallationHealthFindings {
 
     /// The license the Enterprise module holds ([`crate::enterprise_license`]):
     /// none on the Community Edition, which has no license to judge.
+    /// Where the server's WhatsApp and Telegram stand (`extended-sending-channels`).
+    pub fn with_extended_channel_source(
+        mut self,
+        channels: Option<Arc<dyn ExtendedChannelSource>>,
+    ) -> Self {
+        self.extended_channels = channels;
+        self
+    }
+
     pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
         self.license = license;
         self
@@ -898,6 +944,11 @@ impl PgInstallationHealthFindings {
             scheduled_jobs,
             clocks,
             delivery,
+            probe_fleet,
+            shared_addresses,
+            custom_channels,
+            extended_channels,
+            twilio_callbacks,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -969,6 +1020,46 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = read_probe_fleet(&self.pool, backend, Utc::now());
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_shared_visitor_addresses(&self.pool, Utc::now())).await
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_custom_channels(&self.pool)).await
+            }),
+            Box::pin(async {
+                let source = self.extended_channels.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.channels()).await)
+            }),
+            Box::pin(async {
+                let cache = self.cache.as_deref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if cache.as_valkey().is_some() && !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                Some(within_deadline(read_twilio_callbacks(&self.pool, cache, Utc::now())).await)
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
@@ -1016,6 +1107,11 @@ impl PgInstallationHealthFindings {
         }
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
+        self.judge_probe_fleet(&mut checks, probe_fleet);
+        self.judge_shared_addresses(&mut checks, shared_addresses);
+        self.judge_custom_channels(&mut checks, custom_channels);
+        self.judge_extended_channels(&mut checks, extended_channels);
+        self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1789,6 +1885,109 @@ impl PgInstallationHealthFindings {
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
             ),
+        }
+    }
+
+    /// Twilio's callbacks (`twilio-callbacks`, the Node release's
+    /// `twilioCallbackFindings`): refused, or not arriving. Not made without
+    /// the cache the refusals are counted in.
+    fn judge_twilio_callbacks(
+        &self,
+        checks: &mut Checks,
+        callbacks: Option<Result<Result<TwilioCallbacks, String>, UncheckedReason>>,
+    ) {
+        match callbacks {
+            Some(Ok(Ok(callbacks))) => {
+                for found in twilio_callback_findings(&callbacks, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(TWILIO_CALLBACKS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(TWILIO_CALLBACKS_CHECK, reason),
+            None => checks.not_made(
+                TWILIO_CALLBACKS_CHECK,
+                "this process has no cache to read Twilio's callbacks from",
+            ),
+        }
+    }
+
+    /// The server's WhatsApp and Telegram (`extended-sending-channels`, the
+    /// Node release's `extendedSendingChannelFindings`). Not made without a
+    /// reader of where they stand.
+    fn judge_extended_channels(
+        &self,
+        checks: &mut Checks,
+        channels: Option<Result<Result<Vec<ExtendedChannelFacts>, String>, UncheckedReason>>,
+    ) {
+        match channels {
+            Some(Ok(Ok(channels))) => {
+                for found in extended_sending_channel_findings(&channels, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(EXTENDED_SENDING_CHANNELS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(EXTENDED_SENDING_CHANNELS_CHECK, reason),
+            None => checks.not_made(
+                EXTENDED_SENDING_CHANNELS_CHECK,
+                "this process reads no state of the server's WhatsApp and Telegram",
+            ),
+        }
+    }
+
+    /// The custom notification channels that are on (`custom-channels`, the
+    /// Node release's `customChannelFindings`): each whose pages fail.
+    fn judge_custom_channels(
+        &self,
+        checks: &mut Checks,
+        channels: Result<Result<Vec<CustomChannelFact>, String>, UncheckedReason>,
+    ) {
+        match channels {
+            Ok(Ok(channels)) => {
+                for found in custom_channel_findings(&channels, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(CUSTOM_CHANNELS_CHECK, err),
+            Err(reason) => checks.not_run(CUSTOM_CHANNELS_CHECK, reason),
+        }
+    }
+
+    /// Where people sign in from (`shared-visitor-addresses`, the Node
+    /// release's `SharedVisitorAddresses`): a private address several of
+    /// them share.
+    fn judge_shared_addresses(
+        &self,
+        checks: &mut Checks,
+        shared: Result<Result<Vec<SharedVisitorAddress>, String>, UncheckedReason>,
+    ) {
+        match shared {
+            Ok(Ok(addresses)) => {
+                for found in shared_visitor_address_findings(&addresses, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(SHARED_VISITOR_ADDRESSES_CHECK, err),
+            Err(reason) => checks.not_run(SHARED_VISITOR_ADDRESSES_CHECK, reason),
+        }
+    }
+
+    /// The global probes' copies (`probe-fleet`, the Node release's
+    /// `probeFleetFindings`): what each reported in Valkey. Not made where
+    /// the server has no Valkey.
+    fn judge_probe_fleet(
+        &self,
+        checks: &mut Checks,
+        fleet: Option<Result<Result<Vec<FleetProbe>, String>, UncheckedReason>>,
+    ) {
+        match fleet {
+            Some(Ok(Ok(fleet))) => {
+                for found in probe_fleet_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROBE_FLEET_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROBE_FLEET_CHECK, reason),
+            None => checks.not_made(PROBE_FLEET_CHECK, "Valkey is not set up on this server"),
         }
     }
 
@@ -2876,7 +3075,8 @@ mod tests {
                 CLICKHOUSE_HEALTH_CHECK,
             ))
             .chain(of_check(&RECEIVING_FINDINGS, RECEIVING_CHECK))
-            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK));
+            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK))
+            .chain(of_check(&PROBE_FLEET_FINDINGS, PROBE_FLEET_CHECK));
         for (kind, check) in kinds {
             assert!(
                 catalogue.findings.contains_key(kind),
