@@ -282,16 +282,21 @@ impl Shop {
     }
 
     /// The points written under the application, the minutes in hand too: name,
-    /// kind, attributes, value and the days they are kept.
+    /// kind, attributes, value (a number, as ClickHouse writes a whole one
+    /// without its fraction) and the days they are kept.
     async fn points(&self) -> Result<Vec<Value>, AnyError> {
         self.metrics.write_all().await;
-        Ok(self
+        let mut points = self
             .ch
             .query_json_rows::<Value>(&format!(
                 "SELECT name, metricPointType AS kind, toString(attributes) AS attributes, value, dateDiff('day', time, retentionDate) AS days FROM MetricItemV3 WHERE projectId = '{}' AND primaryEntityId = '{}' AND primaryEntityType = 'RealUserMonitor' ORDER BY name, attributes",
                 self.project, self.application
             ))
-            .await?)
+            .await?;
+        for point in &mut points {
+            point["value"] = json!(point["value"].as_f64());
+        }
+        Ok(points)
     }
 
     /// The key a batch of the project's is remembered by.
@@ -556,8 +561,13 @@ async fn a_batch_s_country_is_the_trusted_proxy_s_where_its_application_captures
 
 #[tokio::test]
 async fn who_the_user_is_is_kept_only_where_the_application_captures_it() -> TestResult {
+    // An application captures who its users are unless it is told not to.
     let shop = ou_testkit::or_skip!(
-        Shop::open(json!({ "productAnalyticsUserPropertyKeys": ["plan"] })).await?
+        Shop::open(json!({
+            "sessionReplayCaptureUserIdentity": false,
+            "productAnalyticsUserPropertyKeys": ["plan"],
+        }))
+        .await?
     );
     let mut sent = batch('a');
     sent["userRef"] = json!("jane@example.com");
@@ -661,8 +671,17 @@ async fn a_batch_not_taken_says_why_and_files_nothing() -> TestResult {
             (StatusCode::from_u16(*status)?, (*reason).to_string())
         );
     }
+    // A body that is not an object is read as one with nothing in it: an
+    // application that requires consent refuses it for that first, as Node's
+    // gate did, and one that does not cannot read it.
+    let anyone = ou_testkit::or_skip!(Shop::open(json!({})).await?);
     for body in ["{", "[]", "\u{1f}\u{8b}"] {
         let (status, _, said) = shop.post(EVENTS, &[home], body.into()).await?;
+        assert_eq!(
+            (status, &said["reason"]),
+            (StatusCode::CONFLICT, &json!("consent-required"))
+        );
+        let (status, _, said) = anyone.post(EVENTS, &[], body.into()).await?;
         assert_eq!(
             (status, &said["reason"]),
             (StatusCode::BAD_REQUEST, &json!("not-an-object"))
