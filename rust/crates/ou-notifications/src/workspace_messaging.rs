@@ -37,16 +37,16 @@ use crate::chat_members::{
     create_as_member, member_in_project, read_as_member, ChatRecordKind, ChatWorkspace,
 };
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
-use crate::rules::{does_condition_value_match, ConditionType, ConditionValue};
-use crate::slack::{
-    build_slack_blocks, sanitize_slack_channel_name, SlackBlockInput, SlackButton, SlackClient,
-};
-use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
 use crate::handlebars::is_js_space;
 use crate::playbook_approval::{
     decision_buttons, read_run_approval, ApprovalSigningKey, Progress, Standing, StoredRun,
     APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
 };
+use crate::rules::{does_condition_value_match, ConditionType, ConditionValue};
+use crate::slack::{
+    build_slack_blocks, sanitize_slack_channel_name, SlackBlockInput, SlackButton, SlackClient,
+};
+use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
 use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
 use crate::workspace_people::without_mentions;
 use crate::{mattermost_text, workspace_message_time, workspace_people};
@@ -178,8 +178,16 @@ impl LiveWorkspaceMessaging {
         .fetch_optional(&self.pool)
         .await
         .ok()??;
-        let status: String = row.try_get::<Option<String>, _>("status").ok().flatten().unwrap_or_default();
-        let steps: Value = row.try_get::<Option<Value>, _>("steps").ok().flatten().unwrap_or(Value::Null);
+        let status: String = row
+            .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let steps: Value = row
+            .try_get::<Option<Value>, _>("steps")
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
         let results: Value = row
             .try_get::<Option<Value>, _>("stepResults")
             .ok()
@@ -194,11 +202,17 @@ impl LiveWorkspaceMessaging {
             &StoredRun {
                 project_id,
                 run_id,
-                security_case_id: row.try_get::<Option<Uuid>, _>("securityCaseId").ok().flatten(),
+                security_case_id: row
+                    .try_get::<Option<Uuid>, _>("securityCaseId")
+                    .ok()
+                    .flatten(),
                 status: &status,
                 steps: &steps,
                 step_results: &results,
-                started_by: row.try_get::<Option<Uuid>, _>("triggeredByUserId").ok().flatten(),
+                started_by: row
+                    .try_get::<Option<Uuid>, _>("triggeredByUserId")
+                    .ok()
+                    .flatten(),
                 playbook_name: &playbook_name,
             },
             step_index,
@@ -218,14 +232,29 @@ impl LiveWorkspaceMessaging {
             .flatten()
             .filter(|number| !number.is_empty())
             .unwrap_or_else(|| "Case".to_owned());
-        let case_title: String = case.try_get::<Option<String>, _>("title").ok().flatten().unwrap_or_default();
+        let case_title: String = case
+            .try_get::<Option<String>, _>("title")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
 
         let decided = |kind: &str, decided_by: Option<Uuid>, decided_at: Option<DateTime<Utc>>| {
-            (kind.to_owned(), decided_by, decided_at.unwrap_or_else(Utc::now))
+            (
+                kind.to_owned(),
+                decided_by,
+                decided_at.unwrap_or_else(Utc::now),
+            )
         };
         let decision = match &approval.standing {
-            Standing::Approved { decided_by, decided_at, .. } => Some(decided("Approved", *decided_by, *decided_at)),
-            Standing::Rejected { decided_by, decided_at } => Some(decided("Rejected", *decided_by, *decided_at)),
+            Standing::Approved {
+                decided_by,
+                decided_at,
+                ..
+            } => Some(decided("Approved", *decided_by, *decided_at)),
+            Standing::Rejected {
+                decided_by,
+                decided_at,
+            } => Some(decided("Rejected", *decided_by, *decided_at)),
             _ => None,
         };
         let person = match decision.as_ref().and_then(|(_, by, _)| *by) {
@@ -263,7 +292,10 @@ impl LiveWorkspaceMessaging {
                         "Done at {}.",
                         workspace_message_time::time(completed_at.unwrap_or(at))
                     ),
-                    Progress::Failed { completed_at, error } => FeedMarkdown::builder()
+                    Progress::Failed {
+                        completed_at,
+                        error,
+                    } => FeedMarkdown::builder()
                         .lit("Failed at ")
                         .markdown(&workspace_message_time::time(completed_at.unwrap_or(at)))
                         .lit(": ")
@@ -273,7 +305,9 @@ impl LiveWorkspaceMessaging {
                     Progress::CancelledBeforeRun => {
                         "The run was cancelled before this step ran.".to_owned()
                     }
-                    Progress::StoppedBeforeRun => "The run stopped before this step ran.".to_owned(),
+                    Progress::StoppedBeforeRun => {
+                        "The run stopped before this step ran.".to_owned()
+                    }
                 };
                 format!("✅ **Approved {}** {progress}", by(at))
             }
@@ -281,14 +315,18 @@ impl LiveWorkspaceMessaging {
                 let at = decision.as_ref().map_or_else(Utc::now, |(_, _, at)| *at);
                 format!("❌ **Rejected {}. Nothing was done.**", by(at))
             }
-            Standing::NoLongerWaiting { is_run_cancelled: true } => {
-                "⏹️ **No longer waiting for approval: the run was cancelled.**".to_owned()
-            }
+            Standing::NoLongerWaiting {
+                is_run_cancelled: true,
+            } => "⏹️ **No longer waiting for approval: the run was cancelled.**".to_owned(),
             Standing::NoLongerWaiting { .. } => "⏹️ **No longer waiting for approval.**".to_owned(),
         };
 
         let step_number = (approval.round.step_index + 1).to_string();
-        let playbook = if approval.playbook_name.is_empty() { "Playbook" } else { approval.playbook_name.as_str() };
+        let playbook = if approval.playbook_name.is_empty() {
+            "Playbook"
+        } else {
+            approval.playbook_name.as_str()
+        };
         let mut lines = vec![
             headline,
             String::new(),
@@ -3532,8 +3570,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
-        let (Ok(pid), Ok(run_uuid)) = (Uuid::try_parse(project_id), Uuid::try_parse(run_id))
-        else {
+        let (Ok(pid), Ok(run_uuid)) = (Uuid::try_parse(project_id), Uuid::try_parse(run_id)) else {
             return;
         };
         let prefix = format!("playbook-approval:{run_id}:%");

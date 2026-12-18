@@ -190,7 +190,10 @@ fn keep_targets(
 
 /// Entity values as code, one after another (`valueList`).
 fn value_list(values: &[String]) -> MarkdownText {
-    let codes: Vec<MarkdownText> = values.iter().map(|value| FeedMarkdown::code(value)).collect();
+    let codes: Vec<MarkdownText> = values
+        .iter()
+        .map(|value| FeedMarkdown::code(value))
+        .collect();
     let args: Vec<MarkdownArg<'_>> = codes.iter().map(MarkdownArg::from).collect();
     FeedMarkdown::join(&args, ", ")
 }
@@ -349,7 +352,11 @@ pub async fn decide_step(
     };
     decided.insert(
         "status".to_owned(),
-        json!(if decision.approved { "Pending" } else { "Rejected" }),
+        json!(if decision.approved {
+            "Pending"
+        } else {
+            "Rejected"
+        }),
     );
     if !decision.approved {
         decided.insert("completedAt".to_owned(), json!(now));
@@ -360,7 +367,11 @@ pub async fn decide_step(
     let mut approval = Map::new();
     approval.insert(
         "decision".to_owned(),
-        json!(if decision.approved { "Approved" } else { "Rejected" }),
+        json!(if decision.approved {
+            "Approved"
+        } else {
+            "Rejected"
+        }),
     );
     approval.insert(
         "decidedByUserId".to_owned(),
@@ -449,7 +460,11 @@ pub async fn decide_step(
         .bind(case_id)
         .bind(&line)
         .bind(more)
-        .bind(if decision.approved { GREEN_500 } else { RED_500 })
+        .bind(if decision.approved {
+            GREEN_500
+        } else {
+            RED_500
+        })
         .bind(decision.user_id)
         .execute(pool)
         .await
@@ -480,10 +495,7 @@ pub async fn decide_step(
     // it was decided.
     if let Some(messaging) = messaging {
         let messaging = Arc::clone(messaging);
-        let (project_id, run_id) = (
-            decision.project_id.to_string(),
-            decision.run_id.to_string(),
-        );
+        let (project_id, run_id) = (decision.project_id.to_string(), decision.run_id.to_string());
         tokio::spawn(async move {
             messaging
                 .refresh_playbook_approvals(&project_id, &run_id)
@@ -593,10 +605,11 @@ impl PlatformPlaybookApprovalPresses {
     ) -> (String, String) {
         let mut person = String::new();
         if let Some(user_id) = decided_by {
-            if let Ok(Some(row)) = sqlx::query(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
-                .bind(user_id)
-                .fetch_optional(&self.pool)
-                .await
+            if let Ok(Some(row)) =
+                sqlx::query(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
+                    .bind(user_id)
+                    .fetch_optional(&self.pool)
+                    .await
             {
                 let name: Option<String> = row.try_get("name").ok().flatten();
                 let email: Option<String> = row.try_get("email").ok().flatten();

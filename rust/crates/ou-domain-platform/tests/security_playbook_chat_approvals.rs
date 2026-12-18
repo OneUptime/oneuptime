@@ -279,7 +279,8 @@ async fn fake_slack() -> Result<(String, Asked), BoxError> {
 }
 
 fn app(world: &World, slack_url: &str, verifier: Option<BotFrameworkTokenVerifier>) -> Router {
-    let presses = PlatformPlaybookApprovalPresses::new(world.pool.clone(), Arc::clone(&world.service));
+    let presses =
+        PlatformPlaybookApprovalPresses::new(world.pool.clone(), Arc::clone(&world.service));
     notification_router(Arc::new(
         NotificationRouterState {
             slack_signing_secret: Some(SLACK_SECRET.to_owned()),
@@ -323,7 +324,12 @@ async fn slack(app: &Router, payload: &Value) -> Result<Value, BoxError> {
 }
 
 /// A press of a button of the step's message, by the Slack account `person`: what they are told.
-async fn press(app: &Router, person: &str, action_id: &str, value: &str) -> Result<String, BoxError> {
+async fn press(
+    app: &Router,
+    person: &str,
+    action_id: &str,
+    value: &str,
+) -> Result<String, BoxError> {
     let answer = slack(
         app,
         &json!({
@@ -339,7 +345,12 @@ async fn press(app: &Router, person: &str, action_id: &str, value: &str) -> Resu
 }
 
 /// Approve Some's form, submitted by `person` with the boxes of `ticked` ticked.
-async fn submit_form(app: &Router, person: &str, value: &str, ticked: &[usize]) -> Result<Value, BoxError> {
+async fn submit_form(
+    app: &Router,
+    person: &str,
+    value: &str,
+    ticked: &[usize],
+) -> Result<Value, BoxError> {
     let mut values = Map::new();
     for index in 0..2 {
         let field = format!("approveTarget{index}");
@@ -348,7 +359,10 @@ async fn submit_form(app: &Router, person: &str, value: &str, ticked: &[usize]) 
         } else {
             json!([])
         };
-        values.insert(field.clone(), json!({ field: { "selected_options": selected } }));
+        values.insert(
+            field.clone(),
+            json!({ field: { "selected_options": selected } }),
+        );
     }
     slack(
         app,
@@ -386,7 +400,10 @@ async fn a_member_approves_from_slack_and_a_late_press_is_told_who_did() -> Test
     assert_eq!(step["status"], "Pending");
     assert_eq!(step["approval"]["decision"], "Approved");
     assert_eq!(step["approval"]["decidedByUserId"], world.ada.to_string());
-    assert_eq!(step["approval"]["targets"], json!(["alice@acme.com", "bob@acme.com"]));
+    assert_eq!(
+        step["approval"]["targets"],
+        json!(["alice@acme.com", "bob@acme.com"])
+    );
     // Approved targets stay proposed until the engine acts on them.
     assert_eq!(step["targets"], targets());
     assert_eq!(
@@ -401,7 +418,10 @@ async fn a_member_approves_from_slack_and_a_late_press_is_told_who_did() -> Test
 
     // Somebody else presses the same message a moment later: told who decided, nothing more.
     let late = press(&app, BEN, APPROVE, &world.value()).await?;
-    assert!(late.starts_with("Already approved by Ada Approver at "), "{late}");
+    assert!(
+        late.starts_with("Already approved by Ada Approver at "),
+        "{late}"
+    );
     assert!(late.ends_with(", so nothing more was done."), "{late}");
     assert_eq!(world.decided_lines().await?.len(), 1);
     assert_eq!(world.queued_runs().await?, 1);
@@ -497,7 +517,10 @@ async fn approve_some_in_slack_leaves_out_the_targets_left_unticked() -> TestRes
         .filter_map(|block| block["element"]["options"][0]["text"]["text"].as_str())
         .collect();
     assert_eq!(boxes, vec!["alice@acme.com", "bob@acme.com"]);
-    let form_value = view["private_metadata"].as_str().unwrap_or_default().to_owned();
+    let form_value = view["private_metadata"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
 
     // None ticked: the form stays open and says why.
     let kept_none = submit_form(&app, ADA, &form_value, &[]).await?;
@@ -587,7 +610,10 @@ fn bot_token(key_pair: &RsaKeyPair) -> Result<String, BoxError> {
         signing_input.as_bytes(),
         &mut signature,
     )?;
-    Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature)))
+    Ok(format!(
+        "{signing_input}.{}",
+        URL_SAFE_NO_PAD.encode(signature)
+    ))
 }
 
 /// A press of a card's button in Microsoft Teams, by the account `person`: the card answered.
@@ -681,7 +707,8 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
     )
     .await?;
     assert!(
-        late.to_string().contains("Already rejected by Ada Approver at "),
+        late.to_string()
+            .contains("Already rejected by Ada Approver at "),
         "{late}"
     );
     assert_eq!(world.run().await?.0, "Cancelled");

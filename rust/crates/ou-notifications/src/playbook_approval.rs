@@ -19,9 +19,9 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
-use chrono::{DateTime, Utc};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -215,7 +215,9 @@ pub fn read_value(value: &str, token_signing_key: &str) -> Option<ApprovalRound>
             .filter(|text| is_uuid(text))
             .and_then(|text| Uuid::try_parse(text).ok())
     };
-    let step_index = step_index.as_u64().filter(|index| *index <= MAX_STEP_INDEX)?;
+    let step_index = step_index
+        .as_u64()
+        .filter(|index| *index <= MAX_STEP_INDEX)?;
     let step_id = step_id
         .as_str()
         .filter(|text| !text.is_empty() && js_length(text) <= MAX_STEP_ID_LENGTH)?;
@@ -339,7 +341,10 @@ pub struct StoredRun<'a> {
 
 /// The run statuses a run ends in (`FINISHED_SECURITY_PLAYBOOK_RUN_STATUSES`).
 fn is_finished_run_status(status: &str) -> bool {
-    matches!(status, "Succeeded" | "Failed" | "Cancelled" | "Rejected" | "Completed")
+    matches!(
+        status,
+        "Succeeded" | "Failed" | "Cancelled" | "Rejected" | "Completed"
+    )
 }
 
 /// A list stored as JSON, or as the JSON text of one.
@@ -379,8 +384,11 @@ pub fn read_run_approval(run: &StoredRun<'_>, step_index: u32) -> Option<RunAppr
     let result = results
         .iter()
         .find(|result| result.get("stepId").and_then(Value::as_str) == Some(step_id.as_str()));
-    let result_text =
-        |key: &str| result.and_then(|result| result.get(key)).and_then(Value::as_str);
+    let result_text = |key: &str| {
+        result
+            .and_then(|result| result.get(key))
+            .and_then(Value::as_str)
+    };
     let targets: Vec<Value> = result
         .and_then(|result| result.get("targets"))
         .and_then(Value::as_array)
@@ -606,8 +614,14 @@ pub enum ApprovalAnswer {
     Approved,
     Rejected,
     /// Somebody decided first: who, and when, as the message words a moment in UTC.
-    AlreadyApproved { person: String, time: String },
-    AlreadyRejected { person: String, time: String },
+    AlreadyApproved {
+        person: String,
+        time: String,
+    },
+    AlreadyRejected {
+        person: String,
+        time: String,
+    },
     NoLongerWaiting,
     StartedTheRun,
     Changed,
@@ -770,7 +784,10 @@ mod tests {
         assert_eq!(read_value(&String::from_utf8_lossy(&changed), KEY), None);
         assert_eq!(read_value(&value.replacen("spa1", "spa2", 1), KEY), None);
         assert_eq!(
-            read_value(r#"{"runId":"00000000-0000-0000-0000-000000000002","stepIndex":0}"#, KEY),
+            read_value(
+                r#"{"runId":"00000000-0000-0000-0000-000000000002","stepIndex":0}"#,
+                KEY
+            ),
             None
         );
         assert_eq!(read_value("", KEY), None);
@@ -793,12 +810,53 @@ mod tests {
         ]));
         assert!(read_value(&ok, KEY).is_some());
         for fields in [
-            json!(["not-an-id", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", 0, "s", "abcdefghijklmnopqrstuv"]),
-            json!(["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", 1001, "s", "abcdefghijklmnopqrstuv"]),
-            json!(["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", -1, "s", "abcdefghijklmnopqrstuv"]),
-            json!(["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", 0, "", "abcdefghijklmnopqrstuv"]),
-            json!(["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", 0, "s", "short"]),
-            json!(["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", 0, "s"]),
+            json!([
+                "not-an-id",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000003",
+                0,
+                "s",
+                "abcdefghijklmnopqrstuv"
+            ]),
+            json!([
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000003",
+                1001,
+                "s",
+                "abcdefghijklmnopqrstuv"
+            ]),
+            json!([
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000003",
+                -1,
+                "s",
+                "abcdefghijklmnopqrstuv"
+            ]),
+            json!([
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000003",
+                0,
+                "",
+                "abcdefghijklmnopqrstuv"
+            ]),
+            json!([
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000003",
+                0,
+                "s",
+                "short"
+            ]),
+            json!([
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000003",
+                0,
+                "s"
+            ]),
         ] {
             assert_eq!(read_value(&signed(fields.clone()), KEY), None, "{fields}");
         }
@@ -832,9 +890,21 @@ mod tests {
         // Another action, connection or target is another digest.
         let only_bob = json!([{ "value": "bob@acme.com", "state": "Proposed" }]);
         for other in [
-            targets_digest("Suspend Okta User", None, targets.as_array().map(Vec::as_slice).unwrap_or_default()),
-            targets_digest("Block IP", Some(&json!("conn-1")), targets.as_array().map(Vec::as_slice).unwrap_or_default()),
-            targets_digest("Suspend Okta User", Some(&json!("conn-1")), only_bob.as_array().map(Vec::as_slice).unwrap_or_default()),
+            targets_digest(
+                "Suspend Okta User",
+                None,
+                targets.as_array().map(Vec::as_slice).unwrap_or_default(),
+            ),
+            targets_digest(
+                "Block IP",
+                Some(&json!("conn-1")),
+                targets.as_array().map(Vec::as_slice).unwrap_or_default(),
+            ),
+            targets_digest(
+                "Suspend Okta User",
+                Some(&json!("conn-1")),
+                only_bob.as_array().map(Vec::as_slice).unwrap_or_default(),
+            ),
         ] {
             assert_ne!(one, other);
         }
@@ -868,8 +938,14 @@ mod tests {
             round: round(),
             action: "**Suspend the user in Okta**".to_owned(),
             targets: vec![
-                FormTarget { label: "alice@acme.com: the case is grouped on it".to_owned(), value: "alice@acme.com".to_owned() },
-                FormTarget { label: "bob@acme.com".to_owned(), value: "x".repeat(80) },
+                FormTarget {
+                    label: "alice@acme.com: the case is grouped on it".to_owned(),
+                    value: "alice@acme.com".to_owned(),
+                },
+                FormTarget {
+                    label: "bob@acme.com".to_owned(),
+                    value: "x".repeat(80),
+                },
             ],
         };
         let modal = approve_some_modal(&form, KEY);
@@ -879,7 +955,10 @@ mod tests {
             Some(round())
         );
         assert_eq!(modal["blocks"][1]["block_id"], "approveTarget0");
-        assert_eq!(modal["blocks"][1]["element"]["initial_options"][0]["value"], "value");
+        assert_eq!(
+            modal["blocks"][1]["element"]["initial_options"][0]["value"],
+            "value"
+        );
         assert_eq!(
             modal["blocks"][2]["element"]["options"][0]["text"]["text"]
                 .as_str()
@@ -892,23 +971,35 @@ mod tests {
             "approveTarget1": { "approveTarget1": { "selected_options": [] } },
             "other": { "x": { "selected_options": [{ "value": "value" }] } }
         });
-        assert_eq!(slack_ticked_fields(state.as_object()), vec!["approveTarget0".to_owned()]);
+        assert_eq!(
+            slack_ticked_fields(state.as_object()),
+            vec!["approveTarget0".to_owned()]
+        );
 
         let card = approve_some_card(&form, KEY);
         assert_eq!(card["body"][3]["type"], "Input.Toggle");
         assert_eq!(card["body"][3]["id"], "approveTarget0");
         assert_eq!(card["actions"][0]["data"]["actionId"], SUBMIT_APPROVE_SOME);
         let data = json!({ "approveTarget0": "false", "approveTarget1": "true", "actionId": SUBMIT_APPROVE_SOME });
-        assert_eq!(teams_ticked_fields(&data), vec!["approveTarget1".to_owned()]);
+        assert_eq!(
+            teams_ticked_fields(&data),
+            vec!["approveTarget1".to_owned()]
+        );
     }
 
     #[test]
     fn answers_say_what_came_of_the_press() {
         assert_eq!(
-            ApprovalAnswer::AlreadyRejected { person: "Ana".to_owned(), time: "10:00 UTC".to_owned() }.text(),
+            ApprovalAnswer::AlreadyRejected {
+                person: "Ana".to_owned(),
+                time: "10:00 UTC".to_owned()
+            }
+            .text(),
             "Already rejected by Ana at 10:00 UTC, so nothing was done."
         );
-        assert!(ApprovalAnswer::NotReadable.text().contains("Open the case in OneUptime"));
+        assert!(ApprovalAnswer::NotReadable
+            .text()
+            .contains("Open the case in OneUptime"));
         assert_eq!(action_of(REJECT), "reject this playbook step");
         assert_eq!(action_of(SUBMIT_APPROVE_SOME), "approve this playbook step");
         assert!(is_approval_action(VIEW_APPROVE_SOME));

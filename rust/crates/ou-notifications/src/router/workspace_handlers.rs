@@ -971,11 +971,9 @@ pub(crate) async fn handle_slack_actions(
     let slack = slack_client_for_state(&state);
 
     if payload_type == "view_submission" {
-        if payload.pointer("/view/callback_id").and_then(Value::as_str)
-            == Some(SUBMIT_APPROVE_SOME)
+        if payload.pointer("/view/callback_id").and_then(Value::as_str) == Some(SUBMIT_APPROVE_SOME)
         {
-            return approve_some_submitted(&state, pool, workspace, slack_user_id, &payload)
-                .await;
+            return approve_some_submitted(&state, pool, workspace, slack_user_id, &payload).await;
         }
         return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
             .await;
