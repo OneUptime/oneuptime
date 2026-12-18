@@ -486,3 +486,87 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
     );
     Ok(())
 }
+
+/// Two resources that already share the value their telemetry is matched on - rows from before
+/// it was held unique, or made by OneUptime itself - can each still be saved from their Settings
+/// page with the value sent back unchanged, and renamed apart, as Node saved them (#15149). A
+/// rename onto another's value is refused once, in the hook's words.
+#[tokio::test]
+async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_only_a_change(
+) -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let service = service(&pool)?;
+    let web = added(
+        &service,
+        "Host",
+        json!({"hostIdentifier": "web-01", "name": "Web"}),
+        &bo(),
+    )
+    .await?;
+    let twin = added(
+        &service,
+        "Host",
+        json!({"hostIdentifier": "web-02", "name": "Web twin"}),
+        &bo(),
+    )
+    .await?;
+    let other = added(
+        &service,
+        "Host",
+        json!({"hostIdentifier": "db-01", "name": "Database"}),
+        &bo(),
+    )
+    .await?;
+    // OneUptime gave the twin the same host name, as discovery may.
+    execute(
+        &pool,
+        &format!("UPDATE \"Host\" SET \"hostIdentifier\" = 'web-01' WHERE _id = '{twin}'"),
+    )
+    .await?;
+
+    // Saved with its own value again, whatever its case: no change, never refused.
+    for (id, sent) in [(&web, "web-01"), (&twin, " WEB-01 ")] {
+        change(
+            &service,
+            "Host",
+            id,
+            json!({"hostIdentifier": sent, "description": "Saved"}),
+            &bo(),
+        )
+        .await?
+        .map_err(|error| format!("saving {id} unchanged: {error}"))?;
+    }
+    // Renamed apart.
+    change(
+        &service,
+        "Host",
+        &twin,
+        json!({"hostIdentifier": "web-02"}),
+        &bo(),
+    )
+    .await?
+    .map_err(|error| format!("renaming the twin apart: {error}"))?;
+    // Onto another's value: refused once, in the hook's words.
+    let Err(taken) = change(
+        &service,
+        "Host",
+        &other,
+        json!({"hostIdentifier": "web-01"}),
+        &bo(),
+    )
+    .await?
+    else {
+        return Err("another host's host name was saved".into());
+    };
+    assert_eq!(
+        answer(&taken),
+        (
+            "A host with the host name \"web-01\" already exists.".to_string(),
+            Some("value_taken".to_string()),
+            Some("hostIdentifier".to_string())
+        )
+    );
+    Ok(())
+}
