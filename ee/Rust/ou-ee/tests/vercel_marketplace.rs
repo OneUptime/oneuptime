@@ -2727,6 +2727,20 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
     .await?;
     assert!(connection_of(&cloud, "prj_1").await?.is_object());
     assert!(monitors_in(&cloud, &project).await?.is_empty());
+    // Its production deployment, its domain known already: still none while Monitors is off.
+    let deployed = json!({ "target": "production", "project": { "id": "prj_1" } });
+    without_monitors
+        .webhook("deployment.succeeded", deployed)
+        .await?;
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+    assert!(cloud.asked().is_empty());
+    // Disconnected with no monitor: the connection is forgotten.
+    let disconnected =
+        json!({ "installationId": INSTALLATION, "resourceId": first["id"], "projectId": "prj_1" });
+    cloud
+        .webhook("integration-resource.project-disconnected", disconnected)
+        .await?;
+    assert_eq!(connection_of(&cloud, "prj_1").await?, Value::Null);
 
     // Status Pages switched off: a monitor, on no page.
     let mut pages_off = settings();
