@@ -43,7 +43,7 @@ use ou_http_kit::{
     TrustRoots,
 };
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
-use ou_sandbox::{SandboxOptions, SandboxRunner};
+use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
 use reqwest::header::{
@@ -2249,23 +2249,119 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         timeout: Duration,
     ) -> RunnerJobResult {
         let options = self.options(args, is_global_runner, timeout);
-        let result = SandboxRunner::new().run_code(script, options).await;
-        let mut lines = result.log_messages;
-        if result.has_return_value {
-            lines.push(match &result.return_value {
-                Value::String(text) => format!("Return: {text}"),
-                other => format!(
-                    "Return: {}",
-                    serde_json::to_string_pretty(other).unwrap_or_default()
-                ),
-            });
+        javascript_step_outcome(SandboxRunner::new().run_code(script, options).await)
+    }
+}
+
+/// A JavaScript step's report from what its script did (`getJavaScriptStepOutcome`): its
+/// `console.log` lines and, when it returned a value, null included, "Return: " and the value
+/// (text as it is, anything else as indented JSON), cut to `MAX_BASH_OUTPUT_BYTES`; what it threw
+/// as the error, the output kept.
+pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
+    let mut lines = result.log_messages;
+    if result.has_return_value {
+        lines.push(match &result.return_value {
+            Value::String(text) => format!("Return: {text}"),
+            other => format!(
+                "Return: {}",
+                serde_json::to_string_pretty(other).unwrap_or_default()
+            ),
+        });
+    }
+    let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
+    RunnerJobResult {
+        success: result.script_error.is_none(),
+        output,
+        exit_code: None,
+        error_message: result.script_error,
+    }
+}
+
+/// The certificates this process trusts, which a step's HTTPS requests trust where nothing
+/// else is said.
+pub fn process_trust_roots() -> TrustRoots {
+    TrustRoots::of_process()
+}
+
+/// This process's environment, as Node's `process.env` reads it.
+pub fn process_environment() -> BTreeMap<String, String> {
+    lossy_environment(std::env::vars_os().collect())
+}
+
+/// A global Runner could not start the step's own process (`STEP_NO_PRIVILEGE_MESSAGE`'s kin):
+/// the step is not run in the Runner's own process instead.
+pub const GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE: &str = "This global Runner could not start the JavaScript step in a process of its own, so the step was not run.";
+
+/// The JavaScript steps of a Runner of either kind (`RunbookExecutor`'s choice): a project's own
+/// Runner runs them in its own process, its project's own as its Bash steps are; a global Runner
+/// runs each in a process of its own ([`crate::js_step_process`]), and never in its own process.
+#[derive(Debug, Clone)]
+pub struct RunnerJsStepEvaluator {
+    local: DefaultJsStepEvaluator,
+    #[cfg(unix)]
+    own_process: Option<crate::js_step_process::ProcessJsStepEvaluator>,
+}
+
+impl RunnerJsStepEvaluator {
+    /// The evaluator of a Runner whose scripts' HTTPS requests trust `trust_roots`: a global
+    /// Runner's steps each in a process of this binary's one-step mode.
+    pub fn new(trust_roots: TrustRoots) -> Self {
+        Self {
+            #[cfg(unix)]
+            own_process: crate::js_step_process::StepProcessCommand::of_this_binary()
+                .ok()
+                .map(|command| {
+                    crate::js_step_process::ProcessJsStepEvaluator::new(
+                        command,
+                        trust_roots.clone(),
+                    )
+                }),
+            local: DefaultJsStepEvaluator::new(trust_roots),
         }
-        let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
+    }
+
+    /// The same, a global Runner's steps each in a process `command` starts.
+    #[cfg(unix)]
+    pub fn with_step_process(
+        trust_roots: TrustRoots,
+        command: crate::js_step_process::StepProcessCommand,
+    ) -> Self {
+        Self {
+            own_process: Some(crate::js_step_process::ProcessJsStepEvaluator::new(
+                command,
+                trust_roots.clone(),
+            )),
+            local: DefaultJsStepEvaluator::new(trust_roots),
+        }
+    }
+}
+
+#[async_trait]
+impl JsStepEvaluator for RunnerJsStepEvaluator {
+    async fn evaluate(
+        &self,
+        script: &str,
+        args: &Value,
+        is_global_runner: bool,
+        timeout: Duration,
+    ) -> RunnerJobResult {
+        if !is_global_runner {
+            return self
+                .local
+                .evaluate(script, args, is_global_runner, timeout)
+                .await;
+        }
+        #[cfg(unix)]
+        if let Some(own_process) = &self.own_process {
+            return own_process
+                .evaluate(script, args, is_global_runner, timeout)
+                .await;
+        }
         RunnerJobResult {
-            success: result.script_error.is_none(),
-            output,
+            success: false,
+            output: String::new(),
             exit_code: None,
-            error_message: result.script_error,
+            error_message: Some(GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE.to_string()),
         }
     }
 }
@@ -2636,7 +2732,7 @@ impl RunnerStepExecutor {
             tracing::warn!("{warning}");
         }
         Self {
-            js_evaluator: Arc::new(DefaultJsStepEvaluator::new(trust_roots.clone())),
+            js_evaluator: Arc::new(RunnerJsStepEvaluator::new(trust_roots.clone())),
             trust_roots,
             standing: Arc::new(RunnerStanding::new(&config)),
             ssh_transport: Arc::new(SystemSshTransport {

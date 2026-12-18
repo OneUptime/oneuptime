@@ -866,10 +866,15 @@ split is the answer for a large install; the shares are what keep a single
 PostgreSQL refused it with `unsupported startup parameter: options` and
 PgBouncer logs `closing because: unsupported startup parameter`, the app is
 sending a libpq startup parameter PgBouncer isn't told to accept. The app sends
-the session settings that are set (`DATABASE_STATEMENT_TIMEOUT_MS`,
-`DATABASE_LOCK_TIMEOUT_MS`, `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`,
-`DATABASE_IDLE_SESSION_TIMEOUT_MS`, `DATABASE_KEEPALIVE_INITIAL_DELAY_MS`,
-`DATABASE_DISABLE_JIT`) in `options`, which must be in
+its session settings in `options`: `lock_timeout` (`DATABASE_LOCK_TIMEOUT_MS`, 3
+seconds by default), `idle_in_transaction_session_timeout`
+(`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `idle_session_timeout`
+(`DATABASE_IDLE_SESSION_TIMEOUT_MS`, 5 minutes, PostgreSQL 14 or later; the
+queue's listeners and the sessions that hold a job's lock keep theirs open),
+`tcp_keepalives_idle` (`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and
+`jit=off` (`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the
+Node release did, and `statement_timeout` when `DATABASE_STATEMENT_TIMEOUT_MS`
+is set (#14725). `options` must be in
 `pgbouncer.ignoreStartupParameters` (it is by default). PgBouncer accepts and
 _ignores_ it (does not forward it to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see
@@ -935,8 +940,8 @@ pgbouncer:
 
 #### Connection lifetime
 
-Every pod replaces each of its Postgres connections once it is 30 minutes old
-(`DATABASE_CONNECTION_MAX_LIFETIME_MS`, `1800000` by default; `0` keeps them):
+Every pod replaces each of its Postgres connections once it is 10 minutes old
+(`DATABASE_CONNECTION_MAX_LIFETIME_MS`, `600000` by default, as the Node release's; `0` keeps them):
 right away when the connection is idle, otherwise as soon as the statement or
 transaction using it is done - never in the middle of one. Without it, the
 connections a busy pod opens at boot stay open for as long as the pod runs. A
@@ -946,7 +951,10 @@ ties a query to the request that ran it through the connection, and learns a
 connection only when it sees it opened - cannot place the queries of a pod that
 started before the agent attached to it, or that was running when the agent
 restarted. Replacing a connection costs one new connection, once per
-connection every 30 minutes.
+connection every 10 minutes. A connection idle for 30 seconds is closed
+(`DATABASE_IDLE_TIMEOUT_MS`, `30000` by default; `0` keeps it), so a pod
+holds the connections it uses, not the most it ever opened. Releases 18.8.0
+up to this one kept an idle connection 10 minutes and replaced one at 30.
 
 #### JIT compiling behind the pooler
 
@@ -955,9 +963,10 @@ Postgres compiles a statement to machine code once its estimated cost passes
 empty tables: on Postgres 15 each spent 170-270 ms compiling, against 4 ms to
 plan and run it, and seven run for every incident or alert created. Creating
 incidents and alerts kept 3.7 to 4.8 cores of Postgres busy with JIT on, and
-0.7 to 0.8 with it off. With `DATABASE_DISABLE_JIT=true` the app turns JIT off
-on its own connections, with `jit=off` in the `options` startup parameter.
-PgBouncer drops that parameter, and unset the app sends none, so the chart's
+0.7 to 0.8 with it off. The app turns JIT off on its own connections, with
+`jit=off` in the `options` startup parameter, unless `DATABASE_DISABLE_JIT=false`
+(as the Node release did; releases 18.8.0 up to this one sent it only when set
+to `true`). PgBouncer drops that parameter, so the chart's
 own Postgres has `jit = off` in its configuration
 (`postgresql.primary.configuration`, `postgresOperator.cnpg.parameters`). For
 an `externalPostgres`, set it on the database:
@@ -1193,7 +1202,7 @@ while one runs longer, whether it is waiting for a lock: with
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | unset | Longest lock wait of one migration statement; unset or `0` waits without limit. `2000` is the Node release's; keep it below `DATABASE_LOCK_TIMEOUT_MS` where that is set, so app queries queued behind a migration are delayed, not failed. |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | unset | Longest lock wait of one migration statement; unset or `0` waits without limit. `2000` is the Node release's; keep it below `DATABASE_LOCK_TIMEOUT_MS` (3 seconds by default), so app queries queued behind a migration are delayed, not failed. |
 | `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | `600000` | With a lock wait set, how long one migration keeps being retried. `0` never retries. |
 
 Set them for the Job alone with `migrate.extraEnv`. Data migrations still run

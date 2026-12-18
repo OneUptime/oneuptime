@@ -821,7 +821,24 @@ async fn seed_global_config(
     let twilio_configured = cfg.twilio_configured;
     let (whatsapp_set_up, telegram_set_up) = (cfg.whatsapp_set_up, cfg.telegram_set_up);
     let seeded_logs = cfg.email_logs.clone();
+    let app_health = (
+        cfg.slack_app_health.clone(),
+        cfg.microsoft_teams_app_health.clone(),
+    );
     store.set_global_config(cfg).await?;
+
+    // How the Slack and Microsoft Teams apps fare: written by the code that
+    // uses them, never with the settings.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "slackAppHealth" = $2, "microsoftTeamsAppHealth" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(&app_health.0)
+    .bind(&app_health.1)
+    .execute(store.pool())
+    .await
+    .map_err(sql)?;
 
     if email_configured {
         sqlx::query(

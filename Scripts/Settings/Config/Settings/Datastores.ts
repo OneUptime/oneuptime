@@ -686,7 +686,7 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.Duration,
       description:
         "How old a PostgreSQL connection the server uses may be before it is replaced; 0 keeps it.",
-      defaultValue: "1800000",
+      defaultValue: "600000",
       min: 0,
     },
     {
@@ -699,21 +699,23 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_DISABLE_JIT",
       type: SettingType.Boolean,
       description:
-        "The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. Unset or false, PostgreSQL keeps its own setting.",
-      defaultValue: "false",
+        "The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. false leaves PostgreSQL its own setting.",
+      defaultValue: "true",
     },
     {
       name: "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout). Unset or 0, no limit.",
+        "How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout); 0, no limit.",
+      defaultValue: "60000",
       min: 0,
     },
     {
       name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. Unset or 0, no limit.",
+        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. The queue's listeners and the sessions that hold a job's lock keep theirs open. 0, no limit.",
+      defaultValue: "300000",
       min: 0,
     },
     {
@@ -721,21 +723,23 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.Duration,
       description:
         "How long the server keeps a PostgreSQL connection it is not using; 0 keeps it.",
-      defaultValue: "600000",
+      defaultValue: "30000",
       min: 0,
     },
     {
       name: "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
       type: SettingType.Duration,
       description:
-        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed. Unset or 0, the operating system decides.",
+        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed; 0 leaves it to the operating system.",
+      defaultValue: "10000",
       min: 0,
     },
     {
       name: "DATABASE_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout). Unset or 0, as long as it takes.",
+        "How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout); 0 waits as long as it takes.",
+      defaultValue: "3000",
       min: 0,
     },
     {

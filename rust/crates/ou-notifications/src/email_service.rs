@@ -8,11 +8,16 @@
 //! `MailService.sendMail` refuses it (`BlockedProjectNotifications`); the Mail API's
 //! route sends what it is posted, as Node's does.
 //!
+//! Each email is counted for OneUptime Health > Delivery as Node's `measureDispatch`
+//! counted it (`ou_delivery_ledger`): sent once the mail service took it, failed with
+//! the mail server's reply code or the HTTP status its API answered, and not sent for
+//! a blocked project; on the project's own mail server when the caller handed one.
+//!
 //! What Node also does and this does not yet: count the outcome per server and
-//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), measure the dispatch
-//! (`NotificationDeliveryMetrics`), carry a status page's logo inside the email
-//! (`statusPageLogoReader`, `getCarriedProductLogo`), and sign in to Amazon SES with
-//! an IAM role. Each is a store or service of its own still to port.
+//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), carry a status page's
+//! logo inside the email (`statusPageLogoReader`, `getCarriedProductLogo`), and sign
+//! in to Amazon SES with an IAM role. Each is a store or service of its own still to
+//! port.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -24,6 +29,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
 use ou_db_pg::DbError;
+use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
 };
@@ -883,6 +889,13 @@ impl MailService {
         )
         .await
         {
+            // Never reaches the sender that counts the rest (`getRefusal`'s `deliveryChannel`).
+            ou_delivery_ledger::count_not_sent(
+                DeliveryChannel::Email,
+                DeliveryConfig::Server,
+                options.about.user_on_call_log_timeline_id.is_some(),
+                None,
+            );
             return Err(EmailSendError::ProjectBlocked(reason));
         }
         self.deliver(email, options).await
@@ -895,6 +908,31 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        // How it went, for OneUptime Health > Delivery (`measureDispatch`): a mail server
+        // the caller handed over is a project's own.
+        let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Email)
+            .on_call_page(options.about.user_on_call_log_timeline_id.is_some())
+            .for_project(options.project_id.as_deref())
+            .on_settings(if options.email_server.is_some() {
+                DeliveryConfig::Project
+            } else {
+                DeliveryConfig::Server
+            });
+        let delivered = self.deliver_measured(email, options, &mut dispatch).await;
+        if let Err(error) = &delivered {
+            dispatch.set_failure_reason(email_failure_reason(error));
+        }
+        dispatch.end_as_sent(delivered.is_ok());
+        delivered
+    }
+
+    /// [`Self::deliver`], telling `dispatch` once the mail service took the email.
+    async fn deliver_measured(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         if !is_valid_email_address(&email.to_email) {
             return Err(EmailSendError::BadData(format!(
@@ -921,7 +959,13 @@ impl MailService {
         let timeline = options.about.user_on_call_log_timeline_id.as_deref();
         let started_at = Instant::now();
         let attempt = self
-            .attempt(email, options, &mut email_log, &mut server_log_subject)
+            .attempt(
+                email,
+                options,
+                &mut email_log,
+                &mut server_log_subject,
+                dispatch,
+            )
             .await;
         let Err(error) = attempt else {
             self.metrics.record(true, started_at.elapsed());
@@ -1054,6 +1098,7 @@ impl MailService {
         options: &EmailSendOptions,
         email_log: &mut Option<EmailLogRow>,
         server_log_subject: &mut String,
+        dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         let saved = if self.environment.is_set {
             None
@@ -1091,6 +1136,8 @@ impl MailService {
                 &render_settings,
             )
             .await?;
+        // The mail service took it: sent, whatever fails after (`markSucceeded`).
+        dispatch.mark_sent();
         let status_message = sent_status_message(images_refused.as_deref());
         self.record_in_server_email_log(email, options, server_log_subject, true, &status_message)
             .await;
@@ -1293,6 +1340,23 @@ impl MailService {
                 .await
                 .ok();
         }
+    }
+}
+
+/// Why an email failed, as OneUptime Health > Delivery counts it
+/// (`NotificationDeliveryReason.fromError`): the mail server's reply code, or the HTTP
+/// status the mail service's API answered. `None` when it says neither.
+pub fn email_failure_reason(error: &EmailSendError) -> Option<String> {
+    match error {
+        EmailSendError::Mail(EmailError::Smtp {
+            response_code: Some(code),
+            ..
+        }) => reason::of(reason::ReasonSource::Smtp, &code.to_string()),
+        EmailSendError::Mail(EmailError::Provider {
+            status_code: Some(status),
+            ..
+        }) => reason::of_http_status(*status),
+        _ => None,
     }
 }
 

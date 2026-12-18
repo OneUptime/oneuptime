@@ -1150,6 +1150,12 @@ impl DeviceAddRunner<'_> {
             );
             return Ok(DeviceAddOutcome::Skipped);
         }
+        // Idle while the devices are added: PostgreSQL must not end the session, and free
+        // the lock, before the run is done (#14725).
+        if let Err(err) = ou_db_pg::session::keep_while_idle(&mut lock).await {
+            lock.close_on_drop();
+            return Err(err);
+        }
         let outcome = self.run_locked(connection_id).await;
         if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1, hashtext($2))")
             .bind(DEVICE_ADD_LOCK_NAMESPACE)
@@ -1160,6 +1166,12 @@ impl DeviceAddRunner<'_> {
             tracing::error!(
                 "Network controller device add: a connection lock could not be released and goes with its session: {err}"
             );
+            lock.close_on_drop();
+        } else if ou_db_pg::session::stop_keeping_while_idle(&mut lock)
+            .await
+            .is_err()
+        {
+            lock.close_on_drop();
         }
         outcome
     }

@@ -20,10 +20,13 @@
 //!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
 //! - `customChannels`: a custom notification channel that is on stops
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels_that_are_on`);
-//! - `microsoftTeamsApp`: the server's own Microsoft Teams app, which worked
-//!   with its settings, is refused by Microsoft Entra ID
-//!   (`WorkspaceAppAlerts`, read from `MicrosoftTeams:CheckApp`'s entry by
-//!   [`MicrosoftTeamsAppSettings::status_learned_here`]);
+//! - `slackApp`, `microsoftTeamsApp`: the server's own Slack or Microsoft
+//!   Teams app, which worked with its settings, stops working: Slack's
+//!   requests refused for their signature or its client credentials refused;
+//!   Entra refusing the Teams app, the Bot Framework refusing its bot, or the
+//!   bot refusing what Teams sends it (`WorkspaceAppAlerts`, read from the
+//!   entries the apps' code and `MicrosoftTeams:CheckApp` write, by
+//!   [`SlackAppSettings::status`] and [`MicrosoftTeamsAppSettings::status`]);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
 //! - `globalProbesBehind`: a reporting global probe falls behind on its
@@ -51,10 +54,8 @@
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack app, the App replicas refusing probe work, and
-//! backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`). Nor is
-//! the Teams app told of when the Bot Framework refuses its bot or the bot
-//! refuses what Teams sends it, which its entry notes (#14707).
+//! kept as it was: the App replicas refusing probe work, and backups (see
+//! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
 
 use std::collections::BTreeMap;
 
@@ -63,8 +64,8 @@ use ou_db_ch::ClickHouseClient;
 use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
 use ou_notifications::twilio_errors::twilio_error_code_meaning;
 use ou_notifications::workspace_app_health::{
-    read_microsoft_teams_app_health, MicrosoftTeamsAppSettings, WorkspaceApp, WorkspaceAppProblem,
-    WorkspaceAppState, WorkspaceAppStatus,
+    read_workspace_app_health, MicrosoftTeamsAppSettings, SlackAppSettings, WorkspaceApp,
+    WorkspaceAppProblem, WorkspaceAppState, WorkspaceAppStatus,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -103,7 +104,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 17] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 18] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -111,6 +112,7 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 17] = [
     ServerAlertSubject::WhatsApp,
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
+    ServerAlertSubject::SlackApp,
     ServerAlertSubject::MicrosoftTeamsApp,
     ServerAlertSubject::GlobalProbes,
     ServerAlertSubject::GlobalProbesBehind,
@@ -791,8 +793,11 @@ pub struct SubjectSignals {
     /// The global Runners marked offline; none when they were not read, no
     /// global Runner ever heartbeated, or no Runner work runs on the server.
     pub global_runners: Option<GlobalRunnersOutage>,
-    /// Where the server's Microsoft Teams app stands, as far as this release
-    /// learns it; none when it was not read (`ServerAlertWorkspaceAppsSignal`).
+    /// Where the server's Slack app stands; none when it was not read
+    /// (`ServerAlertWorkspaceAppsSignal`).
+    pub slack_app: Option<WorkspaceAppStatus>,
+    /// Where the server's Microsoft Teams app stands; none when it was not
+    /// read (`ServerAlertWorkspaceAppsSignal`).
     pub microsoft_teams_app: Option<WorkspaceAppStatus>,
 }
 
@@ -812,6 +817,7 @@ impl SubjectSignals {
             global_probes_behind: None,
             global_probes_disconnected: None,
             global_runners: None,
+            slack_app: None,
             microsoft_teams_app: None,
         }
     }
@@ -1210,16 +1216,20 @@ pub async fn read_subject_signals(
             None
         }
     };
-    // `MicrosoftTeams:CheckApp`'s entry, as far as this release learns it
-    // (`WorkspaceAppHealthStatus.readStatuses`).
-    let microsoft_teams_app = match read_microsoft_teams_app_health(pool).await {
-        Ok(stored) => Some(
-            MicrosoftTeamsAppSettings::from_lookup(|name| env.get(name).map(str::to_string))
-                .status_learned_here(stored.as_ref()),
-        ),
+    // Both apps, where they stand (`WorkspaceAppHealthStatus.readStatuses`).
+    let (slack_app, microsoft_teams_app) = match read_workspace_app_health(pool).await {
+        Ok((slack, microsoft_teams)) => {
+            let lookup = |name: &str| env.get(name).map(str::to_string);
+            (
+                Some(SlackAppSettings::from_lookup(lookup).status(slack.as_ref())),
+                Some(
+                    MicrosoftTeamsAppSettings::from_lookup(lookup).status(microsoft_teams.as_ref()),
+                ),
+            )
+        }
         Err(err) => {
-            tracing::warn!(error = %err, "Could not read where the Microsoft Teams app stands; master admins are told nothing of it this time.");
-            None
+            tracing::warn!(error = %err, "Could not read where the Slack and Microsoft Teams apps stand; master admins are told nothing of them this time.");
+            (None, None)
         }
     };
     SubjectSignals {
@@ -1228,6 +1238,7 @@ pub async fn read_subject_signals(
         global_probes_behind,
         global_probes_disconnected,
         global_runners,
+        slack_app,
         microsoft_teams_app,
         background_work: read_background_work(pool, now).await,
         valkey_pressure: read_valkey_pressure(valkey, env).await,
@@ -1336,6 +1347,9 @@ pub fn condition(
         },
         ServerAlertSubject::CustomChannels => {
             custom_channels_condition(signals.custom_channels.as_deref()?)
+        }
+        ServerAlertSubject::SlackApp => {
+            workspace_app_is_failing(signals.slack_app.as_ref()?).map(condition_of)
         }
         ServerAlertSubject::MicrosoftTeamsApp => {
             workspace_app_is_failing(signals.microsoft_teams_app.as_ref()?).map(condition_of)
@@ -1683,6 +1697,12 @@ pub fn text(
             is_failing,
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
+        ),
+        ServerAlertSubject::SlackApp => workspace_app_text(
+            WorkspaceApp::Slack,
+            is_failing,
+            server,
+            signals.slack_app.as_ref(),
         ),
         ServerAlertSubject::MicrosoftTeamsApp => workspace_app_text(
             WorkspaceApp::MicrosoftTeams,
@@ -2918,6 +2938,113 @@ mod tests {
             )
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_slack_app_is_told_when_slack_refuses_it_after_it_worked_and_when_it_works_again(
+    ) -> TestResult {
+        let worked = Some("2026-12-14T10:00:00.000Z");
+        let slack = |state, problems: &[WorkspaceAppProblem], worked| WorkspaceAppStatus {
+            app: WorkspaceApp::Slack,
+            ..teams_status(state, problems, worked)
+        };
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::SlackApp, &signals), None);
+        // Set up in part, or refused before it ever worked: not an outage.
+        for status in [
+            slack(WorkspaceAppState::NotSetUp, &[], None),
+            slack(WorkspaceAppState::Untested, &[], None),
+            slack(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SettingMissing],
+                worked,
+            ),
+            slack(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SigningSecretRefused],
+                None,
+            ),
+        ] {
+            signals.slack_app = Some(status);
+            assert_eq!(condition(ServerAlertSubject::SlackApp, &signals), None);
+        }
+        // The Teams app says nothing of Slack's.
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::SecretExpired],
+            worked,
+        ));
+        signals.slack_app = Some(slack(WorkspaceAppState::Working, &[], worked));
+        assert_eq!(
+            condition(ServerAlertSubject::SlackApp, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        signals.slack_app = Some(slack(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::ClientCredentialsRefused],
+            worked,
+        ));
+        assert_eq!(
+            condition(ServerAlertSubject::SlackApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let plan = plan(&signals, &SubjectStates::new(), &self_hosted(), now);
+        let told: Vec<&SubjectMessage> = plan
+            .messages
+            .iter()
+            .filter(|message| message.subject == ServerAlertSubject::SlackApp)
+            .collect();
+        assert_eq!(told.len(), 1, "{:?}", plan.messages);
+        assert_eq!(
+            text(told[0], "status.example.com", &signals, now),
+            (
+                "The Slack app of status.example.com stopped working".to_string(),
+                "The Slack app of status.example.com stopped working: Slack refuses its client ID or secret. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        let back = SubjectMessage {
+            condition: ServerAlertCondition::Working,
+            ..told[0].clone()
+        };
+        assert_eq!(
+            text(&back, "s", &signals, now).1,
+            "The Slack app of s works again."
+        );
+        // Told in Node's order: Slack, then Teams.
+        let slack_at = SUBJECTS_TOLD
+            .iter()
+            .position(|subject| *subject == ServerAlertSubject::SlackApp);
+        let teams_at = SUBJECTS_TOLD
+            .iter()
+            .position(|subject| *subject == ServerAlertSubject::MicrosoftTeamsApp);
+        assert!(slack_at.is_some() && slack_at < teams_at);
+        Ok(())
+    }
+
+    #[test]
+    fn the_teams_app_is_told_when_the_bot_framework_refuses_its_bot() {
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::BotRefused],
+            Some("2026-12-14T10:00:00.000Z"),
+        ));
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            workspace_app_text(
+                WorkspaceApp::MicrosoftTeams,
+                true,
+                "s",
+                signals.microsoft_teams_app.as_ref()
+            )
+            .1,
+            "The Microsoft Teams app of s stopped working: the Bot Framework refuses its bot. See OneUptime Health in the Admin Dashboard."
+        );
     }
 
     #[test]

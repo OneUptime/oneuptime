@@ -10,6 +10,7 @@ mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;
 mod pages;
+mod products;
 mod stores;
 mod support;
 mod table_page;

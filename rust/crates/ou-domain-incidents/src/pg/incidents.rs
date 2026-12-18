@@ -3569,27 +3569,43 @@ impl IncidentsStore for PgIncidentsStore {
             .await?;
         extras.held_pages = decode_all::<AiHeldPageRow>(held_rows)?;
 
-        // 3. Fix pull requests with productionStatus.
+        // 3. Fix pull requests with productionStatus, each with the fix task it was opened by
+        //    (`AiOutcomesReader.readFixTaskRuns`): a pull request a later turn of a Code task
+        //    opened - the fix asked again, a reply - is its task's, so what it was a fix of and
+        //    when it started are the first turn's. Only a fix task (`CodeFix`) is a fix of an
+        //    incident or alert.
         let pr_rows = self
             .all(
                 r#"SELECT jsonb_build_object(
                        'id', p."_id"::text,
                        'subjectKind', CASE
-                           WHEN r."triggeredByIncidentId" IS NOT NULL THEN 'incident'
-                           WHEN r."triggeredByAlertId" IS NOT NULL THEN 'alert'
+                           WHEN t.run_type <> 'CodeFix' THEN NULL
+                           WHEN t.incident_id IS NOT NULL THEN 'incident'
+                           WHEN t.alert_id IS NOT NULL THEN 'alert'
                            ELSE NULL
                        END,
-                       'subjectId', COALESCE(r."triggeredByIncidentId", r."triggeredByAlertId")::text,
+                       'subjectId', CASE
+                           WHEN t.run_type <> 'CodeFix' THEN NULL
+                           ELSE COALESCE(t.incident_id, t.alert_id)::text
+                       END,
                        'productionStatus', btrim(p."productionStatus"),
                        'productionCheck', NULLIF(btrim(p."productionCheck"), ''),
                        'pullRequestNumber', p."pullRequestNumber"::bigint,
                        'pullRequestTitle', NULLIF(btrim(p."title"), ''),
                        'pullRequestUrl', NULLIF(btrim(p."pullRequestUrl"), ''),
                        'createdAt', p."createdAt",
-                       'fixStartedAt', r."createdAt"
+                       'fixStartedAt', t.created_at
                    )
                    FROM "AIAgentTaskPullRequest" p
                    LEFT JOIN "AIRun" r ON r."_id" = p."aiRunId" AND r."deletedAt" IS NULL
+                   LEFT JOIN "AIRun" f ON f."_id" = r."codeTaskId" AND f."deletedAt" IS NULL
+                   LEFT JOIN LATERAL (
+                       SELECT
+                           CASE WHEN f."_id" IS NOT NULL THEN f."runType" ELSE r."runType" END AS run_type,
+                           CASE WHEN f."_id" IS NOT NULL THEN f."triggeredByIncidentId" ELSE r."triggeredByIncidentId" END AS incident_id,
+                           CASE WHEN f."_id" IS NOT NULL THEN f."triggeredByAlertId" ELSE r."triggeredByAlertId" END AS alert_id,
+                           CASE WHEN f."_id" IS NOT NULL THEN f."createdAt" ELSE r."createdAt" END AS created_at
+                   ) t ON true
                    WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
                      AND NULLIF(btrim(p."productionStatus"), '') IS NOT NULL
                    ORDER BY p."createdAt" DESC, p."_id" DESC

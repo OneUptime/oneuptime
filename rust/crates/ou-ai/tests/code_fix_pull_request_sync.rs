@@ -15,12 +15,16 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use ou_ai::code_fix::ci_repair::CiRepairs;
 use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
+use ou_ai::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
+use ou_ai::code_fix::lessons::model::{LessonCategory, LessonSource};
+use ou_ai::code_fix::lessons::store::LessonStore;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SyncReport};
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequestRecord};
 use ou_ai::GitHubApp;
 use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::UnguardedTransportForTests;
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -92,6 +96,8 @@ struct FakeGitHub {
     check_runs: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     /// The installations that have not accepted the App's Checks permission.
     without_checks: Arc<Mutex<HashSet<String>>>,
+    /// Any other path -> what GitHub answers for it.
+    routes: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 impl FakeGitHub {
@@ -111,6 +117,11 @@ impl FakeGitHub {
 
     fn checks(&self, branch: &str, runs: Vec<Value>) {
         self.check_runs.lock().insert(branch.to_string(), runs);
+    }
+
+    /// GitHub answers `body` for `GET path`.
+    fn route(&self, path: &str, body: Value) {
+        self.routes.lock().insert(path.to_string(), body);
     }
 
     /// The token requests, by installation.
@@ -195,6 +206,10 @@ impl FakeGitHub {
                     json!({ "total_count": runs.len(), "check_runs": page }),
                 )
             }
+            ("GET", _) if self.routes.lock().contains_key(path) => answer(
+                200,
+                self.routes.lock().get(path).cloned().unwrap_or(Value::Null),
+            ),
             _ => answer(404, json!({ "message": "Not Found" })),
         }
     }
@@ -1442,5 +1457,222 @@ async fn a_merged_pull_request_does_the_postmortem_action_items_it_was_asked_for
         "PostmortemNote"
     );
     assert_eq!(feed[0].try_get::<String, _>("displayColor")?, "#22c55e");
+    Ok(())
+}
+
+/// What GitHub answers for a merged pull request a person finished after OneUptime AI: its two
+/// commits, the tests the person added, and a reviewer's request on a line.
+fn finished_by_a_person(github: &FakeGitHub) {
+    github.pull_request(
+        "acme/web",
+        43,
+        json!({ "number": 43, "state": "closed", "merged": true, "merge_commit_sha": MERGE_COMMIT }),
+    );
+    github.route(
+        "/repos/acme/web/pulls/43/commits",
+        json!([
+            {
+                "sha": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+                "commit": { "message": "fix: guard null cart total", "author": { "name": "OneUptime AI Agent", "email": "ai-agent@oneuptime.com" } },
+                "author": { "login": "oneuptime[bot]", "type": "Bot" },
+            },
+            {
+                "sha": "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222",
+                "commit": { "message": "test: add checkout unit tests", "author": { "name": "Alice", "email": "alice@acme.example" } },
+                "author": { "login": "alice", "type": "User" },
+            },
+        ]),
+    );
+    github.route(
+        "/repos/acme/web/compare/aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111...bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222",
+        json!({
+            "status": "ahead",
+            "files": [{
+                "filename": "src/checkout/total.test.ts",
+                "status": "added",
+                "additions": 20,
+                "deletions": 0,
+                "patch": "@@ -0,0 +1,3 @@\n+import { describe, test } from \"@jest/globals\";\n+import CartFixtures from \"../testing/CartFixtures\";",
+            }],
+        }),
+    );
+    github.route(
+        "/repos/acme/web/pulls/43/comments",
+        json!([{
+            "body": "Never read the cart without its projectId here: every tenant query must be scoped.",
+            "path": "src/checkout/total.ts",
+            "user": { "login": "dave", "type": "User" },
+        }]),
+    );
+    github.route("/repos/acme/web/pulls/43/reviews", json!([]));
+    github.route("/repos/acme/web/issues/43/comments", json!([]));
+}
+
+#[tokio::test]
+async fn a_merged_pull_request_a_person_finished_teaches_its_repository_lessons() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
+        .with_lessons(
+            LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
+                .with_github_app(Some(Arc::clone(&app))),
+        )
+        .with_github_app(app);
+    let repository = h.github_repository("web", INSTALLATION).await?;
+    let run_id = h.run("FixException", None).await?;
+    h.opened(Uuid::new_v4(), &run_id, repository, "web", 43)
+        .await?;
+    finished_by_a_person(&github);
+
+    let report = h.sweep(&sync).await?;
+    assert_eq!((report.read, report.failed), (1, 0), "{report:?}");
+
+    let kept = lessons
+        .list(
+            &h.project_id.to_string(),
+            &repository.to_string(),
+            chrono::Utc::now(),
+        )
+        .await;
+    let categories: Vec<LessonCategory> = kept.iter().map(|lesson| lesson.category).collect();
+    assert!(
+        categories.contains(&LessonCategory::TestPattern),
+        "{kept:#?}"
+    );
+    assert!(
+        categories.contains(&LessonCategory::ForbiddenPattern),
+        "{kept:#?}"
+    );
+    let test_lesson = kept
+        .iter()
+        .find(|lesson| lesson.category == LessonCategory::TestPattern)
+        .ok_or("no test lesson")?;
+    assert_eq!(test_lesson.source, LessonSource::HumanMergedEdit);
+    assert!(
+        test_lesson.summary.contains("CartFixtures"),
+        "{}",
+        test_lesson.summary
+    );
+    assert_eq!(test_lesson.pull_request_number, Some(43));
+    // The files the person changed after OneUptime AI's last commit, compared on GitHub.
+    assert!(
+        github.reads().iter().any(|read| read.contains(
+            "/compare/aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111...bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+        )),
+        "{:?}",
+        github.reads()
+    );
+    // Read with a token of the installation that reads contents, pull requests and comments.
+    let learning_token = github
+        .token_requests()
+        .into_iter()
+        .find(|(_, body)| body["permissions"].get("contents").is_some())
+        .ok_or("no token asked to learn with")?;
+    assert_eq!(
+        learning_token.1,
+        json!({ "permissions": { "contents": "read", "pull_requests": "read", "issues": "read", "metadata": "read" } })
+    );
+    // What a coding agent is then told of the repository, for the files of its task.
+    let brief = ou_ai::code_fix::lessons::brief::build_for_code_fix_task(
+        &lessons,
+        &h.project_id.to_string(),
+        &repository.to_string(),
+        &["src/checkout/total.ts".to_string()],
+        chrono::Utc::now(),
+    )
+    .await;
+    assert!(brief.starts_with("### Repository lessons\n"), "{brief}");
+    assert!(brief.contains("tenant query"), "{brief}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pull_request_of_a_private_incident_teaches_nothing() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
+    let capture = LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
+        .with_github_app(Some(Arc::clone(&app)));
+    let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
+        .with_lessons(capture.clone())
+        .with_github_app(app);
+    let repository = h.github_repository("web", INSTALLATION).await?;
+    let run_id = h.run("FixFromIncident", None).await?;
+    // The fix of a private incident: what it teaches could tell a reader of the repository
+    // what they may not read.
+    let (incident_id, state_id, severity_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false)"#,
+    )
+    .bind(state_id)
+    .bind(h.project_id)
+    .bind(format!("created-{state_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(h.project_id)
+    .bind(format!("sev1-{severity_id}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+           VALUES ($1, 1, $2, 'Checkout down', $3, $4, $5, true)"#,
+    )
+    .bind(incident_id)
+    .bind(h.project_id)
+    .bind(format!("checkout-down-{incident_id}"))
+    .bind(state_id)
+    .bind(severity_id)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "triggeredByIncidentId" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&run_id)?)
+        .bind(incident_id)
+        .execute(&h.pool)
+        .await?;
+    let id = h
+        .opened(Uuid::new_v4(), &run_id, repository, "web", 43)
+        .await?;
+    finished_by_a_person(&github);
+
+    let report = h.sweep(&sync).await?;
+    assert_eq!((report.read, report.failed), (1, 0), "{report:?}");
+    assert_eq!(h.row(id).await?.state, "merged");
+    assert!(lessons
+        .list(
+            &h.project_id.to_string(),
+            &repository.to_string(),
+            chrono::Utc::now()
+        )
+        .await
+        .is_empty());
+    // Skipped for the incident, failing closed - and the same once it is public again.
+    assert_eq!(
+        capture
+            .capture(id, PullRequestState::Merged, chrono::Utc::now())
+            .await,
+        CaptureOutcome::Skipped("private-or-missing-incident")
+    );
+    // Nothing of the pull request was read to learn from it.
+    assert!(
+        !github
+            .reads()
+            .iter()
+            .any(|read| read.contains("/compare/") || read.ends_with("/comments")),
+        "{:?}",
+        github.reads()
+    );
     Ok(())
 }

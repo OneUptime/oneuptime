@@ -7,12 +7,14 @@
 //! production a review may read - the services its repository serves, the ones a change
 //! touches, and the RUM applications the repository is the front end of ([`scope`]); and what
 //! production does with the repository's code, read once for all of its pull requests
-//! ([`repository_profile`]). This
+//! ([`repository_profile`]), and what production says about the code a pull request changes
+//! ([`findings`]). This
 //! server does not review a pull request yet: `review-pull-request` and `review-again` answer
 //! that it does not, and the `AIAgent:*PullRequestsInProduction` jobs are not run (#14464).
 
 pub mod ask;
 pub mod diff;
+pub mod findings;
 pub mod limits;
 pub mod report;
 pub mod repository_profile;
