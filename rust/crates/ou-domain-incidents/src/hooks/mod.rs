@@ -25,6 +25,7 @@ mod role_feed_text;
 mod roles;
 mod shift_reminder_logs;
 mod state_lists;
+pub(crate) mod user_overrides;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use episode_roles::{
@@ -56,7 +57,18 @@ pub use public_notes::{
 };
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
+pub use user_overrides::{
+    GLOBAL_USER_OVERRIDE_ADD_REFUSAL, GLOBAL_USER_OVERRIDE_DELETE_REFUSAL,
+    GLOBAL_USER_OVERRIDE_EDIT_REFUSAL, USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
+    USER_OVERRIDE_ENDED_REFUSAL, USER_OVERRIDE_END_IN_PAST_REFUSAL, USER_OVERRIDE_STARTED_REFUSAL,
+    USER_OVERRIDE_START_IN_PAST_REFUSAL, USER_OVERRIDE_TEAM_AWAY_REFUSAL,
+    USER_OVERRIDE_TEAM_COVER_REFUSAL, USER_OVERRIDE_TEAM_DELETE_REFUSAL,
+    USER_OVERRIDE_TEAM_EDIT_REFUSAL, USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL,
+    USER_OVERRIDE_TEAM_PERMISSION,
+};
 
+use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
+use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
@@ -101,6 +113,11 @@ pub struct IncidentsHookDeps {
     pub previous_encryption_secret: Option<String>,
     /// Where the Dashboard is, for the links the on-call and role feed entries hold.
     pub dashboard_url: DashboardUrl,
+    /// What tells a change of who is on call at once, once the server hands it over.
+    pub schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered, once the
+    /// server hands it over.
+    pub undelivered_levels: UndeliveredLevelsRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
     /// What the hooks post in a record's channels, invite people to them and set their topic
@@ -134,6 +151,8 @@ impl IncidentsHookDeps {
             encryption_secret: String::new(),
             previous_encryption_secret: None,
             dashboard_url: DashboardUrl::default(),
+            schedule_change_teller: ScheduleChangeTellerRelay::default(),
+            undelivered_levels: UndeliveredLevelsRelay::default(),
             postmortem_markdown_reader: None,
             workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
@@ -187,6 +206,21 @@ impl IncidentsHookDeps {
         self
     }
 
+    /// These deps, telling a change of who is on call through the teller `relay` holds.
+    #[must_use]
+    pub fn with_schedule_change_teller(mut self, relay: ScheduleChangeTellerRelay) -> Self {
+        self.schedule_change_teller = relay;
+        self
+    }
+
+    /// These deps, looking at the level of a page reported undelivered again through what
+    /// `relay` holds.
+    #[must_use]
+    pub fn with_undelivered_levels(mut self, relay: UndeliveredLevelsRelay) -> Self {
+        self.undelivered_levels = relay;
+        self
+    }
+
     /// These deps, with `reader` providing live collaborative postmortem Markdown for
     /// `IncidentPostmortemVersion` snapshots.
     #[must_use]
@@ -213,6 +247,7 @@ pub fn register_model_hooks(
     incidents::register(registry)?;
     oncall::register(registry, deps)?;
     paging::register(registry, deps)?;
+    user_overrides::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
     external_calendars::register(registry, deps)?;

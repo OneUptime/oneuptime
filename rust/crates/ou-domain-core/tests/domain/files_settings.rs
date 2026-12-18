@@ -1415,6 +1415,130 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     Ok(())
 }
 
+/// What the checks of the server's credentials found, as the channel statuses tell a master
+/// admin (#12949; Node's `ServerSendingStatusUtil.getStatus` and
+/// `ServerSendingStatus.getExtendedChannelStatusFrom`): a refusal fails the channel in the
+/// provider's words, a check that could not tell says why and nothing more, a check that passed
+/// is never a message that went out, and a send refused is said before a check.
+#[tokio::test]
+async fn the_channel_statuses_say_what_the_credentials_checks_found() -> TestResult {
+    let fx = Fixture::new()?;
+    let checked_at = "2026-12-17T09:00:00.000Z";
+    let twilio_refused = "Twilio error 20003: Twilio did not accept the account's credentials.";
+    let telegram_refused = "Telegram did not accept the bot token: HTTP 401 (Unauthorized).";
+    let meta_unchecked = "Meta answered the check with HTTP 500: Meta did not say why.";
+    configure(&fx, |cfg| {
+        cfg.whatsapp_set_up = true;
+        cfg.telegram_set_up = true;
+        cfg.server_sending_health = Some(json!({
+            "sms": {
+                "lastSucceededAt": "2026-12-01T10:00:00.000Z",
+                "credentialsCheckedAt": checked_at,
+                "credentialsProblem": twilio_refused,
+                "credentialsFailingSince": "2026-12-16T09:00:00.000Z",
+            },
+            "call": { "credentialsCheckedAt": checked_at },
+            "email": {
+                "failingSince": "2026-12-17T08:00:00.000Z",
+                "lastFailure": "535 Authentication failed",
+                "credentialsCheckedAt": checked_at,
+                "credentialsProblem": "The mail server did not accept the credentials.",
+                "credentialsFailingSince": checked_at,
+            },
+            "whatsapp": {
+                "credentialsCheckedAt": checked_at,
+                "credentialsUnchecked": meta_unchecked,
+            },
+            "telegram": {
+                "credentialsCheckedAt": checked_at,
+                "credentialsProblem": telegram_refused,
+                "credentialsFailingSince": "2026-12-17T08:00:00.000Z",
+            },
+        }));
+    })
+    .await?;
+
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    sending.assert_ok();
+    let channel = |name: &str| {
+        sending.json["channels"]
+            .as_array()
+            .and_then(|channels| channels.iter().find(|channel| channel["channel"] == name))
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Refused when checked, though a send went out before: failing, in Twilio's words.
+    let sms = channel("sms");
+    assert_eq!(sms["state"], "failing");
+    assert_eq!(sms["isCredentialsRefused"], true);
+    assert_eq!(sms["failingSince"], "2026-12-16T09:00:00.000Z");
+    assert_eq!(sms["lastFailure"], twilio_refused);
+    assert_eq!(sms["hasWorked"], true);
+    assert_eq!(sms["credentialsCheckedAt"], checked_at);
+    assert!(sms.get("credentialsUnchecked").is_none());
+    // Taken when checked: nothing has gone out, so it is still untested.
+    let call = channel("call");
+    assert_eq!(call["state"], "untested");
+    assert_eq!(call["hasWorked"], false);
+    assert_eq!(call["credentialsCheckedAt"], checked_at);
+    assert!(call.get("isCredentialsRefused").is_none());
+    // A send refused says more than a check.
+    let email = channel("email");
+    assert_eq!(email["state"], "failing");
+    assert_eq!(email["lastFailure"], "535 Authentication failed");
+    assert_eq!(email["failingSince"], "2026-12-17T08:00:00.000Z");
+    assert!(email.get("isCredentialsRefused").is_none());
+
+    let messaging = fx
+        .get("/api/global-config/messaging-channel-status")
+        .by_master()
+        .send()
+        .await?;
+    messaging.assert_ok();
+    assert_eq!(
+        messaging.json["channels"],
+        json!([
+            {
+                "channel": "whatsapp",
+                "state": "untested",
+                "lastWorkedAt": null,
+                "failingSince": null,
+                "lastFailure": null,
+                "credentialsCheckedAt": checked_at,
+                "credentialsUnchecked": meta_unchecked,
+                "isCredentialsRefused": false,
+            },
+            {
+                "channel": "telegram",
+                "state": "failing",
+                "lastWorkedAt": null,
+                "failingSince": "2026-12-17T08:00:00.000Z",
+                "lastFailure": telegram_refused,
+                "credentialsCheckedAt": checked_at,
+                "credentialsUnchecked": null,
+                "isCredentialsRefused": true,
+            },
+        ])
+    );
+
+    // A channel not set up says nothing of its checks.
+    configure(&fx, |cfg| cfg.telegram_set_up = false).await?;
+    let messaging = fx
+        .get("/api/global-config/messaging-channel-status")
+        .by_master()
+        .send()
+        .await?;
+    let telegram = &messaging.json["channels"][1];
+    assert_eq!(telegram["state"], "not-set-up");
+    assert_eq!(telegram["credentialsCheckedAt"], Value::Null);
+    assert_eq!(telegram["isCredentialsRefused"], false);
+    Ok(())
+}
+
 /// What the Require SSO card counts (#14038): distinct non-master-admin people
 /// signed in without SSO (`{ peopleCount }`), and distinct non-master-admin
 /// people who still have any local sign-in setting saved (`{ peopleCount }`).

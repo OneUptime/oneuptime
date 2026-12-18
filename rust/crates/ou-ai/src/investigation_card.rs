@@ -279,6 +279,22 @@ impl SubjectKind {
         }
     }
 
+    /// The record's feed.
+    const fn feed_table(self) -> &'static str {
+        match self {
+            Self::Incident => "IncidentFeed",
+            Self::Alert => "AlertFeed",
+        }
+    }
+
+    /// The column that says what a feed item of it is.
+    const fn feed_type_column(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentFeedEventType",
+            Self::Alert => "alertFeedEventType",
+        }
+    }
+
     const fn run_column(self) -> &'static str {
         match self {
             Self::Incident => r#""triggeredByIncidentId""#,
@@ -302,7 +318,7 @@ impl SubjectKind {
     }
 
     /// The record as an AI rule is about it.
-    const fn rule_entity(self) -> RuleEntity {
+    pub(crate) const fn rule_entity(self) -> RuleEntity {
         match self {
             Self::Incident => RuleEntity::Incident,
             Self::Alert => RuleEntity::Alert,
@@ -556,7 +572,7 @@ pub(crate) fn subject_of_body(body: &Map<String, Value>) -> Result<(SubjectKind,
 
 /// The run the card shows, as a body names it (`getDisplayedInvestigationRunId`):
 /// `investigationRunId`, or its alias `aiRunId`.
-fn displayed_run_id(body: &Map<String, Value>) -> Result<Uuid, CardError> {
+pub(crate) fn displayed_run_id(body: &Map<String, Value>) -> Result<Uuid, CardError> {
     let ai_run_id = body_text(body, "aiRunId");
     let investigation_run_id = body_text(body, "investigationRunId");
     let selected = match (investigation_run_id, ai_run_id) {
@@ -793,10 +809,20 @@ pub(crate) async fn posted_report(
     run_id: Uuid,
     run_completed_at: Option<DateTime<Utc>>,
 ) -> Result<Option<String>, CardError> {
-    let (table, type_column) = match kind {
-        SubjectKind::Incident => ("IncidentFeed", "incidentFeedEventType"),
-        SubjectKind::Alert => ("AlertFeed", "alertFeedEventType"),
-    };
+    posted_report_of(pool, kind, subject_id, run_id, run_completed_at)
+        .await
+        .map_err(read_failed(kind.feed_table()))
+}
+
+/// [`posted_report`], failing as a statement fails.
+pub(crate) async fn posted_report_of(
+    pool: &PgPool,
+    kind: SubjectKind,
+    subject_id: Uuid,
+    run_id: Uuid,
+    run_completed_at: Option<DateTime<Utc>>,
+) -> Result<Option<String>, sqlx::Error> {
+    let (table, type_column) = (kind.feed_table(), kind.feed_type_column());
     let sql = format!(
         r#"SELECT "feedInfoInMarkdown" FROM "{table}"
             WHERE {} = $1 AND "{type_column}" = 'RootCause' AND "aiRunId" = $2
@@ -809,8 +835,7 @@ pub(crate) async fn posted_report(
         .bind(subject_id)
         .bind(run_id)
         .fetch_optional(pool)
-        .await
-        .map_err(read_failed(table))?;
+        .await?;
     if let Some(report) = exact
         .flatten()
         .map(|text| text.trim().to_string())
@@ -833,12 +858,37 @@ pub(crate) async fn posted_report(
         .bind(subject_id)
         .bind(completed_at)
         .fetch_optional(pool)
-        .await
-        .map_err(read_failed(table))?;
+        .await?;
     Ok(legacy
         .flatten()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty() && text.contains(AI_ROOT_CAUSE_HEADING)))
+}
+
+/// The newest report posted to the incident or alert by any run (`PostedRootCause.getForIncident`
+/// and `getForAlert`), what an instrumentation fix is made from.
+pub(crate) async fn latest_posted_report(
+    pool: &PgPool,
+    kind: SubjectKind,
+    subject_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT "feedInfoInMarkdown" FROM "{}"
+            WHERE {} = $1 AND "{}" = 'RootCause' AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC
+            LIMIT 1"#,
+        kind.feed_table(),
+        kind.subject_column(),
+        kind.feed_type_column()
+    );
+    let report: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(subject_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(report
+        .flatten()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty()))
 }
 
 /// What the card already holds of a run, when it says (`parseHeldInvestigation`).
