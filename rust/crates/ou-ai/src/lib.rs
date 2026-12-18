@@ -54,6 +54,7 @@ pub mod ask_ai;
 pub mod ask_ai_ratings;
 pub mod auto_remediation;
 pub mod billing;
+pub mod change_code;
 pub mod change_impact;
 pub mod closed_loop;
 pub mod code_connect;

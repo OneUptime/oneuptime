@@ -18,6 +18,7 @@ pub mod job_failures;
 mod job_metrics;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
+pub mod monitor_resources;
 pub mod network_settings;
 pub mod node_dates;
 pub mod not_ported;
