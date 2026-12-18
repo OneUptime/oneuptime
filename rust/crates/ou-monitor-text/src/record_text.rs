@@ -7,8 +7,8 @@
 //! neutralized with `FeedMarkdown.reportedValue`
 //! ([`neutralize_reported_value`]), and titles kept to 500 UTF-16 units.
 
-use crate::criteria_types::is_metric_backed_monitor_type;
 use crate::json::{js_number_text, parse_int};
+use crate::monitor_types::is_metric_backed_monitor_type;
 use ou_markdown::escape::{neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -1778,6 +1778,12 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
     ] {
         entries.push((key.to_string(), Json::String(String::new())));
     }
+    push_monitor_identity(&mut entries, monitor);
+    object(entries)
+}
+
+/// The monitor's own values, each it has (`setMonitorIdentity`).
+fn push_monitor_identity(entries: &mut Vec<(String, Json)>, monitor: &MonitorIdentity) {
     let mut identity = |key: &str, value: Option<&str>| {
         if let Some(value) = value.filter(|value| !value.is_empty()) {
             entries.push((key.to_string(), Json::String(value.to_string())));
@@ -1788,6 +1794,23 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
     identity("monitorDescription", monitor.description.as_deref());
     identity("monitorSlug", monitor.slug.as_deref());
     identity("monitorType", Some(&monitor.monitor_type));
+}
+
+/// The values a record's templates read before any check (`MonitorTemplateUtil
+/// .buildStorageMapBeforeCheck`): the series' renderings, empty - nothing was reported, and a
+/// monitor that is not grouped has none - and the monitor's own. A value only a check reports
+/// is not in it, and a placeholder of one is left as written.
+pub fn storage_map_before_check(monitor: &MonitorIdentity) -> Json {
+    let mut entries: Vec<(String, Json)> = [
+        "seriesResourceSuffix",
+        "seriesResourceSummary",
+        "seriesResourceBlock",
+        "seriesDebugCommands",
+    ]
+    .iter()
+    .map(|key| (key.to_string(), Json::String(String::new())))
+    .collect();
+    push_monitor_identity(&mut entries, monitor);
     object(entries)
 }
 
