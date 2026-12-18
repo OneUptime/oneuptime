@@ -1047,6 +1047,7 @@ pub mod probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     static TEST_COUNTER: Metric = Metric {
         name: "test.app_metrics.count",
@@ -1365,7 +1366,6 @@ mod tests {
 
     #[test]
     fn a_scheduled_run_is_counted_by_how_it_ended_and_a_skipped_one_has_no_duration() {
-        use std::time::Duration;
         let job = "Test:CronRuns";
         cron::record_run(
             job,
