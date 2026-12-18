@@ -587,8 +587,9 @@ impl Composition {
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
-            // And the ledger its on-call pages are counted in, for OneUptime
-            // Health (#14998): in a server process alone, as its record.
+            // And the ledger every message it sends is counted in, for
+            // OneUptime Health > Delivery (#14868): in a server process alone,
+            // as its record.
             if process_registry::records_itself() {
                 ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
                     Arc::clone(&valkey),
