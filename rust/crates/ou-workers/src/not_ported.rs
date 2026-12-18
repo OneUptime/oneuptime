@@ -154,11 +154,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
-        "Cloud:SendCloudCostReports",
-        14598,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
-    ),
-    partial(
         "CloudConnection:Read",
         14927,
         "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
@@ -408,11 +403,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    not_run(
-        "NetworkControllerConnection:AddDevices",
-        14515,
-        "Added the chosen controller devices as network devices; the route adds them itself, and the job here only stamped a time.",
-    ),
     partial(
         "NetworkControllerConnection:Read",
         14515,
@@ -556,12 +546,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub and Google Workspace only; a poll of Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace and Cloudflare only; a poll of Google SecOps fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub or Google Workspace connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -607,11 +597,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ServerAlerts:TellMasterAdmins",
         14998,
         "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
-    ),
-    partial(
-        "ServerSending:CheckServerCredentials",
-        14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
     ),
     partial(
         "Slo:EvaluateSlos",
