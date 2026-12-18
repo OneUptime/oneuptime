@@ -25,6 +25,8 @@ use chrono::Utc;
 use ou_blob::{BlobError, BlobStore};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1664,7 +1666,26 @@ pub fn router(state: SourceMapState) -> Router {
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            source_map_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// An upload is counted in the telemetry ingestion metrics as Node counted it
+/// (`ingestMetricsMiddleware("symbols", SourceMap)`).
+fn source_map_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    if method != Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[(
+            "/source-maps/v1/upload",
+            IngestRoute::new("symbols", TelemetryIngestSurface::SourceMap.as_slug()),
+        )],
+    )
 }
 
 /// A source map upload is read only once its caller's key is accepted (Node's

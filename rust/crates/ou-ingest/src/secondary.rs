@@ -65,6 +65,8 @@ use ou_network_events::syslog::normalizer::{
 use ou_network_events::syslog::vendor::{SyslogParseInput, SyslogParserId};
 use ou_network_events::text::is_js_whitespace;
 use ou_network_events::{mark_network_event, network_event_name, NetworkEventAttribute};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
@@ -88,7 +90,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
@@ -242,6 +244,76 @@ async fn key_before_body(
     }
 }
 
+/// What each secondary route's requests are counted under in the telemetry ingestion metrics, as
+/// Node mounted `ingestMetricsMiddleware(signal, surface)` on each: none for OpAMP, the Android
+/// agent's log sessions, MQTT over WebSocket (counted by the broker, message by message) and the
+/// telemetry writer.
+fn secondary_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != Method::POST {
+        return None;
+    }
+    let webhooks = IngestRoute::new("webhooks", S::SyncWebhooks.as_slug());
+    let pyroscope = IngestRoute::new("profiles", S::Pyroscope.as_slug());
+    route_ending(
+        path,
+        &[
+            (
+                "/fluentd/v1/logs",
+                IngestRoute::new("logs", S::Fluent.as_slug()),
+            ),
+            (
+                "/syslog/v1/logs",
+                IngestRoute::new("logs", S::Syslog.as_slug()),
+            ),
+            (
+                "/aws-firehose/v1/metrics",
+                IngestRoute::new("metrics", "aws-firehose"),
+            ),
+            (
+                "/aws-firehose/v1/logs",
+                IngestRoute::new("logs", "aws-firehose"),
+            ),
+            (
+                "/gcp-pubsub/v1/logs",
+                IngestRoute::new("logs", "gcp-pubsub"),
+            ),
+            (
+                "/vercel/v1/logs",
+                IngestRoute::new("logs", S::VercelLogDrain.as_slug()),
+            ),
+            ("/pyroscope/ingest", pyroscope),
+            ("/pyroscope/push.v1.PusherService/Push", pyroscope),
+            (
+                "/change-events/v1/ingest",
+                IngestRoute::new("change-events", S::ChangeEvents.as_slug()),
+            ),
+            (
+                "/security-events/v1/ingest",
+                IngestRoute::new("security-events", S::SecurityEvents.as_slug()),
+            ),
+            (
+                "/openlineage/api/v1/lineage",
+                IngestRoute::new("lineage", S::OpenLineage.as_slug()),
+            ),
+            (
+                "/dbt/v1/artifacts",
+                IngestRoute::new("artifacts", S::DbtArtifacts.as_slug()),
+            ),
+            (
+                "/kubernetes-cost/ingest",
+                IngestRoute::new("kubernetes-cost", S::KubernetesCost.as_slug()),
+            ),
+            ("/fivetran/v1/webhook/{ingestionKeyId}", webhooks),
+            ("/airbyte/v1/webhook/{ingestionKey}", webhooks),
+            (
+                "/dsyms/v1/upload",
+                IngestRoute::new("symbols", S::Dsym.as_slug()),
+            ),
+        ],
+    )
+}
+
 async fn authorize_cluster_key_middleware(
     State(key_store): State<Arc<dyn TelemetryKeyStore>>,
     req: Request,
@@ -327,6 +399,10 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            secondary_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -2290,6 +2366,29 @@ impl std::fmt::Debug for MqttBroker {
 /// Whether Node's key guard refuses `policy` over MQTT
 /// (`TelemetryIngestionKeyGuard.getRefusal`): a key that is off or expired,
 /// and a browser or mobile key, which MQTT is not a surface of.
+/// A client counted in `oneuptime.telemetry.mqtt.active_connections` from its accepted CONNECT
+/// until its connection ends, as Node counted it (aedes' `clientReady` and `clientDisconnect`).
+#[derive(Debug, Default)]
+struct ReadyClient(bool);
+
+impl ReadyClient {
+    /// The client's CONNECT was accepted, if `auth` says so: counted once.
+    fn note(&mut self, auth: &Option<MqttSessionAuth>) {
+        if auth.is_some() && !self.0 {
+            self.0 = true;
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        }
+    }
+}
+
+impl Drop for ReadyClient {
+    fn drop(&mut self) {
+        if self.0 {
+            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
+        }
+    }
+}
+
 fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
     !policy.enabled || policy.expired || policy.key_type != KeyType::Server
 }
@@ -2458,6 +2557,17 @@ impl MqttBroker {
         if !self.revalidate_session(auth).await.unwrap_or(false) {
             return false;
         }
+        // Each publish is a request taken in, as Node counted it
+        // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
+        let started = Instant::now();
+        let counted = |outcome: &str| {
+            telemetry_ingest::record_request(
+                IngestRoute::new("metrics", TelemetryIngestSurface::Mqtt.as_slug()),
+                outcome,
+                started.elapsed().as_secs_f64() * 1000.0,
+                payload.len() as u64,
+            );
+        };
 
         let (project_id, source_id, allowed_scope) = match auth {
             MqttSessionAuth::ServerKey {
@@ -2485,6 +2595,7 @@ impl MqttBroker {
                 || parts[2] != device
             {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
+                counted("rejected");
                 return true;
             }
             Some(fleet)
@@ -2494,6 +2605,8 @@ impl MqttBroker {
 
         let otlp_req = mqtt_payload_to_otlp_metrics(topic, payload, stored_fleet, Utc::now());
         if otlp_req.resource_metrics.is_empty() {
+            // Nothing to read in it: dropped, as MQTT has no NACK.
+            counted("rejected");
             return true;
         }
         let taken = ingest_otlp_metrics_raw(
@@ -2508,6 +2621,7 @@ impl MqttBroker {
         )
         .await
         .is_ok();
+        counted(if taken { "accepted" } else { "error" });
         // A publish taken with a key is a use of the key, as Node stamps it
         // (`TelemetryIngestionKeyLastUsed.stamp`), without holding the publish.
         if let (true, MqttSessionAuth::ServerKey { key_id, .. }) = (taken, auth) {
@@ -2676,6 +2790,7 @@ impl MqttBroker {
         let mut suppress_will = false;
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
+        let mut ready = ReadyClient::default();
 
         'session: loop {
             // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
@@ -2710,6 +2825,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             stream.write_all(&out.encode()).await?;
                         }
@@ -2761,6 +2877,7 @@ impl MqttBroker {
         let mut keep_alive_secs: u16 = 0;
         let mut qos2_inflight: HashSet<u16> = HashSet::new();
         let mut buf = Vec::new();
+        let mut ready = ReadyClient::default();
 
         'ws: loop {
             let next_msg = if keep_alive_secs > 0 {
@@ -2794,6 +2911,7 @@ impl MqttBroker {
                                 &mut qos2_inflight,
                             )
                             .await;
+                        ready.note(&auth);
                         if let Some(out) = reply {
                             let _ = ws.send(WsMessage::Binary(out.encode().into())).await;
                         }
@@ -3980,8 +4098,29 @@ impl AzureEventHubsProcessor {
         Ok(self.process_records(project_id, raw_events).await?)
     }
 
-    /// Processes a batch of raw Event Hubs event payloads for `project_id`.
+    /// Processes a batch of raw Event Hubs event payloads for `project_id`, counted as one
+    /// request taken in, as Node counted each delivery (`AzureEventHubsIngestService.deliver`).
     pub async fn process_records(
+        &self,
+        project_id: &str,
+        raw_events: &[&[u8]],
+    ) -> Result<AzureEventHubsBatchSummary, WireCodecError> {
+        let started = Instant::now();
+        let processed = self.process_records_uncounted(project_id, raw_events).await;
+        telemetry_ingest::record_request(
+            IngestRoute::new("logs", "azure-event-hubs"),
+            if processed.is_ok() {
+                "accepted"
+            } else {
+                "error"
+            },
+            started.elapsed().as_secs_f64() * 1000.0,
+            raw_events.iter().map(|event| event.len() as u64).sum(),
+        );
+        processed
+    }
+
+    async fn process_records_uncounted(
         &self,
         project_id: &str,
         raw_events: &[&[u8]],

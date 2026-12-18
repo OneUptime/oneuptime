@@ -3845,6 +3845,7 @@ dependencies = [
  "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-runtime",
  "ou-testkit",
  "ou-tz",
  "ou-workers",

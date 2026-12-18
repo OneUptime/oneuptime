@@ -78,6 +78,10 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_db_ch::change_events::{build_change_event_db_row, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS};
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{
+    ingest_metrics_middleware, route_ending, IngestRoutes, IngestionSwitchedOff,
+};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -1458,6 +1462,40 @@ pub fn build_otlp_http_router(service: Arc<OtlpIngestService>) -> Router {
         .merge(sub.clone())
         .nest("/telemetry", sub)
         .with_state(service)
+        .layer(axum::middleware::from_fn_with_state(
+            otlp_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
+}
+
+/// What each OTLP/HTTP route's requests are counted under in the telemetry ingestion metrics:
+/// its signal, arriving by its own surface (Node's `ingestMetricsMiddleware(signal)`).
+fn otlp_ingest_route(method: &axum::http::Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != axum::http::Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[
+            (
+                "/otlp/v1/traces",
+                IngestRoute::new("traces", S::OtelTraces.as_slug()),
+            ),
+            (
+                "/otlp/v1/metrics",
+                IngestRoute::new("metrics", S::OtelMetrics.as_slug()),
+            ),
+            (
+                "/otlp/v1/logs",
+                IngestRoute::new("logs", S::OtelLogs.as_slug()),
+            ),
+            (
+                "/otlp/v1/profiles",
+                IngestRoute::new("profiles", S::OtelProfiles.as_slug()),
+            ),
+        ],
+    )
 }
 
 /// Records that the key was used, after its request was taken, without
@@ -1557,14 +1595,17 @@ async fn handle_otlp_post(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}
+    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}, given before Node's metrics were
+    // mounted, so not counted as a request taken in.
     if svc.switch.is_disabled() {
-        return build_response(
+        let mut response = build_response(
             StatusCode::OK,
             "application/json",
             Vec::new(),
             b"{}".to_vec(),
         );
+        response.extensions_mut().insert(IngestionSwitchedOff);
+        return response;
     }
 
     // Steps 1..10: Auth, key policy, origin allowlist, RPM, queue shedding BEFORE reading body
