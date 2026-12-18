@@ -62,6 +62,9 @@ use crate::postgres_health::{
     postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
     POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
 };
+use crate::probe_fleet::{
+    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
+};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::receiving_history::{
@@ -136,6 +139,7 @@ pub const CHECKS_MADE: &[&str] = &[
     PROCESSES_CHECK,
     ENTERPRISE_LICENSE_CHECK,
     NOTIFICATION_DELIVERY_CHECK,
+    PROBE_FLEET_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -216,6 +220,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if SCHEDULED_JOBS_FINDINGS.contains(&kind) {
         return Some(SCHEDULED_JOBS_CHECK);
+    }
+    if PROBE_FLEET_FINDINGS.contains(&kind) {
+        return Some(PROBE_FLEET_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -898,6 +905,7 @@ impl PgInstallationHealthFindings {
             scheduled_jobs,
             clocks,
             delivery,
+            probe_fleet,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -969,6 +977,17 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = read_probe_fleet(&self.pool, backend, Utc::now());
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
@@ -1016,6 +1035,7 @@ impl PgInstallationHealthFindings {
         }
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
+        self.judge_probe_fleet(&mut checks, probe_fleet);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1789,6 +1809,26 @@ impl PgInstallationHealthFindings {
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
             ),
+        }
+    }
+
+    /// The global probes' copies (`probe-fleet`, the Node release's
+    /// `probeFleetFindings`): what each reported in Valkey. Not made where
+    /// the server has no Valkey.
+    fn judge_probe_fleet(
+        &self,
+        checks: &mut Checks,
+        fleet: Option<Result<Result<Vec<FleetProbe>, String>, UncheckedReason>>,
+    ) {
+        match fleet {
+            Some(Ok(Ok(fleet))) => {
+                for found in probe_fleet_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROBE_FLEET_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROBE_FLEET_CHECK, reason),
+            None => checks.not_made(PROBE_FLEET_CHECK, "Valkey is not set up on this server"),
         }
     }
 
@@ -2876,7 +2916,8 @@ mod tests {
                 CLICKHOUSE_HEALTH_CHECK,
             ))
             .chain(of_check(&RECEIVING_FINDINGS, RECEIVING_CHECK))
-            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK));
+            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK))
+            .chain(of_check(&PROBE_FLEET_FINDINGS, PROBE_FLEET_CHECK));
         for (kind, check) in kinds {
             assert!(
                 catalogue.findings.contains_key(kind),

@@ -27,7 +27,6 @@ use super::suggestions::{
     declared_code, find_missing, read_missing_list, subjects_by_ids, Subject, SUBJECT_COLUMNS,
 };
 use super::ISSUE;
-use crate::cloud_budgets::rotation::{order_for_rotation, read_cursor, RotationRun};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use ou_db_ch::parse_datetime_str;
@@ -35,6 +34,7 @@ use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};

@@ -245,6 +245,19 @@ impl World {
         .await
     }
 
+    /// Gives `who`'s team `permission` on the records it owns alone.
+    pub async fn grant_owned(&self, who: &Member, permission: &str) -> TestResult {
+        self.row(
+            "TeamPermission",
+            json!({
+                "projectId": self.project, "teamId": who.team, "permission": permission,
+                "isBlockPermission": false, "scope": "Owned",
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// How many rows `table` holds.
     pub async fn count(&self, table: &str) -> TestResult<i64> {
         let sql = format!(r#"SELECT count(*) FROM "{table}" WHERE "deletedAt" IS NULL"#);
