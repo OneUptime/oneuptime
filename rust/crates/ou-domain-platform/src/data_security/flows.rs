@@ -1,0 +1,646 @@
+//! Where a project's sensitive data goes (Node's `Server/Utils/DataSecurity/DataSecurityFlows.ts`
+//! and `estimateOverlap` of `Fingerprint.ts`, at `9d77202ce4e`).
+//!
+//! Three kinds of edge, each from evidence OneUptime already has:
+//!
+//! - Uses: a service talks to a store, as the service map says;
+//! - AI provider and external host: a service sends data out;
+//! - Copy: one store holds values of another, found by comparing their fingerprints - never the
+//!   values themselves. A copy runs from production to non-production when environments differ,
+//!   and from the older store to the newer otherwise.
+//!
+//! Flows not seen again for [`FLOW_RETENTION_IN_DAYS`] days are dropped. Each Uses flow also
+//! makes its service one of the store's access entries ([`super::access`]), after a read of the
+//! service map that worked.
+
+use super::access::{sync_traced_access, TracedUse};
+use super::kinds::{environment, kind, telemetry_store_key, traced_database_store_key};
+use super::risk::Sensitivity;
+use super::store::Store;
+use chrono::{DateTime, Duration, Utc};
+use ou_database_agent::js::utf16_prefix;
+use ou_db_ch::{
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
+};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use uuid::Uuid;
+
+/// How long a flow is kept after it was last seen.
+pub const FLOW_RETENTION_IN_DAYS: i64 = 30;
+/// Two stores share data when their fingerprints overlap by at least this.
+const COPY_OVERLAP_THRESHOLD: f64 = 0.5;
+/// The most stores whose fingerprints are compared with each other.
+const MAX_FINGERPRINTED_STORES: usize = 400;
+/// The slots of a fingerprint.
+const FINGERPRINT_SLOTS: usize = 128;
+/// The chance two different values' minima agree on 16 bits anyway.
+const CHANCE_AGREEMENT: f64 = 1.0 / 65_536.0;
+/// How far back AI providers' calls are read.
+const AI_WINDOW_IN_DAYS: i64 = 7;
+/// The most rows of the service map one read takes.
+const MAX_MAP_ROWS: i64 = 5000;
+/// The most data types one flow names.
+const MAX_FLOW_DATA_TYPES: usize = 50;
+
+/// The kinds of flow, as `DataSecurityFlow.kind` holds them.
+pub mod flow_kind {
+    /// A service uses a store.
+    pub const USES: &str = "Uses";
+    /// A service sends data to a model provider.
+    pub const AI_PROVIDER: &str = "AI Provider";
+    /// A service calls a host outside.
+    pub const EXTERNAL_HOST: &str = "External Host";
+    /// One store holds values of another.
+    pub const COPY: &str = "Copy";
+}
+
+/// A flow as this evaluation found it (`FlowDraft`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowDraft {
+    /// What identifies it within its project.
+    pub flow_key: String,
+    /// Its kind ([`flow_kind`]).
+    pub kind: &'static str,
+    /// The store data comes from.
+    pub source: Option<Uuid>,
+    /// The service that moves it.
+    pub service_id: Option<Uuid>,
+    /// The store it goes to.
+    pub destination_store: Option<Uuid>,
+    /// Where it goes, or who uses it, by name.
+    pub destination: Option<String>,
+    /// What it carries.
+    pub data_type_ids: Vec<String>,
+    /// How sensitive that is.
+    pub sensitivity: Sensitivity,
+    /// Whether the data was seen to go there.
+    pub is_confirmed: bool,
+    /// How much two stores share.
+    pub overlap_percent: i32,
+    /// How many calls made it.
+    pub call_count: i64,
+    /// When the service map last saw the call.
+    pub seen_at: Option<DateTime<Utc>>,
+}
+
+/// `estimateOverlap`: the share of their distinct values two sets have in common, by their
+/// fingerprints; 0 for anything that is no fingerprint.
+pub fn estimate_overlap(a: &[Value], b: &[Value]) -> f64 {
+    if a.len() != FINGERPRINT_SLOTS || b.len() != FINGERPRINT_SLOTS {
+        return 0.0;
+    }
+    let agreeing = a
+        .iter()
+        .zip(b)
+        .filter(|(left, right)| match (left.as_i64(), right.as_i64()) {
+            (Some(left), Some(right)) => left & 0xffff == right & 0xffff,
+            _ => false,
+        })
+        .count();
+    let share = agreeing as f64 / FINGERPRINT_SLOTS as f64;
+    ((share - CHANCE_AGREEMENT) / (1.0 - CHANCE_AGREEMENT)).clamp(0.0, 1.0)
+}
+
+/// Production first; otherwise the store OneUptime knew of first.
+fn copy_direction<'a>(a: &'a Store, b: &'a Store) -> (&'a Store, &'a Store) {
+    let is_production = |store: &Store| store.environment == environment::PRODUCTION;
+    if is_production(a) != is_production(b) {
+        return if is_production(a) { (a, b) } else { (b, a) };
+    }
+    if a.first_seen_at.unwrap_or_default() <= b.first_seen_at.unwrap_or_default() {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// `copyFlows`: the stores whose fingerprints overlap, two by two.
+pub fn copy_flows(stores: &[Store]) -> Vec<FlowDraft> {
+    let fingerprinted: Vec<(&Store, &Map<String, Value>)> = stores
+        .iter()
+        .filter_map(|store| {
+            let prints = store.fingerprints.as_ref()?.as_object()?;
+            (!prints.is_empty()).then_some((store, prints))
+        })
+        .take(MAX_FINGERPRINTED_STORES)
+        .collect();
+    let mut drafts = Vec::new();
+    for (index, (a, a_prints)) in fingerprinted.iter().enumerate() {
+        for (b, b_prints) in &fingerprinted[index + 1..] {
+            let mut best: f64 = 0.0;
+            let mut shared: Vec<String> = Vec::new();
+            for (data_type_id, left) in *a_prints {
+                let (Some(left), Some(right)) = (
+                    left.as_array(),
+                    b_prints.get(data_type_id).and_then(Value::as_array),
+                ) else {
+                    continue;
+                };
+                let overlap = estimate_overlap(left, right);
+                if overlap >= COPY_OVERLAP_THRESHOLD {
+                    shared.push(data_type_id.clone());
+                    best = best.max(overlap);
+                }
+            }
+            if shared.is_empty() {
+                continue;
+            }
+            shared.sort();
+            let (source, destination) = copy_direction(a, b);
+            drafts.push(FlowDraft {
+                flow_key: format!("copy:{}:{}", source.id, destination.id),
+                kind: flow_kind::COPY,
+                source: Some(source.id),
+                service_id: None,
+                destination_store: Some(destination.id),
+                destination: None,
+                data_type_ids: shared,
+                sensitivity: a.held_sensitivity().max(b.held_sensitivity()),
+                is_confirmed: true,
+                overlap_percent: (best * 100.0).round() as i32,
+                call_count: 0,
+                seen_at: None,
+            });
+        }
+    }
+    drafts
+}
+
+#[derive(Debug)]
+struct Edge {
+    from: String,
+    to: String,
+    call_count: Option<i32>,
+    last_seen_at: Option<DateTime<Utc>>,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Edge {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        Ok(Self {
+            from: row.try_get("fromEntityKey")?,
+            to: row.try_get("toEntityKey")?,
+            call_count: row.try_get("callCount")?,
+            last_seen_at: row.try_get("lastSeenAt")?,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Item {
+    entity_key: String,
+    entity_type: String,
+    display_name: Option<String>,
+    identifying_attributes: Option<Value>,
+    resource_type: Option<String>,
+    resource_id: Option<Uuid>,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Item {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        Ok(Self {
+            entity_key: row.try_get("entityKey")?,
+            entity_type: row.try_get("entityType")?,
+            display_name: row.try_get("displayName")?,
+            identifying_attributes: row.try_get("identifyingAttributes")?,
+            resource_type: row.try_get("resourceType")?,
+            resource_id: row.try_get("resourceId")?,
+        })
+    }
+}
+
+fn attribute(item: &Item, key: &str) -> String {
+    item.identifying_attributes
+        .as_ref()
+        .and_then(|attributes| attributes.get(key))
+        .map(|value| match value {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default()
+}
+
+/// `storesByAddress`: database stores by the addresses services reach them at - a monitored
+/// database's server address, and a cloud database's endpoints.
+async fn stores_by_address<'a>(
+    pool: &PgPool,
+    project_id: Uuid,
+    stores: &'a [Store],
+) -> Result<HashMap<String, &'a Store>, sqlx::Error> {
+    let mut by_address = HashMap::new();
+    let by_server: HashMap<Uuid, &Store> = stores
+        .iter()
+        .filter_map(|store| Some((store.database_server_id?, store)))
+        .collect();
+    if !by_server.is_empty() {
+        let servers: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id", "serverAddress" FROM "DatabaseServer"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(by_server.keys().copied().collect::<Vec<Uuid>>())
+        .fetch_all(pool)
+        .await?;
+        for (id, address) in servers {
+            if let (Some(store), Some(address)) = (
+                by_server.get(&id),
+                address.filter(|address| !address.is_empty()),
+            ) {
+                by_address.insert(address.trim().to_lowercase(), *store);
+            }
+        }
+    }
+    let by_resource: HashMap<Uuid, &Store> = stores
+        .iter()
+        .filter_map(|store| Some((store.cloud_resource_id?, store)))
+        .collect();
+    if !by_resource.is_empty() {
+        let resources: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "_id", to_jsonb("cloudEndpoints") FROM "CloudResource"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(by_resource.keys().copied().collect::<Vec<Uuid>>())
+        .fetch_all(pool)
+        .await?;
+        for (id, endpoints) in resources {
+            let Some(store) = by_resource.get(&id) else {
+                continue;
+            };
+            for endpoint in endpoints
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                by_address.insert(without_port(endpoint).trim().to_lowercase(), *store);
+            }
+        }
+    }
+    Ok(by_address)
+}
+
+/// `endpoint.replace(/:[0-9]{1,5}$/, "")`.
+fn without_port(endpoint: &str) -> &str {
+    match endpoint.rsplit_once(':') {
+        Some((host, port))
+            if (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => endpoint,
+    }
+}
+
+/// `serviceMapFlows`: which service calls which store, and which host outside.
+async fn service_map_flows(
+    pool: &PgPool,
+    project_id: Uuid,
+    stores: &[Store],
+) -> Result<Vec<FlowDraft>, sqlx::Error> {
+    let edges: Vec<Edge> = sqlx::query_as(
+        r#"SELECT "fromEntityKey", "toEntityKey", "callCount", "lastSeenAt"
+           FROM "InventoryItemRelationship"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(MAX_MAP_ROWS)
+    .fetch_all(pool)
+    .await?;
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: Vec<&str> = edges
+        .iter()
+        .flat_map(|edge| [edge.from.as_str(), edge.to.as_str()])
+        .collect::<HashSet<&str>>()
+        .into_iter()
+        .take(usize::try_from(MAX_MAP_ROWS).unwrap_or(usize::MAX))
+        .collect();
+    let items: Vec<Item> = sqlx::query_as(
+        r#"SELECT "entityKey", "entityType", "displayName", "identifyingAttributes",
+                  "resourceType", "resourceId"
+           FROM "InventoryItem"
+           WHERE "projectId" = $1 AND "entityKey" = ANY($2) AND "deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(&keys)
+    .bind(MAX_MAP_ROWS)
+    .fetch_all(pool)
+    .await?;
+    let by_key: HashMap<&str, &Item> = items
+        .iter()
+        .map(|item| (item.entity_key.as_str(), item))
+        .collect();
+    let by_address = stores_by_address(pool, project_id, stores).await?;
+    let by_store_key: HashMap<&str, &Store> = stores
+        .iter()
+        .map(|store| (store.store_key.as_str(), store))
+        .collect();
+    let mut drafts = Vec::new();
+    for edge in &edges {
+        let (Some(from), Some(to)) = (by_key.get(edge.from.as_str()), by_key.get(edge.to.as_str()))
+        else {
+            continue;
+        };
+        if from.entity_type != "service" {
+            continue;
+        }
+        let service_id = from
+            .resource_id
+            .filter(|_| from.resource_type.as_deref() == Some("Service"));
+        let address = attribute(to, "server.address").trim().to_lowercase();
+        let call_count = i64::from(edge.call_count.unwrap_or(0));
+        if to.entity_type == "database" {
+            let namespace = attribute(to, "db.namespace");
+            let key = traced_database_store_key(
+                &attribute(to, "db.system.name"),
+                &address,
+                (!namespace.is_empty()).then_some(namespace.as_str()),
+            );
+            let store = by_store_key.get(key.as_str()).or_else(|| {
+                (!address.is_empty())
+                    .then(|| by_address.get(&address))
+                    .flatten()
+            });
+            let Some(store) = store else {
+                continue;
+            };
+            drafts.push(FlowDraft {
+                flow_key: format!("uses:{}:{}", store.id, edge.from),
+                kind: flow_kind::USES,
+                source: Some(store.id),
+                service_id,
+                destination_store: None,
+                destination: from.display_name.clone().filter(|name| !name.is_empty()),
+                data_type_ids: store.first_data_types(MAX_FLOW_DATA_TYPES),
+                sensitivity: store.held_sensitivity(),
+                is_confirmed: false,
+                overlap_percent: 0,
+                call_count,
+                seen_at: edge.last_seen_at,
+            });
+        } else if to.entity_type == "remote.service" && !address.is_empty() {
+            drafts.push(FlowDraft {
+                flow_key: format!("external:{}:{address}", edge.from),
+                kind: flow_kind::EXTERNAL_HOST,
+                source: None,
+                service_id,
+                destination_store: None,
+                destination: Some(address),
+                data_type_ids: Vec::new(),
+                sensitivity: Sensitivity::Public,
+                is_confirmed: false,
+                overlap_percent: 0,
+                call_count,
+                seen_at: None,
+            });
+        }
+    }
+    Ok(drafts)
+}
+
+/// `aiProviderFlows`: the model providers each service's LLM calls went to this week.
+async fn ai_provider_flows(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    stores: &[Store],
+    now: DateTime<Utc>,
+) -> Result<Vec<FlowDraft>, String> {
+    let since = now - Duration::days(AI_WINDOW_IN_DAYS);
+    let mut statement = Statement::from_sql(
+        "SELECT toString(primaryEntityId) AS serviceId, toString(llmSystem) AS provider, \
+                toUInt64(count()) AS calls FROM SpanItemV3 WHERE projectId = ",
+    );
+    statement.push_param(ChParamType::String, project_id.to_string());
+    statement.push_sql(" AND startTime >= ");
+    statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
+    statement.push_sql(
+        " AND isLlmSpan = 1 AND retentionDate >= now() GROUP BY primaryEntityId, llmSystem LIMIT 1000",
+    );
+    let rows: Vec<Value> = clickhouse
+        .query_statement_json_values(&statement, &QuerySettings::background())
+        .await
+        .map_err(|error| error.to_string())?;
+    let by_store_key: HashMap<&str, &Store> = stores
+        .iter()
+        .map(|store| (store.store_key.as_str(), store))
+        .collect();
+    let mut drafts = Vec::new();
+    for row in &rows {
+        let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default();
+        let provider = text("provider").trim();
+        let Ok(service_id) = Uuid::parse_str(text("serviceId")) else {
+            continue;
+        };
+        if provider.is_empty() {
+            continue;
+        }
+        let calls = match row.get("calls") {
+            Some(Value::String(text)) => text.parse().unwrap_or(0),
+            Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+            _ => 0,
+        };
+        let key = telemetry_store_key(&service_id.to_string(), kind::TELEMETRY_AI_CONVERSATIONS);
+        let store = by_store_key.get(key.as_str());
+        let sensitivity = store
+            .map(|store| store.held_sensitivity())
+            .unwrap_or_default();
+        drafts.push(FlowDraft {
+            flow_key: format!("ai:{service_id}:{}", provider.to_lowercase()),
+            kind: flow_kind::AI_PROVIDER,
+            source: store.map(|store| store.id),
+            service_id: Some(service_id),
+            destination_store: None,
+            destination: Some(provider.to_string()),
+            data_type_ids: store
+                .map(|store| store.first_data_types(MAX_FLOW_DATA_TYPES))
+                .unwrap_or_default(),
+            sensitivity,
+            is_confirmed: sensitivity >= Sensitivity::Confidential,
+            overlap_percent: 0,
+            call_count: calls,
+            seen_at: None,
+        });
+    }
+    Ok(drafts)
+}
+
+/// `computeProjectFlows`: the project's flows, worked out again and written; a source that
+/// cannot be read is logged and leaves its flows as they are.
+pub async fn compute_project_flows(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    stores: &[Store],
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let mut drafts: BTreeMap<String, FlowDraft> = BTreeMap::new();
+    let mut add = |found: Vec<FlowDraft>| {
+        for draft in found {
+            drafts.insert(draft.flow_key.clone(), draft);
+        }
+    };
+    add(copy_flows(stores));
+    let service_map_read = match service_map_flows(pool, project_id, stores).await {
+        Ok(found) => {
+            add(found);
+            true
+        }
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not read the service map of project {project_id}: {error}"
+            );
+            false
+        }
+    };
+    let ai = match clickhouse {
+        Some(clickhouse) => ai_provider_flows(clickhouse, project_id, stores, now).await,
+        None => Err("the telemetry database is not reachable from this process".to_string()),
+    };
+    match ai {
+        Ok(found) => add(found),
+        Err(error) => tracing::error!(
+            "DataSecurity: could not read AI provider calls of project {project_id}: {error}"
+        ),
+    }
+    let drafts: Vec<FlowDraft> = drafts.into_values().collect();
+    write(pool, project_id, &drafts, now).await?;
+    // The services seen using each store, as who can reach it.
+    if service_map_read {
+        let uses = traced_uses(&drafts, now);
+        if let Err(error) = sync_traced_access(pool, project_id, &uses, now).await {
+            tracing::error!("DataSecurity: could not record the services using the stores of project {project_id}: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// `tracedUses`: the Uses flows, as the services they show calling each store.
+fn traced_uses(drafts: &[FlowDraft], now: DateTime<Utc>) -> Vec<TracedUse> {
+    drafts
+        .iter()
+        .filter(|draft| {
+            draft.kind == flow_kind::USES
+                && (draft.destination.is_some() || draft.service_id.is_some())
+        })
+        .filter_map(|draft| {
+            Some(TracedUse {
+                data_store_id: draft.source?,
+                service_id: draft.service_id,
+                service_name: draft.destination.clone().unwrap_or_default(),
+                seen_at: draft.seen_at.unwrap_or(now),
+            })
+        })
+        .collect()
+}
+
+async fn write(
+    pool: &PgPool,
+    project_id: Uuid,
+    drafts: &[FlowDraft],
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    for draft in drafts {
+        let written = sqlx::query(
+            r#"INSERT INTO "DataSecurityFlow" ("_id", "version", "projectId", "flowKey", "kind",
+                 "sourceDataStoreId", "serviceId", "destinationDataStoreId", "destination",
+                 "dataTypeIds", "sensitivity", "isConfirmed", "overlapPercent", "callCount",
+                 "firstSeenAt", "lastSeenAt", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, 'System')
+               ON CONFLICT ("projectId", "flowKey") DO UPDATE SET
+                 "kind" = EXCLUDED."kind",
+                 "dataTypeIds" = EXCLUDED."dataTypeIds",
+                 "sensitivity" = EXCLUDED."sensitivity",
+                 "isConfirmed" = EXCLUDED."isConfirmed",
+                 "overlapPercent" = EXCLUDED."overlapPercent",
+                 "callCount" = EXCLUDED."callCount",
+                 "destination" = COALESCE(EXCLUDED."destination", "DataSecurityFlow"."destination"),
+                 "lastSeenAt" = EXCLUDED."lastSeenAt",
+                 "deletedAt" = NULL"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(utf16_prefix(&draft.flow_key, 500))
+        .bind(draft.kind)
+        .bind(draft.source)
+        .bind(draft.service_id)
+        .bind(draft.destination_store)
+        .bind(draft.destination.as_deref().map(|text| utf16_prefix(text, 500)))
+        .bind(json!(draft.data_type_ids))
+        .bind(draft.sensitivity.as_str())
+        .bind(draft.is_confirmed)
+        .bind(draft.overlap_percent)
+        .bind(i32::try_from(draft.call_count.clamp(0, 2_000_000_000)).unwrap_or(i32::MAX))
+        .bind(now)
+        .execute(pool)
+        .await;
+        if let Err(error) = written {
+            tracing::error!(
+                "DataSecurity: could not write flow {}: {error}",
+                draft.flow_key
+            );
+        }
+    }
+    // Flows nobody has seen for a month are gone - not the ones seen just now.
+    sqlx::query(r#"DELETE FROM "DataSecurityFlow" WHERE "projectId" = $1 AND "lastSeenAt" < $2"#)
+        .bind(project_id)
+        .bind(now - Duration::days(FLOW_RETENTION_IN_DAYS))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn print(of: impl Fn(usize) -> i64) -> Value {
+        Value::Array((0..FINGERPRINT_SLOTS).map(|slot| json!(of(slot))).collect())
+    }
+
+    fn store(environment: &str, first_seen: i64, fingerprint: Value) -> Store {
+        Store {
+            id: Uuid::new_v4(),
+            environment: environment.to_string(),
+            first_seen_at: DateTime::from_timestamp(first_seen, 0),
+            fingerprints: Some(json!({ "email-address": fingerprint })),
+            sensitivity: Some("Confidential".to_string()),
+            ..Store::default()
+        }
+    }
+
+    #[test]
+    fn a_copy_runs_from_production_to_the_store_that_holds_its_values() {
+        let same = print(|slot| slot as i64);
+        let mostly = print(|slot| if slot < 96 { slot as i64 } else { 60_000 });
+        let staging = store(environment::STAGING, 10, mostly);
+        let production = store(environment::PRODUCTION, 20, same.clone());
+        let other = store(environment::UNKNOWN, 5, print(|slot| 30_000 + slot as i64));
+        let drafts = copy_flows(&[staging.clone(), production.clone(), other]);
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].source, Some(production.id));
+        assert_eq!(drafts[0].destination_store, Some(staging.id));
+        assert_eq!(drafts[0].overlap_percent, 75);
+        assert_eq!(drafts[0].sensitivity, Sensitivity::Confidential);
+        // Neither serves production: the one OneUptime knew of first is the source.
+        let newer = store(environment::STAGING, 30, same);
+        let drafts = copy_flows(&[newer.clone(), staging.clone()]);
+        assert_eq!(drafts[0].source, Some(staging.id));
+        assert!(estimate_overlap(&[], &[]).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn an_endpoint_is_an_address_without_its_port() {
+        assert_eq!(without_port("db.example.com:5432"), "db.example.com");
+        assert_eq!(without_port("db.example.com"), "db.example.com");
+        assert_eq!(without_port("db.example.com:port"), "db.example.com:port");
+    }
+}

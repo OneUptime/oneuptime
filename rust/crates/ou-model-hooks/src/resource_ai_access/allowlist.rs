@@ -10,9 +10,11 @@
 //! nothing a shell would give a meaning of its own. It starts with a program of the resource's
 //! agent and names what it does. A cloud account's entry is held to the Cloud AI agent's
 //! catalog besides ([`super::cloud_catalog`]): one that names no change of it pre-approves
-//! nothing, and is refused. Node held the other kinds' entries to their own programs' policies
-//! the same way; those are not ported here, so an entry that is a command, but one that never
-//! changes anything, is kept - where it pre-approves nothing.
+//! nothing, and is refused. A cluster's entry is held to the kubectl policy
+//! ([`ou_kubectl_policy::allowlist_entry_problem`]): a verb or a flag OneUptime AI never runs is
+//! refused. Node held the other kinds' entries to their own programs' policies the same way;
+//! those are not ported here, so an entry that is a command, but one that never changes
+//! anything, is kept - where it pre-approves nothing.
 
 use super::settings::Place;
 use super::{cloud_catalog, AiResourceType};
@@ -206,50 +208,12 @@ pub fn pattern_problem(kind: AiResourceType, pattern: &str) -> Option<String> {
     cloud_catalog::entry_problem(provider, &words, shown)
 }
 
-/// Why `pattern` can never pre-approve a change on a Kubernetes cluster, or `None` when it may.
-/// The leading "kubectl" may be left out.
+/// Why `pattern` can never pre-approve a change on a Kubernetes cluster, or `None` when it may
+/// (`KubectlPolicy.describeAllowlistPatternProblem`): the one reading of an entry, which what
+/// matches the cluster's commands against its allowlist reads too. The leading "kubectl" may be
+/// left out.
 pub fn kubectl_pattern_problem(pattern: &str) -> Option<String> {
-    let shown = js::trim(pattern);
-    if shown.is_empty() {
-        return Some("An allowlist entry cannot be blank.".to_string());
-    }
-    if js::length(pattern) > MAX_PATTERN_LENGTH {
-        return Some(format!(
-            "An allowlist entry can be at most {MAX_PATTERN_LENGTH} characters long."
-        ));
-    }
-    let words = match read_command(pattern) {
-        Ok(words) => words,
-        Err(problem) => {
-            return Some(format!(
-                "\"{shown}\" cannot be read as one kubectl command: {problem}"
-            ));
-        }
-    };
-    let words = match words.split_first() {
-        Some((program, rest)) if program.eq_ignore_ascii_case("kubectl") => rest,
-        _ => words.as_slice(),
-    };
-    let Some((verb, objects)) = words.split_first() else {
-        return Some(format!(
-            "\"{shown}\" names no kubectl command: write out the command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
-        ));
-    };
-    if verb.contains(js::is_space) {
-        return Some(format!(
-            "\"{shown}\" has quotes around several words where the kubectl verb goes, so they are read as one word (as in a pasted JSON list, or a full command in quotes). Write each entry on its own line without quotes or brackets, such as kubectl set image deployment/web * -n web."
-        ));
-    }
-    if objects.is_empty() {
-        return Some(format!(
-            "\"{shown}\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
-        ));
-    }
-    verb.contains(WILDCARD).then(|| {
-        format!(
-            "\"{shown}\" has a * where the kubectl verb goes. A * stands for exactly one word, and the first word is the verb (the leading \"kubectl\" is optional and never needs a wildcard), so write the verb out, as in \"kubectl set image deployment/web * -n web\"."
-        )
-    })
+    ou_kubectl_policy::allowlist_entry_problem(pattern)
 }
 
 /// What a value that is not a list of commands is told (`getAllowlistShapeHint`,
@@ -465,8 +429,28 @@ mod tests {
             ),
             ("kubectl * pod web", "has a * where the kubectl verb goes"),
             (
-                "kubectl get pods | wc",
-                "cannot be read as one kubectl command",
+                "kubectl get 'pods",
+                "cannot be read as one kubectl command: Unbalanced quotes in the command.",
+            ),
+            (
+                "kubectl Scale deployment/web --replicas 3",
+                "kubectl matches commands case-sensitively",
+            ),
+            (
+                "kubectl exec -it web -- sh",
+                "kubectl exec is not a command OneUptime AI may run.",
+            ),
+            (
+                "kubectl rollout -n web",
+                "names no kubectl rollout subcommand",
+            ),
+            (
+                "kubectl get pods --as admin",
+                "the --as flag is not allowed",
+            ),
+            (
+                "kubectl expose deployment web --overrides {}",
+                "the --overrides flag is never allowed for OneUptime AI",
             ),
         ] {
             assert!(

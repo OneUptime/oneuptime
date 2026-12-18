@@ -1,10 +1,11 @@
 //! What a team may be given, and who may hand it on, asked as the Dashboard asks it -
-//! `POST /api/team-permission`, `POST` and `DELETE /api/team-member`, `POST
+//! `POST /api/team-permission`, `POST`, `PUT` and `DELETE /api/team-member`, `POST
 //! /api/team-custom-role`, `POST /api/custom-role-permission` - of the CRUD routes over the
 //! server's hooks, with who is who read by `PgAuthResolver` from rows written as Node writes
 //! them. The cases are Node's (`TeamPermissionService`, `TeamMemberService`,
 //! `TeamCustomRoleService` and `CustomRolePermissionService` tests): someone hands a team -
-//! or a person, by adding them to one - only what they hold themselves.
+//! or a person, by adding them to one - only what they hold themselves; an invitation is
+//! accepted by the person invited alone; and a membership is left only through its delete.
 
 use axum::body::Body;
 use axum::Router;
@@ -383,6 +384,74 @@ async fn join(world: &World, user: &str, team: &str) -> TestResult<String> {
     Ok(id)
 }
 
+/// `user` invited to `team`, not accepted yet: the membership's id.
+async fn invite(world: &World, user: &str, team: &str) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4::uuid, false)"#,
+    )
+    .bind(&id)
+    .bind(&world.project)
+    .bind(team)
+    .bind(user)
+    .execute(&world.pool)
+    .await?;
+    Ok(id)
+}
+
+/// Whether the membership `id` is accepted, as the database holds it.
+async fn is_accepted(world: &World, id: &str) -> TestResult<bool> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT "hasAcceptedInvitation" FROM "TeamMember" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(id)
+    .fetch_one(&world.pool)
+    .await?)
+}
+
+/// `PUT /api/team-member/<id>` of `data`, as `token`'s person: the Dashboard's change of a
+/// membership.
+async fn change_membership(
+    world: &World,
+    token: &str,
+    id: &str,
+    data: Value,
+) -> TestResult<Answer> {
+    let (name, value) = signed_in(token);
+    ask(
+        world,
+        Method::PUT,
+        &format!("/api/team-member/{id}"),
+        (name, &value),
+        json!({ "data": data }),
+    )
+    .await
+}
+
+/// `PUT /api/team-member/<id>` of `data` across the person's projects, as the Dashboard's list
+/// of invitations accepts one (`is-multi-tenant-query`, no project named).
+async fn change_membership_across_projects(
+    world: &World,
+    token: &str,
+    id: &str,
+    data: Value,
+) -> TestResult<Answer> {
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/api/team-member/{id}"))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .header("is-multi-tenant-query", "true")
+        .body(Body::from(serde_json::to_vec(&json!({ "data": data }))?))?;
+    let response =
+        tokio::time::timeout(Duration::from_secs(60), world.app.clone().oneshot(request)).await??;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok(Answer { status, body })
+}
+
 /// A custom role of the scene's project holding `rows`: its id.
 async fn role(world: &World, name: &str, rows: &[Row]) -> TestResult<String> {
     let id = Uuid::new_v4().to_string();
@@ -717,6 +786,107 @@ async fn a_permission_goes_into_a_role_only_from_who_could_give_it_to_a_team(
     Ok(())
 }
 
+const ONLY_THE_INVITEE_ACCEPTS: &str =
+    "Only the person invited can accept an invitation to a team.";
+const LEFT_THROUGH_ITS_DELETE: &str =
+    "An accepted team membership must be removed through the leave flow.";
+
+/// Someone who may change memberships - and `CurrentUser` on the column, which every signed-in
+/// person holds - may still not accept somebody else's invitation, however the write spells it:
+/// the invitee accepts it themselves.
+async fn an_invitation_is_accepted_only_by_the_person_invited(world: &World) -> TestResult {
+    let responders = team(world, "Responders", true, &[allow("ReadProjectIncident")]).await?;
+    // Someone who may change the project's memberships.
+    let admin = person(world, &[allow("EditProjectTeam"), allow("ReadProjectTeam")]).await?;
+    let (invitee_token, invitee) = person_with_id(world, &[]).await?;
+    let (other_token, _) = person_with_id(world, &[]).await?;
+    let invitation = invite(world, &invitee, &responders).await?;
+    for (token, data) in [
+        (&admin, json!({"hasAcceptedInvitation": true})),
+        (&admin, json!({"hasAcceptedInvitation": "true"})),
+        (&admin, json!({"hasAcceptedInvitation": 1})),
+        (
+            &admin,
+            json!({"invitationAcceptedAt": "2026-12-18T00:00:00.000Z"}),
+        ),
+    ] {
+        let refused = change_membership(world, token, &invitation, data.clone()).await?;
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ONLY_THE_INVITEE_ACCEPTS,
+        );
+        assert!(!is_accepted(world, &invitation).await?, "{data}");
+    }
+    // Somebody holding nothing but `CurrentUser` writes only their own memberships.
+    change_membership(
+        world,
+        &other_token,
+        &invitation,
+        json!({"hasAcceptedInvitation": true}),
+    )
+    .await?;
+    assert!(!is_accepted(world, &invitation).await?);
+    // The invitee accepts it from their list of invitations.
+    let accepted = change_membership_across_projects(
+        world,
+        &invitee_token,
+        &invitation,
+        json!({
+            "hasAcceptedInvitation": true,
+            "invitationAcceptedAt": {"_type": "DateTime", "value": "2026-12-18T00:00:00.000Z"},
+        }),
+    )
+    .await?;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+    assert!(is_accepted(world, &invitation).await?);
+    Ok(())
+}
+
+/// Marking a membership not accepted would take somebody out of a team without its delete -
+/// past the rule that the Owners team keeps a member, and the clean-up of what it gave - so no
+/// write of the flag to `false` goes through, the person's own included. The delete keeps the
+/// rule.
+async fn a_membership_is_left_only_through_its_delete(world: &World) -> TestResult {
+    let owners = team(world, "Owners", false, &[allow("ProjectOwner")]).await?;
+    sqlx::query(r#"UPDATE "Team" SET "shouldHaveAtLeastOneMember" = true WHERE "_id" = $1::uuid"#)
+        .bind(&owners)
+        .execute(&world.pool)
+        .await?;
+    let (owner_token, owner) = person_with_id(world, &[]).await?;
+    let membership = join(world, &owner, &owners).await?;
+    let admin = person(
+        world,
+        &[allow("InviteProjectTeamMembers"), allow("ReadProjectTeam")],
+    )
+    .await?;
+    for (token, data) in [
+        (&admin, json!({"hasAcceptedInvitation": false})),
+        (&admin, json!({"hasAcceptedInvitation": "no"})),
+        (&admin, json!({"hasAcceptedInvitation": 0})),
+        (&owner_token, json!({"hasAcceptedInvitation": false})),
+    ] {
+        let refused = change_membership(world, token, &membership, data.clone()).await?;
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            LEFT_THROUGH_ITS_DELETE,
+        );
+        assert!(is_accepted(world, &membership).await?, "{data}");
+    }
+    let remover = person(world, &[allow("ProjectAdmin")]).await?;
+    let (name, value) = signed_in(&remover);
+    let removal = format!("/api/team-member/{membership}");
+    let kept = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
+    assert_refused(
+        &kept,
+        StatusCode::BAD_REQUEST,
+        "This team should have at least 1 member who has accepted the invitation.",
+    );
+    assert!(is_accepted(world, &membership).await?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dashboard_asks_it(
 ) -> TestResult {
@@ -734,5 +904,7 @@ async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dash
     )
     .await?;
     a_permission_goes_into_a_role_only_from_who_could_give_it_to_a_team(&scene(&shared).await?)
-        .await
+        .await?;
+    an_invitation_is_accepted_only_by_the_person_invited(&scene(&shared).await?).await?;
+    a_membership_is_left_only_through_its_delete(&scene(&shared).await?).await
 }

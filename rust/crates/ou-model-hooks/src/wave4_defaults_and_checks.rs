@@ -7,7 +7,7 @@
 use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     quote_table_ident, relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
@@ -37,9 +37,6 @@ pub const MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW: i64 = 30;
 
 /// Rolling window in minutes for `MonitorTest` rate limiting.
 pub const MONITOR_TEST_WINDOW_IN_MINUTES: i64 = 10;
-
-/// Maximum accepted-risk duration on `DataSecurityIssue` in days (`MAX_ACCEPTANCE_IN_DAYS`).
-pub const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 
 /// Reminder interval bounds in minutes: 1 minute to 1 year.
 pub const MIN_REMINDER_INTERVAL_MINUTES: i64 = 1;
@@ -121,7 +118,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "MetricRecordingRule",
     "LogRecordingRule",
     "TraceRecordingRule",
-    "DataStore",
     "IncidentCustomField",
     "AlertCustomField",
     "MonitorCustomField",
@@ -147,7 +143,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "ThreatIntelFeed",
     "SecurityWatchlist",
     "SecurityWatchlistItem",
-    "DataSecurityIssue",
     "AutoRemediationRule",
     "CodeRepository",
     "Team",
@@ -202,7 +197,6 @@ pub fn register_wave4_hooks(
     for &table in RECORDING_RULE_TABLES {
         registry.register_additional(table, Arc::new(RecordingRuleHooks))?;
     }
-    registry.register_additional("DataStore", Arc::new(DataStoreKeyDefaultHooks))?;
 
     for &(field_table, target_table) in CUSTOM_FIELD_TARGET_TABLES {
         registry.register_additional(
@@ -249,7 +243,6 @@ pub fn register_wave4_hooks(
             postgres: deps.postgres.clone(),
         }),
     )?;
-    registry.register_additional("DataSecurityIssue", Arc::new(DataSecurityIssueHooks))?;
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
     registry.register_additional("CodeRepository", Arc::new(CodeRepositoryHooks))?;
     registry.register_additional("Team", Arc::new(TeamBuiltInProtectionHooks))?;
@@ -904,26 +897,6 @@ async fn recording_rule_output_names(
         );
     }
     Ok(names)
-}
-
-#[derive(Debug, Default)]
-struct DataStoreKeyDefaultHooks;
-
-#[async_trait]
-impl ModelHooks for DataStoreKeyDefaultHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("storeKey")) {
-            create_by.data.insert(
-                "storeKey".to_string(),
-                Value::String(format!("manual:{}", Uuid::new_v4())),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
 }
 
 // ============================================================================
@@ -1909,92 +1882,6 @@ async fn refresh_watchlist_value_count(pool: &PgPool, wl_id: &str) -> Result<(),
     .await
     .map_err(|e| DbError::Database(e.to_string()))?;
     Ok(())
-}
-
-#[derive(Debug, Default)]
-struct DataSecurityIssueHooks;
-
-#[async_trait]
-impl ModelHooks for DataSecurityIssueHooks {
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if update_by.props.is_root {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let now = Utc::now();
-        if let Some(raw_status) = extract_str(update_by.data.get("status")) {
-            let status = raw_status.trim();
-            if status.eq_ignore_ascii_case("Accepted")
-                || status.eq_ignore_ascii_case("AcceptedRisk")
-            {
-                let reason = extract_str(update_by.data.get("acceptedReason"))
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if reason.is_empty() {
-                    return Err(DbError::BadData(
-                        "Say why the risk is accepted.".to_string(),
-                    ));
-                }
-                update_by
-                    .data
-                    .insert("acceptedReason".to_string(), Value::String(reason));
-                let until_str =
-                    extract_str(update_by.data.get("acceptedUntil")).ok_or_else(|| {
-                        DbError::BadData(
-                            "Choose the date the accepted risk expires on.".to_string(),
-                        )
-                    })?;
-                let until = DateTime::parse_from_rfc3339(until_str.trim())
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .map_err(|_| {
-                        DbError::BadData(
-                            "Choose the date the accepted risk expires on.".to_string(),
-                        )
-                    })?;
-                if until <= now {
-                    return Err(DbError::BadData(
-                        "An accepted risk expires in the future.".to_string(),
-                    ));
-                }
-                if until > now + ChronoDuration::days(MAX_ACCEPTANCE_IN_DAYS) {
-                    return Err(DbError::BadData(
-                        "A risk can be accepted for at most a year; accept it again when it expires."
-                            .to_string(),
-                    ));
-                }
-            } else {
-                update_by
-                    .data
-                    .insert("acceptedReason".to_string(), Value::Null);
-                update_by
-                    .data
-                    .insert("acceptedUntil".to_string(), Value::Null);
-            }
-            if !(status.eq_ignore_ascii_case("NotAnIssue")
-                || status.eq_ignore_ascii_case("Not an issue"))
-            {
-                update_by
-                    .data
-                    .insert("notAnIssueReason".to_string(), Value::Null);
-            }
-        } else if update_by.data.contains_key("acceptedReason")
-            || update_by.data.contains_key("acceptedUntil")
-        {
-            return Err(DbError::BadData(
-                "Accept the risk by setting the issue's status to Accepted, with a reason and an expiry date."
-                    .to_string(),
-            ));
-        } else if update_by.data.contains_key("notAnIssueReason") {
-            return Err(DbError::BadData(
-                "Say an issue is not an issue by setting its status to Not an issue, with the reason."
-                    .to_string(),
-            ));
-        }
-        Ok(OnUpdate::new(update_by))
-    }
 }
 
 #[derive(Debug, Default)]
