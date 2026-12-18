@@ -20,6 +20,10 @@
 //! - Settles what a batch was counted at as it arrived to what it stored, and
 //!   counts it against the budgets of its resources' teams and labels and into
 //!   its resources' usage ([`crate::ingest_attribution`]).
+//! - A budget saved on this server applies at once to every gate of the
+//!   process ([`forget_project_budgets`], [`forget_project_attribution`], which
+//!   the `Project` and team and label budget hooks call), and within a minute
+//!   on every other server.
 
 use crate::auth::{
     BatchCount, BudgetCharge, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal,
@@ -44,7 +48,7 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -833,16 +837,105 @@ struct BudgetSettingsCaches {
     keys: TtlCache<Option<StoredSignalLimits>>,
 }
 
+/// The `Project` columns a project's budgets are read from
+/// (`TELEMETRY_INGESTION_BUDGET_PROJECT_ALL_COLUMN_NAMES`): saving any of them
+/// applies at once on the server that saved it ([`forget_project_budgets`]).
+pub const PROJECT_BUDGET_COLUMNS: [&str; 17] = [
+    "logsDailyIngestionBudgetInGB",
+    "tracesDailyIngestionBudgetInGB",
+    "metricsDailyIngestionBudgetInGB",
+    "profilesDailyIngestionBudgetInGB",
+    "securityEventsDailyIngestionBudgetInGB",
+    "logsIngestionRateLimitInMBPerSecond",
+    "tracesIngestionRateLimitInMBPerSecond",
+    "metricsIngestionRateLimitInMBPerSecond",
+    "profilesIngestionRateLimitInMBPerSecond",
+    "securityEventsIngestionRateLimitInMBPerSecond",
+    "totalDailyIngestionBudgetInGB",
+    "totalIngestionRateLimitInMBPerSecond",
+    "projectLogsDailyIngestionBudgetInGB",
+    "projectTracesDailyIngestionBudgetInGB",
+    "projectMetricsDailyIngestionBudgetInGB",
+    "projectProfilesDailyIngestionBudgetInGB",
+    "projectSecurityEventsDailyIngestionBudgetInGB",
+];
+
+/// What a gate of this process remembers of the settings, so that what is
+/// saved on this server reaches each one: Node kept one set of settings per
+/// process (`TelemetryIngestionBudgetSettings`,
+/// `TelemetryIngestAttributionSettings`), and a process here has a gate per
+/// ingest.
+struct GateMemory {
+    caches: Weak<Mutex<BudgetSettingsCaches>>,
+    attribution: Weak<AttributionSettings>,
+}
+
+/// The gates of this process; one that is dropped is left out the next time.
+static GATES_OF_THIS_PROCESS: Mutex<Vec<GateMemory>> = parking_lot::const_mutex(Vec::new());
+
+/// Remembers a new gate's settings among the process's.
+fn remember_gate(
+    caches: &Arc<Mutex<BudgetSettingsCaches>>,
+    attribution: &Arc<AttributionSettings>,
+) {
+    let mut gates = GATES_OF_THIS_PROCESS.lock();
+    gates.retain(|gate| gate.caches.strong_count() > 0);
+    gates.push(GateMemory {
+        caches: Arc::downgrade(caches),
+        attribution: Arc::downgrade(attribution),
+    });
+}
+
+/// The settings every live gate of this process remembers.
+fn gates_of_this_process() -> Vec<(Arc<Mutex<BudgetSettingsCaches>>, Arc<AttributionSettings>)> {
+    let mut gates = GATES_OF_THIS_PROCESS.lock();
+    gates.retain(|gate| gate.caches.strong_count() > 0);
+    gates
+        .iter()
+        .filter_map(|gate| Some((gate.caches.upgrade()?, gate.attribution.upgrade()?)))
+        .collect()
+}
+
+/// A project's own budgets were just saved on this server
+/// (`ProjectService.onUpdateSuccess`: `clearProjectCache` and
+/// `forgetProject`): every gate of this process reads them, and its team and
+/// label budgets held to them, again for the project's next batch. Every other
+/// server reads them again within a minute.
+pub fn forget_project_budgets(project_id: &str) {
+    let key = project_id.to_ascii_lowercase();
+    let project = Uuid::parse_str(project_id).ok();
+    for (caches, attribution) in gates_of_this_process() {
+        caches.lock().projects.delete(&key);
+        if let Some(project) = project {
+            attribution.forget_project(project);
+        }
+    }
+}
+
+/// A project's team or label budgets, or whether it publishes its usage as
+/// metrics, were just saved on this server (`forgetProject`): every gate of
+/// this process reads them again for the project's next batch, and a read
+/// that started before stores nothing. Every other server reads them again
+/// within a minute.
+pub fn forget_project_attribution(project_id: &str) {
+    let Ok(project) = Uuid::parse_str(project_id) else {
+        return;
+    };
+    for (_, attribution) in gates_of_this_process() {
+        attribution.forget_project(project);
+    }
+}
+
 /// PostgreSQL + Valkey implementation of [`IngestionBudgetGate`].
 pub struct PgValkeyBudgetGate {
     pool: PgPool,
     valkey: Option<Client>,
     clock: Arc<dyn CacheClock>,
-    caches: Mutex<BudgetSettingsCaches>,
+    caches: Arc<Mutex<BudgetSettingsCaches>>,
     budget_script_sha: String,
     reconcile_script_sha: String,
     last_unavailable_log_ms: AtomicI64,
-    attribution: AttributionSettings,
+    attribution: Arc<AttributionSettings>,
     // What each project's teams and labels have used, by project, day and signal.
     owner_budgets_used: Mutex<TtlCache<OwnerBudgetsUsed>>,
 }
@@ -865,17 +958,20 @@ impl PgValkeyBudgetGate {
 
     /// Creates a `PgValkeyBudgetGate` with an explicit `CacheClock` (for tests).
     pub fn with_clock(pool: PgPool, valkey: Option<Client>, clock: Arc<dyn CacheClock>) -> Self {
+        let attribution = Arc::new(AttributionSettings::new(pool.clone(), Arc::clone(&clock)));
+        let caches = Arc::new(Mutex::new(BudgetSettingsCaches {
+            instance: None,
+            projects: TtlCache::new(MAX_CACHED_ENTRIES),
+            keys: TtlCache::new(MAX_CACHED_ENTRIES),
+        }));
+        remember_gate(&caches, &attribution);
         Self {
-            attribution: AttributionSettings::new(pool.clone(), Arc::clone(&clock)),
+            attribution,
             owner_budgets_used: Mutex::new(TtlCache::new(MAX_OWNER_BUDGETS_USED_ENTRIES)),
             pool,
             valkey,
             clock,
-            caches: Mutex::new(BudgetSettingsCaches {
-                instance: None,
-                projects: TtlCache::new(MAX_CACHED_ENTRIES),
-                keys: TtlCache::new(MAX_CACHED_ENTRIES),
-            }),
+            caches,
             budget_script_sha: sha1_hex(BUDGET_LUA_SCRIPT),
             reconcile_script_sha: sha1_hex(BUDGET_RECONCILE_LUA_SCRIPT),
             last_unavailable_log_ms: AtomicI64::new(0),

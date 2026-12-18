@@ -7620,5 +7620,10 @@
   "Grace period ended": "寬限期已結束",
   "Partly sent": "部分已寄出",
   "No recipients": "沒有收件者",
-  "People": "相關人員"
+  "People": "相關人員",
+  "Blocked Email Domains": "已封鎖的電子郵件網域",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "任何人都無法使用這些網域或其子網域的電子郵件地址註冊。現有帳戶仍可登入。",
+  "Edit Blocked Domains": "編輯已封鎖的網域",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "每行一個網域，例如 example.com。變更會從下一次註冊開始生效。",
+  "No domains are blocked.": "未封鎖任何網域。"
 }
