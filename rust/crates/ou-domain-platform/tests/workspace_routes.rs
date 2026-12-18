@@ -2083,7 +2083,7 @@ async fn a_records_slack_channel_lists_its_people_and_takes_the_people_a_member_
     let reader_headers = member_headers(
         leak(reader.to_string()),
         leak(project.to_string()),
-        "ReadIncident",
+        "ReadProjectIncident",
     );
     let (status, body) = read(reader_headers.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
