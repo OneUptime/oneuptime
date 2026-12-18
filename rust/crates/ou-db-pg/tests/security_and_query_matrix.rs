@@ -1964,7 +1964,8 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         Err(DbError::BadData(_))
     ));
 
-    // Hashed column on table WITHOUT passwordSalt (StatusPage.masterPassword -> legacy_hash_bare!) & empty string skipped
+    // A hashed column is hashed with its own salt column (StatusPage.masterPassword ->
+    // masterPasswordSalt, Node's hashSaltColumn), never bare; an empty string is skipped
     let sp = service
         .create(
             status_page,
@@ -1978,7 +1979,8 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         .await?;
     let sp_stored_pw = sp.record["masterPassword"].as_str().ok_or("pw")?;
     assert_ne!(sp_stored_pw, "s3cr3t-password");
-    assert!(!sp_stored_pw.starts_with("scrypt$"));
+    assert!(sp_stored_pw.starts_with("scrypt$"), "{sp_stored_pw}");
+    assert!(sp.record["masterPasswordSalt"].as_str().is_some_and(|salt| !salt.is_empty()));
 
     // Plaintext (non-U2FsdGVkX1) stored in encrypted column passes through decrypt_row unchanged
     let plain_secret_id = Uuid::new_v4();
