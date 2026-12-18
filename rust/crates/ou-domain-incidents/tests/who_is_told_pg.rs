@@ -6,6 +6,7 @@
 
 use chrono::{Duration, DurationRound, Utc};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::rules::{matches_rule, LegacyRuleFilter, MonitorRuleInfo, RuleSubject};
 use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock, OnCallStore,
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
@@ -17,9 +18,13 @@ use ou_domain_incidents::who_is_told::model::{
     RepeatPolicy, ServerChannel,
 };
 use ou_domain_incidents::who_is_told::paging::{Paging, PagingRule};
+use ou_domain_incidents::who_is_told::record_rules::{
+    rule_matches, DraftRecord, RecordRule, RuleColumns, RuleMonitor,
+};
 use ou_domain_incidents::who_is_told::resolve::{read_chain_monitors, resolve_project};
 use serde_json::json;
 use sqlx::PgPool;
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1313,7 +1318,9 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
     let incident_episodes = add_policy(&pool, project, "Incident episodes").await?;
     let slow_episodes = add_policy(&pool, project, "Slow episodes").await?;
 
-    // Two alert grouping rules: the older is second by priority, so the newer groups first.
+    // Two alert grouping rules: the older is second by priority, so the newer groups first - it
+    // groups alerts of Website monitors, its condition naming the type in another case, as the
+    // grouping engine compares it (#15374).
     let everything = add_record_rule(
         &pool,
         "AlertGroupingRule",
@@ -1336,7 +1343,15 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
         "Checkout alerts",
         &[
             ("priority", "1"),
-            ("monitorType", "'Website'"),
+            (
+                "criteria",
+                &format!(
+                    "'{}'::jsonb",
+                    json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                        { "field": "monitorType", "operator": "Equals", "value": "website" }
+                    ] })
+                ),
+            ),
             (
                 "episodeTitleTemplate",
                 "'{{monitorName}}: {{alertTitle}}{{alertSeverity}}'",
@@ -1540,5 +1555,101 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
     .collect();
     expected.sort();
     assert_eq!(paged, expected);
+    Ok(())
+}
+
+/// An alert grouping rule's monitor type holds in the chains exactly when it does in the
+/// grouping engine (#15374): a condition on it - patterns asked of the database alike - and its
+/// column.
+#[tokio::test]
+async fn an_alert_grouping_rule_s_monitor_type_holds_in_the_chains_as_in_its_engine() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let monitor_id = Uuid::new_v4();
+    let monitor = RuleMonitor {
+        id: monitor_id.to_string(),
+        name: "Checkout".to_string(),
+        monitor_type: "Website".to_string(),
+        ..RuleMonitor::default()
+    };
+    let record = DraftRecord {
+        kind: RecordKind::Alert,
+        title: "Slow",
+        description: "",
+        severity_id: "",
+        label_ids: &[],
+        monitor: &monitor,
+        owner_ids: None,
+    };
+    let subject = RuleSubject {
+        project_id: Uuid::new_v4(),
+        record_id: Uuid::new_v4(),
+        title: "Slow".to_string(),
+        description: String::new(),
+        severity_id: None,
+        created_by_user_id: None,
+        creator_team_ids: HashSet::new(),
+        owning_team_ids: HashSet::new(),
+        label_ids: HashSet::new(),
+        monitors: vec![MonitorRuleInfo {
+            id: monitor_id,
+            name: "Checkout".to_string(),
+            description: String::new(),
+            monitor_type: "Website".to_string(),
+            label_ids: HashSet::new(),
+        }],
+        host_ids: Vec::new(),
+        k8s_cluster_ids: Vec::new(),
+        docker_host_ids: Vec::new(),
+        podman_host_ids: Vec::new(),
+        service_ids: Vec::new(),
+    };
+    for (operator, value, holds) in [
+        ("Equals", "website", true),
+        ("Equals", "API", false),
+        ("NotEquals", "Website", false),
+        ("NotEquals", "API", true),
+        ("Contains", "SITE", true),
+        ("DoesNotContain", "site", false),
+        ("StartsWith", "web", true),
+        ("EndsWith", "Page", false),
+        ("MatchesPattern", "^web", true),
+        ("MatchesPattern", "^api$", false),
+        ("DoesNotMatchPattern", "site$", false),
+        ("DoesNotMatchPattern", "^api", true),
+    ] {
+        let criteria = json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+            { "field": "monitorType", "operator": operator, "value": value }
+        ] });
+        let rule = RecordRule {
+            criteria: Some(criteria.clone()),
+            reads_monitor_type: true,
+            ..RecordRule::default()
+        };
+        let filter = LegacyRuleFilter {
+            criteria: Some(criteria),
+            ..LegacyRuleFilter::default()
+        };
+        let in_engine = matches_rule(&pool, &filter, &subject).await?;
+        let in_chains = rule_matches(&pool, &rule, &record).await?;
+        assert_eq!((in_chains, in_engine), (holds, holds), "{operator} {value}");
+    }
+    for (column, holds) in [("Website", true), (" website ", true), ("API", false)] {
+        let rule = RecordRule {
+            columns: RuleColumns {
+                monitor_type: Some(column.to_string()),
+                ..RuleColumns::default()
+            },
+            reads_monitor_type: true,
+            ..RecordRule::default()
+        };
+        let filter = LegacyRuleFilter {
+            monitor_type: Some(column.to_string()),
+            ..LegacyRuleFilter::default()
+        };
+        let in_engine = matches_rule(&pool, &filter, &subject).await?;
+        let in_chains = rule_matches(&pool, &rule, &record).await?;
+        assert_eq!((in_chains, in_engine), (holds, holds), "column {column:?}");
+    }
     Ok(())
 }

@@ -158,6 +158,14 @@ impl Harness {
         Ok(())
     }
 
+    /// What the ingest reads of each project's pipelines and drop filters.
+    pub fn set_pipeline_config(
+        &mut self,
+        provider: Arc<dyn ou_telemetry::otlp_http::PipelineConfigProvider>,
+    ) {
+        self.service.pipeline_config = provider;
+    }
+
     pub async fn metrics(&self, resource_metrics: Vec<Value>) -> TestResult {
         let body = json!({ "resourceMetrics": resource_metrics }).to_string();
         let request = decode_metrics_json(body.as_bytes())?;

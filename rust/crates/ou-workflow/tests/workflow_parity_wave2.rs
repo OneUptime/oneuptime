@@ -259,6 +259,7 @@ async fn http_manual_run_enqueues_and_executes_on_real_worker_runtime_with_node_
         huntress_deliveries: Arc::new(LocalCacheBackend::new(64)),
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: None,
+        cluster_key_authorization: None,
     };
     state.register_member_token(
         "tok-member-1",

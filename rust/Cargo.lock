@@ -2275,6 +2275,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-runbook",
  "ou-schema-ir",
+ "ou-security",
  "ou-security-connectors",
  "ou-telemetry",
  "ou-testkit",
@@ -2592,6 +2593,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
@@ -2891,6 +2893,7 @@ dependencies = [
  "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-data-classifier",
@@ -4046,6 +4049,7 @@ dependencies = [
  "ou-notifications",
  "ou-sandbox",
  "ou-schema-ir",
+ "ou-security",
  "ou-testkit",
  "ou-workers",
  "ou-workflow",

@@ -2148,6 +2148,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-security-connectors",
  "ou-telemetry",
  "ou-wire",
@@ -2399,6 +2400,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -2674,6 +2676,7 @@ dependencies = [
  "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-data-classifier",
@@ -3706,6 +3709,7 @@ dependencies = [
  "ou-notifications",
  "ou-sandbox",
  "ou-schema-ir",
+ "ou-security",
  "ou-workers",
  "parking_lot",
  "percent-encoding",
