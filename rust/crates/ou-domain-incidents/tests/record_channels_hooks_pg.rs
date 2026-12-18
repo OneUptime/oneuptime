@@ -20,7 +20,10 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
+use ou_domain_incidents::escalation::NotificationDispatcher;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -449,6 +452,63 @@ impl World {
         Ok(())
     }
 
+    /// A page of `user` for `incident` as the escalation engine writes it before it sends it:
+    /// the run, its line, and the person's page, scheduled; the run pages observers when
+    /// `observers`. The run's id.
+    async fn page(&self, incident: &str, user: Uuid, observers: bool) -> TestResult<Uuid> {
+        let (run, line, page, project) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), self.project);
+        self.execute(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId",
+                   "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType",
+                   "isObserverPage")
+               VALUES ('{run}', 1, '{project}', '{incident}', 'Executing', 'Started',
+                       'Incident Created', {observers})"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "version", "projectId",
+                   "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status",
+                   "statusMessage", "alertSentToUserId")
+               VALUES ('{line}', 1, '{project}', '{run}', 'Incident Created', 'Executing',
+                       'Sending notification to user.', '{user}')"#
+        ))
+        .await?;
+        self.execute(format!(
+            r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "userId",
+                   "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId",
+                   "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
+                   "userNotificationEventType")
+               VALUES ('{page}', 1, '{project}', '{user}', '{incident}', '{run}', '{line}',
+                       'Scheduled', 'Scheduled', 'Incident Created')"#
+        ))
+        .await?;
+        Ok(run)
+    }
+
+    /// Sends the page of `user` the run `run` wrote, as the escalation engine sends it, through
+    /// the server's dispatcher, which tells the workspaces through the relay as the app wires it.
+    async fn send_page(&self, run: Uuid, user: Uuid) {
+        let dispatcher = LiveNotificationDispatcher::new(
+            self.pool.clone(),
+            None,
+            Arc::new(InMemoryTwilioAccounts::new()),
+            "record-channels-secret",
+            None,
+        )
+        .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
+        // Whether the person was reached by email or text is not what this is about: they have
+        // no way to be reached here.
+        let _ = dispatcher
+            .dispatch_page_outcome(
+                &self.project.to_string(),
+                &run.to_string(),
+                &user.to_string(),
+                "Checkout down",
+            )
+            .await;
+    }
+
     /// The bodies sent to a path that contains `path`, in order.
     fn sent(&self, path: &str) -> Vec<Value> {
         self.workspaces
@@ -829,6 +889,99 @@ async fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_car
                 && said.contains("Checkout down again")
         }),
         "{posts:?}"
+    );
+    Ok(())
+}
+
+/// Who was invited, in the Slack invitations `invites`.
+fn invited(invites: &[Value]) -> Vec<String> {
+    invites
+        .iter()
+        .filter_map(|invite| invite["users"].as_str())
+        .flat_map(|users| users.split(','))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The person a page reaches joins the channel of the incident it pages for whose rule adds
+/// on-call responders, as soon as they are paged (Node's
+/// `runWorkspaceRulesForOnCallNotification`); somebody a run pages as an observer is kept
+/// informed and not pulled in, and a rule that adds no on-call responders adds nobody paged.
+#[tokio::test]
+async fn the_person_a_page_reaches_joins_the_incidents_channel() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "shouldAutomaticallyInviteOnCallUsersToNewChannel": true,
+            }),
+        )
+        .await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    assert_eq!(world.sent("conversations.create").len(), 1);
+    assert_eq!(
+        invited(&world.sent("conversations.invite")),
+        Vec::<String>::new()
+    );
+
+    // Bob is paged as an observer, then Ada as a responder: Ada joins the channel, Bob does not.
+    let observing = world.page(&incident, bob, true).await?;
+    world.send_page(observing, bob).await;
+    let responding = world.page(&incident, ada, false).await?;
+    world.send_page(responding, ada).await;
+    let invites = world.sent_soon("conversations.invite", 1).await;
+    assert_eq!(invited(&invites), ["U_ADA"], "{invites:?}");
+    assert!(
+        invites.iter().all(|invite| invite["channel"] == "C1"),
+        "{invites:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(invited(&world.sent("conversations.invite")), ["U_ADA"]);
+    Ok(())
+}
+
+/// A rule that opens a channel and adds no on-call responders adds nobody a page reaches.
+#[tokio::test]
+async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let ada = world.person("ada", "U_ADA").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    assert_eq!(world.sent("conversations.create").len(), 1);
+
+    let run = world.page(&incident, ada, false).await?;
+    world.send_page(run, ada).await;
+    // What a page posts in the channel, if anything, has gone out by now.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        invited(&world.sent("conversations.invite")),
+        Vec::<String>::new()
     );
     Ok(())
 }
