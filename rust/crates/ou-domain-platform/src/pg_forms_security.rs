@@ -40,7 +40,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 // Form Follow-Ups
 // ============================================================================
 
-fn canonical_follow_up_type(raw: &str) -> String {
+pub(crate) fn canonical_follow_up_type(raw: &str) -> String {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
     match lower.as_str() {
@@ -54,7 +54,9 @@ fn canonical_follow_up_type(raw: &str) -> String {
     }
 }
 
-fn follow_up_target_table_and_column(canonical_type: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn follow_up_target_table_and_column(
+    canonical_type: &str,
+) -> Option<(&'static str, &'static str)> {
     match canonical_type {
         "Incident" => Some(("Incident", "incidentId")),
         "ScheduledMaintenance" => Some(("ScheduledMaintenance", "scheduledMaintenanceId")),

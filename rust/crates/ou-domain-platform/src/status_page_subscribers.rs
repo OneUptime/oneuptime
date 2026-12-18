@@ -12,11 +12,13 @@
 
 use crate::caller::RequestHeaders;
 use crate::state::{
-    PlatformDomainState, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
     StatusPageSubscriberRecord, SubscriberNotificationKind, SubscriberNotificationMessage,
     SubscriberNotifier, TeamUnsubscribeNotice,
 };
-use crate::status_pages_forms::{is_uuid, resolve_readable_status_page};
+use crate::status_pages_forms::{
+    is_uuid, resolve_readable_status_page, signed_in_status_page_reader,
+};
 use crate::PlatformError;
 use async_trait::async_trait;
 use axum::extract::{Path, Query, State};
@@ -54,6 +56,7 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
     GatewayPayloadInput, TwilioClient,
 };
+use ou_security::subscriber_messages::{phone_line, webhook_address};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -185,8 +188,11 @@ pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
 pub const CONFIRMATION_NOT_FOUND_MESSAGE: &str =
     "Subscriber not found or confirmation token is invalid";
 pub const EMAIL_ONLY_PRIVATE_USERS_MESSAGE: &str =
-    "Only private users with an email address can subscribe to this status page.";
-pub const NOT_PRIVATE_USER_MESSAGE: &str = "Only private users of this status page can subscribe.";
+    "This status page only takes email subscriptions.";
+pub const NOT_SIGNED_IN_READER_MESSAGE: &str = "Sign in to this status page to subscribe to it.";
+/// `SubscriberRestrictionMessages.notOwnEmail`.
+pub const NOT_OWN_EMAIL_MESSAGE: &str =
+    "Subscribe with the email address you sign in to this status page with.";
 pub const ARCHIVED_PAGE_NO_SUBSCRIBERS_MESSAGE: &str =
     "This status page is archived and cannot accept new subscribers.";
 pub const BLOCKED_PROJECT_NO_SUBSCRIBERS_MESSAGE: &str =
@@ -838,31 +844,35 @@ impl SubscriberContact {
         }
     }
 
+    /// Whether `existing` is subscribed with this contact, however either is written.
     fn matches_existing(&self, existing: &StatusPageSubscriberFull) -> bool {
+        let is_same_url = |stored: Option<&str>, url: &str| {
+            stored.is_some_and(|stored| webhook_address(stored) == webhook_address(url))
+        };
         match self {
             Self::Email(e) => existing
                 .record
                 .subscriber_email
                 .as_deref()
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case(e)),
-            Self::Phone(p) => existing
-                .subscriber_phone
-                .as_deref()
-                .is_some_and(|v| v.trim() == p),
-            Self::Slack { url, .. } => existing
-                .slack_incoming_webhook_url
-                .as_deref()
-                .is_some_and(|v| v.trim() == url),
-            Self::Teams { url, .. } => existing
-                .microsoft_teams_incoming_webhook_url
-                .as_deref()
-                .is_some_and(|v| v.trim() == url),
-            Self::Webhook(w) => existing
-                .subscriber_webhook
-                .as_deref()
-                .is_some_and(|v| v.trim() == w),
+            Self::Phone(p) => is_same_phone(existing.subscriber_phone.as_deref(), p),
+            Self::Slack { url, .. } => {
+                is_same_url(existing.slack_incoming_webhook_url.as_deref(), url)
+            }
+            Self::Teams { url, .. } => is_same_url(
+                existing.microsoft_teams_incoming_webhook_url.as_deref(),
+                url,
+            ),
+            Self::Webhook(w) => is_same_url(existing.subscriber_webhook.as_deref(), w),
         }
     }
+}
+
+/// Whether `stored` is the phone `number` is, however either is written
+/// (`SubscriberContactKey.isSamePhone`).
+fn is_same_phone(stored: Option<&str>, number: &str) -> bool {
+    let line = phone_line(number);
+    !line.is_empty() && stored.is_some_and(|stored| phone_line(stored) == line)
 }
 
 fn describe_subscriber_contact(
@@ -884,8 +894,9 @@ fn describe_subscriber_contact(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let display = if mask_phone && phone.len() > 4 {
-            format!("****{}", &phone[phone.len() - 4..])
+        let hidden = phone.chars().count().saturating_sub(4);
+        let display = if mask_phone && hidden > 0 {
+            format!("****{}", phone.chars().skip(hidden).collect::<String>())
         } else {
             phone.to_string()
         };
@@ -1240,6 +1251,28 @@ fn is_email_at_allowed_domain(email: &str, allowed_domains: &[String]) -> bool {
 // HTTP Handlers
 // ============================================================================
 
+/// A sign-up on a page that takes only its private users (`assertSignUpIsSignedInReader`): by
+/// email, and with the address the reader is signed in to the page with, which comes from
+/// their private user and not from anything the request says. Nobody else learns who the
+/// page's private users are.
+async fn assert_sign_up_is_the_readers(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+    contact: &SubscriberContact,
+) -> Result<(), PlatformError> {
+    let refused = |message: &str| Err(PlatformError::BadData(message.to_string()));
+    let SubscriberContact::Email(address) = contact else {
+        return refused(EMAIL_ONLY_PRIVATE_USERS_MESSAGE);
+    };
+    match signed_in_status_page_reader(state, headers, status_page_id).await? {
+        Some(reader) if reader.trim().is_empty() => refused(NOT_SIGNED_IN_READER_MESSAGE),
+        Some(reader) if reader.trim().to_lowercase() == address.trim().to_lowercase() => Ok(()),
+        Some(_) => refused(NOT_OWN_EMAIL_MESSAGE),
+        None => refused(NOT_SIGNED_IN_READER_MESSAGE),
+    }
+}
+
 /// `POST /status-page/subscribe/{statusPageId}`: full `StatusPageSubscriberService`
 /// `onBeforeCreate` + `onCreateSuccess` parity.
 pub(crate) async fn subscribe(
@@ -1335,6 +1368,9 @@ pub(crate) async fn subscribe(
         .into_iter()
         .next()
         .ok_or_else(|| PlatformError::BadData("Subscriber contact is required.".to_string()))?;
+    if policy.limit_subscribers_to_private_users {
+        assert_sign_up_is_the_readers(&state, &headers, &page.id, &contact).await?;
+    }
 
     // Channel enablement & contact format / SSRF checks.
     match &contact {
@@ -1382,34 +1418,31 @@ pub(crate) async fn subscribe(
                 ));
             }
         }
-        SubscriberContact::Webhook(url) => {
+        SubscriberContact::Webhook(_) => {
             if !policy.enable_webhook_subscribers {
                 return Err(PlatformError::BadData(
                     "Webhook subscribers are not enabled for this status page.".to_string(),
                 ));
             }
-            validate_public_subscriber_webhook(url).await?;
         }
     }
 
-    // `assertSubscriberAllowedOnPage`: private-user restriction & allowed email domains.
-    if policy.limit_subscribers_to_private_users {
-        match &contact {
-            SubscriberContact::Email(addr) => {
-                if !state
-                    .store
-                    .is_status_page_private_user_email(&page.id, addr)
-                    .await?
-                {
-                    return Err(PlatformError::BadData(NOT_PRIVATE_USER_MESSAGE.to_string()));
-                }
-            }
-            _ => {
-                return Err(PlatformError::BadData(
-                    EMAIL_ONLY_PRIVATE_USERS_MESSAGE.to_string(),
-                ));
-            }
-        }
+    create_from_sign_up(&state, &headers, page, policy, contact, language, body).await
+}
+
+/// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
+/// sent.
+async fn create_from_sign_up(
+    state: &Arc<PlatformDomainState>,
+    headers: &RequestHeaders,
+    page: StatusPageRecord,
+    policy: StatusPageSubscriberPolicy,
+    contact: SubscriberContact,
+    language: Option<String>,
+    body: &Value,
+) -> Result<Json<Value>, PlatformError> {
+    if let SubscriberContact::Webhook(url) = &contact {
+        validate_public_subscriber_webhook(url).await?;
     }
     if let SubscriberContact::Email(ref addr) = contact {
         if !policy.allowed_subscriber_email_domains.is_empty()
@@ -1491,7 +1524,7 @@ pub(crate) async fn subscribe(
     // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
     let contact_key = format!("{}:{}", contact.channel(), contact.destination());
     enforce_subscriber_rate_limit(
-        &state,
+        state,
         SubscriberMessageKind::SignUp,
         headers.client_ip(),
         &contact_key,
@@ -1564,8 +1597,8 @@ pub(crate) async fn subscribe(
         let _ = state.store.soft_delete_subscriber(&old_id).await;
     }
 
-    let base_url = resolve_status_page_base_url(&state, &policy, &page.id);
-    let logo_url = resolve_status_page_logo_url(&state, &policy);
+    let base_url = resolve_status_page_base_url(state, &policy, &page.id);
+    let logo_url = resolve_status_page_logo_url(state, &policy);
     let unsubscribe_url = build_unsubscribe_url(&base_url, &subscriber_id, &unsubscribe_token);
     if requires_confirmation {
         let confirm_url = build_confirm_url(&base_url, &subscriber_id, &confirmation_token);
@@ -1618,7 +1651,7 @@ pub(crate) async fn subscribe(
     fields.insert("isUnsubscribed".to_string(), json!(false));
     fields.insert("channel".to_string(), json!(contact.channel()));
     emit_subscriber_hooks(
-        &state,
+        state,
         SubscriberHookEvent {
             operation: "Create",
             workflow_trigger: "on-create",
@@ -1726,9 +1759,7 @@ pub(crate) async fn manage_subscription(
                     .as_deref()
                     .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
             } else if let Some(ref p) = phone {
-                sub.subscriber_phone
-                    .as_deref()
-                    .is_some_and(|v| v.trim() == p)
+                is_same_phone(sub.subscriber_phone.as_deref(), p)
             } else if let Some(ref s) = slack_ws {
                 sub.slack_workspace_name
                     .as_deref()
@@ -1811,20 +1842,20 @@ pub(crate) async fn confirm_subscription(
         .await?
         .ok_or_else(|| PlatformError::NotFound(CONFIRMATION_NOT_FOUND_MESSAGE.to_string()))?;
 
-    if let Some(ref stored_code) = sub.subscription_confirmation_token {
-        let presented = query.verification_token.as_deref().unwrap_or_default();
-        if !unsubscribe_token_matches(Some(stored_code.as_str()), presented) {
-            return Err(PlatformError::NotFound(
-                CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
-            ));
-        }
-        if !sub.record.is_confirmed {
-            if let Some(created_at) = sub.created_at {
-                if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
-                    return Err(PlatformError::BadData(
-                        CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
-                    ));
-                }
+    // Only with the code its email carries: a subscription that keeps none is confirmed by
+    // nobody who knows its ID.
+    let presented = query.verification_token.as_deref().unwrap_or_default();
+    if !unsubscribe_token_matches(sub.subscription_confirmation_token.as_deref(), presented) {
+        return Err(PlatformError::NotFound(
+            CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    if !sub.record.is_confirmed {
+        if let Some(created_at) = sub.created_at {
+            if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
+                return Err(PlatformError::BadData(
+                    CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
+                ));
             }
         }
     }

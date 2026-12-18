@@ -820,6 +820,7 @@ pub async fn create_fix_task(
                 request.function_name,
                 request.file_name,
             )],
+            base_branch: None,
         },
     )
     .await?;

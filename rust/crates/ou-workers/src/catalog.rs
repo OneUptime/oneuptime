@@ -525,12 +525,13 @@ impl DomainJobExecutor for NoRustExecutor {
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
 /// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
-/// the projects' OpenAI, Anthropic, Azure OpenAI and Vertex AI accounts with its connectors,
-/// `ou_domain_core`'s cloud budgets and commitments raise alerts from the costs read, its cloud
-/// cost reports read each reader's costs from ClickHouse, its cloud cost views get a group per
-/// value of their tag or per owner team, its cloud savings make changes in customers' clouds
-/// (stops, resizes, clean-ups), its cloud tag watch catches the resources missing a required
-/// tag and tells their people, it publishes the telemetry ingestion budgets as metrics, its
+/// the projects' OpenAI, Anthropic, Azure OpenAI, Vertex AI and Bedrock accounts with its
+/// connectors, `ou_domain_core`'s cloud budgets and commitments raise alerts from the costs
+/// read, its cloud cost reports read each reader's costs from ClickHouse, its cloud cost views
+/// get a group per value of their tag or per owner team, its cloud savings make changes in
+/// customers' clouds (stops, resizes, clean-ups), its cloud tag watch catches the resources
+/// missing a required tag and tells their people, it publishes the telemetry ingestion budgets
+/// as metrics, its
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their
 /// certificates and `HOST`'s from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
@@ -542,13 +543,16 @@ impl DomainJobExecutor for NoRustExecutor {
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
-/// to, and, for Data Security, finds each project's data stores, evaluates them, groups their
-/// issues and tells their owners (`ou_domain_platform::data_security::executor::JOBS`),
+/// to and closes a closed case's alerts in them, and, for Data Security, finds each project's
+/// data stores, evaluates them, samples their content, groups their issues and tells their
+/// owners (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
 /// the session replay budgets and works out the values of the measurements projects define, and
-/// `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
+/// `ou_monitor` judges the monitors checked on a schedule rather than by a result (telemetry,
+/// Probe Status, and silent Server, Incoming Request and Incoming Email ones), and keeps how far
+/// behind each probe is. The
 /// domain's executor here refuses them, and a registry without the domain crate's executors
 /// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
@@ -584,6 +588,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataSecurity:EvaluateProject",
     "DataSecurity:GroupIssues",
     "DataSecurity:NotifyOwners",
+    "DataSecurity:ScanDueStores",
+    "DataSecurity:ScanStore",
     "DeviceManagementConnection:Read",
     "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
@@ -592,6 +598,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "IncomingEmailMonitor:CheckOnlineStatus",
+    "IncomingRequestMonitor:CheckHeartbeat",
     "LlmObservability:PullConnection",
     "LlmObservability:PullDueConnections",
     "Measurement:Backfill",
@@ -612,10 +620,12 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Rum:ProcessSessionErasureRequests",
     "Rum:PublishSessionReplayBudgetMetrics",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "SecurityCases:CloseSourceAlerts",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
     "SecurityPlaybooks:RecoverRuns",
     "SecurityPlaybooks:RunPlaybook",
+    "ServerMonitor:CheckOnlineStatus",
     "Slo:EvaluateSlos",
     "StatusPageCerts:CheckOrderStatus",
     "StatusPageCerts:CheckSslProvisioningStatus",
@@ -623,6 +633,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:RenewCerts",
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
+    "TelemetryMonitor:MonitorTelemetryMonitor",
     "TelemetryUsage:MeterTelemetryUsage",
     "TelemetryUsage:PublishTelemetryUsageMetrics",
     "VideoCall:DeleteTranscriptsOfRemovedSignIns",

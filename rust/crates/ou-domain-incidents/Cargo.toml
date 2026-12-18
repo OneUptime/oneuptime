@@ -59,6 +59,9 @@ http-body-util.workspace = true
 # The route and engine tests run over the Postgres stores too, each in its own
 # database copied from the Node baseline (`ou_db_pg::testing`).
 ou-db-pg = { workspace = true, features = ["testing"] }
+# A monitor's status is changed through its hooks, which that crate has.
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-domain-incidents = { path = ".", features = ["testing"] }
+ou-jobs.workspace = true
 ou-testkit.workspace = true
 tower.workspace = true

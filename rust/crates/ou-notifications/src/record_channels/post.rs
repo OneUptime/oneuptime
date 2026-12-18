@@ -86,29 +86,6 @@ struct Told<'a> {
 /// What is said in one message: in one place, by one author, of one kind.
 type ToldKey<'a> = (DestinationKey, Option<&'a str>, Option<&'a str>, &'a str);
 
-/// The most records one message names; it counts the rest.
-const MAX_RECORDS_NAMED: usize = 20;
-
-/// One message about several records: what they have in common, and a line for each.
-fn said_of_many(messages: &[&WorkspaceMessageOfMany]) -> String {
-    let heading = messages.first().map_or("", |first| &first.heading);
-    let lines: Vec<String> = messages
-        .iter()
-        .take(MAX_RECORDS_NAMED)
-        .map(|one| format!("- {}", one.line))
-        .collect();
-    let mut said = format!(
-        "{}\n\n{}",
-        heading.replace("{count}", &messages.len().to_string()),
-        lines.join("\n")
-    );
-    let more = messages.len().saturating_sub(MAX_RECORDS_NAMED);
-    if more > 0 {
-        said.push_str(&format!("\n\n_And {more} more._"));
-    }
-    said
-}
-
 /// Whether a message may be said in one with others about other records (`maySayTogether`): one
 /// that is only words, for wherever its record's updates go.
 fn may_say_together(message: &WorkspaceMessage) -> bool {
@@ -117,8 +94,14 @@ fn may_say_together(message: &WorkspaceMessage) -> bool {
         && message.blocks.is_empty()
         && message.keep_posts_as.is_none()
         && message.except_channel.is_none()
-        && message.also_wanted_update_kinds.is_none()
-        && message.not_wanted_update_kinds.is_none()
+        && message
+            .also_wanted_update_kinds
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+        && message
+            .not_wanted_update_kinds
+            .as_ref()
+            .is_none_or(Vec::is_empty)
         && message.mentioning.is_none()
         && !message.only_record_channels
         && !message.announces_record
@@ -536,7 +519,7 @@ impl RecordChannels {
             &if is_one {
                 first.message.markdown.clone()
             } else {
-                said_of_many(messages)
+                WorkspaceMessageOfMany::markdown_of(messages)
             },
         ))];
         let text = first
@@ -715,11 +698,13 @@ mod tests {
         };
         let messages: Vec<WorkspaceMessageOfMany> = (1..=21).map(of).collect();
         let messages: Vec<&WorkspaceMessageOfMany> = messages.iter().collect();
+        // Node's `getMarkdownOfMany`: the list starts on the line after the heading.
         assert_eq!(
-            said_of_many(&messages[..2]),
-            "✅ Changed the State of **2 Incidents** to **Resolved**:\n\n- Incident 1\n- Incident 2"
+            WorkspaceMessageOfMany::markdown_of(&messages[..2]),
+            "✅ Changed the State of **2 Incidents** to **Resolved**:\n- Incident 1\n- Incident 2"
         );
-        assert!(said_of_many(&messages).ends_with("- Incident 20\n\n_And 1 more._"));
+        assert!(WorkspaceMessageOfMany::markdown_of(&messages)
+            .ends_with("- Incident 20\n\n_And 1 more._"));
     }
 
     #[test]

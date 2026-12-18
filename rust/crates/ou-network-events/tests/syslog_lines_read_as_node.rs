@@ -1,14 +1,13 @@
-//! Each syslog sample line of Node's suites, read by the HTTP path's header reader, against what
-//! Node's `parseSyslogMessage` read of it (`input` in
-//! `ou-network-events/tests/fixtures/node_syslog_samples.json`, written by running Node's code):
+//! Each syslog sample line of Node's suites, read by the header reader every syslog path shares,
+//! against what Node's `parseSyslogMessage` read of it (`input` in
+//! `tests/fixtures/node_syslog_samples.json`, written by running Node's code):
 //! the message, the host name, the program, and the text after the header that vendor parsers
 //! read.
 
-use ou_ingest::secondary::parse_syslog_message;
+use ou_network_events::syslog::message::parse_syslog_message;
 use serde_json::Value;
 
-const NODE_SAMPLES: &str =
-    include_str!("../../ou-network-events/tests/fixtures/node_syslog_samples.json");
+const NODE_SAMPLES: &str = include_str!("fixtures/node_syslog_samples.json");
 
 #[test]
 fn every_sample_line_is_read_as_node_read_it() -> Result<(), Box<dyn std::error::Error>> {

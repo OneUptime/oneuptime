@@ -170,6 +170,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
         branding: Arc::new(StaticProductBrandingProvider(Some(custom_brand))),
         resolver: pages.resolver().await?,
         rss_limiter: Arc::new(EdgeRateLimiter::new(1.0, 2.0)),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
     let first_run = SpaHostState {
         resolver: first_run.resolver().await?,

@@ -24,6 +24,7 @@
 use crate::account_links::hash_link_token;
 use crate::attribution::{SignUpAttribution, UtmAttribution};
 use crate::first_admin::FIRST_ACCOUNT_LOCK_SQL;
+use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
@@ -410,8 +411,25 @@ impl PgIdentityStore {
                 .unwrap_or(created_at),
             reauthenticated_at,
             additional_info: info,
-            saml_sign_in: sign_out.and_then(|record| self.saml_sign_in_of(&record)),
+            saml_sign_in: sign_out
+                .as_ref()
+                .and_then(|record| self.saml_sign_in_of(record)),
+            oidc_sign_in: sign_out.and_then(|record| self.oidc_sign_in_of(&record)),
         })
+    }
+
+    /// A session's OpenID Connect sign-in, from its `identityProviderSignOut`
+    /// (`OidcIdentityProviderSignOutRecord`, its ID token encrypted), when it is one OneUptime
+    /// may use (`readIdentityProviderSignOutRecord`).
+    fn oidc_sign_in_of(&self, record: &Value) -> Option<OidcSessionSignIn> {
+        let text = |field: &str| record.get(field).and_then(Value::as_str);
+        let id_token = self.decrypt(text("idToken")?.to_string());
+        OidcSessionSignIn::read(
+            text("providerType")?,
+            text("providerId")?,
+            text("endSessionEndpoint")?,
+            &id_token,
+        )
     }
 
     /// A session's SAML sign-in, from its `identityProviderSignOut`
@@ -855,6 +873,9 @@ impl PgIdentityStore {
                 email_claim: row.try_get("emailClaimName")?,
                 default_team_ids,
                 disable_sign_up_with_sso: row.try_get("noSignUp")?,
+                sign_out_of_identity_provider: row
+                    .try_get::<Option<bool>, _>("signsOut")?
+                    .unwrap_or(false),
                 global_attachments,
             })
         };
@@ -940,21 +961,16 @@ impl PgIdentityStore {
                 }
                 Ok(true)
             }
+            // One no provider signed in counts while the resource does not require single
+            // sign-on, however else it signs its users in, and while it is there.
             None => {
-                if let Some(details) = <Self as IdentityStore>::find_private_resource_details(
+                let details = <Self as IdentityStore>::find_private_resource_details(
                     self,
                     kind,
                     &session.resource_id,
                 )
-                .await?
-                {
-                    if !details.config.allow_password_sign_in
-                        && !details.config.allow_magic_link_sign_in
-                    {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+                .await?;
+                Ok(details.is_some_and(|details| details.config.allow_password_sign_in))
             }
         }
     }
@@ -992,6 +1008,9 @@ struct PrivateTables {
     /// Where a session's `additionalInfo` marks it as a sign-in's one-time
     /// login code rather than a session (`LOGIN_CODE_PURPOSE_KEY`).
     login_code_key: &'static str,
+    /// The column of the resource that says after how many hours it signs its readers out
+    /// (`privateUserSessionLengthInHours`): a status page's only.
+    session_hours: Option<&'static str>,
 }
 
 fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
@@ -1008,6 +1027,7 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             oidc_table: "StatusPageOIDC",
             has_magic_links: true,
             login_code_key: "oneuptimeStatusPageSessionPurpose",
+            session_hours: Some("privateUserSessionLengthInHours"),
         },
         PrivateResourceKind::Dashboard => PrivateTables {
             resource: "Dashboard",
@@ -1021,6 +1041,7 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             oidc_table: "DashboardOIDC",
             has_magic_links: false,
             login_code_key: "oneuptimePrivateUserSessionPurpose",
+            session_hours: None,
         },
         PrivateResourceKind::Form => PrivateTables {
             resource: "Form",
@@ -1034,6 +1055,7 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             oidc_table: "FormOIDC",
             has_magic_links: false,
             login_code_key: "oneuptimePrivateUserSessionPurpose",
+            session_hours: None,
         },
     }
 }
@@ -1045,6 +1067,19 @@ const PRIVATE_KINDS: [PrivateResourceKind; 3] = [
 ];
 
 impl PrivateTables {
+    /// How long a session of the resource `alias` may last, as an interval: `NULL`, no limit,
+    /// for one that sets none. A value outside what can be written - a whole number of hours
+    /// from one to a year - is no limit either.
+    fn session_length_sql(&self, alias: &str) -> String {
+        self.session_hours
+            .map_or("NULL::interval".to_string(), |column| {
+                format!(
+                    r#"(CASE WHEN {alias}."{column}" BETWEEN 1 AND 8760
+                        THEN make_interval(hours => {alias}."{column}"::integer) END)"#
+                )
+            })
+    }
+
     fn user_columns(&self) -> String {
         let magic = if self.has_magic_links {
             r#""magicLinkToken", "magicLinkExpires""#
@@ -2083,6 +2118,48 @@ impl IdentityStore for PgIdentityStore {
                "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(record)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        let record = json!({
+            "providerType": sign_in.provider_type,
+            "providerId": sign_in.provider_id,
+            "endSessionEndpoint": sign_in.end_session_endpoint,
+            "idToken": ou_crypto::encrypt(&sign_in.id_token, &self.encryption_secret),
+        });
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = $1, "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(record)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = NULL, "updatedAt" = now(),
+               "version" = "version" + 1
+               WHERE "_id" = $1 AND "identityProviderSignOut" IS NOT NULL"#,
+        )
         .bind(id)
         .execute(&self.pool)
         .await
@@ -3179,7 +3256,8 @@ impl IdentityStore for PgIdentityStore {
                           (sp."enableMasterPassword" AND NULLIF(sp."masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
                           (NOT sp."isArchived" AND f."_id" IS NOT NULL) AS "isLogoServed",
                           sp."smtpConfigId",
-                          NULL::uuid AS "shareKey"
+                          NULL::uuid AS "shareKey",
+                          NULL::text AS "ipWhitelist"
                    FROM "StatusPage" sp
                    LEFT JOIN "File" f
                      ON f."_id" = sp."logoFileId"
@@ -3189,16 +3267,22 @@ impl IdentityStore for PgIdentityStore {
             }
             PrivateResourceKind::Dashboard => {
                 r#"SELECT "projectId",
-                          (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
+                          "requireSignIn",
                           "requireSsoForLogin",
                           false AS "enableMagicLinkLogin",
                           COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
-                          "isArchived",
-                          ("enableMasterPassword" AND NULLIF("masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
+                          -- Its public link answers nobody then.
+                          ("isArchived" OR NOT "isPublicDashboard" OR EXISTS (
+                              SELECT 1 FROM "Project" p
+                              WHERE p."_id" = d."projectId" AND p."isBlocked"
+                          )) AS "isArchived",
+                          -- One that asks for a sign-in never takes the password instead.
+                          false AS "hasMasterPassword",
                           false AS "isLogoServed",
                           NULL::uuid AS "smtpConfigId",
-                          NULL::uuid AS "shareKey"
-                   FROM "Dashboard"
+                          NULL::uuid AS "shareKey",
+                          "ipWhitelist"
+                   FROM "Dashboard" d
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
             PrivateResourceKind::Form => {
@@ -3211,7 +3295,8 @@ impl IdentityStore for PgIdentityStore {
                           false AS "hasMasterPassword",
                           false AS "isLogoServed",
                           NULL::uuid AS "smtpConfigId",
-                          "shareKey"
+                          "shareKey",
+                          "ipWhitelist"
                    FROM "Form"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
@@ -3312,6 +3397,15 @@ impl IdentityStore for PgIdentityStore {
             },
             is_archived,
             has_master_password,
+            ip_allowlist: row
+                .try_get::<Option<String>, _>("ipWhitelist")
+                .map_err(failed)?
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(ToString::to_string)
+                .collect(),
             logo_url,
             smtp_config_id,
         }))
@@ -3571,7 +3665,8 @@ impl IdentityStore for PgIdentityStore {
                "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked",
                "{sso_col}", "{oidc_col}", "version",
                "createdByActorType", "createdAt", "updatedAt")
-               SELECT $1, r."projectId", r."_id", $3, $4, $5, now(), false, $7, $8, 1, $6, now(), now()
+               SELECT $1, r."projectId", r."_id", $3, $4, LEAST($5, now() + {length}), now(), false,
+                      $7, $8, 1, $6, now(), now()
                FROM "{resource}" r WHERE r."_id" = $2
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
                "createdAt", "refreshTokenExpiresAt", "isRevoked",
@@ -3582,6 +3677,7 @@ impl IdentityStore for PgIdentityStore {
             sso_col = tables.sso_col,
             oidc_col = tables.oidc_col,
             resource = tables.resource,
+            length = tables.session_length_sql("r"),
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
@@ -3711,7 +3807,10 @@ impl IdentityStore for PgIdentityStore {
 
         let renewed = Uuid::new_v4().to_string();
         let sql = format!(
-            r#"UPDATE "{sessions}" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
+            r#"UPDATE "{sessions}" s SET "refreshToken" = $1,
+               "refreshTokenExpiresAt" = LEAST($2, s."createdAt" + (
+                   SELECT {length} FROM "{resource}" r WHERE r."_id" = s."{owner}"
+               )),
                "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
                WHERE "_id" = $3::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
@@ -3722,6 +3821,8 @@ impl IdentityStore for PgIdentityStore {
             session_user = tables.session_user,
             sso_col = tables.sso_col,
             oidc_col = tables.oidc_col,
+            resource = tables.resource,
+            length = tables.session_length_sql("r"),
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(&renewed))
