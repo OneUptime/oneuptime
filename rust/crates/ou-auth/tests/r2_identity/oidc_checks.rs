@@ -112,6 +112,7 @@ impl Es256 {
                 userinfo_endpoint: None,
                 id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                 token_endpoint_auth_methods_supported: None,
+                end_session_endpoint: None,
             },
         )?;
         provider.set("https://idp.example.com/jwks", &JwkSet { keys: vec![jwk] })?;
@@ -257,6 +258,7 @@ fn project_provider(issuer_url: &str) -> OidcProviderConfig {
         email_claim: "email".to_string(),
         default_team_ids: vec![TEAM.to_string()],
         disable_sign_up_with_sso: false,
+        sign_out_of_identity_provider: false,
         global_attachments: vec![],
     }
 }

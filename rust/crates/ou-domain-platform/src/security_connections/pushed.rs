@@ -13,16 +13,19 @@
 //!   ([`record_alerts`]) - not a person's decision, a test, or OneUptime's own ban coming back,
 //!   which are no detection of the product's.
 //!
+//! - and a vulnerability or compliance finding (a NeuVector CVE scan report) adds to the risk of
+//!   what it is about, without a case of its own.
+//!
 //! A connection that is not enabled keeps its alerts as events, and opens no case from them.
 //! What this server does not do yet (#14511): a ban CrowdSec took on one of the project's own
-//! addresses is not told (`CrowdSecOwnAddressBans`), NeuVector's alerts open no case and add no
-//! risk (Node's `NeuVectorNormalizer` is not ported), and neither is stamped with threat intel.
+//! addresses is not told (`CrowdSecOwnAddressBans`), and neither product's alerts are stamped with
+//! threat intel.
 
-use super::cases::record_alerts;
+use super::cases::{record_alerts, record_risk};
 use super::connection::Connection;
 use super::poller::store_new_events;
 use super::SecurityConnections;
-use ou_security::connector_normalizers::crowdsec;
+use ou_security::connector_normalizers::{crowdsec, neuvector};
 use ou_security::event_normalizer::SecurityEventFormat;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::Provider;
@@ -95,8 +98,7 @@ pub fn forget_pushed_connections() {
 fn is_detection_of(provider: Provider, event: &NormalizedEvent) -> bool {
     match provider {
         Provider::CrowdSec => crowdsec::is_detection(event),
-        // Node's NeuVectorNormalizer is not ported: none of NeuVector's alerts is read as one yet.
-        Provider::NeuVector => false,
+        Provider::NeuVector => neuvector::is_detection(event),
         _ => true,
     }
 }
@@ -215,6 +217,20 @@ impl SecurityConnections {
         result.detections = detections.len();
         if !detections.is_empty() && connection.is_enabled {
             record_alerts(self, &connection, definition, &detections, &detection_rows).await;
+        }
+        // Vulnerability and compliance findings (a NeuVector CVE scan report) open no case of their
+        // own, but add to the risk of what they are about, so CVE risk combines with runtime
+        // detections (`RISK_ONLY_FINDING_CLASS_UIDS`).
+        let risk_only: Vec<NormalizedEvent> = stored
+            .fresh
+            .iter()
+            .filter(|event| {
+                [2002, 2003].contains(&event.class_uid) && !is_detection_of(provider, event)
+            })
+            .cloned()
+            .collect();
+        if !risk_only.is_empty() && connection.is_enabled {
+            record_risk(self, &connection, definition, &risk_only).await;
         }
 
         // When the last of them arrived; the alerts are kept whether or not it can be noted.

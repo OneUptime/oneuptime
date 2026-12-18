@@ -18,6 +18,7 @@
 //! - Azure DevOps lists a tree in one answer: Items - List has no pages. A tree too large for
 //!   one answer is read a folder at a time instead - each folder whole where it fits, one level
 //!   of it where it does not.
+//! - One file's text is read as its item, with its contents ([`AzureDevOpsApi::file_text`]).
 //! - Nothing it returns carries the token, nor its Basic header.
 
 use std::collections::{HashSet, VecDeque};
@@ -241,6 +242,71 @@ impl AzureDevOpsApi {
             }
         }
         Ok(paths)
+    }
+
+    /// The text of the file at `file_path` at `reference`, a branch - or a commit, when
+    /// `is_commit_sha` (`getFileContent`). None for an empty path, which names no file and is
+    /// not asked for; for a file or a branch Azure DevOps cannot find (it answers 404 to both);
+    /// for a folder or a submodule; and for a binary file, as Azure DevOps marks one or by the
+    /// NUL in it. An answer without the contents is an error, never an empty file.
+    pub async fn file_text(
+        &self,
+        reference: &str,
+        is_commit_sha: bool,
+        file_path: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        let path = repository_path(file_path);
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let answer = match self
+            .items(vec![
+                ("path", Some(format!("/{path}").into())),
+                ("includeContent", Some(true.into())),
+                ("includeContentMetadata", Some(true.into())),
+                ("versionDescriptor.version", Some(reference.into())),
+                (
+                    "versionDescriptor.versionType",
+                    Some(if is_commit_sha { "commit" } else { "branch" }.into()),
+                ),
+            ])
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(Value::Object(item)) = &answer.json else {
+            return Err(self.bad_answer("the file"));
+        };
+        let kind = read_string(item.get("gitObjectType")).to_lowercase();
+        if item.get("isFolder").and_then(Value::as_bool) == Some(true)
+            || (!kind.is_empty() && kind != "blob")
+        {
+            return Ok(None);
+        }
+        let marked_binary = item
+            .get("contentMetadata")
+            .and_then(|metadata| metadata.get("isBinary"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if marked_binary {
+            return Ok(None);
+        }
+        let Some(content) = item.get("content").and_then(Value::as_str) else {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::BadResponse,
+                format!(
+                    "{} answered for {path} without its contents.",
+                    self.client.provider_name()
+                ),
+            ));
+        };
+        // A binary file Azure DevOps did not mark as one: nothing a reader can use.
+        if content.contains('\0') {
+            return Ok(None);
+        }
+        Ok(Some(content.to_string()))
     }
 
     /// One listing of a folder at a branch or commit, as far down as `recursion` says
@@ -519,6 +585,261 @@ mod tests {
         );
         assert_eq!(read(serde_json::json!({ "path": "src/app.ts" })), None);
         assert_eq!(read(serde_json::json!("/src")), None);
+    }
+
+    /// Azure DevOps' Items, answering a file read by its query: `answer` gives the status and
+    /// body Azure DevOps answers with.
+    struct FakeFile {
+        answer: fn(&BTreeMap<String, String>) -> (u16, serde_json::Value),
+        asked: Mutex<Vec<BTreeMap<String, String>>>,
+    }
+
+    impl std::fmt::Debug for FakeFile {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("FakeFile")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CodeHostTransport for FakeFile {
+        async fn send(
+            &self,
+            request: CodeHostHttpRequest,
+        ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+            let url = reqwest::Url::parse(&request.url)
+                .map_err(|_| CodeHostHttpError::new(CodeHostHttpErrorKind::NotAllowed, "no"))?;
+            let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.push(query.clone());
+            }
+            let (status, body) = (self.answer)(&query);
+            Ok(CodeHostHttpResponse::new(
+                status,
+                body.to_string(),
+                BTreeMap::new(),
+            ))
+        }
+    }
+
+    fn file_api(
+        answer: fn(&BTreeMap<String, String>) -> (u16, serde_json::Value),
+    ) -> Result<(Arc<FakeFile>, AzureDevOpsApi), CodeHostHttpError> {
+        let transport = Arc::new(FakeFile {
+            answer,
+            asked: Mutex::default(),
+        });
+        AzureDevOpsApi::for_clone_url(REPOSITORY, "ada", "pat-secret", transport.clone())
+            .map(|api| (transport, api.with_back_off(|_| Duration::ZERO)))
+            .ok_or_else(|| CodeHostHttpError::new(CodeHostHttpErrorKind::NotAllowed, "no api"))
+    }
+
+    /// A file as Azure DevOps answers it, at the path asked.
+    fn file(query: &BTreeMap<String, String>, content: &str) -> serde_json::Value {
+        serde_json::json!({
+            "objectId": "61a86fdaa79e5c6f5fb6e4026508489feb6ed92c",
+            "gitObjectType": "blob",
+            "path": query.get("path"),
+            "content": content,
+            "contentMetadata": { "encoding": 65001, "contentType": "text/plain" },
+        })
+    }
+
+    fn asked(transport: &FakeFile) -> Vec<BTreeMap<String, String>> {
+        transport
+            .asked
+            .lock()
+            .map(|asked| asked.clone())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_file_is_its_text_at_the_branch() -> Result<(), CodeHostHttpError> {
+        let (transport, api) = file_api(|query| {
+            (
+                200,
+                file(
+                    query,
+                    "export const charge = 1;\nexport const refund = 2;\n",
+                ),
+            )
+        })?;
+        assert_eq!(
+            api.file_text("main", false, "src/billing/charge.ts")
+                .await?,
+            Some("export const charge = 1;\nexport const refund = 2;\n".to_string())
+        );
+        let query = asked(&transport).remove(0);
+        assert_eq!(
+            query,
+            BTreeMap::from(
+                [
+                    ("path", "/src/billing/charge.ts"),
+                    ("includeContent", "true"),
+                    ("includeContentMetadata", "true"),
+                    ("versionDescriptor.version", "main"),
+                    ("versionDescriptor.versionType", "branch"),
+                    ("api-version", "5.0"),
+                ]
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+            )
+        );
+        // At a commit, it says so.
+        api.file_text("61a86fd", true, "src/app.ts").await?;
+        assert_eq!(
+            asked(&transport)[1].get("versionDescriptor.versionType"),
+            Some(&"commit".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_path_is_sent_whole_and_a_leading_slash_is_not_doubled(
+    ) -> Result<(), CodeHostHttpError> {
+        let (transport, api) = file_api(|query| (200, file(query, "x\n")))?;
+        api.file_text("feature/a&b", false, "src/Billing/Charge Card#1 & more?.cs")
+            .await?;
+        api.file_text("main", false, "/README.md").await?;
+        let asked = asked(&transport);
+        assert_eq!(
+            asked[0].get("path"),
+            Some(&"/src/Billing/Charge Card#1 & more?.cs".to_string())
+        );
+        assert_eq!(
+            asked[0].get("versionDescriptor.version"),
+            Some(&"feature/a&b".to_string())
+        );
+        assert_eq!(asked[1].get("path"), Some(&"/README.md".to_string()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_or_a_file_on_a_missing_branch_is_none() -> Result<(), CodeHostHttpError>
+    {
+        let (transport, api) = file_api(|_| {
+            (
+                404,
+                serde_json::json!({
+                    "message": "TF401174: The item '/src/missing.ts' could not be found in the repository 'checkout' at the version specified by '<Branch: main >'.",
+                    "typeKey": "GitItemNotFoundException",
+                }),
+            )
+        })?;
+        assert_eq!(api.file_text("main", false, "src/missing.ts").await?, None);
+        // 404 is no reason to try again.
+        assert_eq!(asked(&transport).len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_path_names_no_file_and_nothing_is_asked() -> Result<(), CodeHostHttpError> {
+        let (transport, api) = file_api(|query| (200, file(query, "")))?;
+        assert_eq!(api.file_text("main", false, "/").await?, None);
+        assert_eq!(api.file_text("main", false, "").await?, None);
+        assert!(asked(&transport).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_binary_file_is_none_as_azure_devops_marks_it_or_by_its_nul_bytes(
+    ) -> Result<(), CodeHostHttpError> {
+        let (_, marked) = file_api(|query| {
+            (
+                200,
+                serde_json::json!({
+                    "gitObjectType": "blob",
+                    "path": query.get("path"),
+                    "content": "PNG...",
+                    "contentMetadata": { "contentType": "image/png", "isBinary": true, "isImage": true },
+                }),
+            )
+        })?;
+        assert_eq!(
+            marked.file_text("main", false, "assets/logo.png").await?,
+            None
+        );
+        let (_, unmarked) = file_api(|_| {
+            (
+                200,
+                serde_json::json!({
+                    "gitObjectType": "blob",
+                    "path": "/bin/tool",
+                    "content": "\u{7f}ELF\u{2}\u{1}\u{1}\u{0}\u{0}\u{0}",
+                }),
+            )
+        })?;
+        assert_eq!(unmarked.file_text("main", false, "bin/tool").await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_folder_or_a_submodule_is_no_file() -> Result<(), CodeHostHttpError> {
+        let (_, tree) = file_api(|_| {
+            (
+                200,
+                serde_json::json!({ "gitObjectType": "tree", "path": "/src", "isFolder": true }),
+            )
+        })?;
+        assert_eq!(tree.file_text("main", false, "src").await?, None);
+        let (_, older) =
+            file_api(|_| (200, serde_json::json!({ "path": "/src", "isFolder": true })))?;
+        assert_eq!(older.file_text("main", false, "src").await?, None);
+        let (_, submodule) = file_api(|_| {
+            (
+                200,
+                serde_json::json!({ "gitObjectType": "commit", "path": "/vendor/payments" }),
+            )
+        })?;
+        assert_eq!(
+            submodule
+                .file_text("main", false, "vendor/payments")
+                .await?,
+            None
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_file_is_empty_text_and_an_answer_without_contents_is_an_error(
+    ) -> Result<(), CodeHostHttpError> {
+        let (_, empty) = file_api(|query| (200, file(query, "")))?;
+        assert_eq!(
+            empty.file_text("main", false, "src/.keep").await?,
+            Some(String::new())
+        );
+        let (_, without) = file_api(|_| {
+            (
+                200,
+                serde_json::json!({ "gitObjectType": "blob", "path": "/src/app.ts" }),
+            )
+        })?;
+        let refused = without.file_text("main", false, "src/app.ts").await.err();
+        assert_eq!(
+            refused.map(|error| (error.kind, error.message)),
+            Some((
+                CodeHostHttpErrorKind::BadResponse,
+                "Azure DevOps answered for src/app.ts without its contents.".to_string()
+            ))
+        );
+        // A listing, not an item: said to be no answer of its API.
+        let (_, listing) = file_api(|_| (200, serde_json::json!([{ "path": "/src" }])))?;
+        let refused = listing.file_text("main", false, "src/app.ts").await.err();
+        assert_eq!(
+            refused.map(|error| error.kind),
+            Some(CodeHostHttpErrorKind::BadResponse)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_token_azure_devops_refuses_is_a_refusal_for_a_file_too(
+    ) -> Result<(), CodeHostHttpError> {
+        let (_, api) = file_api(|_| (401, serde_json::json!({ "message": "Unauthorized" })))?;
+        let refused = api.file_text("main", false, "src/app.ts").await.err();
+        assert_eq!(
+            refused.map(|error| error.kind),
+            Some(CodeHostHttpErrorKind::Unauthorized)
+        );
+        Ok(())
     }
 
     #[test]

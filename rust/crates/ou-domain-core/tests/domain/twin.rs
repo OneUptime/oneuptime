@@ -1743,7 +1743,16 @@ async fn a_kept_database_forgets_the_server_settings_a_test_wrote(
     )
     .fetch_one(pool)
     .await?;
-    assert_eq!(&row, baseline_settings()?);
+    // A column this release's own migrations add after the baseline (such as
+    // `blockedEmailDomains`) is not in the baseline's row: a new installation
+    // has it null, and so does a kept database once cleared.
+    let mut expected = baseline_settings()?.clone();
+    if let (Some(expected), Some(columns)) = (expected.as_object_mut(), row.as_object()) {
+        for column in columns.keys() {
+            expected.entry(column.clone()).or_insert(Value::Null);
+        }
+    }
+    assert_eq!(row, expected);
     let after: Option<Uuid> = sqlx::query_scalar(installation)
         .bind(Uuid::nil())
         .fetch_one(pool)

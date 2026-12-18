@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::server_products::ServerProducts;
@@ -119,6 +120,7 @@ pub struct PgMcpBackend {
     server_products: Option<ServerProducts>,
     analytics: Option<Arc<AnalyticsApiState>>,
     docs_reader: Option<Arc<dyn McpDocsReader>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -130,6 +132,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_server_products", &self.server_products.is_some())
             .field("has_analytics", &self.analytics.is_some())
             .field("has_docs_reader", &self.docs_reader.is_some())
+            .field("has_code_tasks", &self.code_tasks.is_some())
             .finish()
     }
 }
@@ -145,6 +148,7 @@ impl PgMcpBackend {
             server_products: None,
             analytics: None,
             docs_reader: None,
+            code_tasks: None,
         }
     }
 
@@ -163,6 +167,7 @@ impl PgMcpBackend {
             server_products: None,
             analytics: None,
             docs_reader: None,
+            code_tasks: None,
         }
     }
 
@@ -198,6 +203,14 @@ impl PgMcpBackend {
         self
     }
 
+    /// The Code product, as its own routes run it: what `start_code_task` asks AI in a
+    /// repository with, held to what asking in Code is held to.
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -218,6 +231,7 @@ impl PgMcpBackend {
             api: self.api_client.as_deref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             products: self.server_products.as_ref(),
+            code_tasks: self.code_tasks.as_deref(),
         }
     }
 
