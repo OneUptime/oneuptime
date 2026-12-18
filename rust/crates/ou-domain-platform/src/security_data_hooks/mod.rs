@@ -17,8 +17,10 @@
 //! - `SecurityCaseNote`, `SecurityCaseTask`, `SecurityCaseEvidence`: [`security_case_note`],
 //!   [`security_case_task`], [`security_case_evidence`], their changes on the case's timeline
 //!   ([`security_case_lines`]).
-//! - `SecurityCasePullRequest`: [`security_case_pull_request`], a pull request linked to a case
-//!   as its fix, read through its repository (`ou_code_host::linked_pull_requests`).
+//! - `SecurityCasePullRequest` and `DataSecurityIssuePullRequest`: [`security_case_pull_request`]
+//!   and [`data_security_issue_pull_request`], a pull request linked to a case or to a Data
+//!   Security issue as its fix, read through its repository (`ou_code_host::linked_pull_requests`)
+//!   by what both share ([`pull_request_links`]).
 //! - `SecurityEntityCriticality`, `SecurityProtectedEntity`: [`security_entity_criticality`],
 //!   [`security_protected_entity`].
 //! - `SecurityBlockEnforcement` (its read): [`security_block_enforcement`].
@@ -59,6 +61,7 @@ pub mod data_security_check_setting;
 pub mod data_security_compliance_setting;
 pub mod data_security_custom_data_type;
 pub mod data_security_issue;
+pub mod data_security_issue_pull_request;
 pub mod data_security_jobs;
 pub mod data_security_residency_rule;
 pub mod data_security_setting;
@@ -71,6 +74,7 @@ pub mod egress;
 pub mod label_owner_rules;
 pub mod network_address_block;
 pub mod probe_stores;
+pub mod pull_request_links;
 pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
@@ -110,6 +114,7 @@ use data_security_check_setting::DataSecurityCheckSettingHooks;
 use data_security_compliance_setting::DataSecurityComplianceSettingHooks;
 use data_security_custom_data_type::DataSecurityCustomDataTypeHooks;
 use data_security_issue::DataSecurityIssueHooks;
+use data_security_issue_pull_request::DataSecurityIssuePullRequestHooks;
 use data_security_residency_rule::DataSecurityResidencyRuleHooks;
 use data_security_setting::DataSecuritySettingHooks;
 use data_source::DataSourceHooks;
@@ -173,6 +178,10 @@ pub fn register_model_hooks(
     registry.register(
         "SecurityCasePullRequest",
         Arc::new(SecurityCasePullRequestHooks::new(deps.clone())),
+    )?;
+    registry.register(
+        "DataSecurityIssuePullRequest",
+        Arc::new(DataSecurityIssuePullRequestHooks::new(deps.clone())),
     )?;
     registry.register(
         "SecurityEntityCriticality",
