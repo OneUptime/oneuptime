@@ -510,6 +510,45 @@
     }
   },
   {
+    "name": "query_ai_insights",
+    "title": "Query AI Insights",
+    "description": "Query proactive AI insight findings (deploy regressions, anomalies, and reliability risks).",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "insightId": {
+          "type": "string",
+          "description": "Fetch one specific AI Insight by its UUID (opti…"
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "status": {
+          "type": "string",
+          "description": "Only insights in this status (optional)."
+        },
+        "lookbackDays": {
+          "type": "number",
+          "description": "Only insights last seen within this many days (…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "baseline_anomaly",
     "title": "Detect Metric Anomaly",
     "description": "Check whether a metric is anomalous against its learned hour-of-week rolling baseline (mean +/- sigma band).",

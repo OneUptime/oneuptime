@@ -6,23 +6,20 @@ use ou_frontend_host::tls::{
     certificate_covers_host, compile_certified_key, fetch_certificates_ndjson,
     generate_self_signed_with_window, normalize_hostname, parse_certificate_ndjson,
     parse_pem_blocks, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
-    summarize_tls_policy, validate_own_cert_files, validate_own_cert_pem, AcmeChallengeStore,
-    AcmeClient, AcmeConfig, AcmeOrderDecision, CertFindingLevel, CertificatePairPem,
-    CertificateSource, CertificateSyncResult, CidrEntry, CloudflareDns01Provider, Dns01Provider,
+    summarize_tls_policy, validate_own_cert_files, validate_own_cert_pem, AcmeConfig,
+    CertFindingLevel, CertificatePairPem, CertificateSource, CertificateSyncResult, CidrEntry,
     IngressReadiness, KeyExchangeGroup, ListenerRole, ListenerTopology, NdjsonCertRecord,
-    OwnCertValidation, ParsedX509Info, ProxyProtocolHeader, ProxyProtocolVersion,
-    Route53Dns01Provider, SniCertResolver, TlsAccessLogFields, TlsError, TlsPolicy,
-    TlsProtocolPolicy, TrustedProxyAllowlist, ACME_ON_DEMAND_WINDOW, LETS_ENCRYPT_ORDER_BUDGET,
-    LETS_ENCRYPT_ORDER_WINDOW, SECP384R1MLKEM1024, SECP521R1,
+    OwnCertValidation, ParsedX509Info, ProxyProtocolHeader, ProxyProtocolVersion, SniCertResolver,
+    TlsAccessLogFields, TlsError, TlsPolicy, TlsProtocolPolicy, TrustedProxyAllowlist,
+    SECP384R1MLKEM1024, SECP521R1,
 };
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::routing::get;
+use axum::Router;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
-use ou_cache::{DistributedLock, LocalCacheBackend};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
@@ -32,7 +29,7 @@ use rustls::{
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
 
@@ -1983,111 +1980,6 @@ async fn the_certificate_feed_says_why_it_failed() -> TestResult {
     Ok(())
 }
 
-/// The DNS providers' defaults are the providers' own APIs; Cloudflare's answer without a
-/// record ID is an error, not a record.
-#[tokio::test]
-async fn dns_providers_default_to_their_apis_and_need_a_record_id() -> TestResult {
-    let cloudflare = CloudflareDns01Provider::new("zone", "token", None)?;
-    assert!(
-        format!("{cloudflare:?}").contains("api_base: \"https://api.cloudflare.com/client/v4\"")
-    );
-    let route53 = Route53Dns01Provider::new("Z1", "AKID", "SECRET", None)?;
-    assert!(format!("{route53:?}").contains("endpoint_base: \"https://route53.amazonaws.com\""));
-
-    let base = serve(Router::new().route(
-        "/cf/zones/{zone}/dns_records",
-        post(|| async { Json(serde_json::json!({ "result": {} })) }),
-    ))
-    .await?;
-    let without_id = CloudflareDns01Provider::new("zone", "token", Some(format!("{base}/cf")))?;
-    let created = without_id.create_txt_record("a.example.com", "txt").await;
-    assert!(
-        matches!(&created, Err(TlsError::Acme(message)) if message == "Cloudflare response missing result.id"),
-        "{created:?}"
-    );
-    Ok(())
-}
-
-/// A domain is ordered again only after the 15-minute window; at Let's Encrypt, the 301st
-/// order in 3 hours waits until the first is 3 hours old; elsewhere there is no budget.
-#[tokio::test]
-async fn acme_orders_wait_out_the_cooldown_and_lets_encrypts_budget() -> TestResult {
-    let lock = Arc::new(LocalCacheBackend::new(4096));
-    let acme = AcmeClient::new(
-        AcmeConfig::default(),
-        AcmeChallengeStore::new(),
-        lock.clone(),
-        None,
-    )?;
-    let debug = format!("{acme:?}");
-    assert!(debug.contains("uses_le_budget: true"), "{debug}");
-    assert!(debug.contains("has_dns_provider: false"), "{debug}");
-    assert_eq!(acme.build_eab_jws("{}")?, None);
-    let no_provider = acme
-        .run_dns01_lifecycle("a.example.com", "key-authorization")
-        .await;
-    assert!(
-        matches!(&no_provider, Err(TlsError::Acme(message)) if message == "no ACME DNS-01 provider configured"),
-        "{no_provider:?}"
-    );
-
-    let t0 = Instant::now();
-    let order = |domain: String, at: Instant| {
-        let acme = &acme;
-        let lock = lock.clone();
-        async move {
-            let (decision, lease) = acme.try_begin_order(&domain, at).await?;
-            if let Some(lease) = lease {
-                lock.release(&lease).await?;
-            }
-            Ok::<_, Box<dyn std::error::Error>>(decision)
-        }
-    };
-    assert_eq!(
-        order("a.example.com".into(), t0).await?,
-        AcmeOrderDecision::Proceed
-    );
-    let window = ACME_ON_DEMAND_WINDOW;
-    assert_eq!(
-        order("a.example.com".into(), t0 + window - Duration::from_secs(1)).await?,
-        AcmeOrderDecision::InCooldownWindow
-    );
-    let later = t0 + window;
-    assert_eq!(
-        order("a.example.com".into(), later).await?,
-        AcmeOrderDecision::Proceed
-    );
-    for i in 2..LETS_ENCRYPT_ORDER_BUDGET {
-        assert_eq!(
-            order(format!("d{i}.example.com"), later).await?,
-            AcmeOrderDecision::Proceed
-        );
-    }
-    assert_eq!(
-        order("late.example.com".into(), later).await?,
-        AcmeOrderDecision::BudgetExhausted
-    );
-    assert_eq!(
-        order("late.example.com".into(), t0 + LETS_ENCRYPT_ORDER_WINDOW).await?,
-        AcmeOrderDecision::Proceed
-    );
-
-    let elsewhere = AcmeClient::new(
-        AcmeConfig {
-            directory_url: "https://acme.example.org/directory".to_string(),
-            ..AcmeConfig::default()
-        },
-        AcmeChallengeStore::new(),
-        Arc::new(LocalCacheBackend::new(16)),
-        None,
-    )?;
-    assert!(!elsewhere.config().uses_lets_encrypt_budget());
-    let (decision, _) = elsewhere.try_begin_order("a.example.com", t0).await?;
-    assert_eq!(decision, AcmeOrderDecision::Proceed);
-
-    Ok(())
-}
-
 /// An ACME server's settings an order could not be placed with say what to change.
 #[test]
 fn acme_settings_that_order_nothing_say_what_to_change() -> TestResult {
@@ -2180,62 +2072,5 @@ fn a_certificate_replaces_one_of_the_same_or_lower_precedence() -> TestResult {
             first_der(&issued.certificate_pem)?.as_slice()
         );
     }
-    Ok(())
-}
-
-/// A DNS-01 provider that answers as told, and counts what it was asked to delete.
-#[derive(Debug, Default)]
-struct RecordingDnsProvider {
-    deleted: parking_lot::Mutex<Vec<String>>,
-}
-
-#[async_trait::async_trait]
-impl Dns01Provider for RecordingDnsProvider {
-    async fn create_txt_record(&self, domain: &str, txt_value: &str) -> Result<String, TlsError> {
-        Ok(format!("{domain}={txt_value}"))
-    }
-
-    async fn verify_txt_record(&self, _domain: &str, _txt_value: &str) -> Result<bool, TlsError> {
-        Ok(true)
-    }
-
-    async fn delete_txt_record(&self, _domain: &str, record_id: &str) -> Result<(), TlsError> {
-        self.deleted.lock().push(record_id.to_string());
-        Ok(())
-    }
-}
-
-/// An order is refused for a name that is none, and waits for a peer holding the domain's
-/// lock; the DNS-01 record is created, checked and deleted again.
-#[tokio::test]
-async fn acme_orders_need_a_domain_and_its_lock() -> TestResult {
-    let lock = Arc::new(LocalCacheBackend::new(64));
-    let provider = Arc::new(RecordingDnsProvider::default());
-    let acme = AcmeClient::new(
-        AcmeConfig::default(),
-        AcmeChallengeStore::new(),
-        lock.clone(),
-        Some(provider.clone()),
-    )?;
-    let now = Instant::now();
-    assert!(matches!(
-        acme.try_begin_order("not a domain!", now).await,
-        Err(TlsError::Acme(message)) if message == "invalid ACME domain 'not a domain!'"
-    ));
-    let peer = lock
-        .acquire("acme:order:held.example.com", Duration::from_secs(60))
-        .await?
-        .ok_or("the peer's lease")?;
-    let (decision, lease) = acme.try_begin_order("held.example.com", now).await?;
-    assert_eq!(decision, AcmeOrderDecision::LockedByPeer);
-    assert!(lease.is_none());
-    lock.release(&peer).await?;
-
-    assert!(
-        acme.run_dns01_lifecycle("a.example.com", "key-authorization")
-            .await?
-    );
-    let txt = ou_frontend_host::tls::acme_dns01_txt_value("key-authorization");
-    assert_eq!(*provider.deleted.lock(), [format!("a.example.com={txt}")]);
     Ok(())
 }

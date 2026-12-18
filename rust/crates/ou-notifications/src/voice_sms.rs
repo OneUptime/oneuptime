@@ -1781,6 +1781,12 @@ fn twilio_http_client(ca_bundle: Option<&OsStr>) -> Result<Client, String> {
         .cloned()
 }
 
+/// The client the server's own Twilio account is asked about on, as its sends go out
+/// (`TwilioHttpClient.create()`): with the file `TWILIO_CA_BUNDLE` names, when it names one.
+pub(crate) fn server_twilio_http_client() -> Result<Client, String> {
+    twilio_http_client(std::env::var_os(TWILIO_CA_BUNDLE).as_deref())
+}
+
 /// The contents of the file at `path`, read once per path, as Node's
 /// TwilioHttpClient keeps them; a file that could not be read is tried again.
 fn ca_bundle_contents(path: &OsStr) -> Result<Arc<[u8]>, String> {
@@ -1807,7 +1813,7 @@ fn read_as_node_does(path: &Path) -> Result<Vec<u8>, String> {
 /// An error of the file system as Node says it: `CODE: what libuv says,
 /// syscall 'path'`, an error Node has no name for being said by its number,
 /// as libuv says it.
-fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
+pub(crate) fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
     let said = node_errno_words(error).map_or_else(
         || {
             let number = error.raw_os_error().unwrap_or_default();
@@ -1819,6 +1825,12 @@ fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> Strin
         Some(path) => format!("{said}, {syscall} '{}'", path.display()),
         None => format!("{said}, {syscall}"),
     }
+}
+
+/// Node's code for the errno of `error` (`ENOENT`, `ECONNREFUSED`), when Node
+/// names it.
+pub(crate) fn node_error_code(error: &io::Error) -> Option<&'static str> {
+    node_errno_words(error).map(|(code, _)| code)
 }
 
 /// Node's code for the errno of `error`, and what libuv says of it, when
