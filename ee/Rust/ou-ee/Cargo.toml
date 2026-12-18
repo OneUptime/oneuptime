@@ -64,5 +64,6 @@ uuid.workspace = true
 hmac.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-model-hooks.workspace = true
 ou-testkit.workspace = true
 tempfile.workspace = true

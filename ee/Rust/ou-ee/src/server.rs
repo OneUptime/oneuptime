@@ -626,9 +626,13 @@ impl EnterpriseModule for OneUptimeEnterprise {
             token_signing_key: context.signing_key.clone(),
             public_url: public_url.clone(),
             store: Arc::new(
-                PgScimStore::new(context.datastores.postgres.clone(), billing)
-                    .with_encryption_secrets(scim_secret, scim_prev_secret)
-                    .with_mailer(shared_mailer, public_url),
+                PgScimStore::new(
+                    context.datastores.postgres.clone(),
+                    context.database.service(),
+                    billing,
+                )
+                .with_encryption_secrets(scim_secret, scim_prev_secret)
+                .with_mailer(shared_mailer, public_url),
             ),
         });
 

@@ -146,7 +146,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch; Node also read Azure's and Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -441,7 +441,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "The alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), NeuVector's open no case and add no risk, a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
@@ -507,11 +507,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "XcpNg:WarnExpiringApiTokens",
-        14440,
-        "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
     ),
 ];
 
