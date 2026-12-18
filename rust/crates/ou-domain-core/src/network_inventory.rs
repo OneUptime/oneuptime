@@ -3670,12 +3670,12 @@ async fn host_cloud_machine(
 ) -> Result<Json<Value>, DomainError> {
     let hid = parse_uuid(&id, "Invalid host ID.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_see(&state, "Host", &hid, &project_id, &props, "Host not found.").await?;
-    let _host = state
-        .store
-        .get_host(&project_id, &hid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
+    // As Node's `CloudHostLinks.vmOfHost`, the host is read as the caller: refused without
+    // permission to read hosts, and no machine for a host they do not see (another project's,
+    // or one its labels or owners keep from them), as Node answered rather than a 404.
+    if !caller_sees(&state, "Host", &hid, &project_id, &props).await? {
+        return Ok(Json(json!({ "machine": null })));
+    }
     let machine = state
         .store
         .get_host_cloud_machine(&project_id, &hid)

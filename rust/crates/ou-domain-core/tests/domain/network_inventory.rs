@@ -2580,7 +2580,8 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
 
 /// A host's cloud machine is the cloud resource it is, if any, under the key
 /// the Dashboard reads (`CloudHostMachineJSON`; Postgres links them as Node
-/// did, `cloud_host_links`); a host of another project is not found.
+/// did, `cloud_host_links`); a host of another project is none of the
+/// caller's, so it has none, as Node's `vmOfHost` answered.
 #[tokio::test]
 async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     let fx = Fixture::new()?;
@@ -2597,11 +2598,13 @@ async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "machine": machine }));
     }
-    fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
+    let reply = fx
+        .post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
         .by_owner()
         .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Host not found.");
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "machine": null }));
     Ok(())
 }
 

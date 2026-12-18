@@ -2114,6 +2114,41 @@ async fn a_host_and_the_cloud_vm_it_is_are_linked_as_node_linked_them() -> TestR
         .await?;
     assert_refused_reading(status, &body);
 
+    // The same machine in another project is none of the caller's: its host
+    // has no machine and its VM no host, as Node's reads in the caller's
+    // project found none, and the link here stands.
+    let their_host = h
+        .record(
+            "Host",
+            h.other_project,
+            &[&[("hostIdentifier", "'web-1.internal'")][..], &ec2[..]].concat(),
+        )
+        .await?;
+    let their_vm = h
+        .record(
+            "CloudResource",
+            h.other_project,
+            &[
+                ("resourceIdentifier", arn),
+                ("providerResourceId", arn),
+                ("cloudProvider", "'aws'"),
+                ("cloudResourceType", "'AWS::EC2::Instance'"),
+                ("cloudAccountId", "'123456789012'"),
+                ("cloudRegion", "'us-east-1'"),
+            ],
+        )
+        .await?;
+    let reply = h.post(&machine_of(their_host), &h.owner, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "machine": null })));
+    let reply = h.post(&host_of(their_vm), &h.owner, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "host": null })));
+    let (status, body) = h.post(&machine_of(host), &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["machine"]["cloudResourceId"], vm.to_string(), "{body}");
+    let (status, body) = h.post(&host_of(vm), &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["host"]["hostId"], host.to_string(), "{body}");
+
     // A second host claiming the same machine (a cloned image) links nothing,
     // either way.
     h.record(
