@@ -2670,6 +2670,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-monitor",
  "ou-notifications",
