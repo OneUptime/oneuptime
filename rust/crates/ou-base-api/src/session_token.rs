@@ -96,6 +96,8 @@ pub struct SsoSignIn {
     pub sso_provider_type: Option<String>,
     /// When it was given (`iat`), in ms.
     pub issued_at_ms: Option<f64>,
+    /// When it lapses (`exp`), in ms.
+    pub expires_at_ms: Option<f64>,
 }
 
 /// A session token as Node signs one (`JSONWebToken.signUserLoginToken`, from
@@ -280,6 +282,7 @@ pub fn decode_sso_sign_in(token: &str, key: &str, now_ms: i64) -> Result<SsoSign
             other => other.to_string(),
         }),
         issued_at_ms: finite(claims.get("iat")).map(|iat| iat * 1000.0),
+        expires_at_ms: finite(claims.get("exp")).map(|exp| exp * 1000.0),
     })
 }
 

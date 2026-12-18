@@ -2371,3 +2371,167 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
     assert_eq!(model.seen_tools.lock().len(), 3);
     Ok(())
 }
+
+/// A coding agent's run whose rule picked an LLM provider that is gone: its first call says, as
+/// a step of its task, which provider it uses instead - the project's own, as a coding agent's
+/// calls find one - and every call uses that one.
+#[tokio::test]
+async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_rules() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "unit-test-encryption-secret-provider-choice";
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'Provider choice', $2, true, 10000)"#,
+    )
+    .bind(project_id)
+    .bind(format!("provider-choice-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let provider = |name: &'static str, project: Option<Uuid>, is_global: bool| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isGlobalLlm", "isDefault")
+                   VALUES ($1, 1, $2, $3, $4, 'OpenAI', 'gpt-4o-mini', $5, false)"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(format!("provider-{id}"))
+            .bind(is_global)
+            .execute(&pool)
+            .await
+            .map(|_| id)
+        }
+    };
+    provider("Global model", None, true).await?;
+    let own = provider("Team Anthropic", Some(project_id), false).await?;
+    let picked = provider("Rule's provider", Some(project_id), false).await?;
+    sqlx::query(r#"UPDATE "LlmProvider" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(picked)
+        .execute(&pool)
+        .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "provider-choice-runner-key-0123456789ab";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, secret))
+    .execute(&pool)
+    .await?;
+    // A project's Runner works for the repositories that pick it.
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', $4)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("repo-{repository_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+    let pipelines =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(secret, None));
+    let run_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        run_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Running",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.ai_agent_id = Some(runner_id.to_string());
+    run.started_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+    run.llm_provider_id = Some(picked.to_string());
+    pipelines.create_run(run).await?;
+
+    let crud = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            hooks: ou_db_pg::PgHookRegistry::new(),
+            ..ou_db_pg::PgServiceConfig::default()
+        },
+    ));
+    let ai_store = Arc::new(ou_ai::store::pg::PgAiStore::new(pool.clone(), crud));
+    let usage = ou_ai::usage::AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let ai_billing = ou_ai::billing::AiBilling::new(
+        ai_store.clone(),
+        ou_ai::billing::RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let model = Arc::new(RecordingLlm::default());
+    let service = Arc::new(AiService::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        usage,
+        ai_billing.clone(),
+        model.clone(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        model.clone(),
+        pipelines.clone(),
+    )
+    .with_project_llm(service)
+    .with_log_store(ai_store.clone())
+    .with_llm_provider_store(ai_store.clone())
+    .with_live_billing(ai_billing, ai_store.clone());
+    let app = build_app_pipelines_router(Arc::new(state));
+
+    for _ in 0..2 {
+        let (st, reply) = post_json(
+            &app,
+            "/api/ai-agent-data/llm-completion",
+            completion_request(runner_id, runner_key, run_id),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{reply}");
+    }
+    // Said once, on the first call.
+    let said: Vec<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "resultSummary" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'ProgressLog'"#,
+    )
+    .bind(run_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        said,
+        vec![Some(json!({
+            "message": "Using Team Anthropic, the project's default LLM provider, because the rule's provider is no longer available",
+            "severity": "Warning",
+            "llmProvider": {
+                "source": "ProjectDefault",
+                "providerName": "Team Anthropic",
+                "fallbackReason": "Unavailable"
+            }
+        }))]
+    );
+    // Both calls on the project's own provider, as a coding agent's calls find one.
+    let used: Vec<Option<Uuid>> =
+        sqlx::query_scalar(r#"SELECT "llmProviderId" FROM "LlmLog" WHERE "aiRunId" = $1"#)
+            .bind(run_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(used, vec![Some(own), Some(own)]);
+    Ok(())
+}

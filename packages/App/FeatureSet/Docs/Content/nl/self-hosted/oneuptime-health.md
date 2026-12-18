@@ -172,7 +172,7 @@ Kijk welke containers verbindingen vasthouden, in welke toestand, en welke query
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Heeft OneUptime meer verbindingen nodig, stel `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` dan hoger in dan 20, de standaardwaarde, en houd de pool van elke container binnen de `max_connections` van PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Voer daarna `npm start` uit.
+Heeft OneUptime meer verbindingen nodig, stel `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` dan hoger in dan 50, de standaardwaarde, en houd de pool van elke container binnen de `max_connections` van PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Voer daarna `npm start` uit.
 @tab Kubernetes
 Kijk welke pods verbindingen vasthouden, in welke toestand, en welke query's het langst lopen:
 
@@ -406,7 +406,7 @@ Start de replica, of corrigeer het adres ervan, en voer daarna `helm upgrade` ui
 
 ### PostgreSQL-sessie-instellingen
 
-OneUptime vraagt PostgreSQL bij het verbinden om `lock_timeout` en `jit=off`. Een connection pooler vóór PostgreSQL, zoals uw eigen PgBouncer, heeft ze laten vallen, dus een query kan eindeloos op een lock wachten.
+Met `DATABASE_LOCK_TIMEOUT_MS` en `DATABASE_DISABLE_JIT` ingesteld vraagt OneUptime PostgreSQL bij het verbinden om `lock_timeout` en `jit=off`. Een connection pooler vóór PostgreSQL, zoals uw eigen PgBouncer, heeft ze laten vallen, dus een query kan eindeloos op een lock wachten.
 
 :::tabs
 @tab Docker Compose

@@ -6,6 +6,7 @@ import {
   SIGN_UP_SSO_REQUIRED_TEST_ID,
   SIGN_UP_SWITCH_TEST_ID,
 } from "./AuthenticationSwitchesCopy";
+import BlockedEmailDomainsCard from "./BlockedEmailDomainsCard";
 import InviteSuggestionsCard from "./InviteSuggestionsCard";
 import MasterAdminTwoFactorCard from "./MasterAdminTwoFactorCard";
 import { SIGN_UP_WHILE_SSO_REQUIRED } from "../SSO/SsoSettingsCopy";
@@ -24,14 +25,18 @@ import { useTranslation } from "react-i18next";
 
 /*
  * Settings > Authentication: five instance-wide switches, each saving the
- * moment it is flipped (the shared ModelSwitchCard, through AdminModelAPI).
- * Each used to be a card whose Edit dialog held the one switch.
+ * moment it is flipped (the shared ModelSwitchCard, through AdminModelAPI),
+ * and the email domains nobody signs up with. Each switch used to be a card
+ * whose Edit dialog held the one switch.
  *
  *   - Sign Up: "Let people sign up", on while GlobalConfig.disableSignup is
  *     false. People invited to a project can create their account either
  *     way (the /signup route lets them in), so it locks nobody out. While
  *     the server requires SSO nobody signs up, whatever it says
  *     (SsoRequiredSignIn), and a line under it says so.
+ *   - Blocked Email Domains: the email domains nobody signs up with
+ *     (GlobalConfig.blockedEmailDomains), one a line, edited in a dialog.
+ *     A card of its own (BlockedEmailDomainsCard).
  *   - Sign-In Links: "Let people sign in with an emailed link", on while
  *     GlobalConfig.disableMagicLinkLogin is false (Common/Types/Accounts/
  *     MagicLink). Turned off, the sign-in page stops offering them and links
@@ -127,6 +132,8 @@ const Settings: FunctionComponent = (): ReactElement => {
         }}
         dataTestId={SIGN_UP_SWITCH_TEST_ID}
       />
+
+      <BlockedEmailDomainsCard />
 
       <ModelSwitchCard<GlobalConfig>
         modelType={GlobalConfig}
