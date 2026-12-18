@@ -2,7 +2,8 @@
 //! pure gate ingest (which stamps the queue's entity key on a row) and discovery (which
 //! creates the queue's row) both run, so the two never disagree. [`resolve_messaging_span`]
 //! answers "which destination does this messaging span publish to, consume from or settle
-//! on?". The datapoint half waits for the metric catalog.
+//! on?", [`resolve_messaging_metric_datapoint`] "which destination does this broker or
+//! messaging-client datapoint describe?".
 //!
 //! Every messaging attribute is still "development", so real telemetry mixes five naming
 //! generations and each concept is read from several keys, newest first. Span names are
@@ -12,7 +13,13 @@
 //! it, an array as its JSON), so a row resolved at ingest and read back from the table give
 //! the same answer.
 
-use crate::identity::{azure_namespace_from_host, has_control_character};
+use crate::identity::{
+    azure_namespace_from_host, canonicalize_broker_scope, has_control_character,
+};
+use crate::metric_catalog::{
+    message_queue_metric_descriptors_by_name, messaging_sdk_metric_system, MetricDescriptor, Signal,
+};
+use crate::metric_catalog_data::MESSAGE_QUEUE_METRICS;
 use crate::system::{
     is_excluded_messaging_system, messaging_broker_scope, normalize_messaging_system, BrokerScope,
 };
@@ -261,6 +268,58 @@ pub fn messaging_resolver_input_attributes() -> Vec<&'static str> {
     add(&MESSAGING_BROKER_SCOPE_ADDRESS_ATTRIBUTES);
     add(&MESSAGING_DIRECTION_ATTRIBUTES);
     add(&MESSAGING_CONSUMER_GROUP_ATTRIBUTES);
+    keys
+}
+
+/// `MESSAGE_QUEUE_METRIC_ADDRESS_ATTRIBUTES`: the reporting broker of a curated metric, when a
+/// Prometheus scrape stamps its target on the resource.
+pub const MESSAGE_QUEUE_METRIC_ADDRESS_ATTRIBUTES: [AddressAttribute; 1] = [AddressAttribute {
+    address: "resource.server.address",
+    port: Some("resource.server.port"),
+}];
+
+/// `MESSAGING_METRIC_RESOLVER_INPUT_ATTRIBUTES`: every key
+/// [`resolve_messaging_metric_datapoint`] reads to find a datapoint's queue - the span keys,
+/// each curated metric's destination, scope and required keys, and the reporting broker's
+/// address. What discovery groups by.
+pub fn messaging_metric_resolver_input_attributes() -> Vec<&'static str> {
+    let mut keys = messaging_resolver_input_attributes();
+    let mut add = |key: &'static str| {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    for descriptor in &MESSAGE_QUEUE_METRICS {
+        descriptor
+            .destination_attributes
+            .iter()
+            .for_each(|key| add(key));
+        descriptor.scope_attributes.iter().for_each(|key| add(key));
+        descriptor
+            .required_attributes
+            .iter()
+            .for_each(|(key, _)| add(key));
+    }
+    for attribute in MESSAGE_QUEUE_METRIC_ADDRESS_ATTRIBUTES {
+        add(attribute.address);
+        if let Some(port) = attribute.port {
+            add(port);
+        }
+    }
+    keys
+}
+
+/// `MESSAGE_QUEUE_METRIC_EXCLUDED_SERIES_ATTRIBUTES`: the keys that mark a curated metric's
+/// finer-grained repeat - read only to drop a datapoint, never grouped by.
+pub fn message_queue_metric_excluded_series_attributes() -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> = Vec::new();
+    for descriptor in &MESSAGE_QUEUE_METRICS {
+        for key in descriptor.exclude_series_with_attributes {
+            if !keys.contains(key) {
+                keys.push(key);
+            }
+        }
+    }
     keys
 }
 
@@ -1275,38 +1334,69 @@ fn finish_destination(system: &str, normalized: Option<&NormalizedDestination>) 
         .then_some(destination)
 }
 
-/// `hasJoinedRabbitMqNaming` for a span: it carries `messaging.operation.type`, and it is not
-/// RabbitMQ.Client for .NET's, which names the exchange alone.
-fn has_joined_rabbitmq_naming(get: AttributeGetter) -> bool {
-    if read_text(get, OPERATION_TYPE_ATTRIBUTE).is_none() {
+/// What is being resolved (`MessagingSignal`): a span, or a metric datapoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Span,
+    Datapoint,
+}
+
+/// `hasJoinedRabbitMqNaming`: it carries a 1.26+ operation key (a span the operation type, a
+/// datapoint the operation name too), and it is not RabbitMQ.Client for .NET's, which names
+/// the exchange alone.
+fn has_joined_rabbitmq_naming(get: AttributeGetter, source: Source) -> bool {
+    let evidence: &[&str] = match source {
+        Source::Span => &[OPERATION_TYPE_ATTRIBUTE],
+        Source::Datapoint => &[OPERATION_TYPE_ATTRIBUTE, OPERATION_NAME_ATTRIBUTE],
+    };
+    if read_first_text(get, evidence).is_none() {
         return false;
     }
     read_text(get, MESSAGING_PROTOCOL_NAME_ATTRIBUTE)
         .is_none_or(|protocol| protocol.to_lowercase() != RABBITMQ_DOTNET_CLIENT_PROTOCOL)
 }
 
-/// `resolveFromAttributes` for a span.
-fn resolve_span_attributes(
-    get: AttributeGetter,
+/// How to read one span's or datapoint's attributes (`AttributeResolution`).
+struct AttributeResolution {
     kind: Option<SpanKind>,
+    /// A datapoint's direction as its metric's name states it.
+    direction_hint: MessagingDirection,
+    source: Source,
+    /// The system a metric's name implies, used only when it carries no `messaging.system`.
+    system_hint: Option<&'static str>,
+}
+
+/// `resolveFromAttributes`.
+fn resolve_from_attributes(
+    get: AttributeGetter,
+    resolution: &AttributeResolution,
 ) -> Option<ResolvedMessagingDestination> {
     if !has_messaging_trigger(get) {
         return None;
     }
-    let system = resolve_system(get)?;
+    let system = resolve_system(get).or_else(|| {
+        resolution
+            .system_hint
+            .filter(|_| read_text(get, MESSAGING_SYSTEM_ATTRIBUTE).is_none())
+            .map(str::to_string)
+    })?;
     if has_temporary_flag(get) {
         return None;
     }
     let (selected, parse_rabbitmq_addressing) = select_destination(&system, get)?;
-    let direction = resolve_direction(get, &system, kind);
-    let joined = || has_joined_rabbitmq_naming(get);
+    let direction = if resolution.direction_hint != MessagingDirection::Unknown {
+        resolution.direction_hint
+    } else {
+        resolve_direction(get, &system, resolution.kind)
+    };
+    let joined = || has_joined_rabbitmq_naming(get, resolution.source);
     let naming = (system == "rabbitmq" && parse_rabbitmq_addressing).then(|| RabbitMqNaming {
         routing_key: read_first_text(get, &RABBITMQ_ROUTING_KEY_ATTRIBUTES),
         consumer_side: matches!(
             direction,
             MessagingDirection::Consume | MessagingDirection::Settle
         ),
-        routing_key_reported: true,
+        routing_key_reported: resolution.source == Source::Span,
         has_joined_naming: &joined,
     });
     let normalized = normalize_destination_for_system(&system, &selected, naming.as_ref());
@@ -1340,5 +1430,118 @@ pub fn resolve_messaging_span(
     if kind == Some(SpanKind::Server) {
         return None;
     }
-    resolve_span_attributes(get, kind)
+    resolve_from_attributes(
+        get,
+        &AttributeResolution {
+            kind,
+            direction_hint: MessagingDirection::Unknown,
+            source: Source::Span,
+            system_hint: None,
+        },
+    )
+}
+
+/// `directionFromMetricName`: the words of a metric's name that say which way its messages go.
+fn direction_from_metric_name(metric_name: &str) -> MessagingDirection {
+    for word in metric_name.split(['.', '_', '/']) {
+        match word {
+            "sent" | "send" | "publish" | "published" => return MessagingDirection::Publish,
+            "consumed" | "consume" | "receive" | "received" | "receiver" | "process"
+            | "processed" => return MessagingDirection::Consume,
+            "settle" | "settlement" => return MessagingDirection::Settle,
+            _ => {}
+        }
+    }
+    MessagingDirection::Unknown
+}
+
+/// `directionFromSignal`.
+fn direction_from_signal(signal: Signal) -> MessagingDirection {
+    match signal {
+        Signal::Published => MessagingDirection::Publish,
+        Signal::Consumed => MessagingDirection::Consume,
+        _ => MessagingDirection::Unknown,
+    }
+}
+
+/// `matchesRequiredAttributes`: every required attribute there with an accepted value.
+fn matches_required_attributes(descriptor: &MetricDescriptor, get: AttributeGetter) -> bool {
+    descriptor
+        .required_attributes
+        .iter()
+        .all(|(key, accepted)| {
+            read_text(get, key).is_some_and(|value| {
+                let lower = value.to_lowercase();
+                accepted
+                    .iter()
+                    .any(|candidate| candidate.to_lowercase() == lower)
+            })
+        })
+}
+
+/// `resolveCatalogDatapoint`: a curated broker metric's queue - its system's, its destination
+/// keys', named exactly as the broker names it.
+fn resolve_catalog_datapoint(
+    descriptor: &MetricDescriptor,
+    get: AttributeGetter,
+) -> Option<ResolvedMessagingDestination> {
+    if !matches_required_attributes(descriptor, get) {
+        return None;
+    }
+    // A finer-grained repeat of the metric counts toward no queue.
+    if read_first_text(get, descriptor.exclude_series_with_attributes).is_some() {
+        return None;
+    }
+    let raw = read_first_text(get, descriptor.destination_attributes)?;
+    // A broker names its queues exactly: no RabbitMQ exchange:key parsing.
+    let normalized = normalize_destination_for_system(descriptor.system, &raw, None);
+    let destination = finish_destination(descriptor.system, normalized.as_ref())?;
+    let normalized = normalized?;
+    let broker_scope = if descriptor.scope_attributes.is_empty() {
+        String::new()
+    } else {
+        canonicalize_broker_scope(
+            descriptor.system,
+            read_first_text(get, descriptor.scope_attributes).as_deref(),
+        )
+        .unwrap_or_default()
+    };
+    Some(ResolvedMessagingDestination {
+        system: descriptor.system.to_string(),
+        destination,
+        broker_scope,
+        broker_address: resolve_broker_address(get, &MESSAGE_QUEUE_METRIC_ADDRESS_ATTRIBUTES),
+        direction: direction_from_signal(descriptor.signal),
+        consumer_group: clamp_display(normalized.consumer_group.as_deref()),
+        is_dead_letter: normalized.is_dead_letter,
+    })
+}
+
+/// `resolveMessagingMetricDatapoint`: the destination a broker or messaging-client datapoint
+/// describes, or none. A curated broker metric is read by its catalog entries; any other by
+/// its attributes, as a span is.
+pub fn resolve_messaging_metric_datapoint(
+    metric_name: &str,
+    get: AttributeGetter,
+) -> Option<ResolvedMessagingDestination> {
+    let metric_name = text::trim(metric_name).to_lowercase();
+    let descriptors = if metric_name.is_empty() {
+        Vec::new()
+    } else {
+        message_queue_metric_descriptors_by_name(&metric_name)
+    };
+    if !descriptors.is_empty() {
+        return descriptors
+            .iter()
+            .find_map(|descriptor| resolve_catalog_datapoint(descriptor, get));
+    }
+    resolve_from_attributes(
+        get,
+        &AttributeResolution {
+            kind: None,
+            direction_hint: direction_from_metric_name(&metric_name),
+            source: Source::Datapoint,
+            system_hint: messaging_sdk_metric_system(&metric_name),
+        },
+    )
 }

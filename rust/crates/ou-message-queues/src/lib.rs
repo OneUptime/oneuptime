@@ -3,6 +3,8 @@
 //! sightings the same queue. Pure: no IO, so the ingest, the jobs and the routes share it.
 
 pub mod identity;
+pub mod metric_catalog;
+pub mod metric_catalog_data;
 pub mod resolver;
 pub mod system;
 pub mod text;

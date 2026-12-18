@@ -12,8 +12,9 @@ use ou_message_queues::identity::{
     MessageQueueIdentity,
 };
 use ou_message_queues::resolver::{
-    has_messaging_trigger, is_temporary_messaging_destination, messaging_resolver_input_attributes,
-    resolve_messaging_span, ResolvedMessagingDestination,
+    has_messaging_trigger, is_temporary_messaging_destination,
+    messaging_metric_resolver_input_attributes, messaging_resolver_input_attributes,
+    resolve_messaging_metric_datapoint, resolve_messaging_span, ResolvedMessagingDestination,
 };
 use ou_message_queues::system::{
     is_excluded_messaging_system, is_known_messaging_system, messaging_broker_scope,
@@ -268,6 +269,55 @@ fn the_span_input_attributes_are_node_s() -> TestResult {
     assert_eq!(
         json!(messaging_resolver_input_attributes()),
         node["inputAttributes"]["spans"]
+    );
+    Ok(())
+}
+
+#[test]
+fn every_datapoint_names_the_queue_node_found() -> TestResult {
+    let inputs = messaging_metric_resolver_input_attributes();
+    let mut failures = Vec::new();
+    for case in section("metrics")? {
+        let name = text(&case["name"]);
+        let metric_name = text(&case["metricName"]);
+        let attributes = case["attributes"].as_object().cloned().unwrap_or_default();
+        let get = |key: &str| attributes.get(key).and_then(stored_text);
+        let resolved = resolved_json(resolve_messaging_metric_datapoint(metric_name, &get));
+        if resolved != case["resolved"] {
+            failures.push(format!("{name}: {resolved} != {}", case["resolved"]));
+        }
+        let stored: std::collections::HashMap<&str, String> = inputs
+            .iter()
+            .map(|key| {
+                (
+                    *key,
+                    attributes
+                        .get(*key)
+                        .and_then(stored_text)
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        let get_stored = |key: &str| stored.get(key).cloned();
+        let stored_resolved =
+            resolved_json(resolve_messaging_metric_datapoint(metric_name, &get_stored));
+        if stored_resolved != case["storedResolved"] {
+            failures.push(format!(
+                "{name} (stored): {stored_resolved} != {}",
+                case["storedResolved"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn the_datapoint_input_attributes_are_node_s() -> TestResult {
+    let node: Value = serde_json::from_str(NODE)?;
+    assert_eq!(
+        json!(messaging_metric_resolver_input_attributes()),
+        node["inputAttributes"]["metrics"]
     );
     Ok(())
 }
