@@ -107,6 +107,7 @@ pub use routes::{
     CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
 };
 pub use writes::{
+    read_task_branch, read_task_message, AgentTaskStarted, PreparedTask,
     CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
     CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
@@ -309,6 +310,42 @@ impl CodeTaskApiState {
         message: &str,
     ) -> Result<(Uuid, String), DbError> {
         writes::start_for(self, props, project_id, repository_id, message).await
+    }
+
+    /// The task an agent asks for in the repository `repository_id` (MCP's `start_code_task`),
+    /// about the incidents and alerts `records` names: refused as asking in Code is refused,
+    /// and ready to start once the agent's own checks pass ([`Self::start_prepared_task`]).
+    pub async fn prepare_agent_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        records: &[(&'static str, Uuid)],
+    ) -> Result<PreparedTask, DbError> {
+        writes::prepare_for_agent(self, props, project_id, repository_id, records).await
+    }
+
+    /// Starts the task [`Self::prepare_agent_task`] prepared, asking `message`, from
+    /// `picked_branch` unless it is the main branch, on behalf of the insight `insight`.
+    pub async fn start_prepared_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        prepared: PreparedTask,
+        message: &str,
+        picked_branch: Option<String>,
+        insight: Option<Uuid>,
+    ) -> Result<AgentTaskStarted, DbError> {
+        writes::start_prepared(
+            self,
+            props,
+            project_id,
+            prepared,
+            message,
+            picked_branch,
+            insight,
+        )
+        .await
     }
 }
 
