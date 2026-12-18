@@ -5,7 +5,7 @@
 
 use crate::catalog::{ConnectorDefinition, ConnectorField, FieldKind, Provider};
 use crate::transport::ConnectorTransport;
-use crate::{connector, is_read_by_this_server, BlockingSettings, ConnectorSettings};
+use crate::{connector, is_tested_by_this_server, BlockingSettings, ConnectorSettings};
 use ou_security::log_parsers::js::js_trim;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -216,7 +216,7 @@ pub async fn validate_settings(
         "Credentials",
         true,
     )?;
-    if is_read_by_this_server(settings.provider) {
+    if is_tested_by_this_server(settings.provider) {
         connector(settings.provider, Arc::clone(transport))
             .and_then(|connector| connector.validate_settings(&settings))
             .map_err(|error| error.message().to_owned())?;
