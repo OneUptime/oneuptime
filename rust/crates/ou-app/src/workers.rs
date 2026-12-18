@@ -726,6 +726,12 @@ fn executor_deps_watching(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
             ),
+        )))
+        .with_workspace_app_source(Some(Arc::new(
+            ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+                composition.datastores.postgres.clone(),
+                |name| composition.env.get(name).map(str::to_string),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
@@ -1352,8 +1358,20 @@ fn pull_request_sync(
         Some(ai_service),
         crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
     ));
-    if let Some(github_app) = crate::features::github_app(env) {
-        sync = sync.with_github_app(Arc::new(github_app));
+    let github_app = crate::features::github_app(env).map(Arc::new);
+    // What a merged or closed pull request teaches its repository is kept in the shared cache.
+    sync = sync.with_lessons(
+        ou_ai::code_fix::lessons::capture::LessonCapture::new(
+            ou_ai::code_fix::lessons::store::LessonStore::new(
+                composition.datastores.cache_backend(),
+            ),
+            composition.datastores.postgres.clone(),
+            composition.database.service(),
+        )
+        .with_github_app(github_app.clone()),
+    );
+    if let Some(github_app) = github_app {
+        sync = sync.with_github_app(github_app);
     }
     sync
 }

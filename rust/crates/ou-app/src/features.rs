@@ -1464,6 +1464,13 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
         ),
     ));
+    // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
+    let state = state.with_workspace_app_source(Arc::new(
+        ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+            context.datastores.postgres.clone(),
+            |name| context.env.get(name).map(str::to_string),
+        ),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -2125,6 +2132,11 @@ fn ai(
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
     // Testing a provider the project added is held back from a trial without a card.
     .with_trial_gate(context.database.trial_gate())
+    // A coding agent is told what OneUptime remembers of the repository it works in, from the
+    // lessons kept in the shared cache (#14464).
+    .with_lesson_store(ou_ai::code_fix::lessons::store::LessonStore::new(
+        context.datastores.cache_backend(),
+    ))
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)

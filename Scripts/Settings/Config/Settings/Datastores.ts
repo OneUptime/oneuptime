@@ -714,7 +714,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. Unset or 0, no limit.",
+        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. The queue's listeners and the sessions that hold a job's lock keep theirs open. 0, no limit.",
+      defaultValue: "300000",
       min: 0,
     },
     {

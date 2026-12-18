@@ -531,6 +531,16 @@ pub enum DropFilterAction {
     Sample,
 }
 
+impl DropFilterAction {
+    /// The action as Node names it (`LogDropFilterAction`): `drop` or `sample`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drop => "drop",
+            Self::Sample => "sample",
+        }
+    }
+}
+
 /// Configured log or trace drop filter rule.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -643,14 +653,24 @@ impl LogDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
-        Self::should_drop_log_with(log, filters, &mut random_unit_fn)
+        Self::dropping_filter_with(log, filters, &mut random_unit_fn).is_some()
     }
 
-    fn should_drop_log_with(
+    /// The filter that drops `log`, if one does: what a drop is counted under, by project and
+    /// filter (`recordDrop`).
+    pub fn dropping_filter<'a, F: FnMut() -> f64>(
         log: &LogItemV3,
-        filters: &[CompiledDropFilter],
+        filters: &'a [CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> Option<&'a CompiledDropFilter> {
+        Self::dropping_filter_with(log, filters, &mut random_unit_fn)
+    }
+
+    fn dropping_filter_with<'a>(
+        log: &LogItemV3,
+        filters: &'a [CompiledDropFilter],
         random_unit_fn: &mut dyn FnMut() -> f64,
-    ) -> bool {
+    ) -> Option<&'a CompiledDropFilter> {
         for f in filters {
             if !evaluate_filter(log, &f.compiled) {
                 continue;
@@ -661,15 +681,15 @@ impl LogDropFilterService {
                 continue;
             }
             match f.rule.action {
-                DropFilterAction::Drop => return true,
+                DropFilterAction::Drop => return Some(f),
                 DropFilterAction::Sample => {
                     if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
-                        return true;
+                        return Some(f);
                     }
                 }
             }
         }
-        false
+        None
     }
 }
 
@@ -700,28 +720,38 @@ impl TraceDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
-        Self::should_drop_span_with(span, filters, &mut random_unit_fn)
+        Self::dropping_filter_with(span, filters, &mut random_unit_fn).is_some()
     }
 
-    fn should_drop_span_with(
+    /// The filter that drops `span`, if one does: what a drop is counted under, by project and
+    /// filter (`recordDrop`).
+    pub fn dropping_filter<'a, F: FnMut() -> f64>(
         span: &SpanItemV3,
-        filters: &[CompiledDropFilter],
+        filters: &'a [CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> Option<&'a CompiledDropFilter> {
+        Self::dropping_filter_with(span, filters, &mut random_unit_fn)
+    }
+
+    fn dropping_filter_with<'a>(
+        span: &SpanItemV3,
+        filters: &'a [CompiledDropFilter],
         random_unit_fn: &mut dyn FnMut() -> f64,
-    ) -> bool {
+    ) -> Option<&'a CompiledDropFilter> {
         for f in filters {
             if !evaluate_filter(span, &f.compiled) {
                 continue;
             }
             match f.rule.action {
-                DropFilterAction::Drop => return true,
+                DropFilterAction::Drop => return Some(f),
                 DropFilterAction::Sample => {
                     if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
-                        return true;
+                        return Some(f);
                     }
                 }
             }
         }
-        false
+        None
     }
 }
 

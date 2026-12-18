@@ -914,6 +914,12 @@ pub async fn execute_run(deps: &ExecuteDeps, run_id: &str) -> Result<ExecuteOutc
     if !locked {
         return Ok(ExecuteOutcome::Nothing);
     }
+    // Idle while the run reads the tool or imports: PostgreSQL must not end the session,
+    // and free the lock, before the run is done (#14725).
+    if let Err(error) = ou_db_pg::session::keep_while_idle(&mut lock).await {
+        lock.close_on_drop();
+        return Err(database_error(&error));
+    }
     let outcome = match find_run_by_id(&deps.pool, run_id).await {
         Ok(Some(run)) if run.status == ToolImportRunStatus::Reading.as_str() => {
             read_run(deps, &run).await
@@ -924,10 +930,18 @@ pub async fn execute_run(deps: &ExecuteDeps, run_id: &str) -> Result<ExecuteOutc
         Ok(_) => Ok(ExecuteOutcome::Nothing),
         Err(error) => Err(error),
     };
-    let _ = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+    let freed = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
         .bind(&key)
         .execute(&mut *lock)
         .await;
+    if freed.is_err()
+        || ou_db_pg::session::stop_keeping_while_idle(&mut lock)
+            .await
+            .is_err()
+    {
+        // A connection closed frees what its session holds.
+        lock.close_on_drop();
+    }
     outcome
 }
 
