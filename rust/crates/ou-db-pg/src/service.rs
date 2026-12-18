@@ -3268,14 +3268,38 @@ fn like_matches_ci(haystack: &str, pattern: &str) -> bool {
     pi == p.len()
 }
 
+/// The value a sort item orders `row` by: its column, or a related record's, read through the
+/// related rows the row holds.
+fn sort_value<'a>(row: &'a PgRow, item: &SortItem) -> Option<&'a Value> {
+    let mut path = item
+        .relations
+        .iter()
+        .map(String::as_str)
+        .chain([item.column.as_str()]);
+    let mut value = row.get(path.next()?)?;
+    for key in path {
+        value = value.get(key)?;
+    }
+    Some(value)
+}
+
 fn compare_rows(a: &PgRow, b: &PgRow, sort_items: &[SortItem]) -> std::cmp::Ordering {
     for item in sort_items {
-        let va = a.get(&item.column);
-        let vb = b.get(&item.column);
+        let va = sort_value(a, item).filter(|value| !value.is_null());
+        let vb = sort_value(b, item).filter(|value| !value.is_null());
+        // Where a record holding no value goes: where the sort says, else where Postgres puts
+        // it - last ascending, first descending.
+        let nulls_first = match item.nulls {
+            Some(crate::query::SortNulls::First) => true,
+            Some(crate::query::SortNulls::Last) => false,
+            None => item.direction == SortDirection::Desc,
+        };
         let ord = match (va, vb) {
-            (None | Some(Value::Null), None | Some(Value::Null)) => std::cmp::Ordering::Equal,
-            (None | Some(Value::Null), _) => std::cmp::Ordering::Greater,
-            (_, None | Some(Value::Null)) => std::cmp::Ordering::Less,
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) if nulls_first => return std::cmp::Ordering::Less,
+            (None, Some(_)) => return std::cmp::Ordering::Greater,
+            (Some(_), None) if nulls_first => return std::cmp::Ordering::Greater,
+            (Some(_), None) => return std::cmp::Ordering::Less,
             (Some(Value::Number(na)), Some(Value::Number(nb))) => na
                 .as_f64()
                 .unwrap_or(0.0)
@@ -12304,8 +12328,10 @@ mod tests {
 
         // Sort: nulls last, false before true, text by text, equal rows equal.
         let asc = [SortItem {
+            relations: Vec::new(),
             column: "v".into(),
             direction: SortDirection::Asc,
+            nulls: None,
         }];
         let cmp = |a: Value, b: Value| {
             compare_rows(&row_of(json!({"v": a})), &row_of(json!({"v": b})), &asc)
