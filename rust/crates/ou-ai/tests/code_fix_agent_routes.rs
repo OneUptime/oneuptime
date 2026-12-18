@@ -2491,12 +2491,11 @@ async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_r
         }))]
     );
     // Both calls on the project's own provider, as a coding agent's calls find one.
-    let used: Vec<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "llmProviderId" FROM "LlmLog" WHERE "aiRunId" = $1"#,
-    )
-    .bind(run_id)
-    .fetch_all(&pool)
-    .await?;
+    let used: Vec<Option<Uuid>> =
+        sqlx::query_scalar(r#"SELECT "llmProviderId" FROM "LlmLog" WHERE "aiRunId" = $1"#)
+            .bind(run_id)
+            .fetch_all(&pool)
+            .await?;
     assert_eq!(used, vec![Some(own), Some(own)]);
     Ok(())
 }

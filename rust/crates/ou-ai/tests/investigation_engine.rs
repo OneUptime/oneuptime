@@ -535,6 +535,8 @@ async fn a_run_says_which_llm_provider_it_uses_when_its_rule_picked_one() -> Tes
     let calls = llm.seen.lock().clone();
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|call| call.llm_provider_id.is_none()));
+    Ok(())
+}
 
 /// The model service with the server's hooks of `AIRun`, as the workers write through it.
 fn model_service(pool: &PgPool) -> Result<Arc<PgService>, Failure> {

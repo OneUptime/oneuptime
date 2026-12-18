@@ -270,7 +270,7 @@ pub struct InvestigationServices {
 }
 
 /// A claimed run, and what it investigates.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct InvestigationToRun {
     /// `AIRun._id`, whose status is `Running`.
     pub run_id: Uuid,

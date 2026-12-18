@@ -309,7 +309,8 @@ impl RuleLlmProviderChoice {
                 .copied()
                 .cloned()
         });
-        let llm_provider_id = decided_id.filter(|_| decision.source == Some(LlmProviderSource::RulePick));
+        let llm_provider_id =
+            decided_id.filter(|_| decision.source == Some(LlmProviderSource::RulePick));
         let activity = LlmProviderActivity::of(picked_provider_id, &decision);
         Self {
             decision,
@@ -323,13 +324,18 @@ impl RuleLlmProviderChoice {
     /// The `ProgressLog` event's result summary a run records for its choice, or `None` when no
     /// rule picked a provider (`getEventSummary`).
     pub fn event_summary(&self) -> Option<Value> {
-        self.activity.as_ref().map(LlmProviderActivity::event_summary)
+        self.activity
+            .as_ref()
+            .map(LlmProviderActivity::event_summary)
     }
 
     /// What a run says when its rule's pick was not used and the provider it did use, `used`,
     /// was resolved some other way, as a coding agent's run resolves it
     /// (`getFallbackActivity`).
-    pub fn fallback_activity(&self, used: Option<&LlmProviderRecord>) -> Option<LlmProviderActivity> {
+    pub fn fallback_activity(
+        &self,
+        used: Option<&LlmProviderRecord>,
+    ) -> Option<LlmProviderActivity> {
         let activity = self.activity.clone()?;
         let Some(fallback_reason) = self.decision.fallback_reason else {
             return Some(activity);

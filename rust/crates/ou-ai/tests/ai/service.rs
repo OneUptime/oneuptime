@@ -524,9 +524,7 @@ async fn said(
     (choice.event_summary(), choice.llm_provider_id, used)
 }
 
-async fn a_rules_provider_is_used_or_another_and_the_run_says_which(
-    stores: &Stores,
-) -> TestResult {
+async fn a_rules_provider_is_used_or_another_and_the_run_says_which(stores: &Stores) -> TestResult {
     stores
         .add_project(PROJECT, &billed_project(0, false))
         .await?;
@@ -585,7 +583,10 @@ async fn a_rules_provider_is_used_or_another_and_the_run_says_which(
         choice.decision.fallback_reason,
         Some(LlmProviderFallbackReason::CreditsUsedUp)
     );
-    assert_eq!(choice.decision.source, Some(LlmProviderSource::ProjectDefault));
+    assert_eq!(
+        choice.decision.source,
+        Some(LlmProviderSource::ProjectDefault)
+    );
     assert_eq!(choice.llm_provider_id, None);
     assert_eq!(
         choice.activity.map(|activity| activity.describe_in_english()),
@@ -649,8 +650,7 @@ async fn a_pick_the_credits_stop_stays_without_an_own_default_and_is_refused() -
 }
 
 #[tokio::test]
-async fn a_pick_the_daily_spend_limit_stops_falls_back_to_the_projects_own_default() -> TestResult
-{
+async fn a_pick_the_daily_spend_limit_stops_falls_back_to_the_projects_own_default() -> TestResult {
     let stores = Stores::memory();
     let mut row = billed_project(10_000, false);
     row.ai.ai_daily_spend_limit_in_usd = Some(1);

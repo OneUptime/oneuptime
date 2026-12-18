@@ -50,8 +50,8 @@ use crate::telemetry::{
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::usage::{
-    is_billed_on, project_daily_limit_message, record_ai_token_limit_run_error, AiUsage, AlreadyRead,
-    ProjectAiDailyLimitStatus, RecordAiTokenLimitKind, BOTH_SUBJECTS_MESSAGE,
+    is_billed_on, project_daily_limit_message, record_ai_token_limit_run_error, AiUsage,
+    AlreadyRead, ProjectAiDailyLimitStatus, RecordAiTokenLimitKind, BOTH_SUBJECTS_MESSAGE,
 };
 
 /// A call for a project there is no row of (`assertProjectAIEnabledOnRow`).
