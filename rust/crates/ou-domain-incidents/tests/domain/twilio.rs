@@ -451,7 +451,10 @@ fn sms_status_callback_url() -> String {
 
 /// A delivery status posted on account `sid`, signed with `token` at the address Twilio was
 /// given.
-fn status_signed_by(token: &str, sid: &str) -> Result<(HeaderMap, Vec<(String, String)>), AnyError> {
+fn status_signed_by(
+    token: &str,
+    sid: &str,
+) -> Result<(HeaderMap, Vec<(String, String)>), AnyError> {
     let posted = params(&[("MessageStatus", "delivered"), ("AccountSid", sid)]);
     let signature = expected_twilio_signature(
         token,
@@ -489,8 +492,8 @@ fn status_callback<'a>(
 }
 
 #[tokio::test]
-async fn a_status_callback_refused_is_counted_for_oneuptime_health_without_its_token(
-) -> TestResult {
+async fn a_status_callback_refused_is_counted_for_oneuptime_health_without_its_token() -> TestResult
+{
     let sid = account_sid();
     let accounts = InMemoryTwilioAccounts::new();
     accounts.add_project_account(
@@ -581,7 +584,10 @@ async fn a_status_callback_refused_is_counted_for_oneuptime_health_without_its_t
     }
     // Each refusal was logged as the first of its kind: a warning, none left to count.
     assert_eq!(checks.unlogged_refusals(TwilioStatusCallback::SmsStatus), 0);
-    assert_eq!(checks.unlogged_refusals(TwilioStatusCallback::CallStatus), 0);
+    assert_eq!(
+        checks.unlogged_refusals(TwilioStatusCallback::CallStatus),
+        0
+    );
 
     // When the project's Twilio configs cannot be read, the callback is neither signed nor
     // refused: the route asks Twilio to send it again.

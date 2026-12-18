@@ -1355,7 +1355,11 @@ impl TwilioStatusCallbackChecks for RecordingChecks {
                 project_id: request.project_id.map(str::to_owned),
                 original_url: request.original_url.to_owned(),
                 params: request.params.to_vec(),
-                url_secrets: request.url_secrets.iter().map(|s| (*s).to_owned()).collect(),
+                url_secrets: request
+                    .url_secrets
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
                 signature: request
                     .headers
                     .get("x-twilio-signature")
@@ -1464,7 +1468,11 @@ async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> T
     assert_eq!(log_status(&pool, "CallLog", call_log_id).await?, "Busy");
     checks.answering(Ok(false))?;
     let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{call_token}");
-    let machine = send(&app, twilio_callback(&amd_path, "AnsweredBy=machine_start")?).await?;
+    let machine = send(
+        &app,
+        twilio_callback(&amd_path, "AnsweredBy=machine_start")?,
+    )
+    .await?;
     assert_eq!(machine.status, StatusCode::FORBIDDEN);
     let checked = checks.checked()?;
     assert_eq!(
@@ -1476,7 +1484,10 @@ async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> T
             (TwilioStatusCallback::SmsStatus, sms_path.as_str()),
             (TwilioStatusCallback::SmsStatus, sms_path.as_str()),
             (TwilioStatusCallback::CallStatus, call_path.as_str()),
-            (TwilioStatusCallback::CallAnsweringMachine, amd_path.as_str()),
+            (
+                TwilioStatusCallback::CallAnsweringMachine,
+                amd_path.as_str()
+            ),
         ]
     );
     assert_eq!(checked[3].log_id, call_log_id.to_string());
