@@ -38,7 +38,8 @@ use uuid::Uuid;
 use crate::blocked_projects::not_sent_reason;
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 use crate::slack::{
-    slack_blocks_of_long_message, BuiltSlackBlocks, SlackBlockInput, SlackClient, SlackError,
+    slack_blocks_of_long_message, BuiltSlackBlocks, SlackBlockInput, SlackButton, SlackClient,
+    SlackError,
 };
 use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
@@ -101,6 +102,16 @@ pub enum PostBlock {
     Markdown(String),
     /// A line between two pieces (`WorkspacePayloadDivider`).
     Divider,
+    /// The button a message asks for, which opens a page (`WorkspacePayloadButtons` with its
+    /// one primary button).
+    LinkButton {
+        /// Its words.
+        title: String,
+        /// What the workspace names it by (`actionId`).
+        action_id: String,
+        /// The page it opens.
+        url: String,
+    },
 }
 
 /// A message, and where it goes (`WorkspaceMessagePayload`).
@@ -225,9 +236,9 @@ pub fn cannot_post_as_bot_reason(workspace_type: WorkspaceType, is_connected: bo
     }
 }
 
-/// A message as a Microsoft Teams card (`buildAdaptiveCardFromMessageBlocks`): its title and
-/// its Markdown; a divider is not drawn. A card over what Teams takes has its longest texts
-/// cut to fit.
+/// A message as a Microsoft Teams card (`buildAdaptiveCardFromMessageBlocks`): its title, its
+/// Markdown and its buttons under them; a divider is not drawn. A card over what Teams takes
+/// has its longest texts cut to fit.
 pub fn teams_card_of(blocks: &[PostBlock]) -> Value {
     let body: Vec<Value> = blocks
         .iter()
@@ -244,7 +255,19 @@ pub fn teams_card_of(blocks: &[PostBlock]) -> Value {
                 "wrap": true,
                 "markdown": true
             })),
-            PostBlock::Divider => None,
+            PostBlock::Divider | PostBlock::LinkButton { .. } => None,
+        })
+        .collect();
+    let actions: Vec<Value> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            PostBlock::LinkButton { title, url, .. } => Some(json!({
+                "type": "Action.OpenUrl",
+                "title": title,
+                "url": url,
+                "style": "positive"
+            })),
+            _ => None,
         })
         .collect();
     let card = json!({
@@ -252,7 +275,7 @@ pub fn teams_card_of(blocks: &[PostBlock]) -> Value {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.5",
         "body": body,
-        "actions": []
+        "actions": actions
     });
     MicrosoftTeamsMessageSize::fit_adaptive_card(&card, TEAMS_CARD_BUDGET_IN_BYTES)
 }
@@ -267,6 +290,11 @@ pub fn markdown_of(blocks: &[PostBlock]) -> String {
             }
             PostBlock::Markdown(text) => text.clone(),
             PostBlock::Divider => "---".to_string(),
+            PostBlock::LinkButton { title, url, .. } => FeedMarkdown::template(
+                &["[", "](", ")"],
+                &[MarkdownArg::Text(title), MarkdownArg::Text(url)],
+            )
+            .into_string(),
         })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
@@ -562,6 +590,17 @@ impl WorkspaceBotPosts {
                 PostBlock::Header(text) => SlackBlockInput::Header(text.clone()),
                 PostBlock::Markdown(text) => SlackBlockInput::Markdown(text.clone()),
                 PostBlock::Divider => SlackBlockInput::Divider,
+                PostBlock::LinkButton {
+                    title,
+                    action_id,
+                    url,
+                } => SlackBlockInput::Buttons(vec![SlackButton {
+                    title: title.clone(),
+                    action_id: action_id.clone(),
+                    value: Some(action_id.clone()),
+                    url: Some(url.clone()),
+                    style: Some("primary".to_string()),
+                }]),
             })
             .collect();
         let blocks = slack_blocks_of_long_message(&inputs);
@@ -1843,6 +1882,32 @@ mod tests {
             ])
         );
         assert_eq!(card["version"], json!("1.5"));
+        assert_eq!(card["actions"], json!([]));
+    }
+
+    #[test]
+    fn a_button_that_opens_a_page_is_a_cards_action_and_a_link_in_markdown() {
+        let button = PostBlock::LinkButton {
+            title: "Open Costs".to_string(),
+            action_id: "open-cloud-costs".to_string(),
+            url: "https://oneuptime.example.com/costs".to_string(),
+        };
+        let blocks = [PostBlock::Header("Costs".to_string()), button];
+        let card = teams_card_of(&blocks);
+        assert_eq!(card["body"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            card["actions"],
+            json!([{
+                "type": "Action.OpenUrl",
+                "title": "Open Costs",
+                "url": "https://oneuptime.example.com/costs",
+                "style": "positive"
+            }])
+        );
+        assert_eq!(
+            markdown_of(&blocks),
+            "#### Costs\n\n[Open Costs](https://oneuptime.example.com/costs)"
+        );
     }
 
     #[test]
