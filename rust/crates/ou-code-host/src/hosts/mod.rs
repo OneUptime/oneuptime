@@ -7,13 +7,15 @@
 //! - [`gitlab`], [`forgejo`]: the two APIs, read with an access token.
 //! - [`changed_files`], [`failing_ci`]: the files a pull request changes, and what its
 //!   failing CI said, on either of them. [`unified_diff`] reads a diff file by file.
-//! - [`smart_http`]: a plain Git repository, read with Git's own protocol.
+//! - [`smart_http`]: a plain Git repository, read with Git's own protocol; [`azure_devops`]: one
+//!   on Azure DevOps, whose tree is read through the file API beside it.
 //! - [`address`]: the addresses a person types, as OneUptime keeps them.
 //! - [`types`]: what the clients hand on, the same whichever server answered.
 //! - [`connection_api`]: a repository's server, reached through its connection.
 
 pub mod address;
 pub mod api;
+pub mod azure_devops;
 pub mod changed_files;
 pub mod connection_api;
 pub mod failing_ci;

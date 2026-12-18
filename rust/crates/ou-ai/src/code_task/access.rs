@@ -12,6 +12,7 @@ use ou_code_host::connections::{
     read_credentials, CodeRepositoryConnection, CONNECTION_COLUMNS, CONNECTION_TABLE,
 };
 use ou_code_host::github::binding::bound_installation_id;
+use ou_code_host::hosts::address::read_azure_devops_repository;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_schema_ir::PgTableDescriptor;
@@ -701,40 +702,9 @@ pub(crate) fn is_code_readable(
 }
 
 /// Whether `address` is an Azure DevOps Git repository's (`CodeHostUrl.readAzureDevOpsRepository`
-/// reads one): its path names one repository after `_git`.
+/// reads one): its files are read through the file API beside it.
 fn is_azure_devops_repository(address: &str) -> bool {
-    let address = address.trim();
-    let Some(rest) = address
-        .strip_prefix("https://")
-        .or_else(|| address.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let path = rest.split_once('/').map(|(_, path)| path).unwrap_or("");
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let segments: Vec<&str> = path
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    let Some(git) = segments
-        .iter()
-        .position(|segment| segment.eq_ignore_ascii_case("_git"))
-    else {
-        return false;
-    };
-    let mut after = &segments[git + 1..];
-    if after.len() == 2
-        && ["_optimized", "_full"]
-            .iter()
-            .any(|option| after[0].eq_ignore_ascii_case(option))
-    {
-        after = &after[1..];
-    }
-    let repository = match after {
-        [last] => last.strip_suffix(".git").unwrap_or(last),
-        _ => return false,
-    };
-    !repository.is_empty() && git > 0
+    read_azure_devops_repository(address).is_some()
 }
 
 #[cfg(test)]
@@ -808,6 +778,10 @@ mod tests {
         ));
         assert!(!is_azure_devops_repository(
             "https://dev.azure.com/acme/web/_git"
+        ));
+        // dev.azure.com names one organization and one project, no more.
+        assert!(!is_azure_devops_repository(
+            "https://dev.azure.com/acme/web/more/_git/web"
         ));
     }
 }
