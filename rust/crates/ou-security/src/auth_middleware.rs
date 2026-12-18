@@ -109,7 +109,7 @@ fn first_bracket_group(name: &str) -> Option<&str> {
 }
 
 /// Infallible RFC 2104 HMAC-SHA256 helper (accepts keys of any length).
-fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
         let hashed = Sha256::digest(key);
@@ -303,6 +303,35 @@ impl ClusterKeyAuthorization {
         }
     }
 
+    /// The wrong-key limit's step for a request that presented `presented`, once it was
+    /// compared (`is_accepted`), as `ClusterKeyAuthorization` takes it for every route that
+    /// takes the cluster key: the 429 to answer it with when its client is over the limit -
+    /// a wrong key counted first, as its digest - or `None` when it may be answered as its key
+    /// deserves (`WrongClusterKeyLimit`). The client is the address the proxies
+    /// `TRUSTED_PROXY_HOPS` counts wrote, else `peer`, else `"unknown"`.
+    pub async fn refusal_for_wrong_keys(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<std::net::IpAddr>,
+        presented: &str,
+        is_accepted: bool,
+    ) -> Option<Response<Body>> {
+        let client_ip = self
+            .ip_resolver
+            .resolve(headers, peer)
+            .unwrap_or_else(|| "unknown".to_string());
+        let digest = (!is_accepted).then(|| self.wrong_key_digest(Some(presented)));
+        let refusal = self
+            .wrong_key_limit
+            .check(&client_ip, digest.as_deref())
+            .await?;
+        Some(build_rate_limit_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            WrongClusterKeyLimit::REFUSAL_MESSAGE,
+            Some(refusal.retry_after_seconds),
+        ))
+    }
+
     /// Axum middleware enforcing cluster-key header authentication and distinct wrong-key limits.
     pub async fn authorize_request(
         self: Arc<Self>,
@@ -336,27 +365,15 @@ impl ClusterKeyAuthorization {
 
         let is_accepted = self.is_accepted_key(&presented);
 
-        let client_ip = self
-            .ip_resolver
-            .resolve_from_request(&req)
-            .unwrap_or_else(|| "unknown".to_string());
-
-        let digest = if is_accepted {
-            None
-        } else {
-            Some(self.wrong_key_digest(Some(&presented)))
-        };
-
+        let peer = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0.ip());
         if let Some(refusal) = self
-            .wrong_key_limit
-            .check(&client_ip, digest.as_deref())
+            .refusal_for_wrong_keys(req.headers(), peer, &presented, is_accepted)
             .await
         {
-            return build_rate_limit_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                WrongClusterKeyLimit::REFUSAL_MESSAGE,
-                Some(refusal.retry_after_seconds),
-            );
+            return refusal;
         }
 
         if !is_accepted {
