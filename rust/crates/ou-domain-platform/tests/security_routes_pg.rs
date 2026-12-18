@@ -549,7 +549,7 @@ async fn the_protected_entities_page_lists_what_oneuptime_protects_as_the_reader
         refused.text()?
     );
     assert_eq!(
-        refused.json()?["message"],
+        refused.json()?["error"],
         "Reading what OneUptime protects takes a role that can read Protected Entities."
     );
     Ok(())
