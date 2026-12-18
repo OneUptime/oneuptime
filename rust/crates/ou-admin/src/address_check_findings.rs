@@ -163,7 +163,10 @@ pub fn step_finding(
             words = catalogue
                 .word("addressCheck.webSocketAnsweredByProxy")
                 .to_string();
-            values.push(("status", step.status.map(|s| s.to_string()).unwrap_or_default()));
+            values.push((
+                "status",
+                step.status.map(|s| s.to_string()).unwrap_or_default(),
+            ));
         }
         AddressCheckStep::RequestSize => {
             values.push(("size", describe_bytes(step.bytes)));
@@ -182,7 +185,10 @@ pub fn step_finding(
         }
         AddressCheckStep::Grpc => {
             level = InstallationHealthLevel::Info;
-            values.push(("status", step.status.map(|s| s.to_string()).unwrap_or_default()));
+            values.push((
+                "status",
+                step.status.map(|s| s.to_string()).unwrap_or_default(),
+            ));
             if step.reason == Some(AddressCheckReason::NoHttp2) {
                 words = catalogue.word("addressCheck.grpcWithoutHttp2").to_string();
             }
@@ -325,7 +331,9 @@ mod tests {
             .fix_sentence
             .as_deref()
             .unwrap_or_default()
-            .starts_with("Have the proxy pass on the Upgrade and Connection headers for /realtime/"));
+            .starts_with(
+                "Have the proxy pass on the Upgrade and Connection headers for /realtime/"
+            ));
         assert_eq!(findings[2].level, InstallationHealthLevel::Warn);
         assert!(findings[2].sentence.contains("a request of 50\u{a0}MB"));
     }
@@ -339,7 +347,9 @@ mod tests {
             None,
             InstallKind::DockerComposeQuickstart
         )
-        .starts_with("If exporters send OTLP over gRPC to this address, open OneUptime's port 4317"));
+        .starts_with(
+            "If exporters send OTLP over gRPC to this address, open OneUptime's port 4317"
+        ));
         assert!(proxy_fix(
             ProxyFixKind::Grpc,
             Some(AddressCheckProxy::Caddy),

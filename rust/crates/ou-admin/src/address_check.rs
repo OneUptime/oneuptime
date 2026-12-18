@@ -289,7 +289,9 @@ impl AddressCheckOutcome {
     }
 
     fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|outcome| outcome.as_str() == value)
+        Self::ALL
+            .into_iter()
+            .find(|outcome| outcome.as_str() == value)
     }
 }
 
@@ -365,7 +367,9 @@ impl AddressCheckReason {
     }
 
     fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|reason| reason.as_str() == value)
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
     }
 }
 
@@ -541,7 +545,9 @@ fn has_word(text: &str, word: &str) -> bool {
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
     text.match_indices(word).any(|(at, found)| {
         let before = text.get(..at).and_then(|head| head.chars().next_back());
-        let after = text.get(at + found.len()..).and_then(|tail| tail.chars().next());
+        let after = text
+            .get(at + found.len()..)
+            .and_then(|tail| tail.chars().next());
         !is_word(before) && !is_word(after)
     })
 }
@@ -713,7 +719,8 @@ pub struct SentBody {
 /// closed while it was sent. A body that did not finish in time says nothing
 /// of a limit (`getRequestSizeStep`).
 pub fn request_size_step(sent: &[SentBody]) -> AddressCheckStepResult {
-    let step = || AddressCheckStepResult::of(AddressCheckStep::RequestSize, AddressCheckOutcome::Failed);
+    let step =
+        || AddressCheckStepResult::of(AddressCheckStep::RequestSize, AddressCheckOutcome::Failed);
     let mut largest: Option<u64> = None;
     for body in sent {
         if body.answer.status == Some(200) && body.read == Some(body.bytes) {
@@ -827,7 +834,9 @@ pub fn parse(value: &Value) -> Option<AddressCheckResult> {
             continue;
         };
         let (Some(step), Some(outcome)) = (
-            row.get("step").and_then(Value::as_str).and_then(AddressCheckStep::parse),
+            row.get("step")
+                .and_then(Value::as_str)
+                .and_then(AddressCheckStep::parse),
             row.get("outcome")
                 .and_then(Value::as_str)
                 .and_then(AddressCheckOutcome::parse),
@@ -1089,9 +1098,9 @@ pub async fn run(options: &AddressCheckOptions) -> AddressCheckResult {
         forwarded_for_count: None,
         steps: Vec::new(),
     };
-    let Some(target) = target.filter(|target| {
-        !is_loopback_name(&target.hostname) || options.allow_loopback
-    }) else {
+    let Some(target) =
+        target.filter(|target| !is_loopback_name(&target.hostname) || options.allow_loopback)
+    else {
         return result.with_the_rest(AddressCheckReason::LoopbackHost);
     };
     run_steps(result, &target, options).await
@@ -1241,7 +1250,11 @@ async fn run_steps(
 }
 
 /// Whether HSTS is sent over HTTPS: worth knowing, never a failure (`addHsts`).
-fn add_hsts(result: &mut AddressCheckResult, target: &AddressCheckTarget, reach: &AddressCheckAnswer) {
+fn add_hsts(
+    result: &mut AddressCheckResult,
+    target: &AddressCheckTarget,
+    reach: &AddressCheckAnswer,
+) {
     if !target.is_https {
         result.steps.push(AddressCheckStepResult::not_checked(
             AddressCheckStep::Hsts,
@@ -1292,7 +1305,9 @@ async fn resolve(hostname: &str, port: u16, limit: Duration) -> AddressCheckStep
                     AddressCheckOutcome::Ok
                 },
             )
-            .value(Some(found.into_iter().take(4).collect::<Vec<_>>().join(", ")))
+            .value(Some(
+                found.into_iter().take(4).collect::<Vec<_>>().join(", "),
+            ))
         }
         Ok(Err(err)) => {
             let code = lookup_code(&err);
@@ -1741,8 +1756,7 @@ impl AddressCheckStore {
         let Ok(stored) = serde_json::to_string(result) else {
             return;
         };
-        let keep_for =
-            Duration::from_millis(u64::try_from(ADDRESS_CHECK_KEEP_FOR_MS).unwrap_or(0));
+        let keep_for = Duration::from_millis(u64::try_from(ADDRESS_CHECK_KEEP_FOR_MS).unwrap_or(0));
         if let Err(err) = cache.set(&self.key, stored, keep_for).await {
             tracing::debug!("Could not keep the address check in Valkey: {err}");
         }

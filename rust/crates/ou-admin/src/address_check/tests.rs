@@ -106,11 +106,14 @@ async fn answer_as_one_uptime(
     if method == "GET" && path == format!("{ADDRESS_CHECK_PROOF_PATH}{PROOF}") {
         let host = headers
             .get("host")
-            .map(|host| host.rsplit_once(':').map_or(host.as_str(), |(name, _)| name))
+            .map(|host| {
+                host.rsplit_once(':')
+                    .map_or(host.as_str(), |(name, _)| name)
+            })
             .unwrap_or_default()
             .to_string();
-        let is_https = is_tls
-            || headers.get("x-forwarded-proto").map(String::as_str) == Some("https");
+        let is_https =
+            is_tls || headers.get("x-forwarded-proto").map(String::as_str) == Some("https");
         let forwarded = count_forwarded_for(headers.get("x-forwarded-for").map(String::as_str)) + 1;
         seen.0.lock().push((method, path, headers, None));
         let body = json!({
@@ -160,7 +163,11 @@ async fn answer_as_one_uptime(
         ));
     }
     seen.0.lock().push((method, path, headers, None));
-    Ok(answer_of(StatusCode::NOT_FOUND, &[], "Not Found".to_string()))
+    Ok(answer_of(
+        StatusCode::NOT_FOUND,
+        &[],
+        "Not Found".to_string(),
+    ))
 }
 
 /// Serves `handle` on 127.0.0.1, over TLS when `tls` is given; its port.
@@ -269,10 +276,9 @@ async fn answer_as_nginx(
     parts
         .headers
         .insert(header::CONNECTION, HeaderValue::from_static("close"));
-    parts.headers.insert(
-        "x-forwarded-for",
-        HeaderValue::from_static("203.0.113.7"),
-    );
+    parts
+        .headers
+        .insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
     if let Some(host) = set_up.host.as_deref() {
         if let Ok(host) = HeaderValue::from_str(host) {
             parts.headers.insert(header::HOST, host);
@@ -321,7 +327,9 @@ fn step_of(result: &AddressCheckResult, step: AddressCheckStep) -> AddressCheckS
         .unwrap_or_else(|| AddressCheckStepResult::of(step, AddressCheckOutcome::NotChecked))
 }
 
-fn outcomes(result: &AddressCheckResult) -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+fn outcomes(
+    result: &AddressCheckResult,
+) -> Vec<(&'static str, &'static str, Option<&'static str>)> {
     result
         .steps
         .iter()
@@ -359,10 +367,22 @@ async fn straight_to_one_uptime_everything_gets_through() -> TestResult {
             ("hsts", "not-checked", Some("not-https")),
         ]
     );
-    assert_eq!(step_of(&result, AddressCheckStep::Dns).value.as_deref(), Some("127.0.0.1"));
-    assert_eq!(step_of(&result, AddressCheckStep::Host).value.as_deref(), Some("127.0.0.1"));
-    assert_eq!(step_of(&result, AddressCheckStep::WebSocket).status, Some(101));
-    assert_eq!(step_of(&result, AddressCheckStep::RequestSize).bytes, Some(50_000_000));
+    assert_eq!(
+        step_of(&result, AddressCheckStep::Dns).value.as_deref(),
+        Some("127.0.0.1")
+    );
+    assert_eq!(
+        step_of(&result, AddressCheckStep::Host).value.as_deref(),
+        Some("127.0.0.1")
+    );
+    assert_eq!(
+        step_of(&result, AddressCheckStep::WebSocket).status,
+        Some(101)
+    );
+    assert_eq!(
+        step_of(&result, AddressCheckStep::RequestSize).bytes,
+        Some(50_000_000)
+    );
     // OneUptime's own ingress names no proxy: a bare "nginx", one address in X-Forwarded-For.
     assert_eq!(result.proxy, None);
     assert_eq!(result.server.as_deref(), Some("nginx"));
@@ -398,7 +418,10 @@ async fn nginx_without_the_upgrade_lines_and_a_small_body_limit_is_named_with_it
     assert_eq!(size.reason, Some(AddressCheckReason::TooLarge));
     assert_eq!(size.status, Some(413));
     assert_eq!(size.bytes, Some(5_000_000));
-    assert_eq!(step_of(&result, AddressCheckStep::Host).outcome, AddressCheckOutcome::Ok);
+    assert_eq!(
+        step_of(&result, AddressCheckStep::Host).outcome,
+        AddressCheckOutcome::Ok
+    );
     assert_eq!(result.proxy, Some(AddressCheckProxy::Nginx));
     assert_eq!(result.forwarded_for_count, Some(2));
     // The 50 MB body was never sent: the 5 MB one was refused, and never reached OneUptime.
@@ -414,7 +437,8 @@ async fn nginx_without_the_upgrade_lines_and_a_small_body_limit_is_named_with_it
         .0
         .lock()
         .iter()
-        .any(|(_, path, headers, _)| path.starts_with("/realtime/") && !headers.contains_key("upgrade")));
+        .any(|(_, path, headers, _)| path.starts_with("/realtime/")
+            && !headers.contains_key("upgrade")));
 
     let findings = address_check_findings(Some(&result), InstallKind::DockerCompose);
     let ids: Vec<&str> = findings.iter().map(|finding| finding.id.as_str()).collect();
@@ -456,7 +480,11 @@ async fn a_proxy_that_changes_the_host_name_is_said_and_nothing_more_is_asked() 
     ] {
         let made = step_of(&result, step);
         assert_eq!(made.outcome, AddressCheckOutcome::NotChecked, "{made:?}");
-        assert_eq!(made.reason, Some(AddressCheckReason::HostRewritten), "{made:?}");
+        assert_eq!(
+            made.reason,
+            Some(AddressCheckReason::HostRewritten),
+            "{made:?}"
+        );
     }
     assert_eq!(result.proxy, Some(AddressCheckProxy::Nginx));
     // Only the proof was asked.
@@ -488,7 +516,11 @@ async fn an_address_that_is_not_this_one_uptime_or_answers_nothing_is_not_checke
     assert_eq!(result.proxy, Some(AddressCheckProxy::Caddy));
     for step in &result.steps[2..] {
         assert_eq!(step.outcome, AddressCheckOutcome::NotChecked, "{step:?}");
-        assert_eq!(step.reason, Some(AddressCheckReason::Unreachable), "{step:?}");
+        assert_eq!(
+            step.reason,
+            Some(AddressCheckReason::Unreachable),
+            "{step:?}"
+        );
     }
 
     // Nothing: a port nothing listens on any more.
@@ -505,7 +537,14 @@ async fn an_address_that_is_not_this_one_uptime_or_answers_nothing_is_not_checke
 /// A HOST of this server's own is never asked.
 #[tokio::test]
 async fn a_host_of_this_server_s_own_is_never_asked() {
-    for host in ["localhost", "localhost:3000", "127.0.0.1", "app.localhost", "[::1]", ""] {
+    for host in [
+        "localhost",
+        "localhost:3000",
+        "127.0.0.1",
+        "app.localhost",
+        "[::1]",
+        "",
+    ] {
         let result = run(&AddressCheckOptions::new(
             true,
             host,
@@ -651,7 +690,12 @@ fn the_proxy_is_named_by_its_answers_and_the_headers_a_request_arrived_with() {
         Some(AddressCheckProxy::Caddy)
     );
     assert_eq!(
-        proxy_of(&[ok("nginx")], &["x-forwarded-server", "x-forwarded-port"], None, Some(2)),
+        proxy_of(
+            &[ok("nginx")],
+            &["x-forwarded-server", "x-forwarded-port"],
+            None,
+            Some(2)
+        ),
         Some(AddressCheckProxy::Traefik)
     );
     assert_eq!(
@@ -715,7 +759,11 @@ fn a_web_socket_request_is_switched_or_says_who_answered_it() {
     );
     let timed_out = web_socket_step(&AddressCheckAnswer::none("ETIMEDOUT"));
     assert_eq!(
-        (timed_out.outcome, timed_out.reason, timed_out.error.as_deref()),
+        (
+            timed_out.outcome,
+            timed_out.reason,
+            timed_out.error.as_deref()
+        ),
         (
             AddressCheckOutcome::NotChecked,
             Some(AddressCheckReason::TimedOut),
@@ -736,7 +784,10 @@ fn the_bodies_say_the_largest_that_got_through_or_why_the_first_did_not() {
         read: Some(bytes),
     };
     let step = request_size_step(&[through(5_000_000), through(50_000_000)]);
-    assert_eq!((step.outcome, step.bytes), (AddressCheckOutcome::Ok, Some(50_000_000)));
+    assert_eq!(
+        (step.outcome, step.bytes),
+        (AddressCheckOutcome::Ok, Some(50_000_000))
+    );
     let refused = request_size_step(&[
         through(5_000_000),
         SentBody {
@@ -746,7 +797,12 @@ fn the_bodies_say_the_largest_that_got_through_or_why_the_first_did_not() {
         },
     ]);
     assert_eq!(
-        (refused.outcome, refused.reason, refused.bytes, refused.status),
+        (
+            refused.outcome,
+            refused.reason,
+            refused.bytes,
+            refused.status
+        ),
         (
             AddressCheckOutcome::Failed,
             Some(AddressCheckReason::TooLarge),
@@ -792,7 +848,10 @@ fn the_bodies_say_the_largest_that_got_through_or_why_the_first_did_not() {
     let nothing = request_size_step(&[]);
     assert_eq!(
         (nothing.outcome, nothing.reason),
-        (AddressCheckOutcome::NotChecked, Some(AddressCheckReason::NoAnswer))
+        (
+            AddressCheckOutcome::NotChecked,
+            Some(AddressCheckReason::NoAnswer)
+        )
     );
 }
 
@@ -818,7 +877,10 @@ fn a_grpc_call_says_whether_it_was_passed_on() {
     let not_passed = grpc_step(&answered(404, &[], ""));
     assert_eq!(
         (not_passed.outcome, not_passed.reason),
-        (AddressCheckOutcome::Info, Some(AddressCheckReason::NotPassedOn))
+        (
+            AddressCheckOutcome::Info,
+            Some(AddressCheckReason::NotPassedOn)
+        )
     );
     assert_eq!(
         grpc_step(&AddressCheckAnswer::none("ETIMEDOUT")).outcome,
@@ -830,16 +892,36 @@ fn a_grpc_call_says_whether_it_was_passed_on() {
 fn host_is_opened_as_its_address() {
     let target = target_of(true, " OneUptime.Example.com ");
     assert_eq!(
-        target.as_ref().map(|t| (t.address.as_str(), t.hostname.as_str(), t.port)),
-        Some(("https://oneuptime.example.com", "oneuptime.example.com", 443))
+        target
+            .as_ref()
+            .map(|t| (t.address.as_str(), t.hostname.as_str(), t.port)),
+        Some((
+            "https://oneuptime.example.com",
+            "oneuptime.example.com",
+            443
+        ))
     );
-    assert_eq!(target_of(false, "example.com:8080").map(|t| t.port), Some(8080));
+    assert_eq!(
+        target_of(false, "example.com:8080").map(|t| t.port),
+        Some(8080)
+    );
     assert_eq!(
         target_of(true, "[2001:db8::1]:8443").map(|t| (t.hostname, t.port, t.authority)),
-        Some(("2001:db8::1".to_string(), 8443, "[2001:db8::1]:8443".to_string()))
+        Some((
+            "2001:db8::1".to_string(),
+            8443,
+            "[2001:db8::1]:8443".to_string()
+        ))
     );
     assert_eq!(target_of(false, "example.com").map(|t| t.port), Some(80));
-    for nothing in ["", "a b", "example.com/path", "user@example.com", "example.com:0", "example.com:70000"] {
+    for nothing in [
+        "",
+        "a b",
+        "example.com/path",
+        "user@example.com",
+        "example.com:0",
+        "example.com:70000",
+    ] {
         assert_eq!(target_of(true, nothing), None, "{nothing}");
     }
 }
@@ -893,7 +975,10 @@ fn a_result_is_kept_and_read_back_as_it_was() -> Result<(), serde_json::Error> {
         Some(vec!["x-scheme".to_string()])
     );
     assert_eq!(read.as_ref().map(|r| r.steps.len()), Some(1));
-    assert_eq!(read.and_then(|r| r.steps.first().and_then(|s| s.status)), None);
+    assert_eq!(
+        read.and_then(|r| r.steps.first().and_then(|s| s.status)),
+        None
+    );
     // Not an address, or no time: not a result.
     let mut no_address = json.clone();
     no_address["address"] = json!("oneuptime.example.com");

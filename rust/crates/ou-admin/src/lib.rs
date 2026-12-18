@@ -875,7 +875,10 @@ impl AdminState {
 
     /// Opens `HTTP_PROTOCOL://HOST` as `options` say: the server's protocol and
     /// host, with the proofs only this installation answers.
-    pub fn with_address_check_options(mut self, options: address_check::AddressCheckOptions) -> Self {
+    pub fn with_address_check_options(
+        mut self,
+        options: address_check::AddressCheckOptions,
+    ) -> Self {
         self.address_check_options = Some(Arc::new(options));
         self
     }

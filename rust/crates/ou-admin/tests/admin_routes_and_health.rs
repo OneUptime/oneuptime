@@ -4333,7 +4333,11 @@ async fn one_uptime_behind_a_small_nginx() -> Result<u16, std::io::Error> {
                 "<html><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>nginx/1.24.0</center></body></html>".to_string(),
             );
         }
-        (StatusCode::OK, [(header::SERVER, "nginx/1.24.0")], "{}".to_string())
+        (
+            StatusCode::OK,
+            [(header::SERVER, "nginx/1.24.0")],
+            "{}".to_string(),
+        )
     }
     async fn realtime() -> impl IntoResponse {
         (
@@ -4343,8 +4347,14 @@ async fn one_uptime_behind_a_small_nginx() -> Result<u16, std::io::Error> {
         )
     }
     let app = Router::new()
-        .route("/status-page-api/custom-domain-readiness/{proof}", get(proof))
-        .route("/api/status-page/custom-domain-readiness/{proof}", post(body))
+        .route(
+            "/status-page-api/custom-domain-readiness/{proof}",
+            get(proof),
+        )
+        .route(
+            "/api/status-page/custom-domain-readiness/{proof}",
+            post(body),
+        )
         .route("/realtime/", get(realtime));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -4416,7 +4426,10 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
     assert_eq!(step("reach")["outcome"], "ok", "{result}");
     assert_eq!(step("host")["outcome"], "ok", "{result}");
     assert_eq!(
-        (step("websocket")["outcome"].clone(), step("websocket")["reason"].clone()),
+        (
+            step("websocket")["outcome"].clone(),
+            step("websocket")["reason"].clone()
+        ),
         (json!("failed"), json!("upgrade-dropped"))
     );
     assert_eq!(step("request-size")["reason"], "too-large", "{result}");
@@ -4428,7 +4441,10 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
         .iter()
         .filter_map(|finding| finding["id"].as_str())
         .collect();
-    assert_eq!(ids, vec!["proxy-blocks-websocket", "proxy-limits-request-size"]);
+    assert_eq!(
+        ids,
+        vec!["proxy-blocks-websocket", "proxy-limits-request-size"]
+    );
     assert_eq!(findings[1]["level"], "fix");
     assert_eq!(findings[1]["title"], "Proxy");
     assert_eq!(
@@ -4448,11 +4464,24 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
 
     // Network & domains reads it back in Your address, with its findings first.
     let headers = [("authorization", auth_hdr.as_str())];
-    let (st, _, read) = send(&router, Method::GET, "/api/admin/health/network", &headers, None).await?;
+    let (st, _, read) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK, "{read}");
     assert_eq!(read["page"]["address"], checked["result"]);
-    assert_eq!(read["page"]["findings"]["address"][0]["id"], "proxy-blocks-websocket");
-    assert_eq!(read["page"]["findings"]["address"][1]["id"], "proxy-limits-request-size");
+    assert_eq!(
+        read["page"]["findings"]["address"][0]["id"],
+        "proxy-blocks-websocket"
+    );
+    assert_eq!(
+        read["page"]["findings"]["address"][1]["id"],
+        "proxy-limits-request-size"
+    );
 
     // Its Run again runs the address check beside the Network check: a new one, read as it ran.
     let (st, _, ran) = send(
@@ -4471,9 +4500,19 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
             >= result["checkedAt"].as_str().unwrap_or_default(),
         "{again}"
     );
-    assert_eq!(ran["page"]["findings"]["address"][0]["id"], "proxy-blocks-websocket");
+    assert_eq!(
+        ran["page"]["findings"]["address"][0]["id"],
+        "proxy-blocks-websocket"
+    );
     // Without the body asking for it, the Network check runs alone and the page reads the last one.
-    let (st, _, alone) = send(&router, Method::POST, "/api/admin/health/network", &headers, None).await?;
+    let (st, _, alone) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK, "{alone}");
     assert_eq!(alone["page"]["address"]["checkedAt"], again["checkedAt"]);
     Ok(())
