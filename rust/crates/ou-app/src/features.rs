@@ -17,6 +17,8 @@
 //! Express calls `next()` there), and [`crate::http::not_found`] what the
 //! frontends do not.
 
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_host_commits::CodeHostCommits;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -2723,6 +2725,16 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
     let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
+    // get_change_details reads what a deploy shipped from its repository's host: GitHub's
+    // through the App, any other's through its connection, as the code tools reach them.
+    let mut code_commits =
+        CodeHostCommits::new(context.database.service()).with_code_hosts(CodeHosts::guarded(
+            context.database.service(),
+            code_hosts_block_private_addresses(env, &mut warnings),
+        ));
+    if let Some(app) = github_app(env) {
+        code_commits = code_commits.with_github_app(Arc::new(app));
+    }
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -2767,6 +2779,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             context.database,
             Arc::clone(&resolver),
         )));
+    backend = backend.with_code_commits(Arc::new(code_commits));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
