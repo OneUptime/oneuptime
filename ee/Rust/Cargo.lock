@@ -2590,6 +2590,7 @@ dependencies = [
  "subtle",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -2618,6 +2619,7 @@ dependencies = [
  "ou-i18n",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor-text",
  "ou-notifications",
  "ou-schema-ir",
  "ou-tz",
@@ -3105,6 +3107,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-monitor-text",
  "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
@@ -3122,6 +3125,17 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-monitor-text"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-config",
+ "ou-markdown",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

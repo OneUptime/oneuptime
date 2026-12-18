@@ -63,6 +63,7 @@ fn oidc(id: &str, owner_id: Option<&str>) -> OidcProviderConfig {
         email_claim: "email".to_string(),
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
+        sign_out_of_identity_provider: false,
         global_attachments: vec![],
     }
 }

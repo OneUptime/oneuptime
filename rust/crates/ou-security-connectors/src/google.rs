@@ -1,5 +1,5 @@
 //! A Google Cloud service account's key, and the token it is exchanged for: what the Google
-//! Workspace and Google SecOps connectors sign in with
+//! Workspace and Google SecOps connectors sign in with, and OneUptime AI's Vertex AI connection
 //! (<https://developers.google.com/identity/protocols/oauth2/service-account>).
 
 use crate::transport::HttpRequest;
@@ -28,7 +28,7 @@ const CLOCK_SKEW_SECONDS: i64 = 60;
 const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 /// A service account's key.
-pub(crate) struct ServiceAccount {
+pub struct ServiceAccount {
     /// The account, which is no secret.
     pub email: String,
     key: RsaKeyPair,
@@ -168,7 +168,7 @@ const REFUSING_CODES: [&str; 8] = [
 /// What `provider`'s sign-in as `email` that Google answered with `status` and `body` says
 /// (`describeGoogleSignInFailure`, `describeFailedAnswer`): who was refused, Google's code and its
 /// own words, then what to do; `secrets` taken out of them.
-pub(crate) fn describe_sign_in_failure(
+pub fn describe_sign_in_failure(
     provider: &str,
     email: &str,
     status: u16,
