@@ -168,11 +168,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
-    // #14672: Setup Health, which refuses an answer a check it does not work
-    // out yet would change (ou_app::not_ported).
-    ("ANY", "/api/setup-health", "#14672"),
-    ("ANY", "/api/setup-health/record", "#14672"),
-    ("ANY", "/api/setup-health/summary", "#14672"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves
