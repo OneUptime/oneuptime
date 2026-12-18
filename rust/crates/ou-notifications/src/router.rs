@@ -441,6 +441,14 @@ impl NotificationRouterState {
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));
         }
+        // The SMPP sessions it binds write their SMSCs' delivery receipts to the SMS log.
+        self.alternative_dispatcher = Arc::new(
+            (*self.alternative_dispatcher)
+                .clone()
+                .with_smpp_receipts(Arc::new(alt_callbacks::StoreSmppReceipts::new(Arc::clone(
+                    &data_store,
+                )))),
+        );
         self.data_store = Some(data_store);
         self.incoming_call_store = Some(incoming_store);
         self.keypad_handler = Some(keypad);
@@ -1674,9 +1682,10 @@ async fn handle_sms_send(
             alt.status_callback_url = explicit_callback;
         }
 
+        // A config the body names, or the project's own: the project's account.
         return match state
             .alternative_dispatcher
-            .dispatch(&alt, &to, &message, false)
+            .dispatch_on(&alt, &to, &message, false, true)
             .await
         {
             Ok(res) => {

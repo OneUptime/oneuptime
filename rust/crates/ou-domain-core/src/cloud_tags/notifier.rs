@@ -623,6 +623,8 @@ pub async fn raise_alerts(
             on_call_policy_ids: on_call_policy_ids.to_vec(),
             owner_user_ids: Vec::new(),
             owner_teams_ids: Vec::new(),
+            open_stack_cloud_ids: Vec::new(),
+            label_ids: Vec::new(),
         };
         match create_alert(deps, &alert).await {
             Ok(_) => raised += 1,

@@ -13,8 +13,9 @@
 //!    the merge - an exception's occurrences, those of the exceptions merged into it included,
 //!    in the deploy's version when the service's telemetry names it, else after the rollout
 //!    grace; a failing operation's failure rate; the share of a service's exceptions that carry
-//!    a stack trace. A fix whose target passed while the service got worse is regressed
-//!    ([`super::side_effect_guard`]).
+//!    a stack trace; a slow operation's p99 ([`performance`]); the incidents or alerts the
+//!    monitors of an investigated incident or alert raise ([`recurrence`]). A fix whose target
+//!    passed while the service got worse is regressed ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
 //!    resolved or put back in front of people. A regressed fix teaches its repository not to
@@ -24,13 +25,13 @@
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 //!
 //! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (a slow operation, an incident's recurrence, a telemetry improvement, a profile, a
-//! log pattern, a metric, a frontend's UX, a cost right-sizing, an AI app's LLM quality, a
-//! telemetry leak and a store's configuration) - a fix Node watched with one of them is left as
-//! it is, never decided here; the pull requests people link to Data Security issues as their
-//! fixes; and what follows a decided fix in Node - the comment on its pull request and the
-//! second-round fix of a regressed one (`FixRegressionFollowUp`), and the autonomy a regressed
-//! fix costs (`AutoMergeEligibilityGate`).
+//! recipes (a telemetry improvement, a profile, a log pattern, a metric, a frontend's UX, a cost
+//! right-sizing, an AI app's LLM quality, a telemetry leak and a store's configuration) - a fix
+//! Node watched with one of them is left as it is, never decided here; the pull requests people
+//! link to Data Security issues as their fixes; and what follows a decided fix in Node - the
+//! comment on its pull request and the second-round fix of a regressed one
+//! (`FixRegressionFollowUp`), and the autonomy a regressed fix costs
+//! (`AutoMergeEligibilityGate`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -76,6 +77,12 @@ use crate::recent_changes::{
     first_value, COMMIT_SHA_KEYS, REPOSITORY_URL_KEYS, SOURCE_KEYS, VERSION_KEYS,
 };
 use crate::AiError;
+
+mod performance;
+mod recurrence;
+
+pub use performance::PerformanceFixBaseline;
+pub use recurrence::RecurrenceFixBaseline;
 
 /// The job's name, as Node's `RunCron` knows it.
 pub const VERIFY_FIXES_IN_PRODUCTION_JOB_NAME: &str = "AIAgent:VerifyFixesInProduction";
@@ -332,7 +339,16 @@ pub struct ExternalWatch {
     #[serde(default)]
     pub target_insight_id: Option<String>,
     #[serde(default)]
+    pub target_span_name: Option<String>,
+    #[serde(default)]
     pub target_monitor_ids: Option<Vec<Value>>,
+    #[serde(default)]
+    pub target_incident_id: Option<String>,
+    #[serde(default)]
+    pub target_alert_id: Option<String>,
+    /// `incident` or `alert`: what the monitors it names raise.
+    #[serde(default)]
+    pub target_subject_kind: Option<String>,
     #[serde(default)]
     pub guardrail_watch_hours: Option<f64>,
 }
@@ -413,6 +429,11 @@ struct FixInsight {
 struct FixRun {
     insight_id: Option<Uuid>,
     exception_id: Option<Uuid>,
+    /// The incident or the alert an investigation's fix was opened for.
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    /// What the run was asked with (`taskContext`).
+    task_context: Option<Value>,
 }
 
 /// One run of the checks (`VerifierRun`): its time, and what it read once.
@@ -742,6 +763,14 @@ impl FixProductionVerifier {
                 self.verify_exception_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
+            Some(FixProductionCheck::Performance) => {
+                self.verify_performance_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::Recurrence) => {
+                self.verify_recurrence_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
             Some(check) => {
                 tracing::debug!(
                     "Fix verification: fix pull request {} is watched with the {} check, which this server does not run yet; it is left as it is.",
@@ -770,7 +799,8 @@ impl FixProductionVerifier {
         };
         let row = sqlx::query(
             r#"SELECT "projectId", "codeTaskId", "triggeredByAiInsightId",
-                      "triggeredByTelemetryExceptionId"
+                      "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
+                      "triggeredByAlertId", "taskContext"
                FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(ai_run_id)
@@ -791,6 +821,11 @@ impl FixProductionVerifier {
             exception_id: row
                 .try_get("triggeredByTelemetryExceptionId")
                 .map_err(database_error)?,
+            incident_id: row
+                .try_get("triggeredByIncidentId")
+                .map_err(database_error)?,
+            alert_id: row.try_get("triggeredByAlertId").map_err(database_error)?,
+            task_context: row.try_get("taskContext").map_err(database_error)?,
         };
         let code_task_id: Option<Uuid> = row.try_get("codeTaskId").map_err(database_error)?;
         if run.insight_id.is_none() {

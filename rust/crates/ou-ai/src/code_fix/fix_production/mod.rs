@@ -5,6 +5,10 @@
 //!   `Types/AI/FixProductionStatus`).
 //! - [`picker`]: which check a fix is watched with when it merges (`FixProductionCheckPicker`).
 //! - [`verdict`]: the pure decisions, every threshold pinned by tests (`FixProductionVerdict`).
+//! - [`performance_verdict`]: the Performance check's decisions (`PerformanceFixVerdict`).
+//! - [`recurrence_verdict`]: the Recurrence check's decisions (`RecurrenceFixVerdict`).
+//! - [`feed`]: what a decided check says on an incident's or an alert's feed
+//!   (`FixProductionFeed`).
 //! - [`telemetry`]: what the checks read of a service's telemetry (`FixProductionTelemetry`).
 //! - [`side_effect_guard`]: a fix that broke something else is not verified
 //!   (`FixProductionSideEffectGuard`).
@@ -12,7 +16,10 @@
 //!   (`FixProductionVerifier`).
 
 pub mod check;
+pub mod feed;
+pub mod performance_verdict;
 pub mod picker;
+pub mod recurrence_verdict;
 pub mod side_effect_guard;
 pub mod telemetry;
 pub mod verdict;

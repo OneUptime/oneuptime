@@ -19,20 +19,20 @@
 //! 3. records what it found on the hunt in one compare-and-set on the schedule it was read
 //!    with, so a hunt changed while it ran keeps the change and a second worker never records
 //!    the same window twice;
-//! 4. keeps the run in the hunt's history (`SecurityHuntRun`), only once its record holds.
+//! 4. keeps the run in the hunt's history (`SecurityHuntRun`), only once its record holds;
+//! 5. when it found events, queues the notification that tells the hunt's people and teams
+//!    ([`super::notifications`]), only once its record holds: a run another worker recorded
+//!    first tells nobody twice.
 //!
 //! A run that cannot be made records why (`lastRunError`), is kept in the history with its
 //! reason, and is tried again within the hour; its window stays where it was, so the next run
-//! reads what this one could not.
-//!
-//! Node then queued the notification that tells the hunt's people (`SecurityHunts:
-//! SendNotification`); this server does not send it yet, so no run queues it, and the job's
-//! entry in `ou_workers::not_ported` says so.
+//! reads what this one could not. It tells nobody.
 
 use super::hunt::{
     is_scheduled, next_run_at, read_filters, retry_at, run_arrival, run_errors, run_window,
     SecurityHuntRunWindow,
 };
+use super::notifications::queue_hunt_found;
 use super::search::{build_security_hunt_query, HuntRead};
 use crate::security_data_hooks::common::{date_text, holds_any_of, table};
 use chrono::{DateTime, Utc};
@@ -95,6 +95,8 @@ pub struct SecurityHuntRunOutcome {
     pub is_recorded: bool,
     /// Whether the run is in the hunt's history.
     pub is_kept_in_history: bool,
+    /// Whether the notification that tells its people was queued.
+    pub is_notification_queued: bool,
 }
 
 impl SecurityHuntRunOutcome {
@@ -105,6 +107,7 @@ impl SecurityHuntRunOutcome {
             error: None,
             is_recorded: false,
             is_kept_in_history: false,
+            is_notification_queued: false,
         }
     }
 }
@@ -397,6 +400,10 @@ pub async fn run_hunt(
     if outcome.is_recorded {
         outcome.is_kept_in_history =
             keep_in_history(deps, hunt, &window, Some(event_count), None).await;
+    }
+    if outcome.is_recorded && event_count > 0 {
+        outcome.is_notification_queued =
+            queue_hunt_found(&deps.pool, hunt.project_id, hunt.id, event_count, &window).await;
     }
     outcome
 }

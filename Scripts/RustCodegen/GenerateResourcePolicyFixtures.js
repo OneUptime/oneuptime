@@ -119,6 +119,9 @@ const TOOLS = [
   {
     name: "cloud_aws",
     types: ["AwsAccount"],
+    more: () => {
+      return cloudCases("aws");
+    },
     tests: [
       "CloudCommandPolicy.test.ts",
       "CloudOperationCatalog.test.ts",
@@ -130,6 +133,9 @@ const TOOLS = [
   {
     name: "cloud_azure",
     types: ["AzureSubscription"],
+    more: () => {
+      return cloudCases("azure");
+    },
     tests: [
       "CloudCommandPolicy.test.ts",
       "CloudOperationCatalog.test.ts",
@@ -141,6 +147,9 @@ const TOOLS = [
   {
     name: "cloud_gcp",
     types: ["GoogleCloudProject"],
+    more: () => {
+      return cloudCases("gcp");
+    },
     tests: [
       "CloudCommandPolicy.test.ts",
       "CloudOperationCatalog.test.ts",
@@ -160,9 +169,882 @@ const TOOLS = [
   {
     name: "xcp_ng",
     types: ["XcpNgPool"],
+    more: () => {
+      return xcpNgCases();
+    },
     tests: ["XcpNgCommandPolicy.test.ts"],
   },
 ];
+
+/*
+ * The cloud's own tests write most of their commands as templates, which
+ * stringLiterals cannot read: every operation of the catalog (its aliases and
+ * the dry run of each change included) is tried on ids of every kind of
+ * resource, odd ids and ids of the other clouds, and with every flag's edge
+ * values written each way the grammar reads or refuses.
+ */
+const CloudCatalog = require(path.join(POLICY_DIR, "CloudOperationCatalog.ts"));
+const CloudPolicies = require(path.join(POLICY_DIR, "CloudCommandPolicy.ts"));
+
+const CLOUD_STAND_INS = {
+  aws: CloudPolicies.AwsCloudCommandPolicy.allowlistStandIns,
+  azure: CloudPolicies.AzureCloudCommandPolicy.allowlistStandIns,
+  gcp: CloudPolicies.GcpCloudCommandPolicy.allowlistStandIns,
+};
+
+const AZURE_GROUP =
+  "/subscriptions/00000000-0000-0000-0000-0000000000ab/resourceGroups/prod/providers";
+const LONG_NAME = "a".repeat(70);
+
+const CLOUD_IDS = {
+  aws: [
+    "arn:aws:rds:us-east-1:123456789012:db:orders",
+    "arn:aws:rds:us-east-1:123456789012:cluster:orders",
+    "arn:aws:rds:us-east-1:123456789012:db:1orders",
+    "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/web/0123456789abcdef",
+    "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/web/0123456789abcdef",
+    "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/net/web/0123456789abcdef",
+    "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/gwy/web/0123456789abcdef",
+    "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/web/0123456789ABCDEF",
+    "arn:aws:lambda:us-east-1:123456789012:function:fn:7",
+    "arn:aws:lambda:us-east-1:123456789012:function:fn:live",
+    "arn:aws:lambda:us-east-1:123456789012:function:fn:a.b",
+    "arn:aws:lambda:us-east-1:123456789012:function:fn:a:b",
+    "arn:aws:s3:::my-bucket",
+    "arn:aws:logs:us-east-1:123456789012:log-group:/aws/lambda/fn",
+    "arn:aws-us-gov:ec2:us-gov-west-1:123456789012:instance/i-0123456789abcdef0",
+    "arn:aws-iso-b:ec2:us-isob-east-1:123456789012:instance/i-01234567",
+    "arn:aws-cn:ecs:cn-north-1:123456789012:service/prod/web",
+    "arn:aws:ecs:us-east-1:210987654321:service/prod/web",
+    "arn:aws:ecs:us-east-1:123456789012:service/prod/web/extra",
+    "arn:aws:ecs:us-east-1:123456789012:service/web",
+    "arn:aws:ec2:us-east-1:123456789012:instance/i-123",
+    "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789ABCDEF0",
+    "arn:aws:EC2:us-east-1:123456789012:instance/i-01234567",
+    "arn:aws:ec2:useast1:123456789012:instance/i-01234567",
+    "arn:aws:ec2:us-east-1:12345678901:instance/i-01234567",
+    "arn:aws:ec2:us-east-123:123456789012:instance/i-01234567",
+    "arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:00000000-0000-0000-0000-00000000000A:autoScalingGroupName/web",
+    "arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:00000000-0000-0000-0000-000000000001:web",
+    "arn:aws:sqs:us-east-1:123456789012:orders.fifo",
+    "arn:aws:sqs:us-east-1:123456789012:orders.dlq",
+    "arn:aws:apprunner:us-east-1:123456789012:service/web/0123456789abcdef0123456789abcdef",
+    "arn:aws:apprunner:us-east-1:123456789012:service/web/0123456789abcdef",
+    "arn:aws:elasticbeanstalk:us-east-1:123456789012:environment/my-app/my-env",
+    "arn:aws:elasticbeanstalk:us-east-1:123456789012:environment/my-app/-env-",
+    "arn:aws:elasticbeanstalk:us-east-1:123456789012:application/my-app",
+    "arn:aws",
+    "arn:",
+    "arn:aws:ec2:us-east-1:123456789012",
+    `arn:aws:ec2:us-east-1:123456789012:instance/${LONG_NAME}`,
+  ],
+  azure: [
+    "/SUBSCRIPTIONS/00000000-0000-0000-0000-0000000000AB/RESOURCEGROUPS/Prod/PROVIDERS/MICROSOFT.WEB/SITES/Web",
+    `${AZURE_GROUP}/Microsoft.Sql/servers/sql-1/failoverGroups/fg-1`,
+    `${AZURE_GROUP}/Microsoft.Sql/servers/sql-1`,
+    `${AZURE_GROUP}/Microsoft.Web/sites/web/slots/staging`,
+    `${AZURE_GROUP}/Microsoft.Storage/storageAccounts/acct`,
+    `${AZURE_GROUP}/Microsoft.Compute/virtualMachines/vm(1)`,
+    `${AZURE_GROUP}/Microsoft.Compute/virtualMachines`,
+    "/subscriptions/00000000-0000-0000-0000-0000000000ab/resourceGroups/prod./providers/Microsoft.Compute/virtualMachines/vm",
+    "/subscriptions/not-a-guid/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
+    "/subscriptions/00000000-0000-0000-0000-0000000000ab/resourceGroups/prod/Microsoft.Compute/virtualMachines/vm",
+    "/subscriptions/00000000-0000-0000-0000-0000000000ab/resourceGroups/prod/providers/Microsoft/virtualMachines/vm",
+    "/subscriptions/00000000-0000-0000-0000-0000000000ab/resourceGroups/prod/providers/Microsoft.Compute.Extra.More.Deep/virtualMachines/vm",
+    `${AZURE_GROUP}/Microsoft.Web/sites/a/b/c/d/e/f`,
+    `${AZURE_GROUP}/Microsoft.Web/sites/${LONG_NAME}`,
+    "subscriptions/00000000-0000-0000-0000-0000000000ab/resourceGroups/prod/providers/Microsoft.Web/sites/web",
+  ],
+  gcp: [
+    "//compute.googleapis.com/projects/stand-in/regions/us-central1/instanceGroupManagers/group-1",
+    "//compute.googleapis.com/projects/stand-in/regions/us-central1/instances/vm-1",
+    "//sqladmin.googleapis.com/projects/stand-in/instances/sql-1",
+    "//compute.googleapis.com/projects/123456789012/zones/us-central1-a/instances/vm-1",
+    "//compute.googleapis.com/projects/stand-in/zones/us-central1-a/instances/Vm-1",
+    "//compute.googleapis.com/projects/stand-in/zones/us-central123-a/instances/vm-1",
+    "//compute.googleapis.com/projects/stand-in/zones/uscentral1-a/instances/vm-1",
+    "//storage.googleapis.com/projects/_/buckets/b",
+    "//storage.googleapis.com/projects/my-project/buckets/b",
+    "//appengine.googleapis.com/apps/my-project/services/default",
+    "//appengine.googleapis.com/apps/my-project/services/-default",
+    "//appengine.googleapis.com/projects/my-project/services/default",
+    "//run.googleapis.com/projects/my-project/locations/us-central1/services/Web",
+    "//run.googleapis.com/projects/my-project/locations/us-central1/services/web/revisions/r1",
+    "//Run.googleapis.com/projects/my-project/locations/us-central1/services/web",
+    "//run.googleapis.com/projects/abc/locations/us-central1/services/web",
+    "/run.googleapis.com/projects/my-project/locations/us-central1/services/web",
+    "//run.example.com/projects/my-project/locations/us-central1/services/web",
+    `//compute.googleapis.com/projects/stand-in/zones/us-central1-a/instances/${LONG_NAME}`,
+  ],
+};
+
+const CLOUD_ODD_IDS = [
+  "i-0123456789abcdef0",
+  "web",
+  "-",
+  "RESOURCE",
+  "*",
+  "__proto__",
+];
+
+// The words of one command line, quoted as the tokenizer reads them back.
+function commandOf(words) {
+  return renderResourceDisplayCommand(words);
+}
+
+function cloudCases(provider) {
+  const commands = [];
+  const argvs = [];
+  const ids = [
+    ...CLOUD_STAND_INS[provider].slice(0, CLOUD_STAND_INS[provider].length / 2),
+    ...CLOUD_IDS[provider],
+    ...CLOUD_ODD_IDS,
+    // The first id of each other cloud.
+    ...["aws", "azure", "gcp"]
+      .filter((other) => {
+        return other !== provider;
+      })
+      .map((other) => {
+        return CLOUD_STAND_INS[other][0];
+      }),
+  ];
+  // One id of each kind of resource the catalog reads out of an id, and one of none.
+  const idOfKind = {};
+  for (const id of ids) {
+    const parsed = CloudCatalog.parseCloudResourceId(provider, id);
+    if (parsed.ok) {
+      const kind = parsed.resource.kind || "(none)";
+      if (!(kind in idOfKind)) {
+        idOfKind[kind] = id;
+      }
+    }
+  }
+
+  // Every operation on every id; each alias on one id of each kind.
+  for (const operation of CloudCatalog.CLOUD_OPERATIONS) {
+    commands.push(commandOf(["cloud", operation.name]));
+    commands.push(commandOf(["cloud", operation.name.toUpperCase()]));
+    for (const id of ids) {
+      commands.push(commandOf(["cloud", operation.name, id]));
+    }
+    for (const alias of operation.aliases) {
+      commands.push(commandOf(["cloud", alias]));
+      for (const id of Object.values(idOfKind)) {
+        commands.push(commandOf(["cloud", alias, id]));
+      }
+    }
+  }
+
+  const requiredOf = (operation) => {
+    const words = [];
+    for (const flag of operation.flags) {
+      if (!flag.required) {
+        continue;
+      }
+      if (flag.kind === CloudCatalog.CloudParamKind.Integer) {
+        words.push(`--${flag.name}`, "2");
+      } else if (flag.kind === CloudCatalog.CloudParamKind.Limit) {
+        words.push(`--${flag.name}`, "none");
+      } else if (flag.kind === CloudCatalog.CloudParamKind.SlotName) {
+        words.push(`--${flag.name}`, "staging");
+      } else if (flag.kind === CloudCatalog.CloudParamKind.Version) {
+        words.push(`--${flag.name}`, "web:41");
+      } else {
+        words.push(`--${flag.name}`, "error");
+      }
+    }
+    return words;
+  };
+
+  // Every operation, as it runs and as its dry run, on one id of each kind.
+  for (const operation of CloudCatalog.CLOUD_OPERATIONS) {
+    const subjects = operation.takesResource ? Object.values(idOfKind) : [null];
+    for (const id of subjects) {
+      const base =
+        id === null ? ["cloud", operation.name] : ["cloud", operation.name, id];
+      const required = requiredOf(operation);
+      commands.push(commandOf([...base, ...required]));
+      commands.push(
+        commandOf(["cloud", "dry-run", ...base.slice(1), ...required]),
+      );
+      commands.push(commandOf(["cloud", "dry-run", ...base.slice(1)]));
+    }
+  }
+
+  // Every flag's edge values and spellings, and the words around a command, on one id each
+  // operation takes.
+  const VALUE_WORDS = [
+    "0",
+    "1",
+    "4",
+    "01",
+    "1.5",
+    "abc",
+    "none",
+    "-1",
+    "web:41",
+    "$LATEST",
+    "my slot",
+    'a"b',
+    "x".repeat(300),
+  ];
+  for (const operation of CloudCatalog.CLOUD_OPERATIONS) {
+    const supported = operation.kinds.find((spec) => {
+      return (
+        spec.provider === provider && spec.kind !== "*" && idOfKind[spec.kind]
+      );
+    });
+    const id = !operation.takesResource
+      ? null
+      : supported
+        ? idOfKind[supported.kind]
+        : ids[0];
+    const base =
+      id === null ? ["cloud", operation.name] : ["cloud", operation.name, id];
+    const required = requiredOf(operation);
+    for (const flag of operation.flags) {
+      const values = [
+        ...VALUE_WORDS,
+        String(flag.maximum === undefined ? 1000 : flag.maximum),
+        String((flag.maximum === undefined ? 1000 : flag.maximum) + 1),
+      ];
+      for (const value of values) {
+        commands.push(commandOf([...base, `--${flag.name}`, value]));
+      }
+      for (const value of ["2", "0", "web:41", "none", ""]) {
+        commands.push(commandOf([...base, `--${flag.name}=${value}`]));
+      }
+      commands.push(commandOf([...base, `--${flag.name}`]));
+      commands.push(
+        commandOf([...base, `--${flag.name}`, "4", `--${flag.name}`, "5"]),
+      );
+      commands.push(commandOf([...base, `--${flag.name.toUpperCase()}`, "4"]));
+      commands.push(commandOf([...base, `--${flag.name}_x`, "4"]));
+      commands.push(commandOf([...base, `-${flag.name[0]}`, "4"]));
+    }
+    for (const words of [
+      ["cloud", operation.name, ...required, ...(id === null ? [] : [id])],
+      [...base, "--", ...required],
+      [...base, ...required, "--dry-run", "true"],
+      [...base, ...required, "--region", "us-east-1"],
+      [...base, ...required, "--profile=prod"],
+      [...base, ...required, "--project", "p"],
+      [...base, ...required, "--unknown", "1"],
+      [...base, ...required, "--", "-x"],
+      [...base, ...required, "extra"],
+      [...base, ...required, "---"],
+      [...base, ...required, "--="],
+      [...base, ...required, "-"],
+    ]) {
+      commands.push(commandOf(words));
+    }
+  }
+
+  // Words that are no operation: what the catalog never does, other names of its changes.
+  const NEVER =
+    CloudCatalog.CLOUD_OPERATIONS.length > 0
+      ? [
+          "delete",
+          "terminate",
+          "remove",
+          "destroy",
+          "rm",
+          "purge",
+          "purge-queue",
+          "delete-service",
+          "terminate-instance",
+          "delete-instance",
+          "iam",
+          "attach-role-policy",
+          "put-role-policy",
+          "create-access-key",
+          "create-role",
+          "role-assignment",
+          "add-iam-policy-binding",
+          "set-iam-policy",
+          "authorize-security-group-ingress",
+          "security-group",
+          "firewall",
+          "nsg",
+          "route-table",
+          "open-port",
+          "get-secret-value",
+          "secret",
+          "secrets",
+          "kms",
+          "decrypt",
+          "get-parameter",
+          "s3",
+          "get-object",
+          "put-object",
+          "query",
+          "scan",
+          "sql",
+          "exec",
+          "run-command",
+          "ssm",
+          "ssh",
+          "resize-instance",
+          "modify-instance",
+          "change-instance-type",
+          "snapshot",
+          "create-snapshot",
+          "restore",
+          "restore-db-instance",
+          "set-min",
+          "set-max",
+          "update-auto-scaling-group",
+          "update-environment",
+          "rebuild-environment",
+          "swap-environment-cnames",
+          "pause-service",
+          "resume-service",
+          "restart",
+          "force-new-deployment",
+          "redeploy",
+          "start-deployment",
+          "restart-app-server",
+          "migrate-traffic",
+          "start",
+          "start-instances",
+          "start-vm",
+          "stop",
+          "stop-instances",
+          "deallocate",
+          "reboot",
+          "reboot-instances",
+          "reset",
+          "scale",
+          "set-desired-capacity",
+          "update-service",
+          "rollback",
+          "roll-back",
+          "failover",
+          "put-function-concurrency",
+          "redrive",
+          "start-message-move-task",
+          "get",
+          "show",
+          "status",
+          "health",
+          "describe-target-health",
+          "quota",
+          "log",
+          "tail",
+          "who-am-i",
+          "get-caller-identity",
+          "aws",
+          "az",
+          "gcloud",
+          "logs",
+          "Delete",
+          "AWS",
+          "constructor",
+          "hasOwnProperty",
+          "toString",
+          "__proto__",
+        ]
+      : [];
+  for (const word of NEVER) {
+    commands.push(commandOf(["cloud", word]));
+    commands.push(commandOf(["cloud", word, ids[0]]));
+    commands.push(commandOf(["cloud", "dry-run", word, ids[0]]));
+  }
+  for (const words of [
+    ["cloud", "dry-run"],
+    ["cloud", "dry-run", "dry-run", ids[0]],
+    ["cloud", "dry-run", "--count", "2"],
+    ["cloud", "dry-run", "-x"],
+    ["cloud", "whoami", "--dry-run", "x"],
+    ["cloud", "whoami", ids[0]],
+    ["cloud", "whoami", "--limit", "5"],
+    ["cloud", "-x"],
+    ["cloud", "--count=4"],
+  ]) {
+    commands.push(commandOf(words));
+  }
+
+  // Argvs a tokenizer would never make: words with spaces, quotes, control characters and long
+  // ones that a refusal quotes cut.
+  const ODD = [
+    "a b",
+    'a"b',
+    "a\\b",
+    "a\tb",
+    "\u001b[31m",
+    "été",
+    `${"x".repeat(63)}\u{1F600}tail`,
+    `${"x".repeat(62)}\u{1F600}tail`,
+    "x".repeat(65),
+    "\u{1F600}".repeat(40),
+    "-".repeat(3),
+    "--Count",
+    "--count_=4",
+    "--=x",
+  ];
+  for (const word of ODD) {
+    argvs.push(["cloud", word]);
+    argvs.push(["cloud", "describe", word]);
+    argvs.push(["cloud", "scale-out", ids[0], "--count", word]);
+    argvs.push(["cloud", "read-logs", ids[0], "--filter", word]);
+    argvs.push(["cloud", "dry-run", word]);
+  }
+  const tooLong =
+    provider === "aws"
+      ? `arn:aws:s3:::${"b".repeat(1700)}`
+      : provider === "azure"
+        ? `${AZURE_GROUP}/Microsoft.Web/sites/${"w".repeat(1700)}`
+        : `//storage.googleapis.com/projects/my-project/buckets/${"b".repeat(1700)}`;
+  argvs.push(["cloud", "describe", tooLong]);
+
+  return { commands, argvs };
+}
+
+/*
+ * xo-cli's REST grammar, tried on every collection, object and sub-path the
+ * policy reads, every action it takes or refuses, each parameter's edge
+ * values and filters on harmless and on secret properties, and paths that
+ * try to climb out of what they name.
+ */
+function xcpNgCases() {
+  const commands = [];
+  const argvs = [];
+  const VM = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+  const HOST = "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e";
+  const UPPER = VM.toUpperCase();
+  const pool = [
+    "pools",
+    "hosts",
+    "vms",
+    "vm-controllers",
+    "vm-snapshots",
+    "vm-templates",
+    "srs",
+    "pbds",
+    "vdis",
+    "vdi-snapshots",
+    "vbds",
+    "vifs",
+    "pifs",
+    "networks",
+    "alarms",
+    "messages",
+  ];
+  const own = [
+    "tasks",
+    "backup-jobs",
+    "backup-logs",
+    "restore-logs",
+    "schedules",
+  ];
+  const forbidden = [
+    "users",
+    "groups",
+    "acl-roles",
+    "acl-privileges",
+    "servers",
+    "plugins",
+    "proxies",
+    "backup-repositories",
+    "remotes",
+    "events",
+    "browser-media",
+    "v2v",
+    "mcp",
+    "docs",
+    "gui-routes",
+    "dashboard",
+    "ping",
+    "sms",
+    "pcis",
+    "pgpus",
+    "backup-archives",
+    "backup",
+    "unknown",
+  ];
+  const ids = [VM, UPPER, "0mdd1basu", "1753776067468", "web-01", "..", "x"];
+  const subs = [
+    "alarms",
+    "messages",
+    "tasks",
+    "vdis",
+    "backup-jobs",
+    "stats",
+    "dashboard",
+    "missing_patches",
+    "actions",
+    "logs.tgz",
+    "audit.txt",
+    "other",
+  ];
+  const rest = (verb, ...words) => {
+    return commandOf(["xo-cli", "rest", verb, ...words]);
+  };
+  for (const collection of [...pool, ...own]) {
+    commands.push(rest("get", collection));
+    commands.push(rest("post", collection));
+    for (const id of ids) {
+      commands.push(rest("get", `${collection}/${id}`));
+      for (const sub of subs) {
+        commands.push(rest("get", `${collection}/${id}/${sub}`));
+      }
+    }
+    commands.push(rest("get", `${collection}/${VM}.xva`));
+  }
+  // A forbidden root is refused whatever follows it.
+  for (const collection of forbidden) {
+    commands.push(rest("get", collection));
+    commands.push(rest("post", collection));
+    commands.push(rest("get", `${collection}/${VM}`));
+    commands.push(rest("post", `${collection}/${VM}/actions/x`));
+  }
+  for (const path of [
+    "/vms",
+    "/rest/v0/vms",
+    "rest/v0/vms",
+    "rest/v0",
+    "/rest/v0",
+    "/rest/v0/",
+    "vms/",
+    "vms//x",
+    `vms/${VM}/../users`,
+    `vms/./${VM}`,
+    "vms/%2e%2e",
+    "vms?fields=a",
+    "vms#x",
+    "vms&x",
+    "rest/v0x/vms",
+    "/",
+    "",
+    "vms\\x",
+    "vms x",
+    "ʋms",
+    `${"a".repeat(301)}`,
+  ]) {
+    commands.push(rest("get", path));
+    commands.push(rest("post", path));
+  }
+  const filters = [
+    "power_state:Halted",
+    "!attached?",
+    "|(status:failure status:interrupted)",
+    "name_label:/^web/i",
+    "name_label:/(a+)+/",
+    "name_label:/(/",
+    'name_label:"web',
+    "hunter2",
+    '"secret"',
+    "/x/",
+    ">5",
+    "size:>5",
+    "size:>abc",
+    "size:>1e3",
+    "size:<=0x10",
+    "password:x",
+    "PassWord?",
+    "device_config:(password:/^h/)",
+    "other_config:x",
+    "tags:prod name_label:web*",
+    "(a:b) |(c:d e:f)",
+    "!name_label:web",
+    "name_label:web name_label:/\\d+/",
+    "licence_key:x",
+    "api-token:x",
+    "xenStoreData:x",
+    "  ",
+    "(((((((((((((a:b)))))))))))))",
+    "name_label:/a{2,1}/",
+    "name_label:/\\1/",
+    "name_label:/(?<n>a)/",
+    "name_label:/[z-a]/",
+    '"name label":web',
+    'a:"b\\"c"',
+    "|(a)",
+    "(a",
+    "a:",
+    "a:!b",
+    "<=",
+    "a:<=5",
+  ];
+  for (const filter of filters) {
+    commands.push(rest("get", "vms", `filter=${filter}`));
+  }
+  for (const fields of [
+    "name_label",
+    "*",
+    "name_label,power_state",
+    "",
+    "a,,b",
+    "__proto__",
+    "a.prototype",
+    "memory.size",
+    "$container",
+    "1a",
+    "a b",
+    `${"f".repeat(65)}`,
+    Array(41).fill("a").join(","),
+  ]) {
+    commands.push(rest("get", "vms", `fields=${fields}`));
+  }
+  for (const limit of ["0", "1", "5000", "5001", "01", "abc", "-1"]) {
+    commands.push(rest("get", "vms", `limit=${limit}`));
+  }
+  for (const granularity of ["seconds", "days", "weeks", "Seconds"]) {
+    commands.push(rest("get", `vms/${VM}/stats`, `granularity=${granularity}`));
+    commands.push(
+      rest("get", `hosts/${VM}/stats`, `granularity=${granularity}`),
+    );
+  }
+  for (const words of [
+    ["vms", "fields=a", "fields=b"],
+    ["vms", "a.b=c"],
+    ["vms", "x=json:{}"],
+    ["vms", "x="],
+    ["vms", "wait"],
+    ["vms", "other"],
+    ["vms", "--output", "f"],
+    ["vms", "--json"],
+    ["vms", "-u", "x"],
+    ["vms", "--url=x"],
+    ["vms", "--input", "f"],
+    ["vms", "-o", "f"],
+    ["fields=a", "vms"],
+    ["vms", "ndjson=true"],
+    ["vms", "markdown=true"],
+    ["vms", "sync=true"],
+    ["vms", "watch=true"],
+    ["vms", "unknown=1"],
+    ["vms", "vms"],
+    [`vms/${VM}`, "fields=a"],
+    ["vms", "1=x"],
+  ]) {
+    commands.push(rest("get", ...words));
+  }
+  const vmActions = [
+    "start",
+    "resume",
+    "unpause",
+    "clean_reboot",
+    "hard_reboot",
+    "clean_shutdown",
+    "hard_shutdown",
+    "suspend",
+    "pause",
+    "snapshot",
+    "migrate",
+    "revert_snapshot",
+    "clone",
+    "insert_browser_iso",
+    "destroy",
+    "other",
+  ];
+  const hostActions = [
+    "enable",
+    "restart_toolstack",
+    "disable",
+    "evacuate",
+    "clean_shutdown",
+    "emergency_shutdown",
+    "clean_reboot",
+    "smart_reboot",
+    "start",
+    "detach",
+    "forget",
+    "management_reconfigure",
+    "move_management_ip",
+    "scan_pifs",
+    "probe_nfs",
+    "other",
+  ];
+  const actionsOf = {
+    vms: vmActions,
+    hosts: hostActions,
+    pbds: ["plug", "unplug", "other"],
+    schedules: ["run", "other"],
+    srs: ["scan"],
+    vdis: ["migrate"],
+    vbds: ["connect"],
+    networks: ["x"],
+    tasks: ["abort"],
+    "backup-jobs": ["run"],
+    "vm-templates": ["x"],
+    pools: ["rolling_reboot"],
+  };
+  for (const [collection, actions] of Object.entries(actionsOf)) {
+    for (const action of actions) {
+      for (const id of [VM, UPPER, "web"]) {
+        commands.push(rest("post", `${collection}/${id}/actions/${action}`));
+      }
+    }
+    commands.push(rest("post", `${collection}/${VM}`));
+    commands.push(rest("post", `${collection}/${VM}/actions`));
+  }
+  commands.push(rest("post", `pools/${VM}/vms`));
+  for (const words of [
+    [`vms/${VM}/actions/start`, `hostId=${HOST}`],
+    [`vms/${VM}/actions/start`, `hostId=${HOST.toUpperCase()}`],
+    [`vms/${VM}/actions/start`, "hostId=web"],
+    [`vms/${VM}/actions/start`, "force=true"],
+    [`vms/${VM}/actions/snapshot`, "name_label=before fix"],
+    [`vms/${VM}/actions/snapshot`, `name_label=${"n".repeat(129)}`],
+    [`vms/${VM}/actions/snapshot`, "name_label=a\tb"],
+    [`vms/${VM}/actions/migrate`],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`, `srId=${HOST}`],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`, "bypassCpuCheck=true"],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`, `srIdByVdiId_x=${HOST}`],
+    [`hosts/${VM}/actions/restart_toolstack`, "bypassBackupCheck=true"],
+    [`pbds/${VM}/actions/plug`, "x=1"],
+    [`vms/${VM}/actions/start`, "sync=true"],
+  ]) {
+    commands.push(rest("post", ...words));
+  }
+  for (const words of [
+    ["xo-cli"],
+    ["xo-cli", "register"],
+    ["xo-cli", "vm.start", `id=${VM}`],
+    ["xo-cli", "--url", "x"],
+    ["xo-cli", "-u", "x"],
+    ["xo-cli", "--allowUnauthorized"],
+    ["xo-cli", "--au"],
+    ["xo-cli", "--json"],
+    ["xo-cli", "--other"],
+    ["xo-cli", "list-objects"],
+    ["xo-cli", "other"],
+    ["xo-cli", "rest"],
+    ["xo-cli", "rest", "patch", `vms/${VM}`],
+    ["xo-cli", "rest", "put", "x"],
+    ["xo-cli", "rest", "del", `vms/${VM}`],
+    ["xo-cli", "rest", "delete", "x"],
+    ["xo-cli", "rest", "--json", "get"],
+    ["xo-cli", "rest", "--x"],
+    ["xo-cli", "rest", "GET", "vms"],
+    ["xo-cli", "rest", "get"],
+    ["xo-cli", "rest", "post"],
+    ["xo-cli", "rest", "get", "--output", "f"],
+  ]) {
+    commands.push(commandOf(words));
+  }
+  for (const word of [
+    "a b",
+    "\u0000",
+    "vms\u2028",
+    `vms/${"\u{1F600}".repeat(50)}`,
+    "x".repeat(2100),
+  ]) {
+    argvs.push(["xo-cli", "rest", "get", word]);
+    argvs.push(["xo-cli", "rest", "get", "vms", `filter=${word}`]);
+  }
+  /*
+   * Regular expressions and filters made of the characters their grammars
+   * turn on, from a fixed seed: whatever JavaScript's RegExp and
+   * complex-matcher make of them, the Rust port must make the same.
+   */
+  let seed = 14394;
+  const random = (below) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % below;
+  };
+  const wordOf = (alphabet, longest) => {
+    const length = 1 + random(longest);
+    let word = "";
+    for (let i = 0; i < length; i++) {
+      word += alphabet[random(alphabet.length)];
+    }
+    return word;
+  };
+  const REGEX_ALPHABET = [..."()[]{}|*+?^$\\.-,0123abcdkxuims:=!<>_"];
+  const CLASS_ALPHABET = [..."[]{}^\\-0127aAzZbcdswxu,"];
+  for (let i = 0; i < 700; i++) {
+    const pattern =
+      i % 2 === 0 ? wordOf(REGEX_ALPHABET, 10) : wordOf(CLASS_ALPHABET, 8);
+    argvs.push([
+      "xo-cli",
+      "rest",
+      "get",
+      "vms",
+      `filter=name_label:/${pattern}/${i % 3 === 0 ? "i" : ""}`,
+    ]);
+  }
+  // Built from the grammar's pieces, so groups, quantifiers and their nesting meet.
+  const ATOMS = [
+    "a",
+    "\\d",
+    "[a-z]",
+    ".",
+    "\\w",
+    "[^/]",
+    "\\1",
+    "\\k<n>",
+    "\\\\",
+    "x",
+  ];
+  const QUANTIFIERS = [
+    "",
+    "",
+    "*",
+    "+",
+    "?",
+    "{2}",
+    "{1,}",
+    "{1,3}",
+    "*?",
+    "+?",
+    "??",
+  ];
+  const GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<n>", "(?i:"];
+  const pieceOf = (depth) => {
+    if (depth > 0 && random(3) === 0) {
+      let inner = "";
+      const count = 1 + random(3);
+      for (let i = 0; i < count; i++) {
+        inner += pieceOf(depth - 1);
+      }
+      if (random(4) === 0) {
+        inner += `|${pieceOf(depth - 1)}`;
+      }
+      return `${GROUPS[random(GROUPS.length)]}${inner})${QUANTIFIERS[random(QUANTIFIERS.length)]}`;
+    }
+    return `${ATOMS[random(ATOMS.length)]}${QUANTIFIERS[random(QUANTIFIERS.length)]}`;
+  };
+  for (let i = 0; i < 400; i++) {
+    let pattern = "";
+    const count = 1 + random(3);
+    for (let j = 0; j < count; j++) {
+      pattern += pieceOf(3);
+    }
+    argvs.push([
+      "xo-cli",
+      "rest",
+      "get",
+      "vms",
+      `filter=name_label:/${pattern}/`,
+    ]);
+  }
+  const FILTER_ALPHABET = [
+    ...'()|!:?"/<>=* ab_-.$1\\',
+    "é",
+    "ß",
+    "ǅ",
+    "ª",
+    "ʰ",
+    "ſ",
+    "\u{10400}",
+    "name",
+    "power_state",
+    "key",
+  ];
+  for (let i = 0; i < 500; i++) {
+    argvs.push([
+      "xo-cli",
+      "rest",
+      "get",
+      "vms",
+      `filter=${wordOf(FILTER_ALPHABET, 9)}`,
+    ]);
+  }
+  return { commands, argvs };
+}
 
 // Words that have broken parsers before: each is tried after every program.
 const ODD_WORDS = [
@@ -305,6 +1187,12 @@ for (const tool of TOOLS) {
     }
   }
 
+  const more = tool.more ? tool.more() : { commands: [], argvs: [] };
+
+  for (const command of more.commands) {
+    commands.add(command);
+  }
+
   for (const testCommand of AI_RESOURCE_TYPE_INFO[resourceType].testCommands) {
     commands.add(testCommand);
   }
@@ -338,6 +1226,11 @@ for (const tool of TOOLS) {
 
   const argvCases = [];
 
+  for (const argv of more.argvs) {
+    const result = ResourceCommandPolicy.evaluateArgv({ resourceType, argv });
+    argvCases.push({ argv, ...verdictOf(result, argv) });
+  }
+
   for (const program of programs) {
     for (const word of ODD_WORDS) {
       for (const argv of [
@@ -355,11 +1248,18 @@ for (const tool of TOOLS) {
     }
   }
 
-  // One case a line: the fixture stays small, and a change to one verdict is one line of a diff.
+  /*
+   * One case a line: the fixture stays small, and a change to one verdict is
+   * one line of a diff. A reason that cuts a long word may cut it between the
+   * two halves of a character; on the wire, as UTF-8, that half is U+FFFD, and
+   * so it is here (a lone half is not JSON a Rust string can hold).
+   */
   const lines = (items) => {
     return items
       .map((item) => {
-        return JSON.stringify(item);
+        return JSON.stringify(item, (_key, value) => {
+          return typeof value === "string" ? value.toWellFormed() : value;
+        });
       })
       .join(",\n");
   };
@@ -382,4 +1282,98 @@ for (const tool of TOOLS) {
   process.stdout.write(
     `${tool.name}: ${cases.length} commands, ${argvCases.length} argvs\n`,
   );
+}
+
+/*
+ * The cloud catalog itself, entry for entry (what a verdict never shows: the
+ * permissions, where each operation runs, its flags' defaults and its undo),
+ * and what its helpers make of a change: the command that undoes it with each
+ * value it may have replaced, and the lines an agent's output starts with.
+ */
+{
+  const catalogLines = (items) => {
+    return items
+      .map((item) => {
+        return JSON.stringify(item);
+      })
+      .join(",\n");
+  };
+  const undos = [];
+  const REPLACED = [
+    {},
+    { count: "2" },
+    { count: "02" },
+    { version: "web:41" },
+    { version: "-x" },
+    { value: "none" },
+    { value: "0" },
+    { value: "15" },
+    { state: "running" },
+    { primary: "orders-1" },
+    { count: "3", version: "7", extra: "x" },
+  ];
+  for (const provider of ["aws", "azure", "gcp"]) {
+    const { commands } = cloudCases(provider);
+    for (const command of commands) {
+      const tokenized = tokenizeResourceCommand(command);
+      if (!tokenized.argv) {
+        continue;
+      }
+      const parsed = CloudCatalog.parseCloudCommand(provider, tokenized.argv);
+      if (
+        !parsed.ok ||
+        !CloudCatalog.isCloudChangeOperation(parsed.command.operation)
+      ) {
+        continue;
+      }
+      for (const replaced of REPLACED) {
+        undos.push({
+          provider,
+          argv: tokenized.argv,
+          replaced,
+          undo: CloudCatalog.getCloudUndoCommand({
+            command: parsed.command,
+            replaced,
+          }),
+        });
+      }
+    }
+  }
+  const unique = new Map();
+  for (const undo of undos) {
+    unique.set(JSON.stringify([undo.provider, undo.argv, undo.replaced]), undo);
+  }
+  const lines = [
+    ...REPLACED.map((values) => {
+      return { values, line: CloudCatalog.formatCloudReplacedValue(values) };
+    }),
+  ];
+  const writePaths = [
+    { state: "usable" },
+    { state: "unset" },
+    { state: "unusable", problem: "cannot-sign-in" },
+    { state: "unusable", problem: "unreadable-setting" },
+    { state: "unusable", problem: "another-account" },
+    { state: "unusable" },
+  ].map((writePath) => {
+    return { writePath, line: CloudCatalog.formatCloudWritePath(writePath) };
+  });
+  const verdicts = ["would-run", "would-be-refused"].map((verdict) => {
+    return { verdict, line: CloudCatalog.formatCloudDryRunVerdict(verdict) };
+  });
+  const catalog = [
+    "{",
+    `"kinds": [\n${catalogLines(CloudCatalog.CLOUD_RESOURCE_KINDS)}\n],`,
+    `"operations": [\n${catalogLines([...CloudCatalog.CLOUD_OPERATIONS, CloudCatalog.CLOUD_DRY_RUN_OPERATION])}\n],`,
+    `"undos": [\n${catalogLines([...unique.values()])}\n],`,
+    `"replacedValueLines": [\n${catalogLines(lines)}\n],`,
+    `"writePathLines": [\n${catalogLines(writePaths)}\n],`,
+    `"dryRunLines": [\n${catalogLines(verdicts)}\n]`,
+    "}",
+  ].join("\n");
+  fs.writeFileSync(
+    path.join(FIXTURES_DIR, "cloud_catalog.json"),
+    `${catalog}\n`,
+  );
+  process.stdout.write(`cloud_catalog: ${unique.size} undos\n`);
 }

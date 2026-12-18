@@ -139,8 +139,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "ThreatIntelFeed",
-    "SecurityWatchlist",
     "SecurityWatchlistItem",
     "AutoRemediationRule",
     "CodeRepository",
@@ -225,13 +223,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional("ThreatIntelFeed", Arc::new(ThreatIntelFeedHooks))?;
-    registry.register_additional(
-        "SecurityWatchlist",
-        Arc::new(SecurityWatchlistDeleteGuardHooks {
-            postgres: deps.postgres.clone(),
-        }),
-    )?;
     registry.register_additional(
         "SecurityWatchlistItem",
         Arc::new(SecurityWatchlistItemHooks {
@@ -1540,114 +1531,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct ThreatIntelFeedHooks;
-
-fn validate_threat_intel_feed(data: &PgRow) -> Result<(), DbError> {
-    if let Some(conf) = data
-        .get("defaultConfidence")
-        .or_else(|| data.get("confidence"))
-        .and_then(Value::as_i64)
-    {
-        if !(0..=100).contains(&conf) {
-            return Err(DbError::BadData(
-                "Confidence must be between 0 and 100.".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ThreatIntelFeedHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_threat_intel_feed(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_threat_intel_feed(&update_by.data)?;
-        if (update_by.data.contains_key("feedUrl")
-            || update_by.data.contains_key("taxiiUrl")
-            || update_by.data.contains_key("collectionId"))
-            && ou_db_pg::find_column(ctx.table, "lastSyncedCursor").is_some()
-            && !update_by.data.contains_key("lastSyncedCursor")
-        {
-            update_by
-                .data
-                .insert("lastSyncedCursor".to_string(), Value::Null);
-        }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Clone)]
-struct SecurityWatchlistDeleteGuardHooks {
-    postgres: Option<PgPool>,
-}
-
-#[async_trait]
-impl ModelHooks for SecurityWatchlistDeleteGuardHooks {
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        if delete_by.props.is_root {
-            return Ok(OnDelete::new(delete_by));
-        }
-        let mut sel = Map::new();
-        sel.insert("_id".to_string(), Value::Bool(true));
-        sel.insert("name".to_string(), Value::Bool(true));
-        let mut root = InteractionProps::root();
-        root.ignore_hooks = true;
-        let found = ctx
-            .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&sel),
-                None,
-                0,
-                100,
-                &root,
-                false,
-            )
-            .await?;
-        if let Some(pool) = self.postgres.as_ref() {
-            for row in &found.rows {
-                let Some(wl_id) = row.get("_id").and_then(relation_id::read) else {
-                    continue;
-                };
-                let wl_name = extract_str(row.get("name")).unwrap_or_else(|| wl_id.clone());
-                let used_by_rule: Option<i32> = sqlx::query_scalar(
-                    r#"SELECT 1 FROM "DetectionRule"
-                       WHERE "deletedAt" IS NULL AND "sigmaRuleYaml" ILIKE $1
-                       LIMIT 1"#,
-                )
-                .bind(format!("%{wl_id}%"))
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-                if used_by_rule.is_some() {
-                    return Err(DbError::BadData(format!(
-                        "Watchlist \"{wl_name}\" is referenced by a detection rule and cannot be deleted."
-                    )));
-                }
-            }
-        }
-        Ok(OnDelete::new(delete_by))
     }
 }
 

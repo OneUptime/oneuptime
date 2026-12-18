@@ -77,6 +77,7 @@ use ou_ingest::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
+use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
 use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
@@ -85,11 +86,13 @@ use ou_security::{
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
+use ou_telemetry::wal_writer::IngestLossSink;
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
-    QueueShedderSettings, ScrubRuleStore, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter,
-    WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    QueueShedderSettings, ScrubRuleStore, SystemClock, TelemetryIngestionSwitch,
+    ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT,
+    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -265,8 +268,29 @@ fn build_otlp_runtime_parts(
     config.billing_service = billing_service(env, edition, enterprise);
     config.ingestion_disabled = telemetry_ingestion_disabled(env);
     config.shedder_settings = queue_shedder_settings(env);
-    build_production_otlp_router(config)
-        .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))
+    let runtime = build_production_otlp_router(config)
+        .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))?;
+    // What the write-ahead log took and ClickHouse refused for good is recorded as lost
+    // (`TelemetryIngestLoss`): one ledger for the process.
+    let ledger = ingest_loss::installed().unwrap_or_else(|| {
+        let ledger = IngestLossLedger::new(datastores.postgres.clone());
+        ingest_loss::install(Some(Arc::clone(&ledger)));
+        ledger
+    });
+    runtime
+        .service
+        .wal_writer
+        .set_loss_sink(Arc::new(LostToTheLedger(ledger)));
+    Ok(runtime)
+}
+
+/// The ledger of lost telemetry, as the write-ahead log hands it what ClickHouse refused.
+struct LostToTheLedger(Arc<IngestLossLedger>);
+
+impl IngestLossSink for LostToTheLedger {
+    fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize) {
+        self.0.record(received_at, STORAGE_REFUSED, batches);
+    }
 }
 
 /// Builds the production OTLP HTTP/gRPC runtime for `composition` on PostgreSQL,
@@ -1120,10 +1144,15 @@ pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
     let ingest_buffer = Arc::new(ClickHouseInserts::new(
         context.datastores.clickhouse.clone(),
     ));
-    let mut broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
-    if let Some(runtime) = context.otlp {
-        broker = broker.with_otlp_service(Arc::clone(&runtime.service));
-    }
+    let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
+    // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
+    // the OTLP service's switch, or the setting's.
+    let broker = match context.otlp {
+        Some(runtime) => broker.with_otlp_service(Arc::clone(&runtime.service)),
+        None => broker.with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(
+            telemetry_ingestion_disabled(context.env),
+        ))),
+    };
     Arc::new(broker)
 }
 

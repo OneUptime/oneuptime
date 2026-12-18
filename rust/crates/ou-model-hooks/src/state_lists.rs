@@ -115,51 +115,88 @@ fn root_no_hooks() -> InteractionProps {
     props
 }
 
-fn validate_response_target(field: &str, value: &Value) -> Result<(), DbError> {
-    if value.is_null() {
-        return Ok(());
-    }
-    let minutes = match value {
-        Value::Number(num) => {
-            if let Some(i) = num.as_i64() {
-                i
-            } else if let Some(f) = num.as_f64() {
-                if f.is_finite() && f.fract() == 0.0 && f >= 0.0 && f <= i64::MAX as f64 {
-                    f as i64
-                } else {
-                    return Err(DbError::BadData(format!(
-                        "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
-                    )));
-                }
-            } else {
-                return Err(DbError::BadData(format!(
-                    "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
-                )));
-            }
-        }
-        _ => {
-            return Err(DbError::BadData(format!(
-                "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
-            )));
-        }
-    };
+/// A priority's two response targets, by column, with what a refusal calls each
+/// (`TARGET_COLUMNS`).
+const TARGET_COLUMNS: [(&str, &str); 2] = [
+    ("acknowledgeWithinInMinutes", "Acknowledge Within"),
+    ("containWithinInMinutes", "Contain Within"),
+];
 
-    if !(1..=MAX_SECURITY_CASE_TARGET_IN_MINUTES).contains(&minutes) {
-        return Err(DbError::BadData(format!(
-            "{field} must be between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES} minutes."
-        )));
+/// `readTargetMinutes`: the minutes of a target written as a number or as the text of one, when
+/// they are a whole number from 1 to a year.
+fn read_target_minutes(value: &Value) -> Option<i64> {
+    let minutes = match value {
+        Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    };
+    let is_target = minutes.is_finite()
+        && minutes.fract() == 0.0
+        && (1.0..=MAX_SECURITY_CASE_TARGET_IN_MINUTES as f64).contains(&minutes);
+    // Exact: a whole number of at most a year's minutes.
+    is_target.then_some(minutes as i64)
+}
+
+/// `checkResponseTargets`: each response target a write names is a whole number of minutes from
+/// 1 to a year, stored as that number, or empty for no target (`""` is stored as none).
+fn check_priority_response_targets(data: &mut PgRow) -> Result<(), DbError> {
+    for (column, name) in TARGET_COLUMNS {
+        let minutes = match data.get(column) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(text)) if text.is_empty() => Value::Null,
+            Some(value) => json!(read_target_minutes(value).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "{name} must be a whole number of minutes from 1 to {MAX_SECURITY_CASE_TARGET_IN_MINUTES} (a year), or empty for no target."
+                ))
+            })?),
+        };
+        data.insert(column.to_string(), minutes);
     }
     Ok(())
 }
 
-fn check_priority_response_targets(data: &PgRow) -> Result<(), DbError> {
-    if let Some(val) = data.get("acknowledgeWithinInMinutes") {
-        validate_response_target("acknowledgeWithinInMinutes", val)?;
+/// Why a status cases are in is not deleted, and the two ways on (`getStatusInUseMessage`).
+fn status_in_use_message(name: &str, cases: u64) -> String {
+    let subject = if name.is_empty() {
+        "This status".to_string()
+    } else {
+        format!("\"{name}\"")
+    };
+    let cases = if cases == 1 {
+        "1 case is".to_string()
+    } else {
+        format!("{cases} cases are")
+    };
+    format!("{subject} can't be deleted: {cases} in it. Move them to another status first, or archive it so nobody picks it again.")
+}
+
+/// Why a priority cases are at, or playbooks run from, is not deleted, and the two ways on
+/// (`getPriorityInUseMessage`).
+fn priority_in_use_message(name: &str, cases: u64, playbooks: u64) -> String {
+    let subject = if name.is_empty() {
+        "This priority".to_string()
+    } else {
+        format!("\"{name}\"")
+    };
+    let mut uses: Vec<String> = Vec::new();
+    if cases > 0 {
+        uses.push(if cases == 1 {
+            "1 case is at it".to_string()
+        } else {
+            format!("{cases} cases are at it")
+        });
     }
-    if let Some(val) = data.get("containWithinInMinutes") {
-        validate_response_target("containWithinInMinutes", val)?;
+    if playbooks > 0 {
+        uses.push(if playbooks == 1 {
+            "1 playbook runs from it".to_string()
+        } else {
+            format!("{playbooks} playbooks run from it")
+        });
     }
-    Ok(())
+    format!(
+        "{subject} can't be deleted: {}. Change them to another priority first, or archive it so nobody picks it again.",
+        uses.join(" and ")
+    )
 }
 
 async fn count_referencing(
@@ -193,11 +230,11 @@ impl ModelHooks for StateListHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if self.service.extra == ExtraCheck::SecurityCasePriority {
-            check_priority_response_targets(&create_by.data)?;
-        }
         let placement =
             state_order_guard::before_create(ctx, self.service.list, &mut create_by).await?;
+        if self.service.extra == ExtraCheck::SecurityCasePriority {
+            check_priority_response_targets(&mut create_by.data)?;
+        }
         archivable_value_guard::before_create(ctx, self.service.values, &create_by).await?;
         Ok(match placement {
             Some(placement) => {
@@ -225,11 +262,11 @@ impl ModelHooks for StateListHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if self.service.extra == ExtraCheck::SecurityCasePriority {
-            check_priority_response_targets(&update_by.data)?;
-        }
         if self.service.keeps_order {
             state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
+        }
+        if self.service.extra == ExtraCheck::SecurityCasePriority {
+            check_priority_response_targets(&mut update_by.data)?;
         }
         archivable_value_guard::before_update(ctx, self.service.values, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
@@ -263,73 +300,47 @@ impl ModelHooks for StateListHooks {
         // which protects built-in operational/offline rows even though keeps_order is false).
         state_order_guard::before_delete(ctx, self.service.list, &mut delete_by).await?;
 
-        if !delete_by.props.is_root {
-            match self.service.extra {
-                ExtraCheck::None => {}
-                ExtraCheck::SecurityCaseStatus => {
-                    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-                    let targets = ctx
-                        .service
-                        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-                        .await?;
-                    let ids: Vec<String> = targets
-                        .iter()
-                        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
-                        .collect();
-                    let in_use =
+        if !delete_by.props.is_root && self.service.extra != ExtraCheck::None {
+            // A status cases are in, or a priority cases are at or playbooks run from, is never
+            // deleted: each row the delete removes is refused with what uses it.
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("name".to_string(), Value::Bool(true)),
+            ]);
+            let targets = ctx
+                .service
+                .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+                .await?;
+            for target in &targets {
+                let Some(id) = target.get("_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let ids = [id.to_string()];
+                let name = target
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let refusal = if self.service.extra == ExtraCheck::SecurityCaseStatus {
+                    let cases =
                         count_referencing(ctx, "SecurityCase", "securityCaseStatusId", &ids)
                             .await?;
-                    if in_use > 0 {
-                        let noun = if in_use == 1 {
-                            "security case"
-                        } else {
-                            "security cases"
-                        };
-                        return Err(DbError::BadData(format!(
-                            "This status cannot be deleted because {in_use} {noun} currently use it. Archive it instead or move those cases first."
-                        )));
-                    }
-                }
-                ExtraCheck::SecurityCasePriority => {
-                    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-                    let targets = ctx
-                        .service
-                        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-                        .await?;
-                    let ids: Vec<String> = targets
-                        .iter()
-                        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
-                        .collect();
-                    let case_count =
+                    (cases > 0).then(|| status_in_use_message(name, cases))
+                } else {
+                    let cases =
                         count_referencing(ctx, "SecurityCase", "securityCasePriorityId", &ids)
                             .await?;
-                    if case_count > 0 {
-                        let noun = if case_count == 1 {
-                            "security case"
-                        } else {
-                            "security cases"
-                        };
-                        return Err(DbError::BadData(format!(
-                            "This priority cannot be deleted because {case_count} {noun} currently use it. Archive it instead or change their priority first."
-                        )));
-                    }
-                    let playbook_count = count_referencing(
+                    let playbooks = count_referencing(
                         ctx,
                         "SecurityPlaybook",
                         "minimumSecurityCasePriorityId",
                         &ids,
                     )
                     .await?;
-                    if playbook_count > 0 {
-                        let noun = if playbook_count == 1 {
-                            "security playbook"
-                        } else {
-                            "security playbooks"
-                        };
-                        return Err(DbError::BadData(format!(
-                            "This priority cannot be deleted because {playbook_count} {noun} reference it as a minimum priority."
-                        )));
-                    }
+                    (cases > 0 || playbooks > 0)
+                        .then(|| priority_in_use_message(name, cases, playbooks))
+                };
+                if let Some(refusal) = refusal {
+                    return Err(DbError::BadData(refusal));
                 }
             }
         }

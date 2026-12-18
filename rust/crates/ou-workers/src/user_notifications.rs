@@ -411,6 +411,11 @@ pub struct NotificationAbout {
     /// The security case a notice is about, which the person's webhook is told
     /// (`securityCaseId`).
     pub security_case_id: Option<Uuid>,
+    /// A text to a status page's subscriber: it goes out through the page's own Call & SMS
+    /// config (`project_call_sms_config_id`) or, without one, through the server's, never
+    /// through the project's default config. Node's `SmsService` was handed the page's config
+    /// or none (`ProjectCallSMSConfig.isProjectDefault`: "This does not affect status pages").
+    pub is_to_status_page_subscriber: bool,
 }
 
 impl NotificationAbout {
@@ -952,6 +957,20 @@ fn workspace_delivery_channel(workspace_type: &str) -> Option<DeliveryChannel> {
     }
 }
 
+/// What the SMPP sessions a dispatcher binds do with their SMSCs' delivery receipts: write
+/// them to the SMS logs in `pool`, as every other provider report is written.
+fn smpp_receipts_of(pool: &PgPool) -> Arc<dyn ou_notifications::smpp_session::SmppReceipts> {
+    let service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    Arc::new(
+        ou_notifications::router::alt_callbacks::StoreSmppReceipts::new(Arc::new(
+            ou_notifications::router::stores::PgNotificationDataStore::new(pool.clone(), service),
+        )),
+    )
+}
+
 /// Logged and billed multi-channel notification dispatcher over PostgreSQL and
 /// `ou-notifications` transports.
 #[derive(Clone)]
@@ -1067,6 +1086,7 @@ impl ChannelDispatcher {
         let teams_cloud =
             MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let smpp_receipts = smpp_receipts_of(&pool);
         Self {
             pool,
             mail_service,
@@ -1078,7 +1098,8 @@ impl ChannelDispatcher {
             costs,
             global_twilio,
             alternative_dispatcher: AlternativeTelephonyDispatcher::new()
-                .with_ssrf_policy(webhook_ssrf_policy.clone()),
+                .with_ssrf_policy(webhook_ssrf_policy.clone())
+                .with_smpp_receipts(smpp_receipts),
             expo_push_client,
             push_via_relay,
             push_relay_url,
@@ -1328,7 +1349,7 @@ impl ChannelDispatcher {
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.webhook_ssrf_policy = policy.clone();
         self.alternative_dispatcher =
-            AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
+            std::mem::take(&mut self.alternative_dispatcher).with_ssrf_policy(policy);
         self
     }
 
@@ -1748,13 +1769,16 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
+        // A status page's subscriber is texted through the page's own config or the server's:
+        // the project's default is not looked for.
+        let named_config_only = about.is_to_status_page_subscriber;
         let project_cfg = match about.project_id {
-            Some(pid) => self
+            Some(pid) if !named_config_only || about.project_call_sms_config_id.is_some() => self
                 .load_project_call_sms_config(pid, about.project_call_sms_config_id, false)
                 .await
                 .ok()
                 .flatten(),
-            None => None,
+            _ => None,
         };
         let has_custom_provider = project_cfg.is_some();
         // A project's own provider account, or the server's (`setProvider`).
@@ -1962,8 +1986,9 @@ impl ChannelDispatcher {
                         .map(|url| with_provider_config(&url, true));
                     }
                 }
+                // On the project's own account: what its provider reports later is counted on it.
                 self.alternative_dispatcher
-                    .dispatch(&alt_cfg, to_number, sms_text, false)
+                    .dispatch_on(&alt_cfg, to_number, sms_text, false, true)
                     .await
                     .map(|r| {
                         r.external_id
