@@ -25,6 +25,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
   INSTALLATION_HEALTH_NETWORK_WORDS,
   INSTALLATION_HEALTH_ON_CALL_PAGES,
+  INSTALLATION_HEALTH_PROBES,
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
@@ -800,6 +801,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         hostChecksEveryHour: HOST_CHECKS_EVERY.hour,
         probeDroppedResults: PROBE_REPLICA_DROPPED_RESULTS,
         monitors: INSTALLATION_HEALTH_MONITORS,
+        // The probes App replicas refused their work (probe_work_refusals.rs).
+        probes: INSTALLATION_HEALTH_PROBES,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

@@ -35,8 +35,8 @@ use super::automatic_pull_requests::{
 use super::fix_budget::{budget_refusal, FixLane};
 use super::on_its_way::{find_turn_on_its_way, Problem};
 use super::start_gate::{
-    is_everyones_blocker, keep_allowed, repository_choices, suggestion_blocker, Refusals,
-    ResolutionFacts,
+    is_everyones_blocker, keep_allowed, repository_choices, suggestion_blocker, PolicyAsk,
+    Refusals, ResolutionFacts,
 };
 use super::subject_run::{
     enqueue, has_connected_repository, investigation_snapshot, latest_investigation,
@@ -261,6 +261,11 @@ pub async fn create_fix_task(fixes: &SuggestedFixes, asked: FixAsked<'_>) -> Res
             asked.picked_repository_id,
             &facts,
             subject.refusals(),
+            &PolicyAsk {
+                task_type: CodeFixTaskType::FixFromIncident,
+                incident_id: subject.incident_id(),
+                alert_id: subject.alert_id(),
+            },
         )
         .await?;
     enqueue(
@@ -692,7 +697,20 @@ pub async fn suggestion_for_subject(
                 .await?,
             };
             let start = start_gate
-                .check(reader, project_id, &facts, &usage.allowance)
+                .check(
+                    reader,
+                    project_id,
+                    &facts,
+                    &usage.allowance,
+                    &PolicyAsk {
+                        task_type: CodeFixTaskType::FixFromIncident,
+                        incident_id: subject.incident_id(),
+                        alert_id: subject
+                            .alert_id()
+                            .filter(|_| subject.incident_id().is_none()),
+                    },
+                    &Map::new(),
+                )
                 .await;
             // Connected, and none the reader may use: nothing they do here opens it - unless
             // what stops everyone in the project comes first.
