@@ -486,3 +486,90 @@ async fn an_edit_of_what_telemetry_is_matched_on_is_trimmed_never_blank_and_neve
     );
     Ok(())
 }
+
+/// Two resources whose matched values differ only in case - which the database's index lets
+/// through, and OneUptime itself may write - can each still be saved from their Settings page
+/// with the value sent back unchanged, and renamed apart, as Node saved them (#15149): the
+/// generic check of an update compares values whatever their case, and refused the save. A
+/// rename onto another's value is refused once, in the hook's words.
+#[tokio::test]
+async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_only_a_change(
+) -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let service = service(&pool)?;
+    let prod = added(
+        &service,
+        "KubernetesCluster",
+        json!({"clusterIdentifier": "prod-k8s", "name": "Production"}),
+        &bo(),
+    )
+    .await?;
+    let twin = added(
+        &service,
+        "KubernetesCluster",
+        json!({"clusterIdentifier": "staging-k8s", "name": "Staging"}),
+        &bo(),
+    )
+    .await?;
+    let other = added(
+        &service,
+        "KubernetesCluster",
+        json!({"clusterIdentifier": "dev-k8s", "name": "Development"}),
+        &bo(),
+    )
+    .await?;
+    // OneUptime gave the twin the same cluster name in capitals, as an agent may report it.
+    execute(
+        &pool,
+        &format!(
+            "UPDATE \"KubernetesCluster\" SET \"clusterIdentifier\" = 'PROD-K8S' WHERE _id = '{twin}'"
+        ),
+    )
+    .await?;
+
+    // Saved with its own value again: no change, never refused.
+    for (id, sent) in [(&prod, "prod-k8s"), (&twin, "PROD-K8S")] {
+        change(
+            &service,
+            "KubernetesCluster",
+            id,
+            json!({"clusterIdentifier": sent, "description": "Saved"}),
+            &bo(),
+        )
+        .await?
+        .map_err(|error| format!("saving {id} unchanged: {error}"))?;
+    }
+    // Renamed apart.
+    change(
+        &service,
+        "KubernetesCluster",
+        &twin,
+        json!({"clusterIdentifier": "staging-k8s"}),
+        &bo(),
+    )
+    .await?
+    .map_err(|error| format!("renaming the twin apart: {error}"))?;
+    // Onto another's value: refused once, in the hook's words.
+    let Err(taken) = change(
+        &service,
+        "KubernetesCluster",
+        &other,
+        json!({"clusterIdentifier": "Prod-K8s"}),
+        &bo(),
+    )
+    .await?
+    else {
+        return Err("another cluster's cluster name was saved".into());
+    };
+    assert_eq!(
+        answer(&taken),
+        (
+            "A Kubernetes cluster with the cluster name \"Prod-K8s\" already exists.".to_string(),
+            Some("value_taken".to_string()),
+            Some("clusterIdentifier".to_string())
+        )
+    );
+    Ok(())
+}

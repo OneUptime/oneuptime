@@ -756,7 +756,15 @@ struct CarriedIncidentAlerts {
     acknowledged_alert_state_id: Option<String>,
     alert_ids_to_acknowledge: Vec<String>,
     carry_over_alert_owners: bool,
+    /// The name of the alert incident rule declaring the incident, which OneUptime's own engine
+    /// names (`INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY`).
+    declared_by_rule_name: Option<String>,
 }
+
+/// `miscDataProps` key naming the alert incident rule that declares an incident from its alert
+/// (`INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY`): read off OneUptime's own creates only, so no
+/// API request can put a rule's name on an incident it declared itself.
+pub(crate) const DECLARED_BY_ALERT_INCIDENT_RULE_KEY: &str = "declaredByAlertIncidentRule";
 
 /// Rows captured before an incident/alert/episode update so `on_update_success` knows each
 /// record's `projectId` for feed items and on-call rule re-evaluation.
@@ -1058,6 +1066,7 @@ impl ModelHooks for RecordHooks {
         if let Some(alerts) = carried_alerts {
             apply_carried_incident_alerts(
                 ctx,
+                &self.feeds,
                 &record_id,
                 &project_id,
                 &created,
@@ -1893,17 +1902,26 @@ async fn validate_incident_alert_links_on_create(
         acknowledged_alert_state_id = Some(ack_state_id);
     }
 
+    let declared_by_rule_name = misc
+        .get(DECLARED_BY_ALERT_INCIDENT_RULE_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| props.is_root && !name.is_empty())
+        .map(str::to_string);
+
     Ok(Some(CarriedIncidentAlerts {
         alert_ids_to_link: alert_ids,
         acknowledged_alert_state_id,
         alert_ids_to_acknowledge,
         carry_over_alert_owners,
+        declared_by_rule_name,
     }))
 }
 
 /// Post-create execution for `alertIdsToLink`, `carryOverAlertOwners`, and `acknowledgeAlertsToLink`.
 async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
     incident_id: &str,
     project_id: &str,
     created: &PgRow,
@@ -1912,6 +1930,30 @@ async fn apply_carried_incident_alerts(
 ) -> Result<(), DbError> {
     let root = InteractionProps::root();
     let link_table = table("IncidentAlert")?;
+
+    // 0. The alerts are told of once, in one "Declared from N alerts" entry, rather than once for
+    //    each link: declaring the incident from them is what made it, so the entry is the first
+    //    line of its feed. The declaring person is OneUptime's own engine's creator, or the
+    //    caller (`getDeclaringUserId`).
+    let declaring_user = if caller_props.is_root {
+        id_of(created, "createdByUserId")
+    } else {
+        caller_props.user_id.clone().unwrap_or_default()
+    };
+    let rule_id = id_of(created, "alertIncidentRuleId");
+    super::lifecycle::write_declared_from_alerts(
+        ctx.service,
+        feeds,
+        &WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id),
+        &alerts.alert_ids_to_link,
+        (Some(declaring_user.as_str()), caller_props),
+        (
+            alerts.declared_by_rule_name.as_deref(),
+            Some(rule_id.as_str()).filter(|id| !id.is_empty()),
+        ),
+        created.get("createdAt").and_then(moment_of),
+    )
+    .await;
 
     // 1. Insert IncidentAlert links.
     for alert_id in &alerts.alert_ids_to_link {
@@ -1935,11 +1977,16 @@ async fn apply_carried_incident_alerts(
                 ("incidentId", json!(incident_id)),
                 ("alertId", json!(alert_id)),
             ]);
-            if let Some(ref uid) = caller_props.user_id {
-                link_row.insert("createdByUserId".to_string(), json!(uid));
+            if !declaring_user.is_empty() {
+                link_row.insert("createdByUserId".to_string(), json!(declaring_user));
             }
+            let mut link = CreateBy::new(link_row, root.clone());
+            link.misc_data_props.insert(
+                super::lifecycle::DECLARED_WITH_INCIDENT_KEY.to_string(),
+                json!(true),
+            );
             ctx.service
-                .create_with(link_table, CreateBy::new(link_row, root.clone()))
+                .create_with(link_table, link)
                 .await
                 .map_err(|err| {
                     tracing::error!(

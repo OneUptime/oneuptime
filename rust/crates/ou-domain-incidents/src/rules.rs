@@ -3626,6 +3626,11 @@ pub async fn evaluate_alert_incident_rules(
     create_by
         .misc_data_props
         .insert("carryOverAlertOwners".to_string(), json!(true));
+    // Named in the incident's "Declared from 1 alert" entry, and so in its channels.
+    create_by.misc_data_props.insert(
+        crate::hooks::DECLARED_BY_ALERT_INCIDENT_RULE_KEY.to_string(),
+        json!(rule_name.as_str()),
+    );
 
     // Release advisory lock before full PgService::create pipeline (prevents pool starvation on small pools).
     drop(lock_tx.take());

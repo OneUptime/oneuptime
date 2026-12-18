@@ -6,7 +6,9 @@
 //! `create-performance-fix-task`, the same for a trace's performance fix
 //! ([`crate::code_fix::fix_performance`]); `telemetry-improvement-suggestion` and
 //! `create-telemetry-improvement-task`, for a service's logging or tracing
-//! ([`crate::code_fix::telemetry_improvement`]).
+//! ([`crate::code_fix::telemetry_improvement`]); `profile-fix-suggestion` and
+//! `create-profile-fix-task`, for a slow function of a service's profile
+//! ([`crate::code_fix::profile_fix`]).
 //!
 //! Both act inside the one project the request is for, with the person's permissions pinned to
 //! it. The click also takes what approving one of the record's fixes takes when the record is
@@ -18,7 +20,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
@@ -32,10 +34,13 @@ use crate::code_fix::fix_from_incident::{
 use crate::code_fix::fix_performance::{
     create_from_trace, suggestion_for_trace, PerformanceFixAsked,
 };
+use crate::code_fix::profile_evidence::ProfileWindow;
+use crate::code_fix::profile_fix::{self, ProfileFixAsked, ProfileFixRequest};
 use crate::code_fix::suggested_fixes::SuggestedFixes;
 use crate::code_fix::telemetry_improvement::{
     create_improvement, suggestion_for_service, ImprovementAsked,
 };
+use crate::code_task::present::utf16_len;
 use crate::investigation_card::{
     assert_subject_readable, bad_data, displayed_run_id, refuse_while_product_off, viewer,
     CardError, SubjectKind, TenantCheck, Viewer,
@@ -384,6 +389,151 @@ pub async fn investigation_create_telemetry_improvement_task(
     Ok(Json(json!({ "aiRunId": run_id.to_string() })))
 }
 
+/// The longest window a profile fix reads, in days (`PROFILE_FIX_MAX_WINDOW_DAYS`, the
+/// Profiler's longest).
+const PROFILE_FIX_MAX_WINDOW_DAYS: i64 = 7;
+
+/// The longest function or file name a profile fix takes, and kind of profile.
+const PROFILE_FIX_MAX_NAME_LENGTH: usize = 1000;
+const PROFILE_FIX_MAX_PROFILE_TYPE_LENGTH: usize = 64;
+
+/// `readProfileWindow`: two ISO timestamps, in order, at most a week apart; `what` names the
+/// window in the refusal.
+fn read_profile_window(
+    raw_start: Option<&Value>,
+    raw_end: Option<&Value>,
+    what: &str,
+) -> Result<ProfileWindow, CardError> {
+    let time = |raw: Option<&Value>| -> Option<DateTime<Utc>> {
+        raw.and_then(Value::as_str)
+            .and_then(ou_telemetry::inventory::js::parse_js_date)
+    };
+    let (Some(start), Some(end)) = (time(raw_start), time(raw_end)) else {
+        return Err(bad_data(format!(
+            "{what} needs a start and an end, as ISO timestamps."
+        )));
+    };
+    if start >= end {
+        return Err(bad_data(format!("{what} must start before it ends.")));
+    }
+    if end - start > chrono::Duration::days(PROFILE_FIX_MAX_WINDOW_DAYS) {
+        return Err(bad_data(format!(
+            "{what} can be at most {PROFILE_FIX_MAX_WINDOW_DAYS} days long."
+        )));
+    }
+    Ok(ProfileWindow { start, end })
+}
+
+/// What both profile-fix routes read (`readProfileFixRequest`): the service, the function and
+/// its file, the kind of profile and the window - and the window it was compared with. The
+/// profile is read under the person's own read scope.
+fn read_profile_fix_request<'a>(
+    body: &'a Map<String, Value>,
+    viewer: &'a Viewer,
+) -> Result<ProfileFixRequest<'a>, CardError> {
+    let service_id = body
+        .get("serviceId")
+        .and_then(Value::as_str)
+        .filter(|id| is_uuid(id))
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| bad_data("A valid serviceId is required."))?;
+    let function_name = body
+        .get("functionName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty() && utf16_len(name) <= PROFILE_FIX_MAX_NAME_LENGTH)
+        .ok_or_else(|| bad_data("functionName is required."))?;
+    let file_name = match body.get("fileName") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(file)) if utf16_len(file) <= PROFILE_FIX_MAX_NAME_LENGTH => file,
+        Some(_) => return Err(bad_data("fileName must be text.")),
+    };
+    let profile_type = match body.get("profileType") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(kind)) if utf16_len(kind) <= PROFILE_FIX_MAX_PROFILE_TYPE_LENGTH => {
+            Some(kind.trim()).filter(|kind| !kind.is_empty())
+        }
+        Some(_) => return Err(bad_data("profileType must be a kind of profile.")),
+    };
+    let window = read_profile_window(
+        body.get("startTime"),
+        body.get("endTime"),
+        "The profile's time range",
+    )?;
+    let before_window =
+        if body.contains_key("beforeStartTime") || body.contains_key("beforeEndTime") {
+            Some(read_profile_window(
+                body.get("beforeStartTime"),
+                body.get("beforeEndTime"),
+                "The time range it is compared with",
+            )?)
+        } else {
+            None
+        };
+    Ok(ProfileFixRequest {
+        project_id: viewer.tenant,
+        person: &viewer.props,
+        service_id,
+        function_name,
+        file_name,
+        profile_type,
+        window,
+        before_window,
+    })
+}
+
+/// `POST /ai-investigation/profile-fix-suggestion`: what the Profiler's function panel offers
+/// for "Fix with AI" - the fix (with the repository the function's file is in, or those to pick
+/// from), a set-up step in Code's own words, the task already on its way, or nothing - decided by
+/// the gates the create route enforces. Body: `{ serviceId, functionName, fileName?,
+/// profileType?, startTime, endTime, beforeStartTime?, beforeEndTime? }`.
+pub async fn investigation_profile_fix_suggestion(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    let request = read_profile_fix_request(&body, &viewer)?;
+    let fixes = suggested_fixes(&state)?;
+    let suggestion = profile_fix::suggestion(fixes, &request).await?;
+    Ok(Json(suggestion.to_json()))
+}
+
+/// `POST /ai-investigation/create-profile-fix-task`: "Fix with AI" from the Profiler - a Code
+/// task in the repository that holds the function, asking OneUptime AI to make it lighter, with
+/// the profile as its context. Body: the suggestion's, plus the person's own words (`message`),
+/// the repository they picked (`repositoryId`) and the slow-code finding they asked from
+/// (`insightId`). Answers `{ taskId }`, the task in Code.
+pub async fn investigation_create_profile_fix_task(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::Code).await?;
+    }
+    let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    let request = read_profile_fix_request(&body, &viewer)?;
+    let picked_repository_id = picked_repository_id(&body)?;
+    let insight_id = match body.get("insightId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if is_uuid(id) => Uuid::parse_str(id).ok(),
+        Some(_) => return Err(bad_data("insightId must be an insight's ID.")),
+    };
+    let fixes = suggested_fixes(&state)?;
+    let task_id = profile_fix::create_fix_task(
+        fixes,
+        ProfileFixAsked {
+            request,
+            user_id: viewer.user_id,
+            message: body.get("message").and_then(Value::as_str),
+            picked_repository_id,
+            insight_id,
+        },
+    )
+    .await?;
+    Ok(Json(json!({ "taskId": task_id.to_string() })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +558,42 @@ mod tests {
             assert!(picked_repository_id(&body(json!({ "repositoryId": refused }))).is_err());
         }
         assert!(subject_kind(&body(json!({ "subjectType": "Incident" }))).is_err());
+    }
+
+    fn refusal(result: Result<ProfileWindow, CardError>) -> String {
+        match result {
+            Err(CardError::Ai(AiError::BadData(message))) => message,
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_profile_window_is_two_times_in_order_at_most_a_week_apart() {
+        let window = |start: Value, end: Value| {
+            read_profile_window(Some(&start), Some(&end), "The profile's time range")
+        };
+        assert!(window(
+            json!("2026-12-10T09:00:00.000Z"),
+            json!("2026-12-10T10:00:00.000Z")
+        )
+        .is_ok());
+        assert_eq!(
+            refusal(window(json!("2026-12-10T09:00:00Z"), json!(null))),
+            "The profile's time range needs a start and an end, as ISO timestamps."
+        );
+        assert_eq!(
+            refusal(window(
+                json!("2026-12-10T10:00:00Z"),
+                json!("2026-12-10T09:00:00Z")
+            )),
+            "The profile's time range must start before it ends."
+        );
+        assert_eq!(
+            refusal(window(
+                json!("2026-12-01T00:00:00Z"),
+                json!("2026-12-09T00:00:00Z")
+            )),
+            "The profile's time range can be at most 7 days long."
+        );
     }
 }

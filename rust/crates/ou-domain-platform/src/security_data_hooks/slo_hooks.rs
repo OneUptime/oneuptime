@@ -4,13 +4,20 @@
 //!   & thresholds, and error-budget policy tier thresholds.
 //! - Requests immediate re-evaluation (`nextEvaluationAt = NOW()`) when rules,
 //!   tiers, or SLO settings change.
-//! - Resolves open burn-rate and policy-tier alerts/incidents (identified by their
-//!   canonical `seriesFingerprint`: `slo:<sloId>:burn-rule:<ruleId>` and
-//!   `slo:<sloId>:policy-tier:<tierId>`) whenever an SLO, rule, or tier is disabled,
-//!   archived, or deleted.
+//! - Resolves the alerts and incidents a burn rate rule or a policy tier has open (found by
+//!   their `seriesFingerprint`: `slo:<sloId>:burn-rule:<ruleId>` and
+//!   `slo:<sloId>:policy-tier:<tierId>`) when the SLO is disabled, archived or deleted, when
+//!   the rule or tier is disabled or deleted, and when it stops raising one of the two: through
+//!   the state timelines' service, as the evaluation does, so each resolve is posted, ends its
+//!   on-call escalation and is told to its owners (`SloRecordSourceSettings`).
 
 use super::common::{id_of, select, text_of, SecurityDataHookDeps};
 use crate::slo::{calendar_month_window, validate_metric_query_config};
+use crate::slo_evaluator::{
+    clear_open_output_state, resolve_open_records_of_slo_sources, resolve_open_source_records,
+    SloOutput, SloRecordsDb, SourceKind, SLO_ARCHIVED_ROOT_CAUSE,
+    SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
+};
 use crate::slo_request_filter::{normalize_slo_request_filter, parse_slo_request_filter};
 use crate::state::SloMetricQueryConfig;
 use async_trait::async_trait;
@@ -23,185 +30,204 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Canonical `seriesFingerprint` for an SLO burn-rate rule's alerts & incidents.
-pub fn burn_rate_rule_fingerprint(slo_id: &str, rule_id: &str) -> String {
-    format!("slo:{slo_id}:burn-rule:{rule_id}")
+/// Whether a write sets the Boolean `column` to `value`: as JSON's, or as the text a form or a
+/// raw API call may send for one (Node turned every Boolean column of a write into the boolean
+/// the database stores before any hook ran).
+fn writes_boolean(data: &PgRow, column: &str, value: bool) -> bool {
+    let as_text = if value { "true" } else { "false" };
+    match data.get(column) {
+        Some(Value::Bool(written)) => *written == value,
+        Some(Value::String(text)) => text.trim() == as_text,
+        _ => false,
+    }
 }
 
-/// Canonical `seriesFingerprint` for an SLO error-budget policy tier's alerts & incidents.
-pub fn policy_tier_fingerprint(slo_id: &str, tier_id: &str) -> String {
-    format!("slo:{slo_id}:policy-tier:{tier_id}")
+/// What the records of a rule or a tier say closed them once it was disabled.
+const fn disabled_root_cause(kind: SourceKind, output: SloOutput) -> &'static str {
+    match (kind, output) {
+        (SourceKind::BurnRateRule, SloOutput::Alert) => {
+            "Alert auto-resolved because the SLO burn rate rule that created it was disabled."
+        }
+        (SourceKind::BurnRateRule, SloOutput::Incident) => {
+            "Incident auto-resolved because the SLO burn rate rule that declared it was disabled."
+        }
+        (SourceKind::PolicyTier, _) => {
+            "Auto-resolved because the error budget policy tier that raised it was disabled."
+        }
+    }
 }
 
-/// Resolves all open alerts and incidents whose `seriesFingerprint` matches `pattern`
-/// (exact or `LIKE` when `is_prefix == true`) in `project_id`.
-pub async fn resolve_open_slo_alerts_and_incidents(
+/// What the records of a rule or a tier say closed them once it stopped raising their kind.
+const fn switched_off_root_cause(kind: SourceKind, output: SloOutput) -> &'static str {
+    match (kind, output) {
+        (SourceKind::BurnRateRule, SloOutput::Alert) => {
+            "Alert auto-resolved because the SLO burn rate rule that created it no longer raises alerts."
+        }
+        (SourceKind::BurnRateRule, SloOutput::Incident) => {
+            "Incident auto-resolved because the SLO burn rate rule that declared it no longer declares incidents."
+        }
+        (SourceKind::PolicyTier, SloOutput::Alert) => {
+            "Alert auto-resolved because the error budget policy tier that raised it no longer raises alerts."
+        }
+        (SourceKind::PolicyTier, SloOutput::Incident) => {
+            "Incident auto-resolved because the error budget policy tier that declared it no longer declares incidents."
+        }
+    }
+}
+
+/// What the records of a rule or a tier say closed them once it was deleted.
+const fn deleted_root_cause(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::BurnRateRule => {
+            "Auto-resolved because the SLO burn rate rule that created it was deleted."
+        }
+        SourceKind::PolicyTier => {
+            "Auto-resolved because the error budget policy tier that raised it was deleted."
+        }
+    }
+}
+
+/// The outputs a rule's or a tier's update stops it raising, each with what its records will
+/// say closed them: both once it is disabled, else each whose switch it turns off.
+fn outputs_an_update_closes(kind: SourceKind, data: &PgRow) -> Vec<(SloOutput, &'static str)> {
+    let disabled = writes_boolean(data, "isEnabled", false);
+    [
+        (SloOutput::Alert, "shouldCreateAlert"),
+        (SloOutput::Incident, "shouldCreateIncident"),
+    ]
+    .into_iter()
+    .filter_map(|(output, switch)| {
+        if disabled {
+            Some((output, disabled_root_cause(kind, output)))
+        } else if writes_boolean(data, switch, false) {
+            Some((output, switched_off_root_cause(kind, output)))
+        } else {
+            None
+        }
+    })
+    .collect()
+}
+
+/// The id `row` holds under `column`.
+fn uuid_of(row: &PgRow, column: &str) -> Option<Uuid> {
+    id_of(row, column).and_then(|id| Uuid::parse_str(&id).ok())
+}
+
+/// A rule's or a tier's project, SLO and own id.
+fn source_ids(row: &PgRow) -> Option<(Uuid, Uuid, Uuid)> {
+    Some((
+        uuid_of(row, "projectId")?,
+        uuid_of(row, "serviceLevelObjectiveId")?,
+        uuid_of(row, "_id")?,
+    ))
+}
+
+/// The rows of `ctx`'s table a delete may remove, with `columns`: read before it, as root, so
+/// their records are found whatever the delete does to the rows.
+async fn rows_a_delete_may_remove(
+    ctx: HookContext<'_>,
+    delete_by: &DeleteBy,
+    columns: &[&str],
+) -> Vec<PgRow> {
+    ctx.service
+        .find_by(
+            ctx.table,
+            delete_by.query.clone(),
+            Some(&select(columns)),
+            None,
+            0,
+            100,
+            &ou_db_pg::InteractionProps::root(),
+            false,
+        )
+        .await
+        .map(|found| found.rows)
+        .unwrap_or_default()
+}
+
+/// The rules or the tiers of `slo_ids`: each one's project, SLO and own id.
+async fn sources_of_slos(
     pool: &PgPool,
-    project_id: Uuid,
-    fingerprint_or_prefix: &str,
-    is_prefix: bool,
-    reason: &str,
-) -> (u64, u64) {
-    let mut alerts_resolved = 0u64;
-    let mut incidents_resolved = 0u64;
+    kind: SourceKind,
+    slo_ids: &[Uuid],
+) -> Vec<(Uuid, Uuid, Uuid)> {
+    if slo_ids.is_empty() {
+        return Vec::new();
+    }
+    let sql = format!(
+        r#"SELECT "projectId", "serviceLevelObjectiveId", "_id" FROM "{}"
+           WHERE "serviceLevelObjectiveId" = ANY($1) AND "projectId" IS NOT NULL
+             AND "deletedAt" IS NULL"#,
+        kind.table()
+    );
+    sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(slo_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::error!(
+                "Failed to read the {}s of the SLOs being deleted: {err}",
+                kind.noun()
+            );
+            Vec::new()
+        })
+}
 
-    // 1. Resolve open Alerts (`AlertState.isResolvedState = TRUE`).
-    let resolved_alert_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(resolved_state_id) = resolved_alert_state {
-        let open_alert_ids: Vec<Uuid> = if is_prefix {
-            sqlx::query_scalar(
-                r#"SELECT a."_id"
-                   FROM "Alert" a
-                   JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-                   WHERE a."projectId" = $1
-                     AND a."deletedAt" IS NULL
-                     AND s."isResolvedState" = FALSE
-                     AND a."seriesFingerprint" LIKE $2"#,
-            )
-            .bind(project_id)
-            .bind(format!("{fingerprint_or_prefix}%"))
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-        } else {
-            sqlx::query_scalar(
-                r#"SELECT a."_id"
-                   FROM "Alert" a
-                   JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-                   WHERE a."projectId" = $1
-                     AND a."deletedAt" IS NULL
-                     AND s."isResolvedState" = FALSE
-                     AND a."seriesFingerprint" = $2"#,
-            )
-            .bind(project_id)
-            .bind(fingerprint_or_prefix)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-        };
-
-        for alert_id in open_alert_ids {
-            if let Ok(res) = sqlx::query(
-                r#"UPDATE "Alert"
-                   SET "currentAlertStateId" = $2,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(alert_id)
-            .bind(resolved_state_id)
-            .execute(pool)
-            .await
-            {
-                if res.rows_affected() > 0 {
-                    alerts_resolved = alerts_resolved.saturating_add(1);
-                    let _ = sqlx::query(
-                        r#"INSERT INTO "AlertStateTimeline"
-                           ("_id", "createdAt", "updatedAt", "version", "projectId",
-                            "alertId", "alertStateId", "startsAt", "rootCause", "isOwnerNotified")
-                           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, NOW(), $5, TRUE)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(alert_id)
-                    .bind(resolved_state_id)
-                    .bind(reason)
-                    .execute(pool)
-                    .await;
-                }
-            }
+/// Resolves what each rule or tier an update wrote stops raising, and forgets the outputs
+/// that closed: one that failed still has its record open, and forgetting it would have the
+/// evaluation raise a second on top. Never fails the write, which has landed.
+async fn close_what_sources_stop_raising(
+    db: SloRecordsDb<'_>,
+    kind: SourceKind,
+    rows: &[PgRow],
+    closing: &[(SloOutput, &str)],
+    updated_ids: &[Uuid],
+) {
+    if closing.is_empty() {
+        return;
+    }
+    for (project_id, slo_id, source_id) in rows.iter().filter_map(source_ids) {
+        if !updated_ids.contains(&source_id) {
+            continue;
+        }
+        let resolved =
+            resolve_open_source_records(db, kind, project_id, slo_id, source_id, closing).await;
+        if let Some(err) = &resolved.first_error {
+            tracing::error!(
+                project_id = %project_id,
+                "Error resolving open alerts and incidents for SLO {} {source_id} after update: {err}",
+                kind.noun()
+            );
+        }
+        if let Err(err) = clear_open_output_state(db, kind, source_id, &resolved.closed).await {
+            tracing::error!(project_id = %project_id, "{err}");
         }
     }
+}
 
-    // 2. Resolve open Incidents (`IncidentState.isResolvedState = TRUE`).
-    let resolved_incident_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncidentState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(resolved_state_id) = resolved_incident_state {
-        let open_incident_ids: Vec<Uuid> = if is_prefix {
-            sqlx::query_scalar(
-                r#"SELECT i."_id"
-                   FROM "Incident" i
-                   JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-                   WHERE i."projectId" = $1
-                     AND i."deletedAt" IS NULL
-                     AND s."isResolvedState" = FALSE
-                     AND i."seriesFingerprint" LIKE $2"#,
-            )
-            .bind(project_id)
-            .bind(format!("{fingerprint_or_prefix}%"))
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-        } else {
-            sqlx::query_scalar(
-                r#"SELECT i."_id"
-                   FROM "Incident" i
-                   JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-                   WHERE i."projectId" = $1
-                     AND i."deletedAt" IS NULL
-                     AND s."isResolvedState" = FALSE
-                     AND i."seriesFingerprint" = $2"#,
-            )
-            .bind(project_id)
-            .bind(fingerprint_or_prefix)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-        };
-
-        for inc_id in open_incident_ids {
-            if let Ok(res) = sqlx::query(
-                r#"UPDATE "Incident"
-                   SET "currentIncidentStateId" = $2,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(inc_id)
-            .bind(resolved_state_id)
-            .execute(pool)
-            .await
-            {
-                if res.rows_affected() > 0 {
-                    incidents_resolved = incidents_resolved.saturating_add(1);
-                    let _ = sqlx::query(
-                        r#"INSERT INTO "IncidentStateTimeline"
-                           ("_id", "createdAt", "updatedAt", "version", "projectId",
-                            "incidentId", "incidentStateId", "startsAt", "rootCause", "isOwnerNotified")
-                           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, NOW(), $5, TRUE)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(inc_id)
-                    .bind(resolved_state_id)
-                    .bind(reason)
-                    .execute(pool)
-                    .await;
-                }
-            }
+/// Resolves what each source in `sources` had open, both outputs, each saying `root_cause`.
+/// Never fails the delete, which has landed, and one source's failure costs the next nothing.
+async fn close_what_deleted_sources_raised(
+    db: SloRecordsDb<'_>,
+    kind: SourceKind,
+    sources: Vec<(Uuid, Uuid, Uuid)>,
+    root_cause: &str,
+) {
+    let both = [
+        (SloOutput::Alert, root_cause),
+        (SloOutput::Incident, root_cause),
+    ];
+    for (project_id, slo_id, source_id) in sources {
+        let resolved =
+            resolve_open_source_records(db, kind, project_id, slo_id, source_id, &both).await;
+        if let Some(err) = resolved.first_error {
+            tracing::error!(
+                project_id = %project_id,
+                "Error resolving open alerts and incidents for {} {source_id} of SLO {slo_id} after a delete: {err}",
+                kind.noun()
+            );
         }
     }
-
-    (alerts_resolved, incidents_resolved)
 }
 
 async fn schedule_slo_immediate_evaluation(pool: &PgPool, slo_id: Uuid) {
@@ -274,10 +300,20 @@ impl SloValidationAndCleanupHooks {
     }
 }
 
+/// What an SLO's disable or archive carries to its success: the SLOs the write was held to,
+/// and whether it archives them (whose words win when one write does both: the more
+/// permanent of the two, and the one a responder needs to know).
 #[derive(Debug)]
-struct SloCleanupCarry {
+struct SloCloseCarry {
     rows: Vec<PgRow>,
-    closing: bool,
+    archiving: bool,
+}
+
+/// What an SLO's delete carries to its success: the rules and tiers of the SLOs it may remove,
+/// each one's project, SLO and own id, read before the delete.
+#[derive(Debug)]
+struct SloDeleteCarry {
+    sources: Vec<(SourceKind, (Uuid, Uuid, Uuid))>,
 }
 
 #[async_trait]
@@ -299,9 +335,9 @@ impl ModelHooks for SloValidationAndCleanupHooks {
     ) -> Result<OnUpdate, DbError> {
         validate_slo_extra_fields(&update_by.data)?;
         normalize_request_filter(&mut update_by.data)?;
-        let disabling = update_by.data.get("isEnabled") == Some(&Value::Bool(false))
-            || update_by.data.get("isArchived") == Some(&Value::Bool(true));
-        if disabling {
+        let disabling = writes_boolean(&update_by.data, "isEnabled", false);
+        let archiving = writes_boolean(&update_by.data, "isArchived", true);
+        if disabling || archiving {
             let sel = select(&["_id", "projectId"]);
             let rows = ctx
                 .service
@@ -309,45 +345,61 @@ impl ModelHooks for SloValidationAndCleanupHooks {
                 .await?;
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(SloCleanupCarry {
-                    rows,
-                    closing: true,
-                }),
+                CarryForward::new(SloCloseCarry { rows, archiving }),
             ));
         }
         Ok(OnUpdate::new(update_by))
     }
 
+    /// A disabled or archived SLO is evaluated no more, so nothing else would resolve what its
+    /// tiers and rules have open, nor end those records' on-call escalations: they are resolved
+    /// here, the tiers' first, each kind on its own so one failing keeps no other open, and the
+    /// rules and tiers forget they had them open. The write has landed and is never failed.
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok(());
         };
-        if let Some(carry) = on_update.carry_forward.take::<SloCleanupCarry>() {
-            if carry.closing {
-                for row in &carry.rows {
-                    if let (Some(pid), Some(sid)) = (
-                        id_of(row, "projectId").and_then(|s| Uuid::parse_str(&s).ok()),
-                        id_of(row, "_id"),
-                    ) {
-                        resolve_open_slo_alerts_and_incidents(
-                            pool,
-                            pid,
-                            &format!("slo:{sid}:"),
-                            true,
-                            "Resolved automatically because the SLO was disabled or archived.",
-                        )
-                        .await;
-                    }
-                }
-            }
-        } else {
+        let Some(carry) = on_update.carry_forward.take::<SloCloseCarry>() else {
             for slo_id in updated_ids {
                 schedule_slo_immediate_evaluation(pool, *slo_id).await;
+            }
+            return Ok(());
+        };
+        let db = SloRecordsDb {
+            service: ctx.service,
+            pool,
+        };
+        let (root_cause, change) = if carry.archiving {
+            (SLO_ARCHIVED_ROOT_CAUSE, "archived")
+        } else {
+            (SLO_DISABLED_OR_DELETED_ROOT_CAUSE, "disabled")
+        };
+        for row in &carry.rows {
+            let (Some(project_id), Some(slo_id)) = (uuid_of(row, "projectId"), uuid_of(row, "_id"))
+            else {
+                continue;
+            };
+            if !updated_ids.contains(&slo_id) {
+                continue;
+            }
+            for (kind, what) in [
+                (SourceKind::PolicyTier, "error budget policy"),
+                (SourceKind::BurnRateRule, "burn rate"),
+            ] {
+                if let Err(err) =
+                    resolve_open_records_of_slo_sources(db, kind, project_id, slo_id, root_cause)
+                        .await
+                {
+                    tracing::error!(
+                        project_id = %project_id,
+                        "Error resolving open {what} alerts and incidents for {change} SLO {slo_id}: {err}"
+                    );
+                }
             }
         }
         Ok(())
@@ -358,56 +410,58 @@ impl ModelHooks for SloValidationAndCleanupHooks {
         ctx: HookContext<'_>,
         delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let sel = select(&["_id", "projectId"]);
-        let rows = ctx
-            .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&sel),
-                None,
-                0,
-                100,
-                &ou_db_pg::InteractionProps::root(),
-                false,
-            )
+        let slo_ids: Vec<Uuid> = rows_a_delete_may_remove(ctx, &delete_by, &["_id"])
             .await
-            .map(|r| r.rows)
-            .unwrap_or_default();
+            .iter()
+            .filter_map(|row| uuid_of(row, "_id"))
+            .collect();
+        let mut sources = Vec::new();
+        if let Some(pool) = self.deps.postgres.as_ref() {
+            for kind in [SourceKind::BurnRateRule, SourceKind::PolicyTier] {
+                for ids in sources_of_slos(pool, kind, &slo_ids).await {
+                    sources.push((kind, ids));
+                }
+            }
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SloCleanupCarry {
-                rows,
-                closing: true,
-            }),
+            CarryForward::new(SloDeleteCarry { sources }),
         ))
     }
 
+    /// A deleted SLO is evaluated no more: what each rule and tier of the SLOs the delete
+    /// removed had open is resolved, rule by rule and tier by tier as they were read before
+    /// the delete.
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok(());
         };
-        if let Some(carry) = on_delete.carry_forward.take::<SloCleanupCarry>() {
-            for row in &carry.rows {
-                if let (Some(pid), Some(sid)) = (
-                    id_of(row, "projectId").and_then(|s| Uuid::parse_str(&s).ok()),
-                    id_of(row, "_id"),
-                ) {
-                    resolve_open_slo_alerts_and_incidents(
-                        pool,
-                        pid,
-                        &format!("slo:{sid}:"),
-                        true,
-                        "Resolved automatically because the SLO was deleted.",
-                    )
-                    .await;
-                }
-            }
+        let Some(carry) = on_delete.carry_forward.take::<SloDeleteCarry>() else {
+            return Ok(());
+        };
+        let db = SloRecordsDb {
+            service: ctx.service,
+            pool,
+        };
+        for kind in [SourceKind::BurnRateRule, SourceKind::PolicyTier] {
+            let sources: Vec<(Uuid, Uuid, Uuid)> = carry
+                .sources
+                .iter()
+                .filter(|(of, (_, slo_id, _))| *of == kind && deleted_ids.contains(slo_id))
+                .map(|(_, ids)| *ids)
+                .collect();
+            close_what_deleted_sources_raised(
+                db,
+                kind,
+                sources,
+                SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
+            )
+            .await;
         }
         Ok(())
     }
@@ -470,10 +524,18 @@ impl SloBurnRateRuleHooks {
     }
 }
 
+/// What a rule's or a tier's update carries to its success: the rows the write was held to,
+/// and what it stops them raising.
 #[derive(Debug)]
-struct RuleCleanupCarry {
+struct SourceUpdateCarry {
     rows: Vec<PgRow>,
-    closing: bool,
+    closing: Vec<(SloOutput, &'static str)>,
+}
+
+/// What a rule's or a tier's delete carries to its success: the rows it may remove.
+#[derive(Debug)]
+struct SourceDeleteCarry {
+    rows: Vec<PgRow>,
 }
 
 #[async_trait]
@@ -510,7 +572,7 @@ impl ModelHooks for SloBurnRateRuleHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_burn_rate_rule_fields(&update_by.data)?;
-        let disabling = update_by.data.get("isEnabled") == Some(&Value::Bool(false));
+        let closing = outputs_an_update_closes(SourceKind::BurnRateRule, &update_by.data);
         let sel = select(&["_id", "projectId", "serviceLevelObjectiveId"]);
         let rows = ctx
             .service
@@ -518,44 +580,38 @@ impl ModelHooks for SloBurnRateRuleHooks {
             .await?;
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(RuleCleanupCarry {
-                rows,
-                closing: disabling,
-            }),
+            CarryForward::new(SourceUpdateCarry { rows, closing }),
         ))
     }
 
+    /// A rule that stops raising something - disabled, or one of its outputs switched off -
+    /// leaves what it has open an orphan: the evaluation raises only what an enabled rule
+    /// still raises. That is resolved here, whatever the rule's auto-resolve switches say, and
+    /// the rule forgets it had it open, so switching the output back on raises it again.
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok(());
         };
-        if let Some(carry) = on_update.carry_forward.take::<RuleCleanupCarry>() {
-            for row in &carry.rows {
-                if let (Some(pid), Some(slo_id_str), Some(rule_id_str)) = (
-                    id_of(row, "projectId").and_then(|s| Uuid::parse_str(&s).ok()),
-                    id_of(row, "serviceLevelObjectiveId"),
-                    id_of(row, "_id"),
-                ) {
-                    if carry.closing {
-                        let fp = burn_rate_rule_fingerprint(&slo_id_str, &rule_id_str);
-                        resolve_open_slo_alerts_and_incidents(
-                            pool,
-                            pid,
-                            &fp,
-                            false,
-                            "Resolved automatically because the SLO burn rate rule was disabled.",
-                        )
-                        .await;
-                    }
-                    if let Ok(slo_uuid) = Uuid::parse_str(&slo_id_str) {
-                        schedule_slo_immediate_evaluation(pool, slo_uuid).await;
-                    }
-                }
+        if let Some(carry) = on_update.carry_forward.take::<SourceUpdateCarry>() {
+            let db = SloRecordsDb {
+                service: ctx.service,
+                pool,
+            };
+            close_what_sources_stop_raising(
+                db,
+                SourceKind::BurnRateRule,
+                &carry.rows,
+                &carry.closing,
+                updated_ids,
+            )
+            .await;
+            for (_, slo_id, _) in carry.rows.iter().filter_map(source_ids) {
+                schedule_slo_immediate_evaluation(pool, slo_id).await;
             }
         }
         Ok(())
@@ -566,60 +622,49 @@ impl ModelHooks for SloBurnRateRuleHooks {
         ctx: HookContext<'_>,
         delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let sel = select(&["_id", "projectId", "serviceLevelObjectiveId"]);
-        let rows = ctx
-            .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&sel),
-                None,
-                0,
-                100,
-                &ou_db_pg::InteractionProps::root(),
-                false,
-            )
-            .await
-            .map(|r| r.rows)
-            .unwrap_or_default();
+        let rows = rows_a_delete_may_remove(
+            ctx,
+            &delete_by,
+            &["_id", "projectId", "serviceLevelObjectiveId"],
+        )
+        .await;
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(RuleCleanupCarry {
-                rows,
-                closing: true,
-            }),
+            CarryForward::new(SourceDeleteCarry { rows }),
         ))
     }
 
+    /// What each rule the delete removed had open is resolved: the evaluation never reads a
+    /// deleted rule again.
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok(());
         };
-        if let Some(carry) = on_delete.carry_forward.take::<RuleCleanupCarry>() {
-            for row in &carry.rows {
-                if let (Some(pid), Some(slo_id_str), Some(rule_id_str)) = (
-                    id_of(row, "projectId").and_then(|s| Uuid::parse_str(&s).ok()),
-                    id_of(row, "serviceLevelObjectiveId"),
-                    id_of(row, "_id"),
-                ) {
-                    let fp = burn_rate_rule_fingerprint(&slo_id_str, &rule_id_str);
-                    resolve_open_slo_alerts_and_incidents(
-                        pool,
-                        pid,
-                        &fp,
-                        false,
-                        "Resolved automatically because the SLO burn rate rule was deleted.",
-                    )
-                    .await;
-                    if let Ok(slo_uuid) = Uuid::parse_str(&slo_id_str) {
-                        schedule_slo_immediate_evaluation(pool, slo_uuid).await;
-                    }
-                }
+        if let Some(carry) = on_delete.carry_forward.take::<SourceDeleteCarry>() {
+            let db = SloRecordsDb {
+                service: ctx.service,
+                pool,
+            };
+            let deleted: Vec<(Uuid, Uuid, Uuid)> = carry
+                .rows
+                .iter()
+                .filter_map(source_ids)
+                .filter(|(_, _, rule_id)| deleted_ids.contains(rule_id))
+                .collect();
+            close_what_deleted_sources_raised(
+                db,
+                SourceKind::BurnRateRule,
+                deleted,
+                deleted_root_cause(SourceKind::BurnRateRule),
+            )
+            .await;
+            for (_, slo_id, _) in carry.rows.iter().filter_map(source_ids) {
+                schedule_slo_immediate_evaluation(pool, slo_id).await;
             }
         }
         Ok(())
@@ -696,7 +741,7 @@ impl ModelHooks for SloErrorBudgetPolicyTierHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_policy_tier_fields(&update_by.data)?;
-        let disabling = update_by.data.get("isEnabled") == Some(&Value::Bool(false));
+        let closing = outputs_an_update_closes(SourceKind::PolicyTier, &update_by.data);
         let sel = select(&["_id", "projectId", "serviceLevelObjectiveId"]);
         let rows = ctx
             .service
@@ -704,44 +749,39 @@ impl ModelHooks for SloErrorBudgetPolicyTierHooks {
             .await?;
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(RuleCleanupCarry {
-                rows,
-                closing: disabling,
-            }),
+            CarryForward::new(SourceUpdateCarry { rows, closing }),
         ))
     }
 
+    /// A tier that stops raising something - disabled, or one of its outputs switched off -
+    /// leaves what it has open an orphan: the evaluation reads only enabled tiers and raises
+    /// only what a tier still raises. That is resolved here, whatever the tier's auto-resolve
+    /// switches say, and the tier forgets it had it open, so switching the output back on
+    /// raises it again while the SLO is still in the tier.
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok(());
         };
-        if let Some(carry) = on_update.carry_forward.take::<RuleCleanupCarry>() {
-            for row in &carry.rows {
-                if let (Some(pid), Some(slo_id_str), Some(tier_id_str)) = (
-                    id_of(row, "projectId").and_then(|s| Uuid::parse_str(&s).ok()),
-                    id_of(row, "serviceLevelObjectiveId"),
-                    id_of(row, "_id"),
-                ) {
-                    if carry.closing {
-                        let fp = policy_tier_fingerprint(&slo_id_str, &tier_id_str);
-                        resolve_open_slo_alerts_and_incidents(
-                            pool,
-                            pid,
-                            &fp,
-                            false,
-                            "Resolved automatically because the SLO error budget policy tier was disabled.",
-                        )
-                        .await;
-                    }
-                    if let Ok(slo_uuid) = Uuid::parse_str(&slo_id_str) {
-                        schedule_slo_immediate_evaluation(pool, slo_uuid).await;
-                    }
-                }
+        if let Some(carry) = on_update.carry_forward.take::<SourceUpdateCarry>() {
+            let db = SloRecordsDb {
+                service: ctx.service,
+                pool,
+            };
+            close_what_sources_stop_raising(
+                db,
+                SourceKind::PolicyTier,
+                &carry.rows,
+                &carry.closing,
+                updated_ids,
+            )
+            .await;
+            for (_, slo_id, _) in carry.rows.iter().filter_map(source_ids) {
+                schedule_slo_immediate_evaluation(pool, slo_id).await;
             }
         }
         Ok(())
@@ -752,60 +792,49 @@ impl ModelHooks for SloErrorBudgetPolicyTierHooks {
         ctx: HookContext<'_>,
         delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let sel = select(&["_id", "projectId", "serviceLevelObjectiveId"]);
-        let rows = ctx
-            .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&sel),
-                None,
-                0,
-                100,
-                &ou_db_pg::InteractionProps::root(),
-                false,
-            )
-            .await
-            .map(|r| r.rows)
-            .unwrap_or_default();
+        let rows = rows_a_delete_may_remove(
+            ctx,
+            &delete_by,
+            &["_id", "projectId", "serviceLevelObjectiveId"],
+        )
+        .await;
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(RuleCleanupCarry {
-                rows,
-                closing: true,
-            }),
+            CarryForward::new(SourceDeleteCarry { rows }),
         ))
     }
 
+    /// What each tier the delete removed had open is resolved: the evaluation never reads a
+    /// deleted tier again.
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok(());
         };
-        if let Some(carry) = on_delete.carry_forward.take::<RuleCleanupCarry>() {
-            for row in &carry.rows {
-                if let (Some(pid), Some(slo_id_str), Some(tier_id_str)) = (
-                    id_of(row, "projectId").and_then(|s| Uuid::parse_str(&s).ok()),
-                    id_of(row, "serviceLevelObjectiveId"),
-                    id_of(row, "_id"),
-                ) {
-                    let fp = policy_tier_fingerprint(&slo_id_str, &tier_id_str);
-                    resolve_open_slo_alerts_and_incidents(
-                        pool,
-                        pid,
-                        &fp,
-                        false,
-                        "Resolved automatically because the SLO error budget policy tier was deleted.",
-                    )
-                    .await;
-                    if let Ok(slo_uuid) = Uuid::parse_str(&slo_id_str) {
-                        schedule_slo_immediate_evaluation(pool, slo_uuid).await;
-                    }
-                }
+        if let Some(carry) = on_delete.carry_forward.take::<SourceDeleteCarry>() {
+            let db = SloRecordsDb {
+                service: ctx.service,
+                pool,
+            };
+            let deleted: Vec<(Uuid, Uuid, Uuid)> = carry
+                .rows
+                .iter()
+                .filter_map(source_ids)
+                .filter(|(_, _, tier_id)| deleted_ids.contains(tier_id))
+                .collect();
+            close_what_deleted_sources_raised(
+                db,
+                SourceKind::PolicyTier,
+                deleted,
+                deleted_root_cause(SourceKind::PolicyTier),
+            )
+            .await;
+            for (_, slo_id, _) in carry.rows.iter().filter_map(source_ids) {
+                schedule_slo_immediate_evaluation(pool, slo_id).await;
             }
         }
         Ok(())

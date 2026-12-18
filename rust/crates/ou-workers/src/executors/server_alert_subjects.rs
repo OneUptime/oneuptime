@@ -20,6 +20,10 @@
 //!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
 //! - `customChannels`: a custom notification channel that is on stops
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
+//! - `microsoftTeamsApp`: the server's own Microsoft Teams app, which worked
+//!   with its settings, is refused by Microsoft Entra ID
+//!   (`WorkspaceAppAlerts`, read from `MicrosoftTeams:CheckApp`'s entry by
+//!   [`MicrosoftTeamsAppSettings::status_learned_here`]);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
 //! - `globalProbesBehind`: a reporting global probe falls behind on its
@@ -47,9 +51,10 @@
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack and Microsoft Teams apps, the App replicas
-//! refusing probe work, and backups (see
-//! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
+//! kept as it was: the Slack app, the App replicas refusing probe work, and
+//! backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`). Nor is
+//! the Teams app told of when the Bot Framework refuses its bot or the bot
+//! refuses what Teams sends it: nothing here notes those yet (#14707).
 
 use std::collections::BTreeMap;
 
@@ -57,6 +62,10 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
 use ou_notifications::twilio_errors::twilio_error_code_meaning;
+use ou_notifications::workspace_app_health::{
+    read_microsoft_teams_app_health, MicrosoftTeamsAppSettings, WorkspaceApp, WorkspaceAppProblem,
+    WorkspaceAppState, WorkspaceAppStatus,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -93,7 +102,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 16] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 17] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -101,6 +110,7 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 16] = [
     ServerAlertSubject::WhatsApp,
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
+    ServerAlertSubject::MicrosoftTeamsApp,
     ServerAlertSubject::GlobalProbes,
     ServerAlertSubject::GlobalProbesBehind,
     ServerAlertSubject::GlobalProbesDisconnected,
@@ -780,6 +790,9 @@ pub struct SubjectSignals {
     /// The global Runners marked offline; none when they were not read, no
     /// global Runner ever heartbeated, or no Runner work runs on the server.
     pub global_runners: Option<GlobalRunnersOutage>,
+    /// Where the server's Microsoft Teams app stands, as far as this release
+    /// learns it; none when it was not read (`ServerAlertWorkspaceAppsSignal`).
+    pub microsoft_teams_app: Option<WorkspaceAppStatus>,
 }
 
 impl SubjectSignals {
@@ -798,6 +811,7 @@ impl SubjectSignals {
             global_probes_behind: None,
             global_probes_disconnected: None,
             global_runners: None,
+            microsoft_teams_app: None,
         }
     }
 }
@@ -1192,12 +1206,25 @@ pub async fn read_subject_signals(
             None
         }
     };
+    // `MicrosoftTeams:CheckApp`'s entry, as far as this release learns it
+    // (`WorkspaceAppHealthStatus.readStatuses`).
+    let microsoft_teams_app = match read_microsoft_teams_app_health(pool).await {
+        Ok(stored) => Some(
+            MicrosoftTeamsAppSettings::from_lookup(|name| env.get(name).map(str::to_string))
+                .status_learned_here(stored.as_ref()),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read where the Microsoft Teams app stands; master admins are told nothing of it this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
         global_probes_behind,
         global_probes_disconnected,
         global_runners,
+        microsoft_teams_app,
         background_work: read_background_work(pool, now).await,
         valkey_pressure: read_valkey_pressure(valkey, env).await,
         clickhouse_backpressure: read_clickhouse_backpressure(valkey).await,
@@ -1305,6 +1332,9 @@ pub fn condition(
         },
         ServerAlertSubject::CustomChannels => {
             custom_channels_condition(signals.custom_channels.as_deref()?)
+        }
+        ServerAlertSubject::MicrosoftTeamsApp => {
+            workspace_app_is_failing(signals.microsoft_teams_app.as_ref()?).map(condition_of)
         }
         ServerAlertSubject::GlobalProbes => {
             let probes = signals.global_probes?;
@@ -1650,6 +1680,12 @@ pub fn text(
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
         ),
+        ServerAlertSubject::MicrosoftTeamsApp => workspace_app_text(
+            WorkspaceApp::MicrosoftTeams,
+            is_failing,
+            server,
+            signals.microsoft_teams_app.as_ref(),
+        ),
         ServerAlertSubject::GlobalProbesBehind => global_probes_behind_text(
             is_failing,
             server,
@@ -1867,6 +1903,69 @@ fn custom_channels_text(
 
 /// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
 const CUSTOM_CHANNELS_NAMED: usize = 2;
+
+/// Failing, working, or nothing to say (`WorkspaceAppAlerts.isFailing`).
+/// An app not set up, not checked yet, set up in part, or failing without
+/// ever having worked with these settings is OneUptime Health's finding and
+/// Server Setup's line, said to whoever sets it up: not an outage.
+fn workspace_app_is_failing(status: &WorkspaceAppStatus) -> Option<bool> {
+    match status.state {
+        WorkspaceAppState::Working => Some(false),
+        WorkspaceAppState::Failing => {
+            (status.outage_failure().is_some() && status.last_worked_at.is_some()).then_some(true)
+        }
+        WorkspaceAppState::NotSetUp | WorkspaceAppState::Untested => None,
+    }
+}
+
+/// What a message says has gone wrong with an app, short enough for an SMS
+/// (`WorkspaceAppAlerts`' `PROBLEM_WORDS`): never a provider's answer or a
+/// setting's value, as the message also goes to a number and an address
+/// that are nobody's in particular.
+fn workspace_app_problem_words(problem: WorkspaceAppProblem) -> Option<&'static str> {
+    match problem {
+        WorkspaceAppProblem::SettingMissing => None,
+        WorkspaceAppProblem::SigningSecretRefused => {
+            Some("Slack's requests do not match its signing secret")
+        }
+        WorkspaceAppProblem::ClientCredentialsRefused => {
+            Some("Slack refuses its client ID or secret")
+        }
+        WorkspaceAppProblem::SecretExpired => Some("its client secret expired"),
+        WorkspaceAppProblem::SecretInvalid
+        | WorkspaceAppProblem::AppNotFound
+        | WorkspaceAppProblem::TenantNotFound
+        | WorkspaceAppProblem::AppDisabled
+        | WorkspaceAppProblem::SignInRefused => Some("Microsoft Entra ID refuses its sign-in"),
+        WorkspaceAppProblem::BotRefused => Some("the Bot Framework refuses its bot"),
+        WorkspaceAppProblem::BotAppIdMismatch => Some("Teams' messages are for another app ID"),
+        WorkspaceAppProblem::BotCloudMismatch => {
+            Some("Teams' messages come from another Azure cloud")
+        }
+    }
+}
+
+/// The server's own Slack or Microsoft Teams app (`WorkspaceAppAlerts.getText`):
+/// the app and what OneUptime Health found, a title and a sentence.
+fn workspace_app_text(
+    app: WorkspaceApp,
+    is_failing: bool,
+    server: &str,
+    status: Option<&WorkspaceAppStatus>,
+) -> (String, String) {
+    let app = format!("The {} app of {server}", app.title());
+    if !is_failing {
+        return (format!("{app} works again"), format!("{app} works again."));
+    }
+    let words = status
+        .and_then(WorkspaceAppStatus::outage_failure)
+        .and_then(|failure| workspace_app_problem_words(failure.problem));
+    let body = match words {
+        Some(words) => format!("{app} stopped working: {words}. {SERVER_ALERT_SEE_WHY}"),
+        None => format!("{app} stopped working. {SERVER_ALERT_SEE_WHY}"),
+    };
+    (format!("{app} stopped working"), body)
+}
 
 /// Valkey under pressure (`getValkeyPressureText`): why, in a few words,
 /// and what it risks. This release has one Valkey: never the queue Valkey.
@@ -2675,6 +2774,144 @@ mod tests {
             )
             .told,
             ServerAlertCondition::Working
+        );
+        Ok(())
+    }
+
+    fn teams_status(
+        state: WorkspaceAppState,
+        problems: &[WorkspaceAppProblem],
+        last_worked_at: Option<&str>,
+    ) -> WorkspaceAppStatus {
+        WorkspaceAppStatus {
+            app: WorkspaceApp::MicrosoftTeams,
+            state,
+            failures: problems
+                .iter()
+                .map(
+                    |problem| ou_notifications::workspace_app_health::WorkspaceAppFailure {
+                        problem: *problem,
+                        since: Some("2026-12-16T10:00:00.000Z".to_string()),
+                        code: Some("AADSTS7000222".to_string()),
+                        error: None,
+                        setting: None,
+                        app_id: None,
+                    },
+                )
+                .collect(),
+            last_worked_at: last_worked_at.map(str::to_string),
+            last_checked_at: None,
+            check_problem: None,
+        }
+    }
+
+    #[test]
+    fn the_teams_app_is_told_when_entra_refuses_it_after_it_worked() -> TestResult {
+        let worked = Some("2026-12-14T10:00:00.000Z");
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // Not read: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            None
+        );
+        // Not set up, not checked yet, set up in part, or never worked with
+        // these settings: OneUptime Health's to say, not an outage.
+        for status in [
+            teams_status(WorkspaceAppState::NotSetUp, &[], None),
+            teams_status(WorkspaceAppState::Untested, &[], worked),
+            teams_status(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SettingMissing],
+                worked,
+            ),
+            teams_status(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SecretExpired],
+                None,
+            ),
+        ] {
+            signals.microsoft_teams_app = Some(status);
+            assert_eq!(
+                condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+                None
+            );
+        }
+
+        signals.microsoft_teams_app = Some(teams_status(WorkspaceAppState::Working, &[], worked));
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::SecretExpired],
+            worked,
+        ));
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        // It fails at the first look: told once, by push and to the
+        // destinations, never as a channel only noted.
+        let plan = plan(&signals, &SubjectStates::new(), &self_hosted(), now);
+        let teams: Vec<&SubjectMessage> = plan
+            .messages
+            .iter()
+            .filter(|message| message.subject == ServerAlertSubject::MicrosoftTeamsApp)
+            .collect();
+        assert_eq!(teams.len(), 1, "{:?}", plan.messages);
+        assert_eq!(
+            text(teams[0], "status.example.com", &signals, now),
+            (
+                "The Microsoft Teams app of status.example.com stopped working".to_string(),
+                "The Microsoft Teams app of status.example.com stopped working: its client secret expired. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+
+        // Entra's other refusals, in one sentence; one with no words of its own, none.
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[
+                WorkspaceAppProblem::SettingMissing,
+                WorkspaceAppProblem::TenantNotFound,
+            ],
+            worked,
+        ));
+        assert_eq!(
+            text(teams[0], "s", &signals, now).1,
+            "The Microsoft Teams app of s stopped working: Microsoft Entra ID refuses its sign-in. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            workspace_app_text(WorkspaceApp::MicrosoftTeams, true, "s", None).1,
+            "The Microsoft Teams app of s stopped working. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            workspace_app_problem_words(WorkspaceAppProblem::BotRefused),
+            Some("the Bot Framework refuses its bot")
+        );
+        assert_eq!(
+            workspace_app_text(WorkspaceApp::Slack, true, "s", Some(&teams_status(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SigningSecretRefused],
+                worked,
+            )))
+            .1,
+            "The Slack app of s stopped working: Slack's requests do not match its signing secret. See OneUptime Health in the Admin Dashboard."
+        );
+
+        // And back.
+        let back = SubjectMessage {
+            condition: ServerAlertCondition::Working,
+            ..teams[0].clone()
+        };
+        assert_eq!(
+            text(&back, "s", &signals, now),
+            (
+                "The Microsoft Teams app of s works again".to_string(),
+                "The Microsoft Teams app of s works again.".to_string()
+            )
         );
         Ok(())
     }
