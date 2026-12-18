@@ -107,6 +107,7 @@ pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
+pub mod setup_actions;
 pub mod slo_budget;
 pub mod stack_frame_enricher;
 pub mod store;
@@ -118,6 +119,7 @@ pub(crate) mod tool_frame;
 pub mod toolbox;
 pub mod unified_approval;
 pub mod usage;
+pub(crate) mod viewer;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

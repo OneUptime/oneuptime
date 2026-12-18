@@ -904,6 +904,8 @@ pub fn approval_inbox_state(
     ai: Arc<ou_ai::AiState>,
     parts: ApprovalInboxParts,
 ) -> UnifiedApprovalState {
+    // An Ask AI answer decided here resumes its turn through Ask AI's own engine (#14462).
+    let ask_ai = AskAiApprovals::new(Arc::clone(&parts.service)).with_turns(Arc::clone(&ai));
     UnifiedApprovalState::new(ai)
         .with_source(Arc::new(
             AutoRemediationApprovals::new(parts.pool, Arc::clone(&parts.service))
@@ -919,7 +921,7 @@ pub fn approval_inbox_state(
         ))
         .with_source(Arc::new(UnservedApprovals::security_playbooks()))
         .with_source(Arc::new(UnservedApprovals::public_notes()))
-        .with_source(Arc::new(AskAiApprovals::new(parts.service)))
+        .with_source(Arc::new(ask_ai))
         .with_source(Arc::new(WorkflowApprovals::new(parts.workflow_engine)))
 }
 
