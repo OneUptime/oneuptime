@@ -31,6 +31,7 @@ flowchart TB
 - یک مانیتور سرور / VM در پروژه شما.
 - مجوز ویرایش مانیتورها. کلید محرمانه، و فرمان‌های راه‌اندازی که آن را در خود دارند، فقط به کسانی نشان داده می‌شوند که می‌توانند مانیتورها را ویرایش کنند.
 - دسترسی root (Linux، macOS) یا Administrator (Windows) روی سرور. عامل خودش را به‌عنوان یک سرویس سیستمی نصب می‌کند.
+- Linux with systemd, macOS or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - اتصال HTTPS خروجی از سرور به نشانی OneUptime شما، مستقیم یا از راه یک پراکسی HTTP.
 
 ## اتصال عامل
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## مرجع عامل
+
+### Supported systems
+
+The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64: as a systemd service on Linux, a launchd job on macOS and a Windows service on Windows. On any other system, the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+No agent is built for FreeBSD or OpenBSD, and on Linux without systemd, such as Alpine Linux or Termux, the agent cannot install itself as a service. A server there can keep the agent of 18.7.0, which goes on reporting to OneUptime but gets none of the fixes that come after it: see [Upgrading](/docs/installation/upgrading).
 
 ### فرمان‌ها
 

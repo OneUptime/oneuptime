@@ -1,31 +1,28 @@
 //! The file, image and custom-field file routes, the global configuration
 //! routes, IP allow-listing, custom field definitions, notification credit,
-//! custom domains, domain verification, ACME challenges and GitHub.
+//! domain verification, ACME challenges and GitHub.
 
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
-use ou_domain_core::custom_domains::ORDER_BUDGET_LIMIT_REACHED_MESSAGE;
 use ou_domain_core::files_settings::{
-    CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
-    DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+    CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, DOMAIN_NOT_CHANGEABLE_MESSAGE,
+    SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
 use ou_domain_core::files_settings::{
     GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
-use ou_domain_core::not_served::{
-    CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
-};
 use ou_domain_core::{
-    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomDomainKind,
-    CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
-    CustomFieldRecordEntry, DomainRecord, GlobalConfigState, InMemoryDomainVerifier,
-    InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
-    UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
+    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomFieldCopier,
+    CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
+    GlobalConfigState, InMemoryDomainVerifier, ServerAlertDestination, StoredFileRecord,
+    UserRecord, UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
+use ou_notifications::workspace_app_health::{MicrosoftTeamsAppSettings, SlackAppSettings};
 use ou_workers::executors::finding_alerts::ServerAlertChannel;
+use ou_workers::executors::server_alert_card::problems;
 use ou_workers::executors::server_alert_destinations::{
     DestinationKind, DestinationTestResult, ServerAlertDestination as SentDestination,
 };
@@ -617,7 +614,9 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         .send()
         .await?;
     reply.assert_ok();
-    let id = reply.json["destination"]["id"]
+    // Node answers the destinations, the one added among them.
+    assert_eq!(reply.json.get("destination"), None);
+    let id = reply.json["destinations"][0]["id"]
         .as_str()
         .ok_or("no destination id")?
         .to_string();
@@ -628,7 +627,6 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         "target": "https://hooks.slack.com/•••",
         "addedAt": "2026-01-01T00:00:00.000Z",
     });
-    assert_eq!(reply.json["destination"], row);
     assert_eq!(reply.json["destinations"], json!([row]));
     let mut expected = destination(&id, "slack", SLACK_HOOK);
     expected.name = "Ops Slack".to_string();
@@ -646,8 +644,9 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
 /// port and the case of the scheme and host as a browser reads them; one
 /// that is not a web address with a readable host is the mask alone; and
 /// nothing is nothing. PagerDuty and Opsgenie show the events address they
-/// are sent to, a project on this server its id
-/// (`ServerAlertDestinationsUtil.getTarget`).
+/// are sent to, a project on this server its name, or its id where it cannot
+/// be read (`ServerAlertDestinationsUtil.getTarget`,
+/// `ServerAlertDestinationStore.toRows`).
 #[tokio::test]
 async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() -> TestResult {
     let fx = Fixture::new()?;
@@ -733,7 +732,8 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
             "https://events.pagerduty.com/•••",
         ),
         ("opsgenie", "0p5-k3y", "https://api.opsgenie.com/•••"),
-        ("projectOnThisServer", PROJECT, PROJECT),
+        ("projectOnThisServer", PROJECT, "Acme Prod"),
+        ("projectOnThisServer", UNKNOWN_PROJECT, UNKNOWN_PROJECT),
     ];
     let seeded: Vec<ServerAlertDestination> = cases
         .iter()
@@ -1352,7 +1352,9 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     let log_id = "e1000000-0000-4000-8000-000000000001";
     let failed_id = "e1000000-0000-4000-8000-000000000002";
     configure(&fx, |cfg| {
+        // Nothing set up for email: no set-up of its own, so it cannot send either.
         cfg.email_configured = false;
+        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
         cfg.twilio_configured = false;
         cfg.email_logs = vec![
             json!({
@@ -1413,6 +1415,130 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
         Some(1)
     );
     assert_eq!(failed_only.json["entries"][0]["toEmail"], "fail@acme.test");
+    Ok(())
+}
+
+/// What the checks of the server's credentials found, as the channel statuses tell a master
+/// admin (#12949; Node's `ServerSendingStatusUtil.getStatus` and
+/// `ServerSendingStatus.getExtendedChannelStatusFrom`): a refusal fails the channel in the
+/// provider's words, a check that could not tell says why and nothing more, a check that passed
+/// is never a message that went out, and a send refused is said before a check.
+#[tokio::test]
+async fn the_channel_statuses_say_what_the_credentials_checks_found() -> TestResult {
+    let fx = Fixture::new()?;
+    let checked_at = "2026-12-17T09:00:00.000Z";
+    let twilio_refused = "Twilio error 20003: Twilio did not accept the account's credentials.";
+    let telegram_refused = "Telegram did not accept the bot token: HTTP 401 (Unauthorized).";
+    let meta_unchecked = "Meta answered the check with HTTP 500: Meta did not say why.";
+    configure(&fx, |cfg| {
+        cfg.whatsapp_set_up = true;
+        cfg.telegram_set_up = true;
+        cfg.server_sending_health = Some(json!({
+            "sms": {
+                "lastSucceededAt": "2026-12-01T10:00:00.000Z",
+                "credentialsCheckedAt": checked_at,
+                "credentialsProblem": twilio_refused,
+                "credentialsFailingSince": "2026-12-16T09:00:00.000Z",
+            },
+            "call": { "credentialsCheckedAt": checked_at },
+            "email": {
+                "failingSince": "2026-12-17T08:00:00.000Z",
+                "lastFailure": "535 Authentication failed",
+                "credentialsCheckedAt": checked_at,
+                "credentialsProblem": "The mail server did not accept the credentials.",
+                "credentialsFailingSince": checked_at,
+            },
+            "whatsapp": {
+                "credentialsCheckedAt": checked_at,
+                "credentialsUnchecked": meta_unchecked,
+            },
+            "telegram": {
+                "credentialsCheckedAt": checked_at,
+                "credentialsProblem": telegram_refused,
+                "credentialsFailingSince": "2026-12-17T08:00:00.000Z",
+            },
+        }));
+    })
+    .await?;
+
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    sending.assert_ok();
+    let channel = |name: &str| {
+        sending.json["channels"]
+            .as_array()
+            .and_then(|channels| channels.iter().find(|channel| channel["channel"] == name))
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Refused when checked, though a send went out before: failing, in Twilio's words.
+    let sms = channel("sms");
+    assert_eq!(sms["state"], "failing");
+    assert_eq!(sms["isCredentialsRefused"], true);
+    assert_eq!(sms["failingSince"], "2026-12-16T09:00:00.000Z");
+    assert_eq!(sms["lastFailure"], twilio_refused);
+    assert_eq!(sms["hasWorked"], true);
+    assert_eq!(sms["credentialsCheckedAt"], checked_at);
+    assert!(sms.get("credentialsUnchecked").is_none());
+    // Taken when checked: nothing has gone out, so it is still untested.
+    let call = channel("call");
+    assert_eq!(call["state"], "untested");
+    assert_eq!(call["hasWorked"], false);
+    assert_eq!(call["credentialsCheckedAt"], checked_at);
+    assert!(call.get("isCredentialsRefused").is_none());
+    // A send refused says more than a check.
+    let email = channel("email");
+    assert_eq!(email["state"], "failing");
+    assert_eq!(email["lastFailure"], "535 Authentication failed");
+    assert_eq!(email["failingSince"], "2026-12-17T08:00:00.000Z");
+    assert!(email.get("isCredentialsRefused").is_none());
+
+    let messaging = fx
+        .get("/api/global-config/messaging-channel-status")
+        .by_master()
+        .send()
+        .await?;
+    messaging.assert_ok();
+    assert_eq!(
+        messaging.json["channels"],
+        json!([
+            {
+                "channel": "whatsapp",
+                "state": "untested",
+                "lastWorkedAt": null,
+                "failingSince": null,
+                "lastFailure": null,
+                "credentialsCheckedAt": checked_at,
+                "credentialsUnchecked": meta_unchecked,
+                "isCredentialsRefused": false,
+            },
+            {
+                "channel": "telegram",
+                "state": "failing",
+                "lastWorkedAt": null,
+                "failingSince": "2026-12-17T08:00:00.000Z",
+                "lastFailure": telegram_refused,
+                "credentialsCheckedAt": checked_at,
+                "credentialsUnchecked": null,
+                "isCredentialsRefused": true,
+            },
+        ])
+    );
+
+    // A channel not set up says nothing of its checks.
+    configure(&fx, |cfg| cfg.telegram_set_up = false).await?;
+    let messaging = fx
+        .get("/api/global-config/messaging-channel-status")
+        .by_master()
+        .send()
+        .await?;
+    let telegram = &messaging.json["channels"][1];
+    assert_eq!(telegram["state"], "not-set-up");
+    assert_eq!(telegram["credentialsCheckedAt"], Value::Null);
+    assert_eq!(telegram["isCredentialsRefused"], false);
     Ok(())
 }
 
@@ -1746,6 +1872,10 @@ struct KeptTests {
 
 #[async_trait::async_trait]
 impl ServerAlertTests for KeptTests {
+    async fn read_answer(&self) -> Value {
+        json!({ "reach": { "reachesWhenEmailFails": true }, "told": [] })
+    }
+
     async fn send_test(
         &self,
         requester_email: Option<&str>,
@@ -1784,7 +1914,9 @@ fn with_tests(tests: &Arc<KeptTests>) -> Res<Fixture> {
     })
 }
 
-/// The Outage Notifications card counts the destinations; its Send Test
+/// The Outage Notifications card reads whom its notifications reach and
+/// what each subject last told, as the server's senders read them (both
+/// `null` where nothing reads the server, never "nobody"); its Send Test
 /// answers, way by way, whether each took the test and what was said
 /// (`ServerAlertTestAnswer`), the master admins' own email tried on the admin
 /// who pressed it - and never says it sent what nothing sent.
@@ -1795,10 +1927,7 @@ async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -
     let test = "/api/global-config/server-alerts/test";
     let reply = fx.get(alerts).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "destinationCount": 0, "enabled": false })
-    );
+    assert_eq!(reply.json, json!({ "reach": null, "told": null }));
     fx.post(test)
         .by_master()
         .send()
@@ -1817,8 +1946,13 @@ async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -
     let reply = fx.get(alerts).by_master().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "destinationCount": 2, "enabled": true })
+        json!({ "reach": { "reachesWhenEmailFails": true }, "told": [] })
     );
+    fx.get(alerts)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.post(test)
         .by_owner()
         .send()
@@ -1846,23 +1980,44 @@ async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -
     Ok(())
 }
 
-/// A destination is added with its kind and where it goes, and removed or
-/// sent a test by its id; a test answers what the destination said
-/// (`{ took, said }`), never that it took what was not sent.
+/// A destination is kept only once it is checked, as Node's
+/// `ServerAlertDestinationStore.add` checked it, and refused in the card's
+/// words; it is removed or sent a test by its id; a test answers what the
+/// destination said (`{ took, said }`), never that it took what was not
+/// sent.
 #[tokio::test]
-async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id() -> TestResult {
+async fn an_alert_destination_is_checked_before_it_is_kept_and_removed_or_tested_by_id(
+) -> TestResult {
     let tests = Arc::new(KeptTests::default());
     let fx = with_tests(&tests)?;
     for (body, message) in [
-        (json!({ "target": SLACK_HOOK }), "kind is required."),
         (
-            json!({ "kind": 3, "target": SLACK_HOOK }),
-            "kind is required.",
+            json!({ "kind": "slack", "url": SLACK_HOOK }),
+            problems::KIND,
         ),
-        (json!({ "kind": "slack" }), "target is required."),
         (
-            json!({ "kind": "slack", "target": " " }),
-            "target is required.",
+            json!({ "destination": { "kind": 3, "url": SLACK_HOOK } }),
+            problems::KIND,
+        ),
+        (
+            json!({ "destination": { "kind": "slack", "url": SLACK_HOOK } }),
+            problems::NAME,
+        ),
+        (
+            json!({ "destination": { "kind": "slack", "name": "Ops", "url": "https://example.com/services/T0/B0/X" } }),
+            problems::SLACK_URL,
+        ),
+        (
+            json!({ "destination": { "kind": "microsoftTeams", "name": "Ops", "url": "https://example.com/webhook" } }),
+            problems::TEAMS_URL,
+        ),
+        (
+            json!({ "destination": { "kind": "webhook", "name": "Ops", "url": "https://alerts.example.com/in", "secret": "short" } }),
+            problems::SECRET,
+        ),
+        (
+            json!({ "destination": { "kind": "projectOnThisServer", "name": "Ops", "projectId": UNKNOWN_PROJECT } }),
+            problems::PROJECT,
         ),
     ] {
         fx.post(DESTINATIONS)
@@ -1948,6 +2103,49 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
             "https://alerts.example.com/in"
         )]
     );
+    Ok(())
+}
+
+/// A project on this server is kept by its id and shown by its name
+/// (`ServerAlertDestinationStore.toRows`), and ten destinations are the
+/// most a server keeps.
+#[tokio::test]
+async fn a_project_on_this_server_is_shown_by_its_name_and_ten_destinations_are_the_most(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(DESTINATIONS)
+        .by_master()
+        .json(json!({ "destination": { "kind": "projectOnThisServer", "name": "Acme on-call", "projectId": PROJECT } }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let rows = reply.json["destinations"]
+        .as_array()
+        .ok_or("no destinations")?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "projectOnThisServer");
+    assert_eq!(rows[0]["name"], "Acme on-call");
+    assert_eq!(rows[0]["target"], "Acme Prod");
+    let kept = destinations(&fx).await?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].target, PROJECT);
+    let reply = fx.get(DESTINATIONS).by_master().send().await?;
+    assert_eq!(reply.json["destinations"][0]["target"], "Acme Prod");
+
+    configure(&fx, |cfg| {
+        cfg.server_alert_destinations = (0..10)
+            .map(|n| destination(&format!("d{n}"), "webhook", "https://alerts.example.com/in"))
+            .collect();
+    })
+    .await?;
+    fx.post(DESTINATIONS)
+        .by_master()
+        .json(json!({ "destination": { "kind": "webhook", "name": "Ops", "url": "https://alerts.example.com/in", "secret": "0123456789abcdef" } }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, problems::TOO_MANY);
+    assert_eq!(destinations(&fx).await?.len(), 10);
     Ok(())
 }
 
@@ -2706,680 +2904,6 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     Ok(())
 }
 
-const KINDS: [CustomDomainKind; 3] = [
-    CustomDomainKind::StatusPage,
-    CustomDomainKind::Dashboard,
-    CustomDomainKind::Form,
-];
-const DOMAIN: &str = "d0000000-0000-4000-8000-000000000001";
-const OTHER_DOMAIN: &str = "d0000000-0000-4000-8000-000000000002";
-const PARENT: &str = "e0000000-0000-4000-8000-000000000001";
-
-/// Where each kind of custom domain's routes are, the host a domain of it
-/// has, and what its CNAME record must point to here.
-fn kind_of(kind: CustomDomainKind) -> (&'static str, &'static str, &'static str) {
-    match kind {
-        CustomDomainKind::StatusPage => (
-            "/api/status-page-domain",
-            "status.acme.test",
-            "statuspage.oneuptime.test",
-        ),
-        CustomDomainKind::Dashboard => (
-            "/api/dashboard-domain",
-            "dash.acme.test",
-            "dashboard.oneuptime.test",
-        ),
-        CustomDomainKind::Form => ("/api/form-domain", "forms.acme.test", "form.oneuptime.test"),
-    }
-}
-
-fn custom_domain(kind: CustomDomainKind, id: &str, project: &str) -> CustomDomainRecord {
-    CustomDomainRecord {
-        id: id.to_string(),
-        kind,
-        project_id: project.to_string(),
-        parent_id: PARENT.to_string(),
-        full_domain: kind_of(kind).1.to_string(),
-        cname_verification_token: "cname-token".to_string(),
-        is_cname_verified: false,
-        is_ssl_provisioned: false,
-        is_custom_certificate: false,
-        label_ids: Vec::new(),
-        certificate_status: "Pending".to_string(),
-    }
-}
-
-async fn stored_domain(fx: &Fixture, kind: CustomDomainKind) -> Res<CustomDomainRecord> {
-    fx.store
-        .get_custom_domain(kind, DOMAIN)
-        .await?
-        .ok_or_else(|| "no domain".into())
-}
-
-/// A world whose DNS and certificate authority the test watches.
-fn watched() -> Res<(
-    Fixture,
-    Arc<InMemoryDomainVerifier>,
-    Arc<InMemorySslOrderer>,
-)> {
-    let verifier = Arc::new(InMemoryDomainVerifier::default());
-    let orderer = Arc::new(InMemorySslOrderer::default());
-    let (v, o) = (verifier.clone(), orderer.clone());
-    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
-        state.domain_verifier = v;
-        state.ssl_orderer = o;
-    })?;
-    Ok((fx, verifier, orderer))
-}
-
-/// Once a domain's CNAME record points here, verifying it orders its
-/// certificate straight away; the certificate can be ordered again and
-/// reissued. The same for status page, dashboard and form domains.
-#[tokio::test]
-async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> TestResult {
-    let (fx, _, orderer) = watched()?;
-    for kind in KINDS {
-        let (base, host, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        let reply = fx
-            .get(&format!("{base}/verify-cname/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "certificateStatus": "Issuing" }),
-            "{base}"
-        );
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(
-            (
-                stored.is_cname_verified,
-                stored.is_ssl_provisioned,
-                stored.certificate_status.as_str()
-            ),
-            (true, true, "Active")
-        );
-
-        // Second on-demand order within the 15-minute window is throttled with 429.
-        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
-            .with_api_key()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "A certificate was ordered for this domain less than 15 minutes ago. Please try again later.",
-            );
-
-        // A freshly verified domain whose window has not been claimed orders immediately.
-        let fresh_id = "d0000000-0000-4000-8000-000000000012";
-        let fresh_host = format!("fresh-{host}");
-        let mut fresh = custom_domain(kind, fresh_id, PROJECT);
-        fresh.full_domain = fresh_host.clone();
-        fresh.is_cname_verified = true;
-        fx.store.insert_custom_domain(fresh);
-        let reply = fx
-            .get(&format!("{base}/order-ssl/{fresh_id}"))
-            .with_api_key()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({
-                "domainId": fresh_id, "domain": fresh_host, "status": "ordered", "onDemand": true,
-            })
-        );
-
-        let reply = fx
-            .get(&format!("{base}/reissue-ssl/{}", DOMAIN.to_uppercase()))
-            .by_master()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "domainId": DOMAIN, "domain": host, "status": "reissued" })
-        );
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(stored.certificate_status, "Reissued");
-        // Advance clock by 15 minutes between kinds so per-project 5-order window resets.
-        fx.clock.advance_ms(15 * 60 * 1000);
-    }
-    assert_eq!(orderer.ordered_ids.read().len(), 9);
-    Ok(())
-}
-
-/// Besides owners and admins, a member changes a domain of a kind only
-/// with that kind's own permission.
-#[tokio::test]
-async fn each_kind_of_custom_domain_is_changed_with_its_own_permission() -> TestResult {
-    let fx = Fixture::new()?;
-    let refused = "You do not have permission to update this custom domain.";
-    for (kind, permission) in [
-        (CustomDomainKind::StatusPage, "EditStatusPageDomain"),
-        (CustomDomainKind::Dashboard, "EditDashboardDomain"),
-        (CustomDomainKind::Form, "EditFormDomain"),
-    ] {
-        let (base, _, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        let uri = format!("{base}/verify-cname/{DOMAIN}");
-        grant(
-            &fx.resolver,
-            MEMBER,
-            PROJECT,
-            &["ProjectMember", "EditStatusPageDomain"],
-        );
-        if kind != CustomDomainKind::StatusPage {
-            fx.get(&uri)
-                .by_member()
-                .send()
-                .await?
-                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
-        }
-        grant(
-            &fx.resolver,
-            MEMBER,
-            PROJECT,
-            &["ProjectMember", permission],
-        );
-        fx.get(&uri).by_member().send().await?.assert_ok();
-        grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
-        fx.get(&uri).by_member().send().await?.assert_ok();
-    }
-    Ok(())
-}
-
-/// Changing a custom domain is refused, in Node's order: while custom
-/// domains of its kind are off, for an id that is no id, to anybody not
-/// signed in or holding a read-only credential, without a project, without
-/// the permission, and - all alike - for a domain that is not there or is
-/// another project's. Nothing is ordered.
-#[tokio::test]
-async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestResult {
-    let (fx, _, orderer) = watched()?;
-    let refused = "You do not have permission to update this custom domain.";
-    for kind in KINDS {
-        let (base, _, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
-            let uri = format!("{base}/{action}/{DOMAIN}");
-            for (call, status, message) in [
-                (
-                    fx.get(&format!("{base}/{action}/not-a-domain")).by_owner(),
-                    StatusCode::BAD_REQUEST,
-                    "The domain ID is not valid.",
-                ),
-                (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-                (
-                    fx.get(&uri).with_read_only_api_key(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This credential is read-only and cannot perform write operations.",
-                ),
-                (
-                    fx.get(&uri).through_read_only_mcp(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
-                ),
-                (
-                    fx.get(&uri).bearer(&fx.owner),
-                    StatusCode::BAD_REQUEST,
-                    "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-                ),
-                (
-                    fx.get(&uri).by_member(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    refused,
-                ),
-                (
-                    fx.get(&uri).by_outsider(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    refused,
-                ),
-                (
-                    fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
-                        .by_owner(),
-                    StatusCode::BAD_REQUEST,
-                    DOMAIN_NOT_CHANGEABLE_MESSAGE,
-                ),
-                (
-                    fx.get(&format!(
-                        "{base}/{action}/d0000000-0000-4000-8000-000000000099"
-                    ))
-                    .by_owner(),
-                    StatusCode::BAD_REQUEST,
-                    DOMAIN_NOT_CHANGEABLE_MESSAGE,
-                ),
-            ] {
-                call.send().await?.assert_error(status, message);
-            }
-        }
-    }
-
-    let config = CoreDomainConfig {
-        status_page_cname_record: " ".to_string(),
-        dashboard_cname_record: String::new(),
-        form_cname_record: String::new(),
-        ..CoreDomainConfig::default()
-    };
-    let off = Fixture::build(config, |_| {})?;
-    for kind in KINDS {
-        let (base, _, _) = kind_of(kind);
-        off.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
-            for call in [
-                off.get(&format!("{base}/{action}/{DOMAIN}")).by_owner(),
-                off.get(&format!("{base}/{action}/not-a-domain")),
-            ] {
-                call.send()
-                    .await?
-                    .assert_error(StatusCode::BAD_REQUEST, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE);
-            }
-        }
-    }
-    assert!(orderer.ordered_ids.read().is_empty());
-    Ok(())
-}
-
-/// A server with no port of DNS lookups or certificate orders yet says so
-/// to whoever may change the domain - after the route's own refusals,
-/// Node's - and changes nothing: a domain is not marked verified, nor its
-/// certificate provisioned.
-#[tokio::test]
-async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> TestResult {
-    let fx = Fixture::on_server()?;
-    let refused = "You do not have permission to update this custom domain.";
-    for kind in KINDS {
-        let (base, _, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        for action in ["verify-cname", "check-dns", "order-ssl", "reissue-ssl"] {
-            fx.get(&format!("{base}/{action}/{DOMAIN}"))
-                .by_outsider()
-                .send()
-                .await?
-                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
-            fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
-                .by_owner()
-                .send()
-                .await?
-                .assert_error(StatusCode::BAD_REQUEST, DOMAIN_NOT_CHANGEABLE_MESSAGE);
-        }
-        for (action, message) in [
-            (
-                "order-ssl",
-                "Verify the domain's CNAME record before ordering an SSL certificate.",
-            ),
-            (
-                "reissue-ssl",
-                "Verify the domain's CNAME record before reissuing its SSL certificate.",
-            ),
-        ] {
-            fx.get(&format!("{base}/{action}/{DOMAIN}"))
-                .by_owner()
-                .send()
-                .await?
-                .assert_error(StatusCode::BAD_REQUEST, message);
-        }
-        // Live DNS lookup on a reserved .test name finds no CNAME; check-dns answers 200 with isVerified: false.
-        let dns_reply = fx
-            .get(&format!("{base}/check-dns/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?;
-        dns_reply.assert_ok();
-        assert_eq!(dns_reply.json["isVerified"], json!(false));
-        assert_eq!(dns_reply.json["records"][0]["type"], json!("CNAME"));
-
-        // A domain whose record was verified before (by Node, say).
-        let mut verified = stored_domain(&fx, kind).await?;
-        assert!(!verified.is_cname_verified, "{base}");
-        verified.is_cname_verified = true;
-        fx.store.upsert_custom_domain(verified).await?;
-        for (action, message) in [
-            ("order-ssl", CERTIFICATE_ORDER_NOT_SERVED_MESSAGE),
-            ("reissue-ssl", CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE),
-        ] {
-            fx.get(&format!("{base}/{action}/{DOMAIN}"))
-                .with_api_key()
-                .send()
-                .await?
-                .assert_error(StatusCode::BAD_REQUEST, message);
-        }
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(
-            (
-                stored.is_ssl_provisioned,
-                stored.certificate_status.as_str()
-            ),
-            (false, "Pending"),
-            "{base}"
-        );
-    }
-
-    // Reserved .test domain auto-verifies via check-txt without external DNS (Node's Domain.isTestDomain).
-    fx.store.insert_domain(apex(APEX, PROJECT));
-    let uri = format!("/api/domain/check-txt/{APEX}");
-    fx.get(&uri).by_member().send().await?.assert_error(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "You do not have permission to verify this domain.",
-    );
-    let txt_reply = fx.get(&uri).by_owner().send().await?;
-    txt_reply.assert_ok();
-    assert_eq!(txt_reply.json["isVerified"], json!(true));
-    assert_eq!(txt_reply.json["records"][0]["type"], json!("TXT"));
-    assert_eq!(txt_reply.json["records"][0]["outcome"], json!("Found"));
-    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
-    assert!(verified.is_verified);
-    Ok(())
-}
-
-/// A domain whose CNAME record does not point here is not verified, with
-/// what the lookup found; until it is verified no certificate is ordered or
-/// reissued for it.
-#[tokio::test]
-async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() -> TestResult {
-    let (fx, verifier, orderer) = watched()?;
-    for kind in KINDS {
-        let (base, host, cname) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        verifier.failing_domains.write().insert(host.to_string());
-        fx.get(&format!("{base}/verify-cname/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                &format!("CNAME record for {host} does not point to {cname}."),
-            );
-        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "Verify the domain's CNAME record before ordering an SSL certificate.",
-            );
-        fx.get(&format!("{base}/reissue-ssl/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "Verify the domain's CNAME record before reissuing its SSL certificate.",
-            );
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(
-            (
-                stored.is_cname_verified,
-                stored.is_ssl_provisioned,
-                stored.certificate_status.as_str()
-            ),
-            (false, false, "Pending")
-        );
-    }
-    assert!(orderer.ordered_ids.read().is_empty());
-    Ok(())
-}
-
-/// Checking a domain's DNS verifies the record, orders its free certificate,
-/// and returns Node's `{ isVerified, records, certificate }` shape (#13944).
-#[tokio::test]
-async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
-    let fx = Fixture::new()?;
-    for kind in KINDS {
-        let (base, host, cname) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        let uri = format!("{base}/check-dns/{DOMAIN}");
-        for call in [
-            fx.get(&uri).by_owner(),
-            fx.get(&uri).with_api_key(),
-            fx.get(&uri).by_master(),
-        ] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "isVerified": true,
-                    "records": [{
-                        "type": "CNAME",
-                        "name": host,
-                        "expectedValue": cname,
-                        "foundValues": [cname],
-                        "outcome": "Found",
-                        "checkedAt": "2026-01-01T00:00:00.000Z",
-                    }],
-                    "certificate": {
-                        "certificateStatus": "Issuing",
-                    },
-                })
-            );
-        }
-        let stored = stored_domain(&fx, kind).await?;
-        assert!(stored.is_cname_verified);
-        assert!(stored.is_ssl_provisioned);
-    }
-    Ok(())
-}
-
-/// On-demand certificate ordering enforces per-project (5 per 15-minute window)
-/// and per-domain (1 per 15-minute window) budgets with HTTP 429, while leaving
-/// other projects' budgets untouched and opening again in the next window (#13944).
-#[tokio::test]
-async fn custom_domain_order_ssl_enforces_per_project_and_per_domain_throttles() -> TestResult {
-    let fx = Fixture::new()?;
-    grant(&fx.resolver, OWNER, OTHER_PROJECT, &["ProjectOwner"]);
-    for idx in 1..=6u8 {
-        let id = format!("d0000000-0000-4000-8000-00000000010{idx}");
-        let mut domain = custom_domain(CustomDomainKind::StatusPage, &id, PROJECT);
-        domain.full_domain = format!("s{idx}.acme.test");
-        domain.is_cname_verified = true;
-        fx.store.insert_custom_domain(domain);
-
-        let reply = fx
-            .get(&format!("/api/status-page-domain/order-ssl/{id}"))
-            .by_owner()
-            .send()
-            .await?;
-        if idx <= 5 {
-            reply.assert_ok();
-        } else {
-            reply.assert_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                ORDER_BUDGET_LIMIT_REACHED_MESSAGE,
-            );
-        }
-    }
-
-    // Another project still has its own 5-order window.
-    let other_id = "d0000000-0000-4000-8000-000000000201";
-    let mut other = custom_domain(CustomDomainKind::StatusPage, other_id, OTHER_PROJECT);
-    other.full_domain = "other-s1.acme.test".to_string();
-    other.is_cname_verified = true;
-    fx.store.insert_custom_domain(other);
-    fx.get(&format!("/api/status-page-domain/order-ssl/{other_id}"))
-        .bearer(&fx.owner)
-        .project(OTHER_PROJECT)
-        .send()
-        .await?
-        .assert_ok();
-
-    // Advancing the clock by 15 minutes opens a fresh window so domain 6 succeeds.
-    fx.clock.advance_ms(15 * 60 * 1000);
-    fx.get("/api/status-page-domain/order-ssl/d0000000-0000-4000-8000-000000000106")
-        .by_owner()
-        .send()
-        .await?
-        .assert_ok();
-
-    // Custom uploaded certificates report Uploaded on check-dns and refuse order-ssl.
-    let uploaded_id = "d0000000-0000-4000-8000-000000000301";
-    let mut uploaded = custom_domain(CustomDomainKind::StatusPage, uploaded_id, PROJECT);
-    uploaded.full_domain = "uploaded.acme.test".to_string();
-    uploaded.is_custom_certificate = true;
-    fx.store.insert_custom_domain(uploaded);
-    let reply = fx
-        .get(&format!("/api/status-page-domain/check-dns/{uploaded_id}"))
-        .by_owner()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json["certificate"],
-        json!({ "certificateStatus": "Uploaded" })
-    );
-    Ok(())
-}
-
-/// Whether this installation is ready for custom domains of a kind: the
-/// CNAME record they point to, and the setting and Helm value that set it,
-/// for anybody signed in.
-#[tokio::test]
-async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResult {
-    let fx = Fixture::new()?;
-    let expected = [
-        (
-            CustomDomainKind::StatusPage,
-            "statuspage.oneuptime.test",
-            "STATUS_PAGE_CNAME_RECORD",
-            "statusPage.cnameRecord",
-        ),
-        (
-            CustomDomainKind::Dashboard,
-            "dashboard.oneuptime.test",
-            "DASHBOARD_CNAME_RECORD",
-            "dashboard.cnameRecord",
-        ),
-        (
-            CustomDomainKind::Form,
-            "form.oneuptime.test",
-            "STATUS_PAGE_CNAME_RECORD",
-            "statusPage.cnameRecord",
-        ),
-    ];
-    for (kind, cname, variable, helm) in expected {
-        let uri = format!("{}/server-readiness", kind_of(kind).0);
-        for call in [
-            fx.get(&uri).by_outsider(),
-            fx.get(&uri).with_read_only_api_key(),
-        ] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "ready": true, "cnameRecord": cname,
-                    "cnameRecordVariable": variable, "cnameRecordHelmValue": helm,
-                })
-            );
-        }
-        fx.get(&uri)
-            .send()
-            .await?
-            .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    }
-    let config = CoreDomainConfig {
-        dashboard_cname_record: String::new(),
-        ..CoreDomainConfig::default()
-    };
-    let off = Fixture::build(config, |_| {})?;
-    let reply = off
-        .get("/api/dashboard-domain/server-readiness")
-        .by_owner()
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "ready": false, "cnameRecord": "",
-            "cnameRecordVariable": "DASHBOARD_CNAME_RECORD",
-            "cnameRecordHelmValue": "dashboard.cnameRecord",
-        })
-    );
-    Ok(())
-}
-
-/// The certificates of a status page's, dashboard's or form's domains, in
-/// Node's `CustomDomainCertificates` shape (`{ domains: [{ domainId, expiresAt?, lastOrderError?, lastOrderFailedAt? }] }`, #14163).
-#[tokio::test]
-async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> TestResult {
-    let fx = Fixture::new()?;
-    for (kind, _column) in [
-        (CustomDomainKind::StatusPage, "statusPageId"),
-        (CustomDomainKind::Dashboard, "dashboardId"),
-        (CustomDomainKind::Form, "formId"),
-    ] {
-        let (base, _host, _) = kind_of(kind);
-        let mut domain = custom_domain(kind, DOMAIN, PROJECT);
-        domain.is_cname_verified = true;
-        domain.certificate_status = "Active".to_string();
-        fx.store.insert_custom_domain(domain);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        let uri = format!("{base}/certificates/{PARENT}");
-        // Node reads them with the caller's props: a master admin reads
-        // them in any project.
-        for call in [
-            fx.get(&uri).by_member(),
-            fx.get(&uri).with_read_only_api_key(),
-            fx.get(&uri).by_master(),
-        ] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "domains": [{
-                        "domainId": DOMAIN,
-                    }],
-                })
-            );
-        }
-        let reply = fx
-            .get(&format!(
-                "{base}/certificates/e0000000-0000-4000-8000-000000000099"
-            ))
-            .by_owner()
-            .send()
-            .await?;
-        assert_eq!(reply.json, json!({ "domains": [] }));
-        for (call, status, message) in [
-            (
-                fx.get(&format!("{base}/certificates/not-a-parent"))
-                    .by_owner(),
-                StatusCode::BAD_REQUEST,
-                "The ID is not valid.",
-            ),
-            (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-            (
-                fx.get(&uri).bearer(&fx.owner),
-                StatusCode::BAD_REQUEST,
-                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-            ),
-            (
-                fx.get(&uri).by_outsider(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
-            ),
-        ] {
-            call.send().await?.assert_error(status, message);
-        }
-    }
-    Ok(())
-}
-
 const APEX: &str = "a0000000-0000-4000-8000-000000000001";
 
 fn apex(id: &str, project: &str) -> DomainRecord {
@@ -3397,7 +2921,11 @@ fn apex(id: &str, project: &str) -> DomainRecord {
 /// answering 200 `{ isVerified, records }` either way (Node's `DomainAPI.check-txt`, #13889).
 #[tokio::test]
 async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
-    let (fx, verifier, _) = watched()?;
+    let verifier = Arc::new(InMemoryDomainVerifier::default());
+    let watched = Arc::clone(&verifier);
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.domain_verifier = watched;
+    })?;
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
     let expected_token = format!("oneuptime-verification-{APEX}");
@@ -3449,6 +2977,26 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
             })
         );
     }
+    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(verified.is_verified);
+    Ok(())
+}
+
+/// A domain under a name reserved for tests is verified without a lookup
+/// (Node's `Domain.isTestDomain`).
+#[tokio::test]
+async fn a_domain_reserved_for_tests_is_verified_without_a_lookup() -> TestResult {
+    let fx = Fixture::on_server()?;
+    fx.store.insert_domain(apex(APEX, PROJECT));
+    let reply = fx
+        .get(&format!("/api/domain/check-txt/{APEX}"))
+        .by_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["isVerified"], json!(true));
+    assert_eq!(reply.json["records"][0]["type"], json!("TXT"));
+    assert_eq!(reply.json["records"][0]["outcome"], json!("Found"));
     let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
     assert!(verified.is_verified);
     Ok(())
@@ -4221,7 +3769,7 @@ async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
             "success": true,
             "message": "Webhook received",
             "handled": false,
-            "outcome": "not-tracked",
+            "outcome": "code-not-served",
         })
     );
     let reply = fx
@@ -4322,5 +3870,563 @@ async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
             .assert_error(StatusCode::BAD_REQUEST, invalid);
         assert!(unset.store.github_webhooks().is_empty());
     }
+    Ok(())
+}
+
+/// Email, SMS and calls set up, as the fixture seeds them. A read on
+/// PostgreSQL says whether the server can send, which a channel refused
+/// before it ever sent cannot: written back as it was read, it would clear
+/// the channel's settings.
+fn set_up(cfg: &mut GlobalConfigState) {
+    cfg.email_configured = true;
+    cfg.email_set_up_problem = None;
+    cfg.twilio_configured = true;
+    cfg.sms_set_up_problem = None;
+    cfg.call_set_up_problem = None;
+}
+
+/// The setup checklist's row of a check, by its id.
+fn setup_check(checklist: &Value, id: &str) -> Result<Value, String> {
+    checklist["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("no {id} check in {checklist}"))
+}
+
+/// The setup checklist's row of `id`, as a master admin reads it.
+async fn checklist_row(fx: &Fixture, id: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(setup_check(&reply.json, id)?)
+}
+
+/// `ago` before the fixture's clock, as the server dates a backup run.
+fn before_now(fx: &Fixture, ago: chrono::Duration) -> String {
+    let now = chrono::DateTime::from_timestamp_millis(fx.now_ms()).unwrap_or_default();
+    (now - ago).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The server setup checklist's Backups step says where the server's backups
+/// stand (#12788, Node's `evaluateBackups`): not set up until something backs
+/// it up or an admin says so; done, out of date or failing by the last run
+/// `npm run backup` told the server of, in OneUptime's words; with how the
+/// server was installed and whether scheduled backups can be set up here,
+/// so "How to back up" opens steps it can run.
+#[tokio::test]
+async fn the_setup_checklist_says_how_the_servers_backups_stand() -> TestResult {
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            install_kind: ou_config::setup::InstallKind::DockerCompose,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["tier"], "recommended");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], "confirmed");
+    assert_eq!(row["choice"], Value::Null);
+    assert_eq!(row["hasScheduledBackups"], false);
+    assert_eq!(row["installKind"], "docker-compose");
+    assert!(row.get("backupMadeBy").is_none());
+
+    // npm run backup told the server it ran an hour ago, and copied it off the server.
+    let an_hour_ago = before_now(&fx, chrono::Duration::hours(1));
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "offsite": "ok",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["time"], json!(an_hour_ago));
+    assert_eq!(row["reason"], Value::Null);
+    assert_eq!(row["backupMadeBy"], "script");
+    assert_eq!(row["backupOffsite"], "ok");
+    assert_eq!(row["canChoose"], Value::Null);
+
+    // The last run was refused for lack of room: failing, in OneUptime's words.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": false,
+            "refused": "no-room",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["backupRefused"], "no-room");
+    assert!(row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.starts_with("There was not enough free disk space")));
+    assert_eq!(row["canChoose"], "confirmed");
+
+    // A Kubernetes install's own backups reported a failure: where to look is the cluster.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": false,
+            "source": "kubernetes",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["backupMadeBy"], "kubernetes");
+    assert!(row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("kubectl get backups.postgresql.cnpg.io")));
+
+    // Ten days old: out of date.
+    let ten_days_ago = before_now(&fx, chrono::Duration::days(10));
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": ten_days_ago, "succeeded": true }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "stale", "{row}");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], "confirmed");
+    Ok(())
+}
+
+/// What restoring the backups proved is said over the step (#12907, Node's
+/// `withRestoreChecks`): when a check last passed and how long its restore
+/// took, and a backup done on time is out of date once weekly checks have
+/// passed none in 30 days, with no "This server is backed up" offered for
+/// it. A master admin's word, given after a run, says more than the run;
+/// the next run says more than the word.
+#[tokio::test]
+async fn the_backups_step_says_what_restoring_them_proved_and_what_an_admin_said() -> TestResult {
+    let fx = Fixture::new()?;
+    let an_hour_ago = before_now(&fx, chrono::Duration::hours(1));
+    let checked = |passed_days_ago: i64| {
+        json!({
+            "at": an_hour_ago,
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "restoreChecks": {
+                "isScheduled": true,
+                "firstAt": before_now(&fx, chrono::Duration::days(60)),
+                "passed": {
+                    "at": before_now(&fx, chrono::Duration::days(passed_days_ago)),
+                    "restoreSeconds": 95,
+                },
+                "notPassed": null,
+            },
+        })
+    };
+    let proved = checked(3);
+    configure(&fx, |cfg| cfg.backup_script_last_run = Some(proved)).await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(
+        row["restoreChecks"],
+        json!({
+            "passedAt": before_now(&fx, chrono::Duration::days(3)),
+            "restoreSeconds": 95,
+        })
+    );
+    assert!(row.get("isRestoreUnproven").is_none());
+
+    let unproven = checked(35);
+    configure(&fx, |cfg| cfg.backup_script_last_run = Some(unproven)).await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "stale", "{row}");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["isRestoreUnproven"], true);
+    assert_eq!(row["canChoose"], Value::Null);
+
+    // The last run failed; a master admin says the server is backed up some other way.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": an_hour_ago, "succeeded": false }));
+    })
+    .await?;
+    let reply = fx
+        .post("/api/global-config/setup-checklist/choice")
+        .by_master()
+        .json(json!({ "check": "backups", "choice": "confirmed" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let row = setup_check(&reply.json, "backups")?;
+    assert_eq!(row["status"], "confirmed", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["choice"]["kind"], "confirmed");
+    // Offered still, to undo it.
+    assert_eq!(row["canChoose"], "confirmed");
+    assert!(row.get("backupMadeBy").is_none());
+    assert_eq!(row["hasScheduledBackups"], false);
+
+    // The next run says more than the word.
+    fx.advance_ms(60_000);
+    let now = before_now(&fx, chrono::Duration::zero());
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": now, "succeeded": true }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["choice"], Value::Null);
+    assert_eq!(row["backupMadeBy"], "script");
+    Ok(())
+}
+
+/// The setup checklist's Slack and Microsoft Teams row, as a master admin reads it.
+async fn apps_row(fx: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(setup_check(&reply.json, "slack-and-microsoft-teams")?)
+}
+
+/// The server setup checklist's Slack and Microsoft Teams row says where
+/// each app the server runs with stands (#14707, Node's
+/// `evaluateWorkspaceApps` over `WorkspaceAppHealthStatus.getStatusesFrom`):
+/// not set up while neither is; not checked yet while one set up has not
+/// worked with its settings; failing since its first failure while one is
+/// refused; done, when one last worked, once each that is set up has. Each
+/// app is said under it, as `WorkspaceAppHealthUtil.parseStatuses` reads it.
+#[tokio::test]
+async fn the_setup_checklist_says_how_the_slack_and_microsoft_teams_apps_fare() -> TestResult {
+    let set = |value: &str| Some(value.to_string());
+    let slack = SlackAppSettings {
+        client_id: set("1234.5678"),
+        client_secret: set("slack-client-secret"),
+        signing_secret: set("slack-signing-secret"),
+        encryption_secret: set("checklist-test-key"),
+    };
+    let teams = MicrosoftTeamsAppSettings {
+        client_id: set("0e5480fd-a9c5-4ad3-9c0b-9f6045318daf"),
+        client_secret: set("teams-client-secret"),
+        tenant_id: set("11111111-2222-3333-4444-555555555555"),
+        cloud: None,
+        encryption_secret: set("checklist-test-key"),
+    };
+    // Neither set up.
+    let none = Fixture::new()?;
+    let row = apps_row(&none).await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["tier"], "optional");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], Value::Null);
+    assert_eq!(row["workspaceApps"][0]["app"], "slack");
+    assert_eq!(row["workspaceApps"][0]["state"], "not-set-up");
+    assert_eq!(row["workspaceApps"][1]["app"], "microsoft-teams");
+    assert_eq!(row["workspaceApps"][1]["state"], "not-set-up");
+
+    // Slack set up in part: failing, naming what is not set.
+    let part = Fixture::build(
+        CoreDomainConfig {
+            slack_app: SlackAppSettings {
+                signing_secret: None,
+                ..slack.clone()
+            },
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = apps_row(&part).await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["time"], Value::Null);
+    let failure = &row["workspaceApps"][0]["failures"][0];
+    assert_eq!(failure["problem"], "setting-missing");
+    assert_eq!(failure["setting"], "SLACK_APP_SIGNING_SECRET");
+
+    // Both set up, nothing learned yet: not checked yet.
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            slack_app: slack.clone(),
+            microsoft_teams_app: teams.clone(),
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "untested", "{row}");
+    assert_eq!(row["workspaceApps"][0]["state"], "untested");
+
+    // Slack's requests accepted; Entra refuses Teams' expired secret: failing
+    // since the refusal, with Entra's code.
+    configure(&fx, |cfg| {
+        cfg.slack_app_health = Some(json!({
+            "signingSecretFingerprint": slack.signing_secret_fingerprint(),
+            "lastAcceptedAt": "2026-12-16T10:00:00.000Z",
+        }));
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": teams.fingerprint(),
+            "lastSignedInAt": "2026-12-14T10:00:00.000Z",
+            "failingSince": "2026-12-16T11:00:00.000Z",
+            "lastFailedAt": "2026-12-16T12:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+        }));
+    })
+    .await?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(row["workspaceApps"][0]["state"], "working");
+    assert_eq!(
+        row["workspaceApps"][0]["lastWorkedAt"],
+        "2026-12-16T10:00:00.000Z"
+    );
+    let teams_row = &row["workspaceApps"][1];
+    assert_eq!(teams_row["state"], "failing");
+    assert_eq!(teams_row["failures"][0]["problem"], "secret-expired");
+    assert_eq!(teams_row["failures"][0]["code"], "AADSTS7000222");
+    assert_eq!(
+        teams_row["failures"][0]["since"],
+        "2026-12-16T11:00:00.000Z"
+    );
+    assert!(!row.to_string().contains("secret\""), "{row}");
+
+    // Signed in again: done, when one last worked.
+    configure(&fx, |cfg| {
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": teams.fingerprint(),
+            "lastSignedInAt": "2026-12-16T13:00:00.000Z",
+        }));
+    })
+    .await?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["time"], "2026-12-16T13:00:00.000Z");
+
+    // Learned with another client secret: not checked yet again.
+    configure(&fx, |cfg| {
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": "learned-with-another-secret",
+            "lastSignedInAt": "2026-12-16T13:00:00.000Z",
+        }));
+    })
+    .await?;
+    assert_eq!(apps_row(&fx).await?["status"], "untested");
+    Ok(())
+}
+
+/// The server setup checklist's email, and SMS and calls, say where those
+/// channels stand, as Settings > Emails says it (#15235; Node's
+/// `evaluateEmail` and `evaluateSmsAndCalls` over the channels' statuses):
+/// set up and untested, working since it last worked, failing with its
+/// failure and since when - also when it failed before it ever worked - and
+/// what takes each.
+#[tokio::test]
+async fn the_setup_checklist_says_where_email_sms_and_calls_stand() -> TestResult {
+    let fx = Fixture::new()?;
+    let read = || async {
+        let reply = fx
+            .get("/api/global-config/setup-checklist")
+            .by_master()
+            .send()
+            .await?;
+        reply.assert_ok();
+        Ok::<Value, Box<dyn std::error::Error>>(reply.json)
+    };
+
+    // Set up, and nothing sent yet: untested, with what takes it.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.email_sent_through = Some("smtp.oneuptime.test".to_string());
+        cfg.server_sending_health = None;
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "untested", "{email}");
+    assert_eq!(email["isFinished"], false);
+    assert_eq!(email["time"], Value::Null);
+    assert_eq!(email["sentThrough"], "smtp.oneuptime.test");
+    assert_eq!(email["reason"], Value::Null);
+    assert_eq!(email["tests"], json!(["email"]));
+    assert_eq!(email["channels"][0]["channel"], "email");
+    assert_eq!(email["channels"][0]["state"], "untested");
+    assert_eq!(email["channels"][0]["sentThrough"], "smtp.oneuptime.test");
+    assert!(checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "untested", "{sms}");
+    assert_eq!(sms["tests"], json!(["sms", "call"]));
+    assert_eq!(sms["canChoose"], Value::Null);
+    assert_eq!(sms["channels"][0]["sentThrough"], "Twilio");
+    assert_eq!(sms["channels"][1]["channel"], "call");
+
+    // Email worked; SMS worked and calls fail: email is done since it last
+    // worked, and SMS and calls fail with the call's failure.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.email_sent_through = Some("smtp.oneuptime.test".to_string());
+        cfg.server_sending_health = Some(json!({
+            "email": { "lastWorkedAt": "2026-12-16T10:00:00.000Z" },
+            "sms": { "lastWorkedAt": "2026-12-16T10:00:00.000Z" },
+            "call": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "Twilio error 21215: Account not authorized to call this number",
+            },
+        }));
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "done", "{email}");
+    assert_eq!(email["isFinished"], true);
+    assert_eq!(email["time"], "2026-12-16T10:00:00.000Z");
+    assert_eq!(email["channels"][0]["state"], "working");
+    assert!(!checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "failing", "{sms}");
+    assert_eq!(sms["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(sms["sentThrough"], "Twilio");
+    assert_eq!(
+        sms["reason"],
+        "Twilio error 21215: Account not authorized to call this number"
+    );
+    assert_eq!(sms["channels"][0]["state"], "working");
+    assert_eq!(sms["channels"][1]["state"], "failing");
+    assert_eq!(sms["canChoose"], Value::Null);
+
+    // Email fails: since when, and why.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "535 5.7.8 Authentication credentials invalid",
+            },
+        }));
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(
+        email["reason"],
+        "535 5.7.8 Authentication credentials invalid"
+    );
+    assert_eq!(email["tests"], json!(["email"]));
+    assert!(email.get("isCredentialsRefused").is_none());
+    assert!(checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+
+    // Refused before it ever sent: failing still, never "not set up".
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "connect ECONNREFUSED 10.0.0.5:587",
+            },
+        }));
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["reason"], "connect ECONNREFUSED 10.0.0.5:587");
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(sending.json["channels"][0]["state"], "failing");
+
+    // SMS and calls refused before either ever sent: failing, never "not set up".
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "sms": {
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "Twilio error 20003: Authentication Error",
+            },
+            "call": {
+                "failingSince": "2026-12-16T11:05:00.000Z",
+                "lastFailure": "Twilio error 20003: Authentication Error",
+            },
+        }));
+    })
+    .await?;
+    let sms = setup_check(&read().await?, "sms-and-calls")?;
+    assert_eq!(sms["status"], "failing", "{sms}");
+    assert_eq!(sms["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(sms["reason"], "Twilio error 20003: Authentication Error");
+    assert_eq!(sms["tests"], json!(["sms", "call"]));
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(sending.json["channels"][1]["state"], "failing");
+    assert_eq!(sending.json["channels"][2]["state"], "failing");
+
+    // Its credentials refused at their last check: failing since then, and said so.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "credentialsCheckedAt": "2026-12-16T12:00:00.000Z",
+                "credentialsFailingSince": "2026-12-16T09:00:00.000Z",
+                "credentialsProblem": "The mail server refused the username and password.",
+            },
+        }));
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["isCredentialsRefused"], true);
+    assert_eq!(email["time"], "2026-12-16T12:00:00.000Z");
+    assert_eq!(
+        email["reason"],
+        "The mail server refused the username and password."
+    );
+
+    // Nothing set up: not set up, with why, and nothing to test. (In memory,
+    // as PostgreSQL says it: a set-up problem, and nothing that can send.)
+    configure(&fx, |cfg| {
+        cfg.email_configured = false;
+        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
+        cfg.twilio_configured = false;
+        cfg.sms_set_up_problem = Some("Nothing is set up for SMS.".to_string());
+        cfg.call_set_up_problem = Some("Nothing is set up for phone calls.".to_string());
+        cfg.email_sent_through = None;
+        cfg.server_sending_health = None;
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "not-set-up", "{email}");
+    assert_eq!(email["reason"], "Nothing is set up for email.");
+    assert_eq!(email["sentThrough"], Value::Null);
+    assert_eq!(email["tests"], json!([]));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "not-set-up", "{sms}");
+    assert_eq!(sms["tests"], json!([]));
+    assert_eq!(sms["canChoose"], "skipped");
+    assert_eq!(
+        sms["channels"][0]["setUpProblem"],
+        "Nothing is set up for SMS."
+    );
     Ok(())
 }

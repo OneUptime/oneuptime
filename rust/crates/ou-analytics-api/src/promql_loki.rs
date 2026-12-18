@@ -16,6 +16,9 @@
 //! Porting Node's engine is follow-up work.
 
 use crate::caller::RequestCaller;
+use crate::compatible_query_limit::{
+    CompatibleQueryApi, CompatibleQueryRefusal, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+};
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::authorize_guarded_read;
 use crate::{attach_request_id, unexplained_failure, AnalyticsApiState};
@@ -370,6 +373,13 @@ pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
 /// comes near it.
 const MAX_PROMQL_DEPTH: usize = 128;
 
+/// What follows `keyword`, in any case, at the start of `text`: `None` when `text` starts with
+/// anything else, letters of more than one byte among it.
+fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let (head, after) = text.split_at_checked(keyword.len())?;
+    head.eq_ignore_ascii_case(keyword).then_some(after)
+}
+
 /// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
 const PROMQL_TOO_DEEP: &str = "PromQL expression is nested too deeply";
 
@@ -446,17 +456,11 @@ impl<'a> PromParser<'a> {
 
     fn consume_keyword(&mut self, kw: &str) -> bool {
         self.skip_ws();
-        let rest = self.rest();
-        if rest.len() < kw.len() {
+        let Some(after) = after_keyword(self.rest(), kw) else {
             return false;
-        }
-        if !rest[..kw.len()].eq_ignore_ascii_case(kw) {
+        };
+        if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
             return false;
-        }
-        if let Some(next_ch) = rest[kw.len()..].chars().next() {
-            if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
-                return false;
-            }
         }
         self.pos += kw.len();
         true
@@ -558,12 +562,9 @@ impl<'a> PromParser<'a> {
             return Some((BinaryOp::Pow, 6, true, 1));
         }
         let is_kw = |kw: &str| {
-            rest.len() >= kw.len()
-                && rest[..kw.len()].eq_ignore_ascii_case(kw)
-                && !rest[kw.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            after_keyword(rest, kw).is_some_and(|after| {
+                !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
         };
         if is_kw("or") {
             return Some((BinaryOp::Or, 1, false, 2));
@@ -3346,10 +3347,55 @@ async fn authorize_compatible_read(
     Ok((project_id, scope.to_service_filter(None, None)))
 }
 
+/// [`authorize_compatible_read`], then the project's rate: each request to the API is a query
+/// too, counted for the project it reads (`CompatibleQueryRateLimit.getMiddleware`, registered
+/// after the user middleware and before the handler, so a flood is refused before it reads a
+/// row).
+async fn authorize_counted_read(
+    state: &AnalyticsApiState,
+    headers: &RequestCaller,
+    api: CompatibleQueryApi,
+) -> Result<(String, TelemetryServiceFilter), Response> {
+    let table = match api {
+        CompatibleQueryApi::Prometheus => "MetricItemV3",
+        CompatibleQueryApi::Loki => "LogItemV3",
+    };
+    let (project_id, filter) = authorize_compatible_read(headers, table).await?;
+    if let Some(limit) = state.compatible_query_limit() {
+        limit
+            .consume(api, &project_id)
+            .await
+            .map_err(|refusal| compatible_query_refusal(api, &refusal))?;
+    }
+    Ok((project_id, filter))
+}
+
+/// A project over its rate: 429 with `Retry-After`, in the API's own shape - Prometheus' error
+/// envelope, unavailable for now, or Loki's plain text (`refuseTooMany`).
+fn compatible_query_refusal(api: CompatibleQueryApi, refusal: &CompatibleQueryRefusal) -> Response {
+    let mut response = match api {
+        CompatibleQueryApi::Prometheus => prom_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "unavailable",
+            COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+        ),
+        CompatibleQueryApi::Loki => loki_text_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+        ),
+    };
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from(refusal.retry_after_seconds.max(1)),
+    );
+    response
+}
+
 async fn authorize_prom_caller(
+    state: &AnalyticsApiState,
     headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    authorize_compatible_read(headers, "MetricItemV3").await
+    authorize_counted_read(state, headers, CompatibleQueryApi::Prometheus).await
 }
 
 fn format_prom_value(v: f64) -> String {
@@ -3448,7 +3494,7 @@ async fn prom_query(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers).await {
+    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3503,7 +3549,7 @@ async fn prom_query_range(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers).await {
+    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3598,7 +3644,7 @@ async fn prom_series(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers).await {
+    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3646,7 +3692,7 @@ async fn prom_labels(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers).await {
+    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3735,7 +3781,7 @@ async fn prom_label_values(
     Path(label_name): Path<String>,
     AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
-    let (project_id, filter) = match authorize_prom_caller(&headers).await {
+    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3863,8 +3909,11 @@ async fn prom_label_values(
     }
 }
 
-async fn prom_query_exemplars(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers).await {
+async fn prom_query_exemplars(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
+    if let Err(resp) = authorize_prom_caller(&state, &headers).await {
         return resp;
     }
     prom_success(json!([]))
@@ -3884,7 +3933,7 @@ async fn prom_metadata(
     headers: RequestCaller,
     AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
-    let (project_id, filter) = match authorize_prom_caller(&headers).await {
+    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3931,8 +3980,11 @@ async fn prom_metadata(
     }
 }
 
-async fn prom_buildinfo(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers).await {
+async fn prom_buildinfo(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
+    if let Err(resp) = authorize_prom_caller(&state, &headers).await {
         return resp;
     }
     prom_success(json!({
@@ -3945,15 +3997,21 @@ async fn prom_buildinfo(headers: RequestCaller) -> Response {
     }))
 }
 
-async fn prom_rules(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers).await {
+async fn prom_rules(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
+    if let Err(resp) = authorize_prom_caller(&state, &headers).await {
         return resp;
     }
     prom_success(json!({ "groups": [] }))
 }
 
-async fn prom_alerts(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers).await {
+async fn prom_alerts(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
+    if let Err(resp) = authorize_prom_caller(&state, &headers).await {
         return resp;
     }
     prom_success(json!({ "alerts": [] }))
@@ -4473,9 +4531,10 @@ fn loki_text_error(status: StatusCode, msg: &str) -> Response {
 }
 
 async fn authorize_loki_caller(
+    state: &AnalyticsApiState,
     headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    authorize_compatible_read(headers, "LogItemV3").await
+    authorize_counted_read(state, headers, CompatibleQueryApi::Loki).await
 }
 
 fn parse_loki_time_ns(raw: Option<&String>, default_ns: i128) -> Result<i128, String> {
@@ -4514,7 +4573,7 @@ async fn loki_query(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers).await {
+    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -4573,7 +4632,7 @@ async fn loki_query_range(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers).await {
+    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -5014,7 +5073,7 @@ async fn loki_labels(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers).await {
+    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -5066,7 +5125,7 @@ async fn loki_label_values(
     Path(label_name): Path<String>,
     AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
-    let (project_id, filter) = match authorize_loki_caller(&headers).await {
+    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -5128,7 +5187,7 @@ async fn loki_series(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers).await {
+    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -5193,8 +5252,11 @@ async fn loki_series(
     }
 }
 
-async fn loki_buildinfo(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_loki_caller(&headers).await {
+async fn loki_buildinfo(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
+    if let Err(resp) = authorize_loki_caller(&state, &headers).await {
         return resp;
     }
     (

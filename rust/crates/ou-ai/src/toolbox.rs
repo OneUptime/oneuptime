@@ -3,7 +3,9 @@
 //! PostgreSQL `RunnerJob` dispatch for Kubernetes (`run_kubectl`) and Infrastructure
 //! (`run_infrastructure_command`) AI agents (`#14463` Findings 3 & 4).
 
+use crate::agent_command::{self, AgentKind};
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::command_switches;
 use crate::llm::LLMToolDefinition;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -231,6 +233,20 @@ fn write_tool(
         always_asks_approval: always_asks_approval || setup_action,
         run_only: false,
         input_schema: schema_obj(properties, required),
+    }
+}
+
+/// One of OneUptime AI's setup actions, as Node offered it: its description and schema
+/// (`crate::setup_actions`).
+fn setup_tool(action: &dyn crate::setup_actions::SetupAction) -> AiToolMetadata {
+    AiToolMetadata {
+        name: action.name().to_string(),
+        description: action.description().to_string(),
+        is_mutation: true,
+        setup_action: true,
+        always_asks_approval: true,
+        run_only: false,
+        input_schema: action.input_schema(),
     }
 }
 
@@ -812,11 +828,7 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
         write_tool("set_how_to_reach_me", "Configure the signed-in user's personal on-call notification ladder.", true, true, json!({
             "steps": {"type": "array"}
         }), &["steps"]),
-        write_tool("set_up_website_monitoring", "Create a Website or API monitor with sensible default alert criteria.", true, true, json!({
-            "address": {"type": "string"},
-            "isApi": {"type": "boolean"},
-            "checkEveryMinutes": {"type": "integer"}
-        }), &["address"]),
+        setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
         write_tool("set_up_monitor", "Create an SSL, TCP, Ping, Metric, or Log monitor.", true, true, json!({
             "kind": {"type": "string"},
             "name": {"type": "string"},
@@ -1132,7 +1144,7 @@ const READ_ONLY_KUBECTL_VERBS: &[&str] = &[
     "auth",
 ];
 
-fn validate_command_tokens(command: &str) -> Result<Vec<String>, String> {
+pub(crate) fn validate_command_tokens(command: &str) -> Result<Vec<String>, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("Command cannot be empty.".to_string());
@@ -1230,14 +1242,17 @@ async fn assert_project_ai_enabled_and_quota(
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"KubernetesAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, kubectl read/write policy, and
-/// 2-minute `claimDeadlineAt` (`#14463` Finding 3).
+/// enforcing the project AI kill switch, per-run quota, kubectl read/write policy, the
+/// cluster's own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463`
+/// Finding 3).
 pub async fn enqueue_kubectl_job(
     pool: &PgPool,
     req: EnqueueKubectlJobRequest,
 ) -> Result<EnqueuedAgentJob, String> {
     assert_project_ai_enabled_and_quota(pool, req.project_id, req.ai_run_id).await?;
     let (program, args) = validate_kubectl_command(&req.command, req.allow_writes)?;
+    let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
+    command_switches::check_cluster(pool, req.project_id, req.cluster_id, switch).await?;
     let now = Utc::now();
     let alive_cutoff = now - ChronoDuration::minutes(5);
 
@@ -1332,8 +1347,8 @@ pub async fn enqueue_kubectl_job(
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, command token policy, and
-/// 2-minute `claimDeadlineAt` (`#14463` Finding 3).
+/// enforcing the project AI kill switch, per-run quota, command token policy, the resource's
+/// own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463` Finding 3).
 pub async fn enqueue_resource_command_job(
     pool: &PgPool,
     req: EnqueueResourceCommandJobRequest,
@@ -1379,6 +1394,15 @@ pub async fn enqueue_resource_command_job(
     let resource_identifier: Option<String> = agent_row
         .try_get("resourceIdentifier")
         .map_err(|e| format!("failed to read resourceIdentifier: {e}"))?;
+    let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
+    command_switches::check_resource(
+        pool,
+        req.project_id,
+        &resolved_type,
+        req.resource_id,
+        switch,
+    )
+    .await?;
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
@@ -1549,7 +1573,35 @@ pub struct ToolCallerContext {
     pub allow_mutations: bool,
     /// Optional user-permitted label IDs (empty = unrestricted in project).
     pub allowed_label_ids: Vec<Uuid>,
+    /// The incident or alert a run reports on, when everyone who may read it reads the report:
+    /// the other private incidents and alerts of the project are then left out.
+    pub shared_report_of: Option<Uuid>,
 }
+
+/// What the tools that set things up create records with (Node's toolbox created them through
+/// each model's service): the app's own service, so every hook of a create runs, as `props` -
+/// the person the tool acts for, or the AI run.
+#[derive(Clone)]
+pub struct ToolRecordWriter {
+    /// The app's service, its create hooks registered.
+    pub service: Arc<ou_db_pg::PgService>,
+    /// Who creates: the person, or the run pinned to the project.
+    pub props: ou_db_pg::InteractionProps,
+}
+
+/// The service is the app's and the props a person's: only who creates is printed.
+impl std::fmt::Debug for ToolRecordWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRecordWriter")
+            .field("user_id", &self.props.user_id)
+            .field("tenant_id", &self.props.tenant_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a tool that sets something up answers on a server that gave it nothing to create with.
+pub const TOOL_CREATES_NOT_WIRED_MESSAGE: &str =
+    "OneUptime AI cannot create records here: this tool was given no service to create them through.";
 
 /// Real production [`ObservabilityToolExecutor`] executing all 113 OneUptime AI tools
 /// against PostgreSQL, ClickHouse, and AI agent `RunnerJob` queues with a 45-second
@@ -1560,6 +1612,8 @@ pub struct PgClickHouseToolExecutor {
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     caller: ToolCallerContext,
     timeout: Duration,
+    /// What the tools that set things up create records with.
+    writer: Option<ToolRecordWriter>,
 }
 
 impl PgClickHouseToolExecutor {
@@ -1574,7 +1628,20 @@ impl PgClickHouseToolExecutor {
             clickhouse,
             caller,
             timeout: TOOL_EXECUTION_TIMEOUT,
+            writer: None,
         }
+    }
+
+    /// Creates the records the setup tools make through the app's `service`, as `props`, so
+    /// every hook of a create runs (Node created them through each model's service).
+    #[must_use]
+    pub fn with_record_writer(
+        mut self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+    ) -> Self {
+        self.writer = Some(ToolRecordWriter { service, props });
+        self
     }
 
     /// Overrides the per-tool execution timeout (default 45 seconds).
@@ -1811,9 +1878,10 @@ impl PgClickHouseToolExecutor {
             "run_kubectl" => self.tool_run_kubectl(args).await,
             "run_infrastructure_command" => self.tool_run_infrastructure_command(args).await,
             "roll_back_change" => self.tool_roll_back_change(args).await,
-            "list_mcp_tools" => self.tool_list_mcp_tools(args).await,
-            "call_mcp_tool" | "call_mcp_tool_with_approval" => {
-                self.tool_call_mcp_tool(tool_name, args).await
+            // A run that may use the project's MCP servers has a toolkit for them
+            // (`external_mcp::toolkit`), which answers these before they come here.
+            "list_mcp_tools" | "call_mcp_tool" | "call_mcp_tool_with_approval" => {
+                Err("No MCP server of this project can be used here.".to_string())
             }
 
             // --- Write / Mutation Tools (executed when allow_mutations = true) ---
@@ -1832,9 +1900,11 @@ impl PgClickHouseToolExecutor {
             "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
             "add_security_case_note" => self.tool_add_security_case_note(args).await,
             "create_workflow" => self.tool_create_workflow(args).await,
-            "set_up_website_monitoring" | "set_up_monitor" | "set_up_service_monitor" => {
-                self.tool_create_monitor(args).await
+            "set_up_website_monitoring" => {
+                self.run_setup_action(&crate::setup_actions::website::SetUpWebsiteMonitoring, args)
+                    .await
             }
+            "set_up_monitor" | "set_up_service_monitor" => self.tool_create_monitor(args).await,
             "publish_status_page" => self.tool_publish_status_page(args).await,
             "set_up_slo" => self.tool_create_slo(args).await,
             other if write_set.contains(other) => Ok(json_outcome(
@@ -1941,6 +2011,7 @@ impl PgClickHouseToolExecutor {
                  AND ($2::uuid IS NULL OR i."_id" = $2)
                  AND ($3::text IS NULL OR i."title" ILIKE $3 OR COALESCE(i."description", '') ILIKE $3 OR COALESCE(i."rootCause", '') ILIKE $3)
                  AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($6::uuid IS NULL OR COALESCE(i."isPrivate", FALSE) = FALSE OR i."_id" = $6)
                ORDER BY i."createdAt" DESC
                LIMIT $5"#,
         )
@@ -1949,6 +2020,7 @@ impl PgClickHouseToolExecutor {
         .bind(&search)
         .bind(&state_filter)
         .bind(limit)
+        .bind(self.caller.shared_report_of)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("query_incidents failed: {e}"))?;
@@ -1973,10 +2045,34 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "incidents": items, "count": n }), n))
     }
 
+    /// Refuses a private incident or alert a shared report must not tell of
+    /// ([`ToolCallerContext::shared_report_of`]).
+    async fn leave_out_private(&self, sql: &'static str, id: Uuid) -> Result<(), String> {
+        if self
+            .caller
+            .shared_report_of
+            .is_none_or(|subject| subject == id)
+        {
+            return Ok(());
+        }
+        let is_private: Option<bool> = sqlx::query_scalar(sql)
+            .bind(id)
+            .bind(self.caller.project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| format!("could not read who may see that record: {error}"))?;
+        if is_private == Some(true) {
+            return Err("That record is private, so it is left out of this report.".to_string());
+        }
+        Ok(())
+    }
+
     async fn tool_incident_timeline(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let Some(inc_id) = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id")) else {
             return Err("incidentId (UUID) is required.".to_string());
         };
+        self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Incident" WHERE "_id" = $1 AND "projectId" = $2"#, inc_id)
+            .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
@@ -2052,6 +2148,7 @@ impl PgClickHouseToolExecutor {
                  AND ($2::uuid IS NULL OR a."_id" = $2)
                  AND ($3::text IS NULL OR a."title" ILIKE $3 OR COALESCE(a."description", '') ILIKE $3 OR COALESCE(a."rootCause", '') ILIKE $3)
                  AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($6::uuid IS NULL OR COALESCE(a."isPrivate", FALSE) = FALSE OR a."_id" = $6)
                ORDER BY a."createdAt" DESC
                LIMIT $5"#,
         )
@@ -2060,6 +2157,7 @@ impl PgClickHouseToolExecutor {
         .bind(&search)
         .bind(&state_filter)
         .bind(limit)
+        .bind(self.caller.shared_report_of)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("query_alerts failed: {e}"))?;
@@ -2089,6 +2187,8 @@ impl PgClickHouseToolExecutor {
         let Some(alert_id) = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id")) else {
             return Err("alertId (UUID) is required.".to_string());
         };
+        self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Alert" WHERE "_id" = $1 AND "projectId" = $2"#, alert_id)
+            .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
@@ -3304,16 +3404,7 @@ impl PgClickHouseToolExecutor {
             },
         )
         .await?;
-        Ok(json_outcome(
-            json!({
-                "status": "enqueued",
-                "jobId": enqueued.job_id.to_string(),
-                "targetAgentId": enqueued.target_agent_id.to_string(),
-                "claimDeadlineAt": enqueued.claim_deadline_at.to_rfc3339(),
-                "command": command,
-            }),
-            1,
-        ))
+        agent_command::finished(&self.pool, &enqueued, AgentKind::Kubernetes, command).await
     }
 
     async fn tool_run_infrastructure_command(
@@ -3343,16 +3434,7 @@ impl PgClickHouseToolExecutor {
             },
         )
         .await?;
-        Ok(json_outcome(
-            json!({
-                "status": "enqueued",
-                "jobId": enqueued.job_id.to_string(),
-                "targetAgentId": enqueued.target_agent_id.to_string(),
-                "claimDeadlineAt": enqueued.claim_deadline_at.to_rfc3339(),
-                "command": command,
-            }),
-            1,
-        ))
+        agent_command::finished(&self.pool, &enqueued, AgentKind::Resource, command).await
     }
 
     async fn tool_roll_back_change(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -3366,57 +3448,6 @@ impl PgClickHouseToolExecutor {
                 "changeId": change_id,
                 "reason": reason,
                 "synthesizedCommand": format!("kubectl rollout undo --change-id={change_id}"),
-            }),
-            1,
-        ))
-    }
-
-    async fn tool_list_mcp_tools(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let server_filter = arg_str(args, "server");
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 25"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let mut servers = Vec::new();
-        for r in rows {
-            let name = r
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if server_filter.is_some_and(|f| !name.eq_ignore_ascii_case(f)) {
-                continue;
-            }
-            servers.push(json!({
-                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                "name": name,
-                "url": r.try_get::<Option<String>, _>("url").ok().flatten(),
-                "tools": r.try_get::<Option<Value>, _>("tools").ok().flatten().unwrap_or(json!([])),
-            }));
-        }
-        let n = servers.len();
-        Ok(json_outcome(json!({ "servers": servers, "count": n }), n))
-    }
-
-    async fn tool_call_mcp_tool(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let server = arg_str(args, "server").ok_or_else(|| "server is required.".to_string())?;
-        let tool = arg_str(args, "tool").ok_or_else(|| "tool is required.".to_string())?;
-        Ok(json_outcome(
-            json!({
-                "status": if tool_name == "call_mcp_tool_with_approval" { "approval_required" } else { "dispatched" },
-                "server": server,
-                "tool": tool,
-                "arguments": args.get("arguments").cloned().unwrap_or(json!({})),
             }),
             1,
         ))
@@ -3781,26 +3812,91 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "noteId": note_id.to_string() }), 1))
     }
 
+    /// Runs one of OneUptime AI's setup actions as the writer's props, with the toolbox's gates
+    /// (`crate::setup_actions::execute`).
+    async fn run_setup_action(
+        &self,
+        action: &dyn crate::setup_actions::SetupAction,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
+        let mut props = writer.props.clone();
+        props.tenant_id = Some(self.caller.project_id.to_string());
+        let ctx = crate::setup_actions::SetupActionContext {
+            project_id: self.caller.project_id,
+            props,
+            service: Arc::clone(&writer.service),
+            pool: self.pool.clone(),
+            language: None,
+            planned: Vec::new(),
+            billing_enabled: false,
+            products: None,
+        };
+        let arguments = args.as_object().cloned().unwrap_or_default();
+        let outcome = crate::setup_actions::execute(action, &arguments, &ctx).await;
+        Ok(match outcome.result {
+            Some(result) => ToolExecutionOutcome {
+                success: true,
+                text: result.text_for_llm,
+                row_count: Some(result.row_count),
+                error_message: None,
+            },
+            None => ToolExecutionOutcome {
+                success: false,
+                text: outcome.text_for_llm,
+                row_count: None,
+                error_message: outcome.error_message,
+            },
+        })
+    }
+
+    /// Creates a `table` record through the app's service, as the writer's props, pinned to the
+    /// caller's project: its create hooks run - a monitor's first status and probes, the
+    /// creator as owner, the project's label and owner rules, the feed and the audit entries.
+    async fn create_record(
+        &self,
+        table_name: &str,
+        mut record: Map<String, Value>,
+        tool: &str,
+    ) -> Result<Map<String, Value>, String> {
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
+        let table = ou_db_pg::metadata::find_table(table_name)
+            .ok_or_else(|| format!("{tool} failed: no table is named {table_name}."))?;
+        let project_id = self.caller.project_id.to_string();
+        record.insert("projectId".to_string(), json!(project_id));
+        let mut props = writer.props.clone();
+        props.tenant_id = Some(project_id);
+        let created = writer
+            .service
+            .create(table, record, &props, Vec::new())
+            .await
+            .map_err(|error| format!("{tool} failed: {error}"))?;
+        Ok(created.record)
+    }
+
     async fn tool_create_workflow(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
         let desc = arg_str(args, "description").unwrap_or("");
-        let wf_id = Uuid::new_v4();
-        let slug = format!("ai-wf-{}", wf_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "Workflow" ("_id", version, "projectId", name, slug, description, "isEnabled", "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5, FALSE, $6)"#,
-        )
-        .bind(wf_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(desc)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("create_workflow failed: {e}"))?;
+        // Made off: a workflow runs only once a person has looked at it and turned it on.
+        let created = self
+            .create_record(
+                "Workflow",
+                Map::from_iter([
+                    ("name".to_string(), json!(name)),
+                    ("description".to_string(), json!(desc)),
+                    ("isEnabled".to_string(), json!(false)),
+                ]),
+                "create_workflow",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "workflowId": wf_id.to_string(), "isEnabled": false }),
+            json!({ "workflowId": record_id(&created), "isEnabled": false }),
             1,
         ))
     }
@@ -3811,45 +3907,33 @@ impl PgClickHouseToolExecutor {
             .or_else(|| arg_str(args, "service"))
             .ok_or_else(|| "name or address is required.".to_string())?;
         let monitor_type = arg_str(args, "kind").unwrap_or("Website");
-        let mon_id = Uuid::new_v4();
-        let slug = format!("ai-mon-{}", mon_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
-        )
-        .bind(mon_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(monitor_type)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("create_monitor failed: {e}"))?;
+        let created = self
+            .create_record(
+                "Monitor",
+                Map::from_iter([
+                    ("name".to_string(), json!(name)),
+                    ("monitorType".to_string(), json!(monitor_type)),
+                ]),
+                "create_monitor",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "monitorId": mon_id.to_string(), "name": name }),
+            json!({ "monitorId": record_id(&created), "name": name }),
             1,
         ))
     }
 
     async fn tool_publish_status_page(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let sp_id = Uuid::new_v4();
-        let slug = format!("ai-sp-{}", sp_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "StatusPage" ("_id", version, "projectId", name, slug, "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5)"#,
-        )
-        .bind(sp_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("publish_status_page failed: {e}"))?;
+        let created = self
+            .create_record(
+                "StatusPage",
+                Map::from_iter([("name".to_string(), json!(name))]),
+                "publish_status_page",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "statusPageId": sp_id.to_string(), "name": name }),
+            json!({ "statusPageId": record_id(&created), "name": name }),
             1,
         ))
     }
@@ -3860,26 +3944,29 @@ impl PgClickHouseToolExecutor {
             .get("targetPercentage")
             .and_then(Value::as_f64)
             .unwrap_or(99.9);
-        let slo_id = Uuid::new_v4();
-        let slug = format!("ai-slo-{}", slo_id.simple());
-        sqlx::query(
-            r#"INSERT INTO "ServiceLevelObjective" ("_id", version, "projectId", name, slug, "targetPercentage", "createdByUserId")
-               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
-        )
-        .bind(slo_id)
-        .bind(self.caller.project_id)
-        .bind(name)
-        .bind(slug)
-        .bind(target)
-        .bind(self.caller.user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| format!("set_up_slo failed: {e}"))?;
+        let created = self
+            .create_record(
+                "ServiceLevelObjective",
+                Map::from_iter([
+                    ("name".to_string(), json!(name)),
+                    ("targetPercentage".to_string(), json!(target)),
+                ]),
+                "set_up_slo",
+            )
+            .await?;
         Ok(json_outcome(
-            json!({ "sloId": slo_id.to_string(), "name": name, "targetPercentage": target }),
+            json!({ "sloId": record_id(&created), "name": name, "targetPercentage": target }),
             1,
         ))
     }
+}
+
+/// The id of a record the service created.
+fn record_id(record: &Map<String, Value>) -> String {
+    record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .unwrap_or_default()
 }
 
 /// The production [`ObservabilityToolExecutor`] of `AiState`, shared by every project: each call
@@ -3922,6 +4009,7 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 ai_run_id: None,
                 allow_mutations: false,
                 allowed_label_ids: Vec::new(),
+                shared_report_of: None,
             },
         )
         .execute_observability_tool(project_id, tool_name, arguments)
@@ -3938,6 +4026,10 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String> {
         let args_value = Value::Object(arguments.clone());
+        // A command waits for its agent to take it and to run it, on deadlines of its own.
+        if matches!(tool_name, "run_kubectl" | "run_infrastructure_command") {
+            return self.dispatch(tool_name, &args_value).await;
+        }
         match tokio::time::timeout(self.timeout, self.dispatch(tool_name, &args_value)).await {
             Ok(res) => res,
             Err(_) => Err(format!(

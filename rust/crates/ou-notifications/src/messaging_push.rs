@@ -18,9 +18,10 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, Utc};
 use http::header::InvalidHeaderValue;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_delivery_ledger::reason::ReasonSource;
 use ou_http_kit::{
-    sign_oneuptime_webhook, trusting_process_roots, verify_sha256_signature, PinnedDnsResolver,
-    SsrfPolicy,
+    sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
+    PinnedDnsResolver, SsrfPolicy,
 };
 use ou_markdown::{
     fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,
@@ -98,6 +99,36 @@ pub enum MessagingError {
     /// Network or HTTP transport error.
     #[error("messaging transport error: {0}")]
     Transport(String),
+}
+
+/// Why a WhatsApp message failed, as OneUptime Health > Delivery counts it: Meta's error code
+/// from its answer (`NotificationDeliveryReason.of(Meta, ...)`), else the HTTP status Meta
+/// answered. `None` when it says neither.
+pub fn whatsapp_failure_reason(error: &MessagingError) -> Option<String> {
+    let MessagingError::Provider {
+        status_code,
+        message,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|answer| answer.pointer("/error/code").and_then(Value::as_i64))
+        .and_then(|code| ou_delivery_ledger::reason::of_number(ReasonSource::Meta, code))
+        .or_else(|| ou_delivery_ledger::reason::of_http_status(*status_code))
+}
+
+/// Why a Telegram message failed, as OneUptime Health > Delivery counts it: the HTTP status
+/// Telegram's Bot API answered (`NotificationDeliveryReason.of(Telegram, ...)`).
+pub fn telegram_failure_reason(error: &MessagingError) -> Option<String> {
+    match error {
+        MessagingError::Provider { status_code, .. } => {
+            ou_delivery_ledger::reason::of(ReasonSource::Telegram, &status_code.to_string())
+        }
+        _ => None,
+    }
 }
 
 /// A request's transport failure, as [`MessagingError::Transport`].
@@ -811,7 +842,7 @@ pub struct WhatsAppClient {
     pub base_url: String,
     /// When a message that never reached Meta is sent again (Node `WhatsAppService.ts`).
     pub never_reached_retry: NeverReachedRetry,
-    client: Client,
+    pub(crate) client: Client,
 }
 
 impl Default for WhatsAppClient {
@@ -2033,7 +2064,7 @@ const WEBHOOK_MAX_RETRY_AFTER_MS: i64 = 5_000;
 
 /// Whether an answer is worth sending the webhook again for: `429` or `500..=599`
 /// (`isRetryableWebhookStatusCode`).
-const fn is_retryable_webhook_status(code: u16) -> bool {
+pub const fn is_retryable_webhook_status(code: u16) -> bool {
     matches!(code, 429 | 500..=599)
 }
 
@@ -2191,7 +2222,7 @@ fn asctime_date(text: &str) -> Option<i64> {
 /// milliseconds since the epoch, or `None` for any other text. Its day name is not
 /// checked against its date. `now` is what an RFC 850 date's two-digit year is read
 /// against.
-fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
+pub(crate) fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
     imf_fixdate(text)
         .or_else(|| rfc_850_date(text, now))
         .or_else(|| asctime_date(text))
@@ -2240,6 +2271,110 @@ pub async fn send_signed_webhook(
     payload: &Value,
     retry_delays: [Duration; 2],
 ) -> Result<SignedWebhookDelivery, MessagingError> {
+    send_signed_webhook_checked(
+        policy,
+        raw_url,
+        resolved_ips,
+        secret,
+        event_type,
+        payload,
+        retry_delays,
+        &WebhookCertificateCheck::AsEveryRequest,
+    )
+    .await
+    .map(|checked| checked.delivery)
+}
+
+/// How a webhook's receiver's certificate is checked, for one request (a playbook's Send Webhook
+/// step, `WebhookCertificates`, #10440).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum WebhookCertificateCheck {
+    /// As every request of this process checks one: its roots, the web PKI's and those of
+    /// `NODE_EXTRA_CA_CERTS`.
+    #[default]
+    AsEveryRequest,
+    /// By this CA certificate, in PEM, alone: the host name and the dates are still checked.
+    ByCaCertificate(String),
+    /// Not at all.
+    Skipped,
+}
+
+/// Why a receiver's certificate was refused, as Node's codes for it are grouped
+/// (`getHttpStepCertificateFailureMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertificateRefusal {
+    /// Self-signed, or signed by a CA the request does not trust.
+    Untrusted,
+    /// Past its dates (`CERT_HAS_EXPIRED`).
+    Expired,
+    /// Before its dates (`CERT_NOT_YET_VALID`).
+    NotYetValid,
+    /// For another host name (`ERR_TLS_CERT_ALTNAME_INVALID`).
+    ForAnotherHost,
+    /// Any other refusal, by the code OpenSSL gives it.
+    NotVerified(&'static str),
+}
+
+/// A webhook sent with its receiver's certificate checked as asked: what became of it, and why
+/// the certificate was refused, when it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedWebhookDelivery {
+    /// What became of it.
+    pub delivery: SignedWebhookDelivery,
+    /// Why the receiver's certificate was refused, when that is why it was not sent.
+    pub certificate_refusal: Option<CertificateRefusal>,
+}
+
+/// Why `error` refused the receiver's certificate, when it did: the TLS error somewhere in its
+/// chain of causes. An I/O error's cause is the error it carries - its `source` is that error's
+/// own cause, which would skip it - so the chain is followed into it.
+fn certificate_refusal_of(error: &(dyn std::error::Error + 'static)) -> Option<CertificateRefusal> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = cause {
+        if let Some(rustls::Error::InvalidCertificate(problem)) =
+            current.downcast_ref::<rustls::Error>()
+        {
+            use rustls::CertificateError as Problem;
+            return Some(match problem {
+                Problem::UnknownIssuer => CertificateRefusal::Untrusted,
+                Problem::Expired | Problem::ExpiredContext { .. } => CertificateRefusal::Expired,
+                Problem::NotValidYet | Problem::NotValidYetContext { .. } => {
+                    CertificateRefusal::NotYetValid
+                }
+                Problem::NotValidForName | Problem::NotValidForNameContext { .. } => {
+                    CertificateRefusal::ForAnotherHost
+                }
+                Problem::Revoked => CertificateRefusal::NotVerified("CERT_REVOKED"),
+                Problem::BadSignature => CertificateRefusal::NotVerified("CERT_SIGNATURE_FAILURE"),
+                Problem::InvalidPurpose | Problem::InvalidPurposeContext { .. } => {
+                    CertificateRefusal::NotVerified("INVALID_PURPOSE")
+                }
+                _ => CertificateRefusal::NotVerified("CERT_REJECTED"),
+            });
+        }
+        cause = match current.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|carried| carried as &(dyn std::error::Error + 'static)),
+            None => current.source(),
+        };
+    }
+    None
+}
+
+/// [`send_signed_webhook`], the receiver's certificate checked as `check` says, and why it was
+/// refused when it was: a refused certificate is never tried again.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_signed_webhook_checked(
+    policy: &SsrfPolicy,
+    raw_url: &str,
+    resolved_ips: Vec<IpAddr>,
+    secret: Option<&str>,
+    event_type: Option<&str>,
+    payload: &Value,
+    retry_delays: [Duration; 2],
+    check: &WebhookCertificateCheck,
+) -> Result<CheckedWebhookDelivery, MessagingError> {
     let validated = policy
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|e| MessagingError::SsrfBlocked(e.to_string()))?;
@@ -2281,7 +2416,16 @@ pub async fn send_signed_webhook(
         );
     }
 
-    let mut builder = trusting_process_roots(Client::builder())
+    let builder = match check {
+        WebhookCertificateCheck::AsEveryRequest => trusting_process_roots(Client::builder()),
+        WebhookCertificateCheck::ByCaCertificate(pem) => {
+            trusting_only(Client::builder(), pem.as_bytes())
+        }
+        WebhookCertificateCheck::Skipped => {
+            trusting_process_roots(Client::builder()).danger_accept_invalid_certs(true)
+        }
+    };
+    let mut builder = builder
         .redirect(redirect::Policy::none())
         .timeout(WEBHOOK_REQUEST_TIMEOUT);
     // A host name is dialed only at the addresses its check approved.
@@ -2297,6 +2441,7 @@ pub async fn send_signed_webhook(
         attempts: 0,
         error: None,
     };
+    let mut certificate_refusal = None;
     loop {
         delivery.attempts += 1;
         let retry_after = match client
@@ -2312,7 +2457,10 @@ pub async fn send_signed_webhook(
                 if resp.status().is_success() {
                     delivery.delivered = true;
                     delivery.error = None;
-                    return Ok(delivery);
+                    return Ok(CheckedWebhookDelivery {
+                        delivery,
+                        certificate_refusal: None,
+                    });
                 }
                 delivery.error = Some(format!("HTTP {code}"));
                 if !is_retryable_webhook_status(code) {
@@ -2323,7 +2471,8 @@ pub async fn send_signed_webhook(
             Err(err) => {
                 delivery.status_code = None;
                 delivery.error = Some(err.to_string());
-                if !err.is_connect() {
+                certificate_refusal = certificate_refusal_of(&err);
+                if !err.is_connect() || certificate_refusal.is_some() {
                     break;
                 }
                 None
@@ -2334,7 +2483,10 @@ pub async fn send_signed_webhook(
         };
         tokio::time::sleep(retry_after.unwrap_or(backoff)).await;
     }
-    Ok(delivery)
+    Ok(CheckedWebhookDelivery {
+        delivery,
+        certificate_refusal,
+    })
 }
 
 #[cfg(test)]

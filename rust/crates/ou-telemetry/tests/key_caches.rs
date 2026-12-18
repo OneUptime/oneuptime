@@ -238,6 +238,40 @@ async fn a_change_is_shared_on_valkey_under_nodes_key_and_announced() -> TestRes
 }
 
 #[tokio::test]
+async fn a_shared_part_is_gone_by_as_long_as_cache_generations_shared_read_ttl_ms_says(
+) -> TestResult {
+    let clock = ManualClock::new();
+    let valkey = TestValkey::new();
+    let env = ou_config::EnvSource::from_pairs([("CACHE_GENERATIONS_SHARED_READ_TTL_MS", "5000")]);
+    let ttl = ou_cache::generations::shared_read_ttl_from_env(&env, &mut Vec::new());
+    assert_eq!(ttl, Duration::from_secs(5));
+    // Unset, a second (`SHARED_READ_TTL`), as every other test here goes by.
+    assert_eq!(ou_cache::generations::shared_read_ttl(), SHARED_READ_TTL);
+    let patient = generations(Some(valkey.clone()), None, &clock).with_shared_read_ttl(ttl);
+    let key = format!("{NAMESPACE}-k");
+    valkey.kept.set(&key, "first".into(), TTL).await?;
+    assert_eq!(patient.get("k").await, "first.0");
+
+    // Another process's change is not read within the five seconds...
+    valkey.kept.set(&key, "second".into(), TTL).await?;
+    clock.advance(SHARED_READ_TTL + Duration::from_millis(1));
+    assert_eq!(patient.get("k").await, "first.0");
+    // ...and is once they are up.
+    clock.advance(Duration::from_secs(4));
+    assert_eq!(patient.get("k").await, "second.0");
+
+    // Shorter than a second, it is read again that much sooner.
+    let quick = generations(Some(valkey.clone()), None, &clock)
+        .with_shared_read_ttl(Duration::from_millis(200));
+    valkey.kept.set(&key, "third".into(), TTL).await?;
+    assert_eq!(quick.get("k").await, "third.0");
+    valkey.kept.set(&key, "fourth".into(), TTL).await?;
+    clock.advance(Duration::from_millis(201));
+    assert_eq!(quick.get("k").await, "fourth.0");
+    Ok(())
+}
+
+#[tokio::test]
 async fn while_valkey_is_down_a_change_counts_here_and_is_written_when_it_answers() -> TestResult {
     let clock = ManualClock::new();
     let valkey = TestValkey::new();

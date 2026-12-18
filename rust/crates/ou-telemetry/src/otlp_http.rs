@@ -10,51 +10,64 @@
 //! - Exact HTTP responses (`200`, `400`, `401`, `402`, `403`, `413`, `415`, `422`,
 //!   `429`, `503` + `Retry-After: 5`).
 
+use crate::apple_symbolication::{AppleSymbolTableSource, PgAppleSymbolTables};
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, evaluate_validate_endpoint,
-    format_refusal_response, is_protobuf_request, AuthorizedIngest, BudgetSignal,
+    format_refusal_response, is_protobuf_request, AuthorizedIngest, BatchCount, BudgetSignal,
     IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter, TelemetryIngestSurface,
-    TelemetryIngestionSwitch,
+    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
 };
+use crate::batch_meter::BatchMeter;
+use crate::container_stats_percent_unit::stored_unit;
 use crate::correlation::{
-    extract_resource_entity_keys, CloudMonitoredResources, DatabaseCallEntityKeys,
-    MessagingEntityKeys, OpenStackTraceEntityKeys,
+    extract_resource_entity_keys, key_for_database_endpoint, key_for_database_server_row,
+    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 use crate::decompress::{
     check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
+use crate::discovery::cloud_apps::CloudAppChange;
+use crate::discovery::cloud_monitored::MonitoredResources;
+use crate::discovery::probe_read::LeftOutData;
+use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
-    extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
-    OccurrenceFingerprints,
+    extract_exceptions_with_fingerprints_from_span, extract_log_exception_contents,
+    finish_log_exception, symbolicate_log_exception, OccurrenceFingerprints,
 };
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
-use crate::host_readings::run_batch_host_enrichment;
+use crate::host_readings::{
+    run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
+};
+use crate::ingest_refusals::count_switched_off;
+use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
+use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
-    CodecError, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest, OtlpProfilesRequest,
-    OtlpResource, OtlpTracesRequest, RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
+    CodecError, InstrumentationScope, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData,
+    OtlpMetricsRequest, OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, ResourceMetrics,
+    RowMaterializeContext, TABLE_CHANGE_EVENT_V1, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
     TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
-    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
-    TABLE_SPAN_V3,
+    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
-    is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
-    LogPipelineService, LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService,
-    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService,
-    TracePipeline, TracePipelineService, TraceScrubRuleService,
+    is_reserved_metric_name, CompiledDropFilter, DropFilterRule, LlmModelPrice,
+    LogDropFilterService, LogPipeline, LogPipelineService, LogScrubRuleService, MetricPipelineRule,
+    MetricPipelineRuleService, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
+    TraceDropFilterService, TracePipeline, TracePipelineService, TraceScrubRuleService,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
-    span_status_retention_bucket, RequestFiling, ResolvedPrimaryEntity, ServiceResolutionError,
-    TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
+    span_status_retention_bucket, NonServiceResourceKind, RequestFiling, ResolvedPrimaryEntity,
+    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, RUM_APPLICATION_ENTITY_TYPE,
+    SERVICE_ENTITY_TYPE,
 };
 use crate::span_repair::apply_span_repairs;
 use crate::special_logs::{apply_special_log_parsers, K8sSnapshotDedupCache};
@@ -67,8 +80,14 @@ use axum::routing::{get, post};
 use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
+use ou_db_ch::change_events::{build_change_event_db_row, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
+use ou_runtime::ingest_metrics::{
+    ingest_metrics_middleware, route_ending, IngestRoutes, IngestionSwitchedOff,
+};
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -90,6 +109,20 @@ pub fn is_log_exception_extraction_enabled() -> bool {
 fn k8s_snapshot_dedup_cache() -> &'static K8sSnapshotDedupCache {
     static CACHE: OnceLock<K8sSnapshotDedupCache> = OnceLock::new();
     CACHE.get_or_init(K8sSnapshotDedupCache::new)
+}
+
+/// When the inventories saw what a log record says: the record's own time, else when it
+/// arrived. Never its observed time: the agents' snapshots send only that, off the
+/// agent's clock, while the stale sweeps measure by the server's (Node's
+/// `inventorySeenAt`).
+fn inventory_seen_at(rec: &OtlpLogRecord, now: DateTime<Utc>) -> DateTime<Utc> {
+    if rec.time_unix_nano == 0 {
+        return now;
+    }
+    i64::try_from(rec.time_unix_nano)
+        .ok()
+        .map(DateTime::<Utc>::from_timestamp_nanos)
+        .unwrap_or(now)
 }
 
 /// Retry-After seconds returned on `503 Service Unavailable` (fail-closed scrub or WAL full).
@@ -241,6 +274,73 @@ pub struct IngestResultStats {
     pub exception_rows: usize,
 }
 
+/// Counts the records a batch of `signal` stored (Node's `telemetry.ingest.records`, the rows
+/// each `Otel*IngestService` processed): the rows kept, once drop filters had their say.
+fn count_records(signal: BudgetSignal, stored: &Result<IngestResultStats, IngestProcessError>) {
+    if let Ok(stats) = stored {
+        if stats.accepted_rows > 0 {
+            telemetry_ingest::RECORDS.add(
+                stats.accepted_rows as f64,
+                &[("telemetry.signal", signal.slug())],
+            );
+        }
+    }
+}
+
+/// Counts a payload of `signal` decoded: its size once decompressed (Node's
+/// `telemetry.ingest.decoded.bytes` and `.size`, recorded as each OTLP job was decoded).
+fn count_decoded(signal: BudgetSignal, bytes: usize) {
+    let attributes = [("telemetry.signal", signal.slug())];
+    telemetry_ingest::DECODED_BYTES.add(bytes as f64, &attributes);
+    telemetry_ingest::DECODED_SIZE.record(bytes as f64, &attributes);
+}
+
+/// Counts one record a project's drop filter discarded, by the filter and its action (Node's
+/// `DropFilterDropRecorder`).
+fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFilter) {
+    telemetry_ingest::DROPPED_COUNT.add(
+        1.0,
+        &[
+            ("telemetry.signal", signal.slug()),
+            ("oneuptime.drop_filter.action", filter.rule.action.as_str()),
+            ("oneuptime.project.id", project_id),
+            ("oneuptime.drop_filter.id", filter.rule.id.as_str()),
+        ],
+    );
+}
+
+/// Adds what a batch says of a metric to the catalogue: what was said of it first stays.
+fn catalogue(catalog: &mut HashMap<String, MetricTypeEntry>, said: MetricTypeEntry) {
+    let Some(kept) = catalog.get_mut(&said.name) else {
+        catalog.insert(said.name.clone(), said);
+        return;
+    };
+    kept.description = kept.description.take().or(said.description);
+    kept.unit = kept.unit.take().or(said.unit);
+    kept.is_monotonic = kept.is_monotonic.or(said.is_monotonic);
+    kept.aggregation_temporality = kept
+        .aggregation_temporality
+        .take()
+        .or(said.aggregation_temporality);
+    for service_id in said.service_ids {
+        if !kept.service_ids.contains(&service_id) {
+            kept.service_ids.push(service_id);
+        }
+    }
+}
+
+/// How many points a metric holds.
+fn metric_point_count(data: &OtlpMetricData) -> usize {
+    match data {
+        OtlpMetricData::Gauge(points) => points.len(),
+        OtlpMetricData::Sum { data_points, .. } => data_points.len(),
+        OtlpMetricData::Histogram { data_points, .. } => data_points.len(),
+        OtlpMetricData::ExponentialHistogram { data_points, .. } => data_points.len(),
+        OtlpMetricData::Summary(points) => points.len(),
+        OtlpMetricData::Empty => 0,
+    }
+}
+
 fn push_ndjson_batch<T: Serialize>(
     batches: &mut Vec<(String, Vec<u8>, usize)>,
     table: &str,
@@ -256,6 +356,16 @@ fn push_ndjson_batch<T: Serialize>(
     }
     batches.push((table.to_string(), buf, rows.len()));
     Ok(())
+}
+
+/// The names of a resource's scopes, those that have one.
+fn scope_names<'a>(
+    scopes: impl Iterator<Item = &'a Option<InstrumentationScope>> + 'a,
+) -> impl Iterator<Item = &'a str> + 'a {
+    scopes
+        .filter_map(Option::as_ref)
+        .map(|scope| scope.name.as_str())
+        .filter(|name| !name.is_empty())
 }
 
 fn resource_attr_map(
@@ -274,6 +384,14 @@ fn resource_attr_map(
     map
 }
 
+/// What the rows of a vCenter object's swap rates are made with: its resource and their
+/// context (Node's `VMwareSwapRateRowContext`).
+#[derive(Debug, Clone)]
+struct SwapRateRows {
+    resource: Option<OtlpResource>,
+    ctx: RowMaterializeContext,
+}
+
 impl OtlpIngestService {
     /// What the rows of `resource` are materialized with: its entity keys, the entity
     /// they are filed under, and its resolved retention overrides.
@@ -282,27 +400,68 @@ impl OtlpIngestService {
         project_id: &str,
         resource: Option<&OtlpResource>,
         filing: &RequestFiling<'_>,
-        pillar: TelemetryPillar,
+        batch: Batch,
         cfg: &ProjectPipelineConfig,
         now: DateTime<Utc>,
     ) -> Result<(RowMaterializeContext, ResolvedPrimaryEntity), IngestProcessError> {
         let res_map = resource_attr_map(resource, filing.pinned_service_name);
-        let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &res_map);
+        let (mut entity_keys, mut scalar_entity_keys) =
+            extract_resource_entity_keys(project_id, &res_map);
         let attributes = resource.map_or(&[][..], |r| r.attributes.as_slice());
         let resolved = self
             .service_resolver
-            .resolve_primary_entity(project_id, attributes, filing, Some(pillar))
+            .resolve_primary_entity(project_id, attributes, filing, batch)
             .await?;
         let resource_stamps = self
             .service_resolver
-            .resolve_resource_stamps(project_id, attributes, &resolved)
+            .resolve_resource_stamps(attributes, &resolved)
             .await;
+        // A database's own telemetry carries the host.name of the machine its collector runs
+        // on, which is not what it describes: that host is none of its entities. Its rows
+        // belong to its endpoint (until a row owns it, for the row that will) and to its row.
+        let describes_database = resolved.describes_database();
+        if describes_database {
+            let host_key = std::mem::take(&mut scalar_entity_keys.host_entity_key);
+            if !host_key.is_empty() {
+                entity_keys.retain(|key| *key != host_key);
+            }
+        }
+        if let Some(endpoint) = resolved.database_endpoint_for_entity_key() {
+            let key = key_for_database_endpoint(
+                project_id,
+                &endpoint.host,
+                endpoint.port,
+                endpoint.kubernetes_cluster_name.as_deref(),
+            );
+            if !entity_keys.contains(&key) {
+                entity_keys.push(key);
+            }
+        }
+        if let Some(database_id) = resolved.database_id() {
+            let key = key_for_database_server_row(project_id, database_id);
+            if !entity_keys.contains(&key) {
+                entity_keys.push(key);
+            }
+        }
+
+        if let Some(environment_id) = resolved
+            .infra_ids
+            .get(&NonServiceResourceKind::CloudResource)
+        {
+            let change = self
+                .service_resolver
+                .keep_cloud_app(project_id, environment_id, attributes, batch.signal, now)
+                .await;
+            if let Some(change) = change {
+                self.record_cloud_app_change(project_id, &change, now).await;
+            }
+        }
 
         // Fenced EntityRegistry reconciliation (`#14440` Finding 3): registers promoted
         // OTel entities in `"InventoryItem"` (`source = 'discovered'`) and co-occurrence
         // edges in `"InventoryItemRelationship"`, once per entity set per 5-minute window.
         if let Some(pool) = self.service_resolver.pg_pool() {
-            let registry_entities = extract_registry_entities(
+            let mut registry_entities = extract_registry_entities(
                 project_id,
                 &res_map,
                 attributes,
@@ -310,6 +469,10 @@ impl OtlpIngestService {
                 &resolved.entity.id,
                 &resource_stamps,
             );
+            // Nor is the collector's machine minted into the inventory from a database's rows.
+            if describes_database {
+                registry_entities.retain(|entity| entity.entity_type != EntityType::Host);
+            }
             if !registry_entities.is_empty() {
                 let mut sig_parts: Vec<String> = registry_entities
                     .iter()
@@ -334,7 +497,7 @@ impl OtlpIngestService {
             }
         }
         let retention_days = resolve_telemetry_retention_days(
-            pillar,
+            batch.signal,
             None,
             resolved.telemetry_retention_config.as_ref(),
             resolved.retain_telemetry_data_for_days,
@@ -357,6 +520,63 @@ impl OtlpIngestService {
         ))
     }
 
+    /// Tells of an app's deploy or rollback: a change of the project, and a line in its
+    /// environment's feed (`CloudAppChangeRecorder.record`). Never fails: a failure is logged.
+    async fn record_cloud_app_change(
+        &self,
+        project_id: &str,
+        change: &CloudAppChange,
+        now: DateTime<Utc>,
+    ) {
+        let row = build_change_event_db_row(
+            &change.entry(),
+            project_id,
+            None,
+            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+            None,
+            now,
+        );
+        let mut batches = Vec::new();
+        let stored = match push_ndjson_batch(&mut batches, TABLE_CHANGE_EVENT_V1, &[row]) {
+            Ok(()) => self
+                .wal_writer
+                .commit_request_batches_for_project(project_id, batches)
+                .await
+                .map_err(IngestProcessError::from),
+            Err(err) => Err(IngestProcessError::from(err)),
+        };
+        if let Err(err) = stored {
+            tracing::warn!(
+                "Could not record that app {} went to revision {}: {err}",
+                change.app_id,
+                change.revision
+            );
+        }
+        if let Some(pool) = self.service_resolver.pg_pool() {
+            let written = change
+                .write_feed_line(pool, project_id, self.service_resolver.dashboard_url())
+                .await;
+            if let Err(err) = written {
+                tracing::warn!(
+                    "Could not write in its environment's feed that app {} went to revision {}: {err}",
+                    change.app_id,
+                    change.revision
+                );
+            }
+        }
+    }
+
+    /// The meter of the batch `authorized` sent of `signal`.
+    async fn meter(&self, authorized: &AuthorizedIngest, signal: BudgetSignal) -> BatchMeter<'_> {
+        BatchMeter::for_batch(
+            self.budget_gate.as_ref(),
+            &authorized.policy.project_id,
+            signal,
+            &authorized.counted,
+        )
+        .await
+    }
+
     /// Processes and durably commits a typed [`OtlpLogsRequest`] through the full
     /// special-log parser -> drop filter -> fail-closed scrub -> pipeline -> exception
     /// -> WAL stack (shared by `/otlp/v1/logs`, gRPC, and secondary log protocols).
@@ -365,6 +585,22 @@ impl OtlpIngestService {
         authorized: &AuthorizedIngest,
         req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
+        let stored = self
+            .store_logs(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Logs, &stored);
+        stored
+    }
+
+    async fn store_logs(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpLogsRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
@@ -386,6 +622,8 @@ impl OtlpIngestService {
         );
         let extract_exceptions = is_log_exception_extraction_enabled();
         let snapshot_dedup = k8s_snapshot_dedup_cache();
+        let mut log_inventory = LogInventoryBatch::new();
+        let mut openstack_events = EventBuffer::new();
 
         let mut log_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
@@ -393,16 +631,20 @@ impl OtlpIngestService {
         let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
 
         for rl in &req.resource_logs {
+            let batch = Batch::of(TelemetryPillar::Logs)
+                .with_scopes(scope_names(rl.scope_logs.iter().map(|sl| &sl.scope)));
             let (ctx, resolved) = self
-                .row_context(
-                    project_id,
-                    rl.resource.as_ref(),
-                    &filing,
-                    TelemetryPillar::Logs,
-                    &cfg,
-                    now,
-                )
+                .row_context(project_id, rl.resource.as_ref(), &filing, batch, &cfg, now)
                 .await?;
+            let records = rl.scope_logs.iter().map(|sl| sl.log_records.len()).sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
+            let openstack_cloud = resolved
+                .infra_ids
+                .get(&NonServiceResourceKind::OpenStackCloud)
+                .cloned();
 
             for sl in &rl.scope_logs {
                 for rec in &sl.log_records {
@@ -412,7 +654,21 @@ impl OtlpIngestService {
                     // Special log parsers (K8s Events, OpenShift status, Proxmox notifications,
                     // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
-                    apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+                    let openstack_event =
+                        apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+
+                    // The inventories read every record an agent's snapshot sends, before
+                    // the unchanged-snapshot skip and the drop filters (Node's inventory
+                    // hooks ran before them), so an object only seen again stays seen.
+                    if let Some(body) = row.body.as_deref() {
+                        let seen_at = inventory_seen_at(rec, now);
+                        log_inventory.observe_log(
+                            &resolved.infra_ids,
+                            &row.attributes,
+                            body,
+                            seen_at,
+                        );
+                    }
 
                     if let Some(body) = row.body.as_deref() {
                         if snapshot_dedup.should_skip_unchanged(project_id, &row.attributes, body) {
@@ -421,9 +677,22 @@ impl OtlpIngestService {
                         }
                     }
 
-                    if LogDropFilterService::should_drop_log(&row, &drop_filters, rand::random) {
+                    if let Some(filter) =
+                        LogDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
+                    {
                         stats.dropped_rows += 1;
+                        count_dropped(BudgetSignal::Logs, project_id, filter);
                         continue;
+                    }
+                    // What an OpenStack notification the filters kept says happened, for its
+                    // cloud's feed, change events and parts (`bufferOpenStackEvent`).
+                    if let (Some(cloud_id), Some(event)) =
+                        (openstack_cloud.as_deref(), openstack_event)
+                    {
+                        let at = i64::try_from(row.time_unix_nano)
+                            .map(DateTime::<Utc>::from_timestamp_nanos)
+                            .unwrap_or(now);
+                        openstack_events.push(cloud_id, &row.attributes, event, at);
                     }
                     let pre_scrub = row.clone();
                     LogScrubRuleService::scrub_log(
@@ -449,19 +718,35 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
                     if extract_exceptions {
-                        if let Some((exc, fps, stored_only)) =
-                            extract_exception_from_log_with_stored(
-                                &pre_scrub,
+                        if let Some(mut contents) = extract_log_exception_contents(&pre_scrub, &row)
+                        {
+                            // An iOS app's crash or hang is named by its dSYMs before it is
+                            // grouped (#9922).
+                            if contents.is_mobile_app_fault {
+                                if let Some(pool) = self.service_resolver.pg_pool() {
+                                    let source: Arc<dyn AppleSymbolTableSource> =
+                                        Arc::new(PgAppleSymbolTables::new(pool.clone()));
+                                    contents = symbolicate_log_exception(
+                                        contents,
+                                        source,
+                                        &row.project_id,
+                                    )
+                                    .await;
+                                }
+                            }
+                            let (exc, fps, stored_only) = finish_log_exception(
+                                contents,
                                 &row,
                                 &self.encryption_secret,
                                 now,
                                 row_retention,
-                            )
-                        {
+                            );
+                            meter.record_row(metered, None, &exc);
                             exc_pairs.push((exc, fps));
                             exc_stored_only.push(stored_only);
                         }
                     }
+                    meter.record_row(metered, None, &row);
                     log_rows.push(row);
                 }
             }
@@ -494,6 +779,22 @@ impl OtlpIngestService {
                 }
             }
         }
+        // Once the logs are stored: what each cloud's notifications say happened goes to its
+        // feed, its change events and its parts (`OpenStackEventRecorder.record`).
+        if !openstack_events.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                let recorder = EventRecorder::new(pool, &self.wal_writer);
+                for (cloud_id, entry) in openstack_events.into_entries() {
+                    recorder.record(project_id, &cloud_id, entry, now).await;
+                }
+            }
+        }
+        // Once the batch's log rows are stored, as Node wrote its inventories.
+        if !log_inventory.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                log_inventory.flush(pool, project_id).await;
+            }
+        }
         Ok(stats)
     }
 
@@ -505,6 +806,22 @@ impl OtlpIngestService {
         authorized: &AuthorizedIngest,
         req: &OtlpTracesRequest,
         service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
+        let stored = self
+            .store_traces(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Traces, &stored);
+        stored
+    }
+
+    async fn store_traces(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpTracesRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
@@ -535,11 +852,16 @@ impl OtlpIngestService {
                     project_id,
                     rs.resource.as_ref(),
                     &filing,
-                    TelemetryPillar::Traces,
+                    Batch::of(TelemetryPillar::Traces),
                     &cfg,
                     now,
                 )
                 .await?;
+            let records = rs.scope_spans.iter().map(|ss| ss.spans.len()).sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
 
             for ss in &rs.scope_spans {
                 for sp in &ss.spans {
@@ -552,8 +874,11 @@ impl OtlpIngestService {
                         continue;
                     }
 
-                    if TraceDropFilterService::should_drop_span(&row, &drop_filters, rand::random) {
+                    if let Some(filter) =
+                        TraceDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
+                    {
                         stats.dropped_rows += 1;
+                        count_dropped(BudgetSignal::Traces, project_id, filter);
                         continue;
                     }
                     let pre_scrub_events = row.events.clone();
@@ -594,7 +919,11 @@ impl OtlpIngestService {
                         now,
                         row_retention,
                     );
+                    for (exc, _) in &extracted {
+                        meter.record_row(metered, None, exc);
+                    }
                     exc_pairs.extend(extracted);
+                    meter.record_row(metered, None, &row);
                     span_rows.push(row);
                 }
             }
@@ -639,6 +968,22 @@ impl OtlpIngestService {
         req: &OtlpMetricsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
+        let stored = self
+            .store_metrics(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Metrics, &stored);
+        stored
+    }
+
+    async fn store_metrics(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpMetricsRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self
@@ -652,42 +997,194 @@ impl OtlpIngestService {
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
-        let mut cloud_collector = CloudMonitoredResources::new();
+        let mut monitored_resources = MonitoredResources::default();
         let mut metric_rows = Vec::new();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
+        let mut metric_inventory = MetricInventoryBatch::new();
 
-        for rm in &req.resource_metrics {
-            let (ctx, _) = self
-                .row_context(
-                    project_id,
-                    rm.resource.as_ref(),
-                    &filing,
-                    TelemetryPillar::Metrics,
-                    &cfg,
-                    now,
-                )
+        // The vCenter objects whose swap rates are stored as metrics, with what their rows
+        // are made with.
+        let mut swap_rate_rows: HashMap<(String, String, String), SwapRateRows> = HashMap::new();
+        let mut heartbeats = HostHeartbeats::of(&req.resource_metrics);
+        let mut left_out = LeftOutData::default();
+
+        for sent in &req.resource_metrics {
+            if self
+                .service_resolver
+                .leaves_out(project_id, sent, &mut left_out)
+                .await
+            {
+                continue;
+            }
+            let mut rm = Cow::Borrowed(sent);
+            inventory::received_names::file_under_read_names(&mut rm);
+            // Proxmox VE's own push is given the agent's series, and its cluster's name,
+            // before anything reads it.
+            let is_proxmox_push =
+                inventory::proxmox_native::is_native_push(inventory::attributes_of(&rm));
+            if is_proxmox_push {
+                inventory::proxmox_native::normalize(rm.to_mut());
+            }
+            let has_host_metrics =
+                scan_host_infra_stats_from_metrics(&rm.scope_metrics).has_infra_signal;
+            let batch = Batch {
+                has_host_metrics,
+                ..Batch::of(TelemetryPillar::Metrics)
+            }
+            .with_scopes(scope_names(rm.scope_metrics.iter().map(|sm| &sm.scope)));
+            let (mut ctx, resolved) = self
+                .row_context(project_id, rm.resource.as_ref(), &filing, batch, &cfg, now)
                 .await?;
+            let records = rm
+                .scope_metrics
+                .iter()
+                .flat_map(|sm| &sm.metrics)
+                .map(|metric| metric_point_count(&metric.data).max(1))
+                .sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
+            // What a large OpenStack cloud chose to keep: most of its series are not.
+            let mut large_cloud = None;
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                if let Some(cluster_id) = resolved
+                    .infra_ids
+                    .get(&NonServiceResourceKind::ProxmoxCluster)
+                    .filter(|_| is_proxmox_push)
+                {
+                    inventory::proxmox_native::append_silent_node_reports(
+                        pool,
+                        project_id,
+                        cluster_id,
+                        rm.to_mut(),
+                        &mut metric_inventory.proxmox.silent_nodes,
+                    )
+                    .await;
+                }
+                if let Some(pool_id) = resolved.infra_ids.get(&NonServiceResourceKind::XcpNgPool) {
+                    if let Some(identifier) =
+                        inventory::xcp_ng::pool_identifier(inventory::attributes_of(&rm))
+                    {
+                        inventory::xcp_ng::normalize_series(
+                            pool,
+                            project_id,
+                            pool_id,
+                            &identifier,
+                            rm.to_mut(),
+                        )
+                        .await;
+                    }
+                }
+                if let Some(cloud_id) = resolved
+                    .infra_ids
+                    .get(&NonServiceResourceKind::OpenStackCloud)
+                {
+                    inventory::openstack::instances::normalize(pool, project_id, cloud_id, &mut rm)
+                        .await;
+                    let choice =
+                        inventory::openstack::large_clouds::read_choice(pool, cloud_id).await;
+                    large_cloud = Some(choice).filter(|choice| choice.is_summary_mode());
+                }
+            }
+            let rm: &ResourceMetrics = &rm;
+            // A generic ephemeral volume's usage names its claim before its rows are
+            // built, as the receiver names any other claim's volume (Node's
+            // `KubernetesEphemeralVolumeClaims.nameClaim`).
+            let volume_claim = match inventory::kubernetes::cluster_id(&resolved.infra_ids) {
+                Some(cluster_id) => {
+                    inventory::kubernetes::volume_claims::name_volume_claim(
+                        self.service_resolver.pg_pool(),
+                        project_id,
+                        cluster_id,
+                        rm.resource
+                            .as_ref()
+                            .map_or(&[][..], |resource| resource.attributes.as_slice()),
+                    )
+                    .await
+                }
+                None => None,
+            };
+            if let Some(claim) = &volume_claim {
+                ctx.resource_stamps.insert(
+                    format!(
+                        "resource.{}",
+                        inventory::kubernetes::volume_claims::K8S_CLAIM_NAME_ATTRIBUTE
+                    ),
+                    claim.clone(),
+                );
+                ctx.resource_stamps.insert(
+                    format!(
+                        "resource.{}",
+                        inventory::kubernetes::volume_claims::K8S_VOLUME_TYPE_ATTRIBUTE
+                    ),
+                    inventory::kubernetes::volume_claims::K8S_CLAIM_VOLUME_TYPE.to_string(),
+                );
+            }
+            metric_inventory.observe_resource_metrics(
+                &resolved.infra_ids,
+                rm,
+                volume_claim.as_deref(),
+                now,
+            );
+            if let Some(vcenter_id) = resolved
+                .infra_ids
+                .get(&NonServiceResourceKind::VMwareVCenter)
+            {
+                if let Some(object) =
+                    inventory::vmware::resolve_identity(inventory::attributes_of(rm))
+                        .filter(inventory::vmware::has_swap_rate_metrics)
+                {
+                    swap_rate_rows
+                        .entry((
+                            vcenter_id.clone(),
+                            object.kind.to_string(),
+                            object.external_id,
+                        ))
+                        .or_insert_with(|| SwapRateRows {
+                            resource: rm.resource.clone(),
+                            ctx: ctx.clone(),
+                        });
+                }
+            }
+            let iot_fleet_id = resolved.infra_ids.get(&NonServiceResourceKind::IoTFleet);
 
             let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
                 && !ctx.primary_entity_id.is_empty())
             .then(|| ctx.primary_entity_id.clone());
+
+            // A database's collector is no host's, unless it reads the machine too.
+            let is_a_database_s = !has_host_metrics
+                && resolved
+                    .infra_ids
+                    .contains_key(&NonServiceResourceKind::DatabaseServer);
+            let heartbeat = (!is_a_database_s)
+                .then(|| heartbeats.beat(inventory::attributes_of(rm), now))
+                .flatten();
+            if let Some(heartbeat) = heartbeat {
+                metric_rows.extend(metric_to_rows(&heartbeat, rm.resource.as_ref(), None, &ctx));
+                catalogue(
+                    &mut catalog_map,
+                    MetricTypeEntry {
+                        name: heartbeat.name,
+                        description: Some(heartbeat.description),
+                        unit: Some(heartbeat.unit),
+                        is_monotonic: None,
+                        aggregation_temporality: None,
+                        service_ids: catalog_service_id.iter().cloned().collect(),
+                    },
+                );
+            }
+            // What a browser or a phone sends names no resource of a cloud's monitoring.
+            let may_name_cloud_resources =
+                resolved.entity.entity_type != RUM_APPLICATION_ENTITY_TYPE;
 
             for sm in &rm.scope_metrics {
                 for m in &sm.metrics {
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
                     if is_reserved_metric_name(&m.name) {
-                        let dropped = match &m.data {
-                            OtlpMetricData::Gauge(pts) => pts.len(),
-                            OtlpMetricData::Sum { data_points, .. } => data_points.len(),
-                            OtlpMetricData::Histogram { data_points, .. } => data_points.len(),
-                            OtlpMetricData::ExponentialHistogram { data_points, .. } => {
-                                data_points.len()
-                            }
-                            OtlpMetricData::Summary(pts) => pts.len(),
-                            OtlpMetricData::Empty => 0,
-                        };
-                        stats.dropped_rows = stats.dropped_rows.saturating_add(dropped.max(1));
+                        stats.dropped_rows += metric_point_count(&m.data).max(1);
                         continue;
                     }
 
@@ -715,8 +1212,35 @@ impl OtlpIngestService {
                         _ => None,
                     };
 
-                    for raw_row in metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx)
-                    {
+                    // Node stored a metric under its name in lower case, whatever case it
+                    // was sent in.
+                    let metric_name = m.name.to_lowercase();
+                    // The unit its values are in, where its scraper says another or none.
+                    let scope_name = sm.scope.as_ref().map(|scope| scope.name.as_str());
+                    let unit = inventory::storage_array::stored_unit(
+                        &metric_name,
+                        stored_unit(scope_name, &metric_name, Some(m.unit.as_str())),
+                    );
+                    let number_points = m.data.number_points();
+                    let iot_fleet_id =
+                        iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
+                    let rows = metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
+                    for (index, mut raw_row) in rows.into_iter().enumerate() {
+                        // One row is made of each point, in their order.
+                        let point = number_points.get(index);
+                        let is_left_out =
+                            large_cloud
+                                .as_ref()
+                                .zip(point)
+                                .is_some_and(|(cloud, point)| {
+                                    !cloud.keeps(&metric_name, &point.attributes)
+                                });
+                        if is_left_out {
+                            continue;
+                        }
+                        if raw_row.name != metric_name {
+                            raw_row.name.clone_from(&metric_name);
+                        }
                         let Some(mut row) = MetricPipelineRuleService::apply_rules(
                             raw_row,
                             &cfg.metric_rules,
@@ -725,43 +1249,32 @@ impl OtlpIngestService {
                             stats.dropped_rows += 1;
                             continue;
                         };
+                        if let Some((fleet_id, point)) = iot_fleet_id.zip(point) {
+                            metric_inventory.observe_iot_point(fleet_id, &metric_name, point, now);
+                        }
                         db_keys.append_to_metric(&mut row);
                         msg_keys.append_to_metric(&mut row);
-                        cloud_collector.observe_metric(&row);
-
-                        if !row.name.is_empty() {
-                            let unit_opt = (!m.unit.is_empty()).then(|| m.unit.clone());
-                            let desc_opt =
-                                (!m.description.is_empty()).then(|| m.description.clone());
-                            let entry = catalog_map.entry(row.name.clone()).or_insert_with(|| {
-                                MetricTypeEntry {
-                                    name: row.name.clone(),
-                                    description: desc_opt.clone(),
-                                    unit: unit_opt.clone(),
-                                    is_monotonic,
-                                    aggregation_temporality: aggregation_temporality.clone(),
-                                    service_ids: Vec::new(),
-                                }
-                            });
-                            if entry.description.is_none() {
-                                entry.description = desc_opt;
-                            }
-                            if entry.unit.is_none() {
-                                entry.unit = unit_opt;
-                            }
-                            if entry.is_monotonic.is_none() {
-                                entry.is_monotonic = is_monotonic;
-                            }
-                            if entry.aggregation_temporality.is_none() {
-                                entry.aggregation_temporality = aggregation_temporality.clone();
-                            }
-                            if let Some(ref sid) = catalog_service_id {
-                                if !entry.service_ids.iter().any(|s| s == sid) {
-                                    entry.service_ids.push(sid.clone());
-                                }
-                            }
+                        if may_name_cloud_resources {
+                            monitored_resources.observe(&row);
                         }
 
+                        if !row.name.is_empty() {
+                            let said =
+                                |text: &str| Some(text.to_string()).filter(|text| !text.is_empty());
+                            catalogue(
+                                &mut catalog_map,
+                                MetricTypeEntry {
+                                    name: row.name.clone(),
+                                    description: said(&m.description),
+                                    unit: unit.and_then(said),
+                                    is_monotonic,
+                                    aggregation_temporality: aggregation_temporality.clone(),
+                                    service_ids: catalog_service_id.iter().cloned().collect(),
+                                },
+                            );
+                        }
+
+                        meter.record_row(metered, Some(&row.name), &row);
                         metric_rows.push(row);
                     }
                 }
@@ -788,8 +1301,114 @@ impl OtlpIngestService {
                 now,
             )
             .await;
+            if !metric_inventory.is_empty() {
+                let worked_out = metric_inventory.flush(pool, project_id).await;
+                self.store_swap_rates(project_id, &worked_out.swap_rates, &swap_rate_rows)
+                    .await;
+                if !worked_out.openstack_summaries.is_empty() {
+                    self.store_openstack_summaries(authorized, worked_out.openstack_summaries)
+                        .await;
+                }
+            }
+        }
+        self.service_resolver
+            .note_left_out(project_id, left_out)
+            .await;
+        if !monitored_resources.is_empty() {
+            self.service_resolver
+                .keep_monitored_resources(project_id, monitored_resources)
+                .await;
         }
         Ok(stats)
+    }
+
+    /// `writeOpenStackSummarySeries`: how many instances the large clouds hold, stored as if
+    /// each cloud's collector had sent it. Never fails: a failure is logged, and the next
+    /// count is stored.
+    fn store_openstack_summaries<'a>(
+        &'a self,
+        authorized: &'a AuthorizedIngest,
+        resource_metrics: Vec<ResourceMetrics>,
+    ) -> futures::future::BoxFuture<'a, ()> {
+        // Of the project, and not of the key that happened to bring the batch: a key may be
+        // held to one service. The counts are the server's own, so no budget counted them.
+        let of_the_project = AuthorizedIngest {
+            policy: TelemetryIngestionKeyPolicy {
+                key_type: TelemetryIngestionKeyType::Server,
+                pinned_service_name: None,
+                ..authorized.policy.clone()
+            },
+            resolved_client_origin: None,
+            counted: BatchCount::default(),
+        };
+        Box::pin(async move {
+            let request = OtlpMetricsRequest { resource_metrics };
+            if let Err(err) = self
+                .ingest_typed_metrics(&of_the_project, &request, None)
+                .await
+            {
+                tracing::warn!("The counts of a large OpenStack cloud were not written: {err}");
+            }
+        })
+    }
+
+    /// `writeVMwareSwapRateMetrics`: the swap rates worked out between two reports of a
+    /// vCenter, stored beside the vCenter's own metrics. Never fails: a failure is logged,
+    /// and the next report's rates are stored.
+    async fn store_swap_rates(
+        &self,
+        project_id: &str,
+        swap_rates: &[inventory::vmware::SwapRate],
+        rows_of: &HashMap<(String, String, String), SwapRateRows>,
+    ) {
+        let mut rows = Vec::new();
+        let mut catalog: Vec<MetricTypeEntry> = Vec::new();
+        for rate in swap_rates {
+            let Some(made_with) = rows_of.get(&(
+                rate.vcenter_id.clone(),
+                rate.kind.clone(),
+                rate.external_id.clone(),
+            )) else {
+                continue;
+            };
+            for metric in rate.metrics() {
+                rows.extend(metric_to_rows(
+                    &metric,
+                    made_with.resource.as_ref(),
+                    None,
+                    &made_with.ctx,
+                ));
+                if !catalog.iter().any(|entry| entry.name == metric.name) {
+                    catalog.push(MetricTypeEntry {
+                        name: metric.name,
+                        description: Some(metric.description),
+                        unit: Some(metric.unit),
+                        is_monotonic: None,
+                        aggregation_temporality: None,
+                        service_ids: Vec::new(),
+                    });
+                }
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let mut batches = Vec::new();
+        let stored = match push_ndjson_batch(&mut batches, TABLE_METRIC_V3, &rows) {
+            Ok(()) => {
+                self.commit_batches_with_sidecars(project_id, batches, &ScrubSidecars::default())
+                    .await
+            }
+            Err(err) => Err(IngestProcessError::from(err)),
+        };
+        match stored {
+            Ok(()) => {
+                self.service_resolver
+                    .index_metrics(project_id, &catalog)
+                    .await
+            }
+            Err(err) => tracing::warn!("VMware swap rate metrics were not written: {err}"),
+        }
     }
 
     /// Processes and durably commits a typed [`OtlpProfilesRequest`] through service
@@ -800,6 +1419,22 @@ impl OtlpIngestService {
         authorized: &AuthorizedIngest,
         req: &OtlpProfilesRequest,
         service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter = self.meter(authorized, BudgetSignal::Profiles).await;
+        let stored = self
+            .store_profiles(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Profiles, &stored);
+        stored
+    }
+
+    async fn store_profiles(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpProfilesRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
@@ -817,16 +1452,21 @@ impl OtlpIngestService {
         let mut stack_rows = Vec::new();
 
         for rp in &req.resource_profiles {
-            let (ctx, _) = self
+            let (ctx, resolved) = self
                 .row_context(
                     project_id,
                     rp.resource.as_ref(),
                     &filing,
-                    TelemetryPillar::Profiles,
+                    Batch::of(TelemetryPillar::Profiles),
                     &cfg,
                     now,
                 )
                 .await?;
+            let records = rp.scope_profiles.iter().map(|sp| sp.profiles.len()).sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
 
             for sp in &rp.scope_profiles {
                 for prof in &sp.profiles {
@@ -837,6 +1477,10 @@ impl OtlpIngestService {
                         sp.scope.as_ref(),
                         &ctx,
                     );
+                    meter.record_row(metered, None, &p_row);
+                    for sample in &s_rows {
+                        meter.record_row(metered, None, sample);
+                    }
                     profile_rows.push(p_row);
                     sample_rows.extend(s_rows);
                     stack_rows.extend(st_rows);
@@ -859,16 +1503,6 @@ impl OtlpIngestService {
         mut pending_batches: Vec<(String, Vec<u8>, usize)>,
         sidecars: &ScrubSidecars,
     ) -> Result<(), IngestProcessError> {
-        push_ndjson_batch(
-            &mut pending_batches,
-            TABLE_SECURITY_ADDRESS_VAULT_V1,
-            &sidecars.address_vault,
-        )?;
-        push_ndjson_batch(
-            &mut pending_batches,
-            TABLE_SECURITY_USER_VAULT_V1,
-            &sidecars.user_vault,
-        )?;
         push_ndjson_batch(
             &mut pending_batches,
             TABLE_SCRUB_RULE_VALUE_COUNT_V1,
@@ -899,6 +1533,7 @@ impl OtlpIngestService {
                 } else {
                     decode_logs_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Logs, decompressed.len());
                 self.ingest_typed_logs(authorized, &req, service_name_header)
                     .await
             }
@@ -908,6 +1543,7 @@ impl OtlpIngestService {
                 } else {
                     decode_traces_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Traces, decompressed.len());
                 self.ingest_typed_traces(authorized, &req, service_name_header)
                     .await
             }
@@ -917,6 +1553,7 @@ impl OtlpIngestService {
                 } else {
                     decode_metrics_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Metrics, decompressed.len());
                 self.ingest_typed_metrics(authorized, &req, service_name_header)
                     .await
             }
@@ -926,6 +1563,7 @@ impl OtlpIngestService {
                 } else {
                     decode_profiles_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Profiles, decompressed.len());
                 self.ingest_typed_profiles(authorized, &req, service_name_header)
                     .await
             }
@@ -948,6 +1586,40 @@ pub fn build_otlp_http_router(service: Arc<OtlpIngestService>) -> Router {
         .merge(sub.clone())
         .nest("/telemetry", sub)
         .with_state(service)
+        .layer(axum::middleware::from_fn_with_state(
+            otlp_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
+}
+
+/// What each OTLP/HTTP route's requests are counted under in the telemetry ingestion metrics:
+/// its signal, arriving by its own surface (Node's `ingestMetricsMiddleware(signal)`).
+fn otlp_ingest_route(method: &axum::http::Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != axum::http::Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[
+            (
+                "/otlp/v1/traces",
+                IngestRoute::new("traces", S::OtelTraces.as_slug()),
+            ),
+            (
+                "/otlp/v1/metrics",
+                IngestRoute::new("metrics", S::OtelMetrics.as_slug()),
+            ),
+            (
+                "/otlp/v1/logs",
+                IngestRoute::new("logs", S::OtelLogs.as_slug()),
+            ),
+            (
+                "/otlp/v1/profiles",
+                IngestRoute::new("profiles", S::OtelProfiles.as_slug()),
+            ),
+        ],
+    )
 }
 
 /// Records that the key was used, after its request was taken, without
@@ -1047,14 +1719,18 @@ async fn handle_otlp_post(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}
+    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}, given before Node's metrics were
+    // mounted, so not counted as a request taken in, but as one refused.
     if svc.switch.is_disabled() {
-        return build_response(
+        count_switched_off();
+        let mut response = build_response(
             StatusCode::OK,
             "application/json",
             Vec::new(),
             b"{}".to_vec(),
         );
+        response.extensions_mut().insert(IngestionSwitchedOff);
+        return response;
     }
 
     // Steps 1..10: Auth, key policy, origin allowlist, RPM, queue shedding BEFORE reading body
@@ -1088,13 +1764,17 @@ async fn handle_otlp_post(
 
     // Step 11b: Reject oversized declared Content-Length BEFORE reading body (413)
     if let Err(err) = check_content_length_header(&headers, svc.max_wire_bytes) {
+        count_too_large(signal, &err);
         return decompress_error_response(&err);
     }
 
     // Step 11c: Stream body with hard wire byte ceiling
     let wire_bytes = match read_body_bounded(body, svc.max_wire_bytes).await {
         Ok(b) => b,
-        Err(err) => return decompress_error_response(&err),
+        Err(err) => {
+            count_too_large(signal, &err);
+            return decompress_error_response(&err);
+        }
     };
 
     // Step 11d: Decompress under 64 MiB output cap + zstd windowLog 24 cap
@@ -1109,22 +1789,26 @@ async fn handle_otlp_post(
     };
 
     // Step 12: Ingestion budget hierarchy (project total -> project per-signal -> key per-signal)
-    if let Err(refusal) = authorize_budget_after_body(
+    let authorized = match authorize_budget_after_body(
         &authorized,
+        surface,
         signal,
         decompressed.len() as u64,
         svc.budget_gate.as_ref(),
     )
     .await
     {
-        let formatted = format_refusal_response(&refusal, surface, &headers);
-        return build_response(
-            formatted.status,
-            formatted.content_type,
-            formatted.headers,
-            formatted.body,
-        );
-    }
+        Ok(counted) => authorized.counted(counted),
+        Err(refusal) => {
+            let formatted = format_refusal_response(&refusal, surface, &headers);
+            return build_response(
+                formatted.status,
+                formatted.content_type,
+                formatted.headers,
+                formatted.body,
+            );
+        }
+    };
 
     let is_pb = is_protobuf_request(&headers);
     let service_name_header = service_name_header(&headers);
@@ -1244,6 +1928,14 @@ async fn read_body_bounded(mut body: Body, max_bytes: usize) -> Result<Vec<u8>, 
         }
     }
     Ok(out)
+}
+
+/// Counts a body over OTLP's size cap, refused before it was read whole
+/// (`OpenTelemetryRequestMiddleware`'s `payload_too_large`).
+fn count_too_large(signal: BudgetSignal, err: &DecompressError) {
+    if matches!(err, DecompressError::WirePayloadTooLarge { .. }) {
+        telemetry_ingest::count_rejected(signal.slug(), "otlp", "payload_too_large");
+    }
 }
 
 fn decompress_error_response(err: &DecompressError) -> Response {

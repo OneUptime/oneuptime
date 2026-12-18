@@ -13,6 +13,7 @@
 //! - `CappedCount` (`LIMIT upTo + 1`), `CountByGroup` (`1..=3` cols, max `1000` groups, `hasMore`)
 //! - `RetiredColumns` query/select/sort handling and soft-delete `"deletedAt" IS NULL` default
 
+use crate::labelled_references::LabelJoin;
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, is_count_by_group_column,
     is_retired_column, join_table_columns, list_order_spec, target_table_of, OwnerTableRegistry,
@@ -113,23 +114,9 @@ impl ParamBinder {
     }
 }
 
-/// Validates and double-quotes a PostgreSQL identifier (`[A-Za-z_][A-Za-z0-9_]*`).
-/// Maps a schema-IR `table_name` to its actual PostgreSQL table identifier in
-/// `baseline/schema.sql` for the two legacy TypeORM entities whose `@TableMetadata.tableName`
-/// differs from `@Entity.name` (`ResellerPlan` and `DataMigrations`).
-pub fn pg_table_sql_name(table_name: &str) -> &str {
-    match table_name {
-        "Reseller Plan" => "ResellerPlan",
-        "DataMigration" => "DataMigrations",
-        other => other,
-    }
-}
-
-/// Validates and double-quotes a PostgreSQL table identifier after normalizing
-/// legacy TypeORM entity table names (`"Reseller Plan"` -> `"ResellerPlan"`,
-/// `"DataMigration"` -> `"DataMigrations"`).
+/// A table's name, validated and double-quoted.
 pub fn quote_table_ident(table_name: &str) -> Result<String, DbError> {
-    quote_ident(pg_table_sql_name(table_name))
+    quote_ident(table_name)
 }
 
 /// Returns `true` when `(table_name, col_name)` is one of Node's TypeORM `@VirtualColumn`
@@ -452,6 +439,9 @@ pub struct SelectPlan {
 /// - Always includes `_id`
 /// - Coerces relation `true` -> `{"_id": true}`
 /// - Rejects relation nesting depth `>= 3`
+///
+/// No select at all (`None`) is every column of the row, which only OneUptime's own reads
+/// ask for. A select that names nothing, or nothing a table still has, is the `_id` alone.
 pub fn sanitize_select(
     table: &PgTableDescriptor,
     raw_select: Option<&Map<String, Value>>,
@@ -469,8 +459,7 @@ pub fn sanitize_select(
     scalar_set.insert("_id".to_string());
     select_map.insert("_id".to_string(), Value::Bool(true));
 
-    if without_retired.is_empty() {
-        // Default projection selects all non-relation scalar columns except secret/hashed when empty.
+    if raw_select.is_none() {
         for col in table.columns() {
             scalar_set.insert(col.name.to_string());
             select_map.insert(col.name.to_string(), Value::Bool(true));
@@ -806,6 +795,10 @@ pub enum ScopePredicate {
         parent_predicates: Vec<ScopePredicate>,
         /// Whether the row is on one parent that meets them (or on none that does).
         on_one: bool,
+        /// Whether a deleted parent counts as none: nobody reads one, so a read of the parents
+        /// reaches no row through it - while the label rule weighs a row by the labels of every
+        /// parent its join table lists, as Node's does.
+        is_live: bool,
     },
     /// `@CanAccessIfCanReadOn` parent inheritance subquery.
     ParentReadable {
@@ -819,9 +812,52 @@ pub enum ScopePredicate {
     /// A rule about the private incidents, alerts and episodes the rows are or name: who reads
     /// them and what a write reaches (`record_privacy`).
     PrivateRecord(crate::record_privacy::PrivateRecordCondition),
+    /// A rule about OneUptime AI's runs the rows are, or name, or carry records for: who reads
+    /// them (`ai_run_privacy`).
+    AiRun(crate::ai_run_privacy::AiRunCondition),
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
+    /// The rows whose `column` names no record carrying one of `label_ids`, and the rows whose
+    /// `column` is empty (Node's `QueryHelper.linkedToNoneInAnyManyToMany`): a block with labels
+    /// on a model without labels of its own leaves out the rows naming a record that carries one
+    /// of them, its parent among them.
+    KeyLinkedToNoLabel {
+        /// The row's column naming the record (`"incidentId"`).
+        column: String,
+        /// Where each kind of record the column may name holds its labels.
+        kinds: Vec<LabelJoin>,
+        /// The labels the block takes away.
+        label_ids: Vec<Uuid>,
+    },
+    /// The rows whose `column` names a record carrying one of `label_ids` (Node's
+    /// `QueryHelper.oneLinkedToAny`, of one key): what a grant limited to labels reaches, on a
+    /// model without labels of its own, through a record its rows name.
+    KeyLinkedToAnyLabel {
+        /// The row's column naming the record (`"monitorId"`).
+        column: String,
+        /// Where each kind of record the column may name holds its labels.
+        kinds: Vec<LabelJoin>,
+        /// The labels the grant is limited to.
+        label_ids: Vec<Uuid>,
+    },
+    /// The rows `join_table` links to nothing: a metric type no service reports.
+    LinkedToNothing {
+        /// The join table (`"MetricTypeService"`).
+        join_table: String,
+        /// Its column naming the row (`"metricTypeId"`).
+        source_fk: String,
+    },
+    /// Every row, when the project has a record of `table` that meets `predicates`, whichever row
+    /// it is; none, when it has not. Asked once of the project, not of each row.
+    ProjectHasRecord {
+        /// The records' table (`"Host"`).
+        table: String,
+        /// The project.
+        project_id: Uuid,
+        /// What the record meets, against its table's alias.
+        predicates: Vec<ScopePredicate>,
+    },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -873,6 +909,30 @@ impl ScopePredicate {
                 Ok(format!(
                     "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[]))"
                 ))
+            }
+            Self::KeyLinkedToNoLabel {
+                column,
+                kinds,
+                label_ids,
+            } => {
+                if label_ids.is_empty() || kinds.is_empty() {
+                    return Ok("TRUE".to_string());
+                }
+                let named = format!("{alias}.{}", quote_ident(column)?);
+                let linked = compile_linked_to_any(&named, kinds, label_ids, binder)?;
+                Ok(format!("({named} IS NULL OR NOT ({linked}))"))
+            }
+            Self::KeyLinkedToAnyLabel {
+                column,
+                kinds,
+                label_ids,
+            } => {
+                if label_ids.is_empty() || kinds.is_empty() {
+                    return Ok("FALSE".to_string());
+                }
+                let named = format!("{alias}.{}", quote_ident(column)?);
+                let linked = compile_linked_to_any(&named, kinds, label_ids, binder)?;
+                Ok(format!("({linked})"))
             }
             Self::HasAnyLabel {
                 join_table,
@@ -984,14 +1044,15 @@ impl ScopePredicate {
                 parent_table,
                 parent_predicates,
                 on_one,
+                is_live,
             } => {
                 let (jt, pt) = (quote_ident(join_table)?, quote_ident(parent_table)?);
                 let (child, parent) = (quote_ident(child_fk)?, quote_ident(parent_fk)?);
                 let (link, sub) = (binder.next_alias("pl"), binder.next_alias("pr"));
-                let mut conds = vec![
-                    format!("{link}.{child} = {alias}.\"_id\""),
-                    format!("{sub}.\"deletedAt\" IS NULL"),
-                ];
+                let mut conds = vec![format!("{link}.{child} = {alias}.\"_id\"")];
+                if *is_live {
+                    conds.push(format!("{sub}.\"deletedAt\" IS NULL"));
+                }
                 for pred in parent_predicates {
                     conds.push(pred.compile(&sub, binder)?);
                 }
@@ -1021,7 +1082,38 @@ impl ScopePredicate {
                     conds.join(" AND ")
                 ))
             }
+            Self::LinkedToNothing {
+                join_table,
+                source_fk,
+            } => {
+                let (jt, sfk) = (quote_ident(join_table)?, quote_ident(source_fk)?);
+                let sub = binder.next_alias("ln");
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                ))
+            }
+            Self::ProjectHasRecord {
+                table,
+                project_id,
+                predicates,
+            } => {
+                let table = quote_ident(table)?;
+                let sub = binder.next_alias("ph");
+                let project = binder.push(SqlParam::Uuid(*project_id));
+                let mut conds = vec![
+                    format!("{sub}.\"projectId\" = {project}"),
+                    format!("{sub}.\"deletedAt\" IS NULL"),
+                ];
+                for pred in predicates {
+                    conds.push(pred.compile(&sub, binder)?);
+                }
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {table} {sub} WHERE {})",
+                    conds.join(" AND ")
+                ))
+            }
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
+            Self::AiRun(condition) => condition.compile(alias, binder),
             Self::Or(items) => {
                 if items.is_empty() {
                     return Ok("FALSE".to_string());
@@ -1046,6 +1138,29 @@ impl ScopePredicate {
     }
 }
 
+/// Whether the record the SQL expression `named` names carries one of `label_ids`, in the join
+/// table of any of `kinds` (Node's `QueryHelper.getRecordsLinkedToAnySql`). An id names one record
+/// in the whole database, so it can only match the labels of the record it names.
+fn compile_linked_to_any(
+    named: &str,
+    kinds: &[LabelJoin],
+    label_ids: &[Uuid],
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let labels = binder.push(SqlParam::UuidArray(label_ids.to_vec()));
+    let mut linked = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let join_table = quote_ident(&kind.join_table)?;
+        let record = quote_ident(&kind.source_fk)?;
+        let label = quote_ident(&kind.target_fk)?;
+        let sub = binder.next_alias("kl");
+        linked.push(format!(
+            "EXISTS (SELECT 1 FROM {join_table} {sub} WHERE {sub}.{record} = {named} AND {sub}.{label} = ANY({labels}::uuid[]))"
+        ));
+    }
+    Ok(linked.join(" OR "))
+}
+
 /// One scoped query branch (single tenant, or one project inside a multi-tenant ORed read).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopedQueryBranch {
@@ -1064,6 +1179,9 @@ pub struct WhereOptions {
     pub in_nested_relation: bool,
     /// Internal guard restricting `FilterGroups` to scalar-only filters.
     pub scalar_only: bool,
+    /// In a read across projects, the project of the branch: whose grants say which related
+    /// records a filter through a relation may compare (`related_columns::filter_conditions`).
+    pub project: Option<Uuid>,
 }
 
 /// Compiles one or more `ScopedQueryBranch`es into a combined parameterized `WHERE` expression.
@@ -1078,16 +1196,21 @@ pub fn compile_branches_where(
     if branches.is_empty() {
         return Ok("FALSE".to_string());
     }
-    let opts = WhereOptions {
+    let opts = |branch: &ScopedQueryBranch| WhereOptions {
         include_deleted,
-        in_nested_relation: false,
-        scalar_only: false,
+        project: table
+            .tenant_column
+            .filter(|_| props.is_multi_tenant_request)
+            .and_then(|column| branch.query.get(column))
+            .and_then(|project| extract_uuid(project).ok()),
+        ..WhereOptions::default()
     };
-    if branches.len() == 1 {
-        return compile_single_branch_where(table, alias, &branches[0], props, opts, binder);
+    if let [only] = branches {
+        return compile_single_branch_where(table, alias, only, props, opts(only), binder);
     }
     let mut compiled = Vec::with_capacity(branches.len());
     for branch in branches {
+        let opts = opts(branch);
         let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
         compiled.push(format!("({frag})"));
     }
@@ -1194,8 +1317,7 @@ fn compile_field_predicate(
                 "Relation filter '{key}' is not allowed inside FilterGroups (scalar columns only)."
             )));
         }
-        let top_level = !opts.in_nested_relation;
-        return compile_held_relation_filter(table, alias, (rel, top_level), val, props, binder);
+        return compile_held_relation_filter(table, alias, (rel, opts), val, props, binder);
     }
 
     // 3. Scalar / JSONB column filters
@@ -1312,17 +1434,19 @@ fn compile_relation_filter(
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    compile_held_relation_filter(table, alias, (rel, true), val, props, binder)
+    let opts = WhereOptions::default();
+    compile_held_relation_filter(table, alias, (rel, opts), val, props, binder)
 }
 
-/// A filter through the relation `rel` of `table`, a filter of the request's own (`top_level`)
-/// or one a level deeper: the related records it matches are those the caller sees, where the
-/// relation is to private records (`record_privacy::relation_conditions`, Node's
-/// `PrivateRecordReadFilter.addToRelationFilters`), in a read, a count, an update and a delete.
+/// A filter through the relation `rel` of `table`, a filter of the request's own or one a level
+/// deeper (`in_nested_relation`): the related records it matches are those the caller sees, where
+/// the relation is to private records (`record_privacy::relation_conditions`, Node's
+/// `PrivateRecordReadFilter.addToRelationFilters`), and those they read the columns it compares
+/// on (`related_columns::filter_conditions`), in a read, a count, an update and a delete.
 fn compile_held_relation_filter(
     table: &PgTableDescriptor,
     alias: &str,
-    (rel, top_level): (&PgRelationDescriptor, bool),
+    (rel, opts): (&PgRelationDescriptor, WhereOptions),
     val: &Value,
     props: &InteractionProps,
     binder: &mut ParamBinder,
@@ -1355,24 +1479,16 @@ fn compile_held_relation_filter(
         let sub_alias = binder.next_alias("m2o");
         let target_ident = quote_table_ident(target.table_name)?;
         let qfk = quote_ident(fk)?;
-        let nested_branch = ScopedQueryBranch {
-            query: nested_map.clone(),
-            scope_predicates: crate::record_privacy::relation_conditions(
-                table,
-                rel.property_name,
-                props,
-                top_level,
-            ),
-        };
+        let nested_branch = related_branch(table, (rel, opts), target, nested_map, props);
         let nested_where = compile_single_branch_where(
             target,
             &sub_alias,
             &nested_branch,
             props,
             WhereOptions {
-                include_deleted: false,
                 in_nested_relation: true,
-                scalar_only: false,
+                project: opts.project,
+                ..WhereOptions::default()
             },
             binder,
         )?;
@@ -1533,24 +1649,16 @@ fn compile_held_relation_filter(
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
             let q_target = quote_table_ident(target.table_name)?;
-            let nested_branch = ScopedQueryBranch {
-                query: map.clone(),
-                scope_predicates: crate::record_privacy::relation_conditions(
-                    table,
-                    rel.property_name,
-                    props,
-                    top_level,
-                ),
-            };
+            let nested_branch = related_branch(table, (rel, opts), target, map, props);
             let nested_where = compile_single_branch_where(
                 target,
                 &sub_t,
                 &nested_branch,
                 props,
                 WhereOptions {
-                    include_deleted: false,
                     in_nested_relation: true,
-                    scalar_only: false,
+                    project: opts.project,
+                    ..WhereOptions::default()
                 },
                 binder,
             )?;
@@ -1562,6 +1670,30 @@ fn compile_held_relation_filter(
             "Invalid filter value on many-to-many relation '{}'.",
             rel.property_name
         ))),
+    }
+}
+
+/// The related records a filter through `rel` matches: `filter`, held to those the caller sees
+/// and reads what it compares on.
+fn related_branch(
+    table: &PgTableDescriptor,
+    (rel, opts): (&PgRelationDescriptor, WhereOptions),
+    target: &PgTableDescriptor,
+    filter: &Map<String, Value>,
+    props: &InteractionProps,
+) -> ScopedQueryBranch {
+    let top_level = !opts.in_nested_relation;
+    let mut scope_predicates =
+        crate::record_privacy::relation_conditions(table, rel.property_name, props, top_level);
+    scope_predicates.extend(crate::related_columns::filter_conditions(
+        target,
+        filter,
+        props,
+        opts.project,
+    ));
+    ScopedQueryBranch {
+        query: filter.clone(),
+        scope_predicates,
     }
 }
 
@@ -1781,8 +1913,8 @@ fn compile_filter_groups(
 
     let scalar_opts = WhereOptions {
         include_deleted: true,
-        in_nested_relation: false,
         scalar_only: true,
+        ..WhereOptions::default()
     };
 
     let mut group_frags = Vec::with_capacity(groups.len());
@@ -2516,6 +2648,28 @@ pub fn decode_pg_bytea_hex(raw: &str) -> Option<Vec<u8>> {
     hex::decode(hex_part).ok()
 }
 
+/// What a write of `raw` to a boolean column stores, as [`bind_column_value`] binds it: `None`
+/// for null, and for a value the write refuses. A hook that weighs a flag a write sets reads it
+/// here, so a `"false"` or a `0` is weighed as the `false` it is written as.
+pub fn written_boolean(raw: &Value) -> Option<bool> {
+    boolean_of(&unwrap_typed_wire_scalar(raw).ok()?)
+}
+
+/// A boolean column's value: `true` and `false`, and the words and digits forms send for them.
+fn boolean_of(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        },
+        Value::Number(n) if n.as_i64() == Some(1) => Some(true),
+        Value::Number(n) if n.as_i64() == Some(0) => Some(false),
+        _ => None,
+    }
+}
+
 /// Binds a value according to `col.sql_type` into `ParamBinder`.
 pub fn bind_column_value(
     col: &PgColumnDescriptor,
@@ -2532,27 +2686,13 @@ pub fn bind_column_value(
             Ok(binder.push(SqlParam::Uuid(uuid)))
         }
         "boolean" => {
-            let b = match &val {
-                Value::Bool(b) => *b,
-                Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" => true,
-                    "false" | "0" | "no" => false,
-                    _ => {
-                        return Err(DbError::BadData(format!(
-                            "Invalid boolean value \"{s}\" for column '{}'.",
-                            col.name
-                        )))
-                    }
-                },
-                Value::Number(n) if n.as_i64() == Some(1) => true,
-                Value::Number(n) if n.as_i64() == Some(0) => false,
-                _ => {
-                    return Err(DbError::BadData(format!(
-                        "Invalid boolean value for column '{}'.",
-                        col.name
-                    )))
-                }
-            };
+            let b = boolean_of(&val).ok_or_else(|| match &val {
+                Value::String(s) => DbError::BadData(format!(
+                    "Invalid boolean value \"{s}\" for column '{}'.",
+                    col.name
+                )),
+                _ => DbError::BadData(format!("Invalid boolean value for column '{}'.", col.name)),
+            })?;
             Ok(binder.push(SqlParam::Bool(b)))
         }
         "integer" | "int4" | "smallint" | "bigint" => {
@@ -2624,6 +2764,8 @@ fn parse_timestamp(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// Binds a list a column is compared with, as a list of the column's own type: PostgreSQL has
+/// no `integer = text`. Each value is read as `bind_column_value` reads one.
 fn bind_column_array(
     col: &PgColumnDescriptor,
     items: &[Value],
@@ -2636,11 +2778,29 @@ fn bind_column_array(
     }
     let mut texts = Vec::with_capacity(items.len());
     for item in items {
-        let unwrapped = unwrap_typed_wire_scalar(item)?;
-        texts.push(value_to_plain_string(&unwrapped)?);
+        let mut value = ParamBinder::new();
+        bind_column_value(col, item, &mut value)?;
+        texts.push(match value.into_params().pop() {
+            Some(SqlParam::Text(text)) => text,
+            Some(SqlParam::I64(number)) => number.to_string(),
+            Some(SqlParam::Bool(flag)) => flag.to_string(),
+            Some(SqlParam::Timestamp(at)) => at.to_rfc3339(),
+            _ => {
+                return Err(DbError::BadData(
+                    "Expected a scalar text, number, or boolean value.".to_string(),
+                ))
+            }
+        });
     }
     let p = binder.push(SqlParam::TextArray(texts));
-    Ok(format!("{p}::text[]"))
+    let as_the_columns = match col.sql_type {
+        "integer" | "int4" | "smallint" | "bigint" => "::bigint[]",
+        "decimal" | "numeric" => "::numeric[]",
+        "boolean" => "::boolean[]",
+        "timestamptz" => "::timestamptz[]",
+        _ => "",
+    };
+    Ok(format!("{p}::text[]{as_the_columns}"))
 }
 
 /// Strategy chosen by `PagedFind` planner to avoid row multiplication and redundant queries.
@@ -3033,6 +3193,47 @@ mod tests {
         assert_eq!(glob_to_like_pattern("100%_raw"), r"100\%\_raw");
         assert_eq!(glob_to_like_pattern(r"a\*b\?c\\d\"), r"a*b?c\\d\\");
         assert_eq!(escape_like_literal(r"a%b_c\d"), r"a\%b\_c\\d");
+        Ok(())
+    }
+
+    /// A hook reads a flag as the write binds it: every spelling the binder takes for `false`
+    /// is `false` to the hook too, and what the binder refuses is no flag at all.
+    #[test]
+    fn a_written_boolean_is_read_as_the_binder_binds_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let col = find_pg_table("TeamMember")
+            .and_then(|table| crate::metadata::find_column(table, "hasAcceptedInvitation"))
+            .ok_or("TeamMember.hasAcceptedInvitation is in the schema")?;
+        for (raw, flag) in [
+            (json!(false), Some(false)),
+            (json!("false"), Some(false)),
+            (json!(" No "), Some(false)),
+            (json!(0), Some(false)),
+            (json!(true), Some(true)),
+            (json!("TRUE"), Some(true)),
+            (json!("1"), Some(true)),
+            (json!(1), Some(true)),
+            (json!(null), None),
+            (json!("maybe"), None),
+            (json!(2), None),
+        ] {
+            assert_eq!(written_boolean(&raw), flag, "{raw}");
+            let mut binder = ParamBinder::new();
+            let bound = bind_column_value(col, &raw, &mut binder);
+            match flag {
+                Some(flag) => {
+                    bound?;
+                    assert!(
+                        matches!(binder.into_params().as_slice(), [SqlParam::Bool(b)] if *b == flag),
+                        "{raw}"
+                    );
+                }
+                None if raw.is_null() => {
+                    bound?;
+                }
+                None => assert!(bound.is_err(), "{raw}"),
+            }
+        }
         Ok(())
     }
 
@@ -4510,7 +4711,7 @@ mod tests {
     fn rows_read_through_a_list_of_parents_keep_to_the_parents_that_meet_the_condition(
     ) -> Result<(), DbError> {
         let label = Uuid::from_u128(7);
-        let on_pages = |join_table: &str, on_one| ScopePredicate::ParentListReadable {
+        let on_pages = |join_table: &str, on_one, is_live| ScopePredicate::ParentListReadable {
             join_table: join_table.into(),
             child_fk: "announcementId".into(),
             parent_fk: "statusPageId".into(),
@@ -4522,22 +4723,29 @@ mod tests {
                 label_ids: vec![label],
             }],
             on_one,
+            is_live,
         };
         let through_pages = "EXISTS (SELECT 1 FROM \"AnnouncementStatusPage\" pl1 JOIN \"StatusPage\" pr2 ON pr2.\"_id\" = pl1.\"statusPageId\" WHERE pl1.\"announcementId\" = t0.\"_id\" AND pr2.\"deletedAt\" IS NULL AND EXISTS (SELECT 1 FROM \"StatusPageLabel\" lg3 WHERE lg3.\"statusPageId\" = pr2.\"_id\" AND lg3.\"labelId\" = ANY($1::uuid[])))";
         let mut binder = ParamBinder::new();
         let pages = "AnnouncementStatusPage";
         assert_eq!(
-            on_pages(pages, true).compile("t0", &mut binder)?,
+            on_pages(pages, true, true).compile("t0", &mut binder)?,
             through_pages
         );
         assert_eq!(binder.into_params(), vec![SqlParam::UuidArray(vec![label])]);
         let mut binder = ParamBinder::new();
         assert_eq!(
-            on_pages(pages, false).compile("t0", &mut binder)?,
+            on_pages(pages, false, true).compile("t0", &mut binder)?,
             format!("NOT {through_pages}")
         );
+        // The labels of every page listed, a deleted one among them.
+        let mut binder = ParamBinder::new();
+        assert_eq!(
+            on_pages(pages, false, false).compile("t0", &mut binder)?,
+            format!("NOT {through_pages}").replace(" AND pr2.\"deletedAt\" IS NULL", "")
+        );
         assert!(matches!(
-            on_pages("Bad\"Table", true).compile("t0", &mut ParamBinder::new()),
+            on_pages("Bad\"Table", true, true).compile("t0", &mut ParamBinder::new()),
             Err(DbError::BadData(_))
         ));
         Ok(())

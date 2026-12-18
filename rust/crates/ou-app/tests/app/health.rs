@@ -6,6 +6,7 @@ use ou_app::boot::{start, BootPolicy, BootStep};
 use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::health::{within, Health};
 use ou_config::ClickHouseSettings;
+use ou_runtime::app_metrics::health::DEPENDENCY_CHECK_COUNT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
@@ -15,6 +16,7 @@ fn unreachable() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
         postgres_tls: PostgresTlsInfo::default(),
+        read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),
@@ -75,6 +77,14 @@ async fn datastores_that_do_not_answer_are_reported() -> TestResult {
         analytics.json()?["message"],
         "Analytics database is not connected"
     );
+    // Each answer is counted by its datastore and how it went, as Node's StatusAPI counted it.
+    let counted = |dependency: &str, outcome: &str| {
+        DEPENDENCY_CHECK_COUNT.sum_of(&[("dependency", dependency), ("outcome", outcome)])
+    };
+    assert_eq!(counted("database", "failure"), 1.0);
+    assert_eq!(counted("database", "success"), 0.0);
+    assert_eq!(counted("global_cache", "success"), 1.0);
+    assert_eq!(counted("analytics_database", "failure"), 1.0);
     Ok(())
 }
 

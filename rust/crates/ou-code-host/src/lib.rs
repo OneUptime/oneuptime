@@ -3,6 +3,10 @@
 //!
 //! - [`kind`]: where a repository is hosted (`CodeRepositoryType`).
 //! - [`allowance`]: which repositories OneUptime AI may use (`CodeRepositoryAllowance`).
+//! - [`code_owners`]: who owns a file, as a repository's CODEOWNERS says, and who a pull
+//!   request asks to review it (`CodeOwners`, `CodeOwnersMatching`).
+//! - [`declared_code`]: which connected repository holds the code that declares a cloud
+//!   resource (`DeclaredCodeChange`, `DeclaredCodeOwner`).
 //! - [`task_type`]: a code-fix run's recipe (`CodeFixTaskType`).
 //! - [`ci_status`]: the CI conclusion of a fix pull request (`FixPullRequestCiStatus`).
 //! - [`pull_request_state`]: a pull request's state (`PullRequestState`).
@@ -14,6 +18,14 @@
 //!   installation is bound to, and what the server asks GitHub as the App.
 //! - [`hosts`]: GitLab, Forgejo and Gitea, and any Git server over HTTPS, reached through
 //!   the guarded transport with a repository's own credentials.
+//! - [`linked_pull_requests`]: a pull request a person linked, its state read through its
+//!   repository's GitHub App installation or connection (`LinkedPullRequestReader`).
+//! - [`minted_tokens`]: the short-lived GitLab tokens a code fix pushes with, and their
+//!   revocation (`CodeRepositoryMintedTokens`).
+//! - [`pull_request_link`]: the address of a pull request a person pastes to link it to what it
+//!   fixes, and the connected repository it is in (`PullRequestLink`).
+//! - [`webhooks`]: GitLab's, Forgejo's and Gitea's webhooks, read into one shape
+//!   (`GitLabWebhookParser`, `ForgejoWebhookParser`).
 //!
 //! What reads and writes OneUptime's database is built only with the `server` feature,
 //! on by default. Without it, only the Git-server clients are built, as the Runner links
@@ -21,6 +33,8 @@
 
 pub mod allowance;
 pub mod ci_status;
+pub mod code_owners;
+pub mod declared_code;
 mod js;
 pub mod kind;
 pub mod pull_request_state;
@@ -37,6 +51,18 @@ pub mod github;
 
 #[cfg(feature = "server")]
 pub mod hosts;
+
+#[cfg(feature = "server")]
+pub mod linked_pull_requests;
+
+#[cfg(feature = "server")]
+pub mod minted_tokens;
+
+#[cfg(feature = "server")]
+pub mod pull_request_link;
+
+#[cfg(feature = "server")]
+pub mod webhooks;
 
 /// The table `name`, which is in the schema this release carries.
 #[cfg(feature = "server")]

@@ -4,17 +4,23 @@
 //! - its lane already runs as many investigations as the project allows, and background work
 //!   leaves one slot free;
 //! - the lane's daily budget or the project's own daily AI limit is used up.
+//!
+//! And automatic work is not queued at all while that budget or limit is used up (Node's
+//! `InvestigationQueue.enqueue`): the record says why.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_ai::run_queue::{
     max_concurrent_investigations, queued_run_must_wait, QueuedAiRun, BOTH_SUBJECTS_WAIT_REASON,
+    DAILY_BUDGET_EXHAUSTED, PROJECT_DAILY_LIMIT_REACHED,
 };
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::*;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::DbError;
+use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -451,5 +457,195 @@ async fn the_lanes_daily_budget_and_the_projects_daily_limit_hold_queued_work() 
     .fetch_one(&pool)
     .await?;
     assert!(told_at.is_some(), "the owners' notice is claimed");
+    Ok(())
+}
+
+/// An open incident of `project_id`, with automatic incident investigation on.
+async fn open_incident(pool: &PgPool, project_id: Uuid) -> Result<Uuid, sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableAutomaticIncidentInvestigation" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let tag = Uuid::new_v4().simple().to_string();
+    let open: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order",
+                                        "isCreatedState", "isResolvedState")
+           VALUES (1, $1, 'Open', $2, '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("open-{tag}"))
+    .fetch_one(pool)
+    .await?;
+    let severity: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Sev1', $2, '#ef4444', 1) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("sev-{tag}"))
+    .fetch_one(pool)
+    .await?;
+    sqlx::query_scalar(
+        r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId",
+                                   "incidentSeverityId")
+           VALUES (1, $1, 'Checkout is down', $2, $3, $4) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(format!("inc-{tag}"))
+    .bind(open)
+    .bind(severity)
+    .fetch_one(pool)
+    .await
+}
+
+/// The incident's investigation runs and the code its record keeps.
+async fn incident_runs_and_decision(
+    pool: &PgPool,
+    incident: Uuid,
+) -> Result<(i64, Option<String>), sqlx::Error> {
+    let runs: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun" WHERE "triggeredByIncidentId" = $1"#)
+            .bind(incident)
+            .fetch_one(pool)
+            .await?;
+    let code: Option<String> = sqlx::query_scalar(
+        r#"SELECT "aiInvestigationDecision"->>'code' FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(incident)
+    .fetch_one(pool)
+    .await?;
+    Ok((runs, code))
+}
+
+/// Before automatic work is queued, the AI service says whether the lane's budget or the
+/// project's daily limit is used up, in the words the record keeps.
+#[tokio::test]
+async fn a_used_up_budget_or_daily_limit_queues_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = ai_service_on(&pool);
+
+    // The incident lane's budget of 0 pauses its work; the alert lane has none.
+    let paused = project(
+        &pool,
+        Limits {
+            incident_daily_tokens: Some(0),
+            ..Limits::default()
+        },
+    )
+    .await?;
+    let skip = service
+        .queueing_must_skip(paused, Some(Uuid::new_v4()), None)
+        .await
+        .ok_or("a paused lane queues nothing")?;
+    assert_eq!(skip.code, DAILY_BUDGET_EXHAUSTED);
+    assert_eq!(
+        skip.reason,
+        "The Daily Incident AI Token Limit is set to 0, which pauses automatic AI work for incidents. Raise it above 0 under Incidents → AI → Settings → More settings, or clear it, then try again."
+    );
+    assert_eq!(
+        service
+            .queueing_must_skip(paused, None, Some(Uuid::new_v4()))
+            .await,
+        None
+    );
+
+    // The project's own daily limit stops every lane.
+    let limited = project(
+        &pool,
+        Limits {
+            daily_tokens: Some(0),
+            ..Limits::default()
+        },
+    )
+    .await?;
+    let skip = service
+        .queueing_must_skip(limited, None, Some(Uuid::new_v4()))
+        .await
+        .ok_or("a reached daily limit queues nothing")?;
+    assert_eq!(skip.code, PROJECT_DAILY_LIMIT_REACHED);
+    assert!(
+        skip.reason
+            .contains("OneUptime AI starts again at midnight UTC."),
+        "{}",
+        skip.reason
+    );
+
+    // Without a limit, work is queued.
+    let free = project(&pool, Limits::default()).await?;
+    assert_eq!(
+        service
+            .queueing_must_skip(free, Some(Uuid::new_v4()), None)
+            .await,
+        None
+    );
+    Ok(())
+}
+
+/// A new incident whose project has reached its daily AI limit is not queued. Its record says
+/// why, so the limit catch-up finds it after midnight UTC. Without the AI service handed over,
+/// the incident is queued as before.
+#[tokio::test]
+async fn a_new_incident_past_the_daily_limit_says_why_and_is_not_queued() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let queue = ou_jobs::PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let service = ai_service_on(&pool);
+    let limited = project(
+        &pool,
+        Limits {
+            daily_tokens: Some(0),
+            ..Limits::default()
+        },
+    )
+    .await?;
+
+    // The project has a provider: without one, that is what stops its work first
+    // (`AIInvestigationEngine.getDisabledReason`).
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (version, name, slug, "llmType", "modelName", "projectId", "isGlobalLlm", "isDefault")
+           VALUES (1, 'Provider', $1, 'OpenAI', 'gpt-5.1', $2, FALSE, TRUE)"#,
+    )
+    .bind(format!("llm-{}", Uuid::new_v4().simple()))
+    .bind(limited)
+    .execute(&pool)
+    .await?;
+
+    let incident = open_incident(&pool, limited).await?;
+    let outcome = trigger_investigation_on_create(
+        &pool,
+        Some(&service as &dyn ProjectLlm),
+        limited,
+        "incident",
+        incident,
+    )
+    .await?;
+    assert!(
+        matches!(&outcome, InvestigationTriggerOutcome::Skipped { code, .. } if code == PROJECT_DAILY_LIMIT_REACHED),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        incident_runs_and_decision(&pool, incident).await?,
+        (0, Some(PROJECT_DAILY_LIMIT_REACHED.to_string()))
+    );
+
+    let another = open_incident(&pool, limited).await?;
+    let outcome =
+        trigger_investigation_on_create(&pool, None, limited, "incident", another).await?;
+    let InvestigationTriggerOutcome::Queued { run_id } = outcome else {
+        return Err(format!("it is queued: {outcome:?}").into());
+    };
+    assert_eq!(incident_runs_and_decision(&pool, another).await?, (1, None));
+    // Its run, and only its, waits for a worker.
+    let lease = Duration::from_secs(60);
+    let job = queue
+        .claim_next("AIInvestigation", "a-worker", lease)
+        .await?
+        .ok_or("a job")?;
+    assert_eq!(job.payload["runId"], json!(run_id.to_string()));
+    let next = queue
+        .claim_next("AIInvestigation", "a-worker", lease)
+        .await?;
+    assert!(next.is_none(), "{next:?}");
     Ok(())
 }

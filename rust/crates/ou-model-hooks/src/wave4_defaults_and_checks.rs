@@ -4,15 +4,18 @@
 //! All hooks in this module are registered via [`PgHookRegistry::register_additional`]
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
+use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     quote_table_ident, relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
     PgRow, UpdateBy,
 };
+use ou_security::disposable_email::{self, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
+use ou_security::email_domain_blocklist::{self, BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE};
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -34,9 +37,6 @@ pub const MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW: i64 = 30;
 
 /// Rolling window in minutes for `MonitorTest` rate limiting.
 pub const MONITOR_TEST_WINDOW_IN_MINUTES: i64 = 10;
-
-/// Maximum accepted-risk duration on `DataSecurityIssue` in days (`MAX_ACCEPTANCE_IN_DAYS`).
-pub const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 
 /// Reminder interval bounds in minutes: 1 minute to 1 year.
 pub const MIN_REMINDER_INTERVAL_MINUTES: i64 = 1;
@@ -118,8 +118,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "MetricRecordingRule",
     "LogRecordingRule",
     "TraceRecordingRule",
-    "HostCredentialProfile",
-    "DataStore",
     "IncidentCustomField",
     "AlertCustomField",
     "MonitorCustomField",
@@ -141,12 +139,10 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "DetectionRule",
     "SecurityEventDestination",
     "ThreatIntelFeed",
     "SecurityWatchlist",
     "SecurityWatchlistItem",
-    "DataSecurityIssue",
     "AutoRemediationRule",
     "CodeRepository",
     "Team",
@@ -201,11 +197,6 @@ pub fn register_wave4_hooks(
     for &table in RECORDING_RULE_TABLES {
         registry.register_additional(table, Arc::new(RecordingRuleHooks))?;
     }
-    registry.register_additional(
-        "HostCredentialProfile",
-        Arc::new(HostCredentialProfileHooks),
-    )?;
-    registry.register_additional("DataStore", Arc::new(DataStoreKeyDefaultHooks))?;
 
     for &(field_table, target_table) in CUSTOM_FIELD_TARGET_TABLES {
         registry.register_additional(
@@ -235,7 +226,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional("DetectionRule", Arc::new(DetectionRuleHooks))?;
     registry.register_additional(
         "SecurityEventDestination",
         Arc::new(SecurityEventDestinationHooks),
@@ -253,13 +243,12 @@ pub fn register_wave4_hooks(
             postgres: deps.postgres.clone(),
         }),
     )?;
-    registry.register_additional("DataSecurityIssue", Arc::new(DataSecurityIssueHooks))?;
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
     registry.register_additional("CodeRepository", Arc::new(CodeRepositoryHooks))?;
     registry.register_additional("Team", Arc::new(TeamBuiltInProtectionHooks))?;
     registry.register_additional("TeamOwnerUser", Arc::new(TeamOwnerBuiltInGuardHooks))?;
     registry.register_additional("TeamOwnerTeam", Arc::new(TeamOwnerBuiltInGuardHooks))?;
-    registry.register_additional("User", Arc::new(UserEmailChangeHooks))?;
+    registry.register_additional("User", Arc::new(UserEmailChangeHooks::default()))?;
     Ok(())
 }
 
@@ -598,6 +587,9 @@ impl ModelHooks for IncomingRequestSecretHooks {
     }
 }
 
+/// A project has one default AI agent: the one it runs on unless told otherwise.
+const AI_AGENT_DEFAULT: ProjectDefaultRow = ProjectDefaultRow::new("isDefault");
+
 #[derive(Debug, Default)]
 struct AIAgentHooks;
 
@@ -630,6 +622,16 @@ impl ModelHooks for AIAgentHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        AI_AGENT_DEFAULT.after_create(&ctx, &created).await?;
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
@@ -637,6 +639,17 @@ impl ModelHooks for AIAgentHooks {
     ) -> Result<OnUpdate, DbError> {
         assert_updated_component_key(&update_by.data, "an AI agent")?;
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        AI_AGENT_DEFAULT
+            .after_update(&ctx, &on_update.update_by, updated_ids)
+            .await
     }
 }
 
@@ -810,66 +823,80 @@ struct RecordingRuleHooks;
 impl ModelHooks for RecordingRuleHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if is_missing_str(create_by.data.get("outputMetricName")) {
             let name = extract_str(create_by.data.get("name")).unwrap_or_default();
+            let project_id = create_by
+                .data
+                .get("projectId")
+                .and_then(relation_id::read)
+                .or_else(|| create_by.props.normalized_tenant_id());
+            let taken = recording_rule_output_names(ctx, project_id).await?;
             create_by.data.insert(
                 "outputMetricName".to_string(),
-                Value::String(snake_case_metric_name(&name, 100)),
+                Value::String(unused_output_metric_name(&name, &taken)),
             );
         }
         Ok(OnCreate::new(create_by))
     }
 }
 
-#[derive(Debug, Default)]
-struct HostCredentialProfileHooks;
+/// `RECORDING_RULE_OUTPUT_METRIC_NAME_MAX_LENGTH`.
+const RECORDING_RULE_OUTPUT_NAME_LENGTH: usize = 64;
 
-#[async_trait]
-impl ModelHooks for HostCredentialProfileHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("authMethod")) {
-            let protocol = extract_str(create_by.data.get("protocol"))
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let default_method = if protocol.contains("ssh") {
-                "privateKey"
-            } else {
-                "password"
-            };
-            create_by.data.insert(
-                "authMethod".to_string(),
-                Value::String(default_method.to_string()),
-            );
+/// The metric a rule named `rule_name` writes when it names none (`generateOutputMetricName`):
+/// its name's, or the first of `name_2`, `name_3`... no other rule of the project writes. Two
+/// rules writing one metric would mix their data.
+fn unused_output_metric_name(rule_name: &str, taken: &HashSet<String>) -> String {
+    let made = snake_case_metric_name(rule_name, RECORDING_RULE_OUTPUT_NAME_LENGTH);
+    if !taken.contains(&made) {
+        return made;
+    }
+    let mut number = 2usize;
+    loop {
+        let suffix = format!("_{number}");
+        let start: String = made
+            .chars()
+            .take(RECORDING_RULE_OUTPUT_NAME_LENGTH - suffix.len())
+            .collect();
+        let candidate = format!("{}{suffix}", start.trim_end_matches('_'));
+        if !taken.contains(&candidate) {
+            return candidate;
         }
-        Ok(OnCreate::new(create_by))
+        number += 1;
     }
 }
 
-#[derive(Debug, Default)]
-struct DataStoreKeyDefaultHooks;
-
-#[async_trait]
-impl ModelHooks for DataStoreKeyDefaultHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("storeKey")) {
-            create_by.data.insert(
-                "storeKey".to_string(),
-                Value::String(format!("manual:{}", Uuid::new_v4())),
-            );
-        }
-        Ok(OnCreate::new(create_by))
+/// Every metric the project's metric, log and trace recording rules write
+/// (`getOutputMetricNamesInProject`), read as OneUptime: a made name must not be one of a rule its
+/// creator may not see.
+async fn recording_rule_output_names(
+    ctx: HookContext<'_>,
+    project_id: Option<String>,
+) -> Result<HashSet<String>, DbError> {
+    let mut names = HashSet::new();
+    let Some(project_id) = project_id else {
+        return Ok(names);
+    };
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let select = Map::from_iter([("outputMetricName".to_string(), Value::Bool(true))]);
+    for table in RECORDING_RULE_TABLES.iter().copied().filter_map(find_table) {
+        let query = Map::from_iter([("projectId".to_string(), Value::String(project_id.clone()))]);
+        let found = ctx
+            .service
+            .find_by(table, query, Some(&select), None, 0, 10_000, &root, false)
+            .await?;
+        names.extend(
+            found
+                .rows
+                .iter()
+                .filter_map(|row| extract_str(row.get("outputMetricName"))),
+        );
     }
+    Ok(names)
 }
 
 // ============================================================================
@@ -1522,45 +1549,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
 }
 
 #[derive(Debug, Default)]
-struct DetectionRuleHooks;
-
-#[async_trait]
-impl ModelHooks for DetectionRuleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("sigmaRuleYaml")) {
-            return Err(DbError::BadData("Sigma rule YAML is required.".to_string()));
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if update_by.data.contains_key("sigmaRuleYaml")
-            && is_missing_str(update_by.data.get("sigmaRuleYaml"))
-        {
-            return Err(DbError::BadData("Sigma rule YAML is required.".to_string()));
-        }
-        if update_by.data.get("isEnabled") == Some(&Value::Bool(true))
-            && ou_db_pg::find_column(ctx.table, "lastEvaluatedAt").is_some()
-            && !update_by.data.contains_key("lastEvaluatedAt")
-        {
-            update_by.data.insert(
-                "lastEvaluatedAt".to_string(),
-                Value::String(Utc::now().to_rfc3339()),
-            );
-        }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
 struct SecurityEventDestinationHooks;
 
 #[async_trait]
@@ -1897,92 +1885,6 @@ async fn refresh_watchlist_value_count(pool: &PgPool, wl_id: &str) -> Result<(),
 }
 
 #[derive(Debug, Default)]
-struct DataSecurityIssueHooks;
-
-#[async_trait]
-impl ModelHooks for DataSecurityIssueHooks {
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if update_by.props.is_root {
-            return Ok(OnUpdate::new(update_by));
-        }
-        let now = Utc::now();
-        if let Some(raw_status) = extract_str(update_by.data.get("status")) {
-            let status = raw_status.trim();
-            if status.eq_ignore_ascii_case("Accepted")
-                || status.eq_ignore_ascii_case("AcceptedRisk")
-            {
-                let reason = extract_str(update_by.data.get("acceptedReason"))
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if reason.is_empty() {
-                    return Err(DbError::BadData(
-                        "Say why the risk is accepted.".to_string(),
-                    ));
-                }
-                update_by
-                    .data
-                    .insert("acceptedReason".to_string(), Value::String(reason));
-                let until_str =
-                    extract_str(update_by.data.get("acceptedUntil")).ok_or_else(|| {
-                        DbError::BadData(
-                            "Choose the date the accepted risk expires on.".to_string(),
-                        )
-                    })?;
-                let until = DateTime::parse_from_rfc3339(until_str.trim())
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .map_err(|_| {
-                        DbError::BadData(
-                            "Choose the date the accepted risk expires on.".to_string(),
-                        )
-                    })?;
-                if until <= now {
-                    return Err(DbError::BadData(
-                        "An accepted risk expires in the future.".to_string(),
-                    ));
-                }
-                if until > now + ChronoDuration::days(MAX_ACCEPTANCE_IN_DAYS) {
-                    return Err(DbError::BadData(
-                        "A risk can be accepted for at most a year; accept it again when it expires."
-                            .to_string(),
-                    ));
-                }
-            } else {
-                update_by
-                    .data
-                    .insert("acceptedReason".to_string(), Value::Null);
-                update_by
-                    .data
-                    .insert("acceptedUntil".to_string(), Value::Null);
-            }
-            if !(status.eq_ignore_ascii_case("NotAnIssue")
-                || status.eq_ignore_ascii_case("Not an issue"))
-            {
-                update_by
-                    .data
-                    .insert("notAnIssueReason".to_string(), Value::Null);
-            }
-        } else if update_by.data.contains_key("acceptedReason")
-            || update_by.data.contains_key("acceptedUntil")
-        {
-            return Err(DbError::BadData(
-                "Accept the risk by setting the issue's status to Accepted, with a reason and an expiry date."
-                    .to_string(),
-            ));
-        } else if update_by.data.contains_key("notAnIssueReason") {
-            return Err(DbError::BadData(
-                "Say an issue is not an issue by setting its status to Not an issue, with the reason."
-                    .to_string(),
-            ));
-        }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
 struct AutoRemediationRuleHooks;
 
 fn validate_auto_remediation_rule(data: &PgRow) -> Result<(), DbError> {
@@ -2288,8 +2190,53 @@ fn read_email_field(val: &Value) -> Option<String> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+/// Where [`UserEmailChangeHooks`] reads the email domains a master admin
+/// blocked: `GlobalConfig.blockedEmailDomains` on a server, a list of its own
+/// in tests.
 #[derive(Debug, Default)]
-struct UserEmailChangeHooks;
+enum BlockedEmailDomains {
+    /// `GlobalConfig.blockedEmailDomains`, read when an address changes.
+    #[default]
+    GlobalConfig,
+    /// A list as a master admin types it.
+    #[cfg(test)]
+    Listed(Option<String>),
+}
+
+impl BlockedEmailDomains {
+    /// The list as typed (`GlobalConfig.blockedEmailDomains`), `None` when
+    /// none is.
+    async fn read(&self, ctx: HookContext<'_>) -> Result<Option<String>, DbError> {
+        match self {
+            Self::GlobalConfig => {
+                let Some(table) = find_table("GlobalConfig") else {
+                    return Ok(None);
+                };
+                let select =
+                    Map::from_iter([("blockedEmailDomains".to_string(), Value::Bool(true))]);
+                let mut root = InteractionProps::root();
+                root.ignore_hooks = true;
+                let found = ctx
+                    .service
+                    .find_by(table, Map::new(), Some(&select), None, 0, 1, &root, false)
+                    .await?;
+                Ok(found
+                    .rows
+                    .first()
+                    .and_then(|row| row.get("blockedEmailDomains"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string))
+            }
+            #[cfg(test)]
+            Self::Listed(list) => Ok(list.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct UserEmailChangeHooks {
+    blocked_email_domains: BlockedEmailDomains,
+}
 
 #[async_trait]
 impl ModelHooks for UserEmailChangeHooks {
@@ -2310,6 +2257,33 @@ impl ModelHooks for UserEmailChangeHooks {
                 if !is_empty {
                     return Err(DbError::BadData(
                         PENDING_EMAIL_NOT_WRITABLE_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
+        // OneUptime Cloud keeps no account at a disposable email service
+        // (`ou_security::disposable_email`), and no server one at a domain
+        // its master admin blocked (`ou_security::email_domain_blocklist`):
+        // an account's address is not changed to one, as no account signs up
+        // with one. OneUptime's own writes (root) are not asked; a master
+        // admin's are.
+        if !update_by.props.is_root {
+            if let Some(requested) = update_by.data.get("email").and_then(read_email_field) {
+                if disposable_email::is_refused_for_account(
+                    &requested,
+                    ctx.service.rbac().is_billing_enabled,
+                ) {
+                    return Err(DbError::BadData(
+                        DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string(),
+                    ));
+                }
+                let blocked = self.blocked_email_domains.read(ctx).await?;
+                if email_domain_blocklist::is_listed(
+                    &requested,
+                    &email_domain_blocklist::parse(blocked.as_deref()),
+                ) {
+                    return Err(DbError::BadData(
+                        BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE.to_string(),
                     ));
                 }
             }
@@ -2465,6 +2439,208 @@ mod tests {
             "value": { "monitorStepsInstanceArray": vec![json!({}); 101] }
         });
         assert!(assert_monitor_step_limit(Some(&too_many)).is_err());
+    }
+
+    /// What `UserEmailChangeHooks` says to `props` setting their address to
+    /// `email` (`{_type: "Email", value}` as the Dashboard sends it), on an
+    /// install that bills its projects (OneUptime Cloud) or not. The service
+    /// reaches no database (a pool that never connects): an answer that is
+    /// not a database error was given before any row was read.
+    async fn email_change(
+        email: Option<&str>,
+        props: InteractionProps,
+        is_billing_enabled: bool,
+    ) -> Result<Result<(), DbError>, Box<dyn std::error::Error>> {
+        email_change_with_blocked_domains(email, props, is_billing_enabled, None).await
+    }
+
+    /// The same, on a server whose master admin blocked `blocked_domains`
+    /// (as typed on Settings > Authentication).
+    async fn email_change_with_blocked_domains(
+        email: Option<&str>,
+        props: InteractionProps,
+        is_billing_enabled: bool,
+        blocked_domains: Option<&str>,
+    ) -> Result<Result<(), DbError>, Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(250))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let config = ou_db_pg::PgServiceConfig {
+            rbac: ou_db_pg::RbacEngine::new().with_billing_enabled(is_billing_enabled),
+            ..ou_db_pg::PgServiceConfig::default()
+        };
+        let service =
+            ou_db_pg::PgService::new(Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)), config);
+        let table = find_table("User").ok_or("no User table")?;
+        let mut data = Map::new();
+        data.insert("name".to_string(), json!("Ada"));
+        if let Some(email) = email {
+            data.insert(
+                "email".to_string(),
+                json!({ "_type": "Email", "value": email }),
+            );
+        }
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(PERSON));
+        let update_by = UpdateBy::new(query, data, props);
+        let ctx = HookContext {
+            service: &service,
+            table,
+        };
+        let hooks = UserEmailChangeHooks {
+            blocked_email_domains: BlockedEmailDomains::Listed(blocked_domains.map(str::to_string)),
+        };
+        Ok(hooks.on_before_update(ctx, update_by).await.map(|_| ()))
+    }
+
+    const PERSON: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn refused_as_disposable(answer: &Result<(), DbError>) -> bool {
+        matches!(answer, Err(DbError::BadData(m)) if m == DISPOSABLE_EMAIL_SIGN_UP_MESSAGE)
+    }
+
+    #[tokio::test]
+    async fn on_cloud_a_person_cannot_change_their_address_to_a_disposable_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        for email in [
+            "someone@euploading.com",
+            "Someone@Mail.GuerrillaMail.com",
+            "  someone@sharklasers.com. ",
+        ] {
+            let answer = email_change(Some(email), person.clone(), true).await?;
+            assert!(refused_as_disposable(&answer), "{email}: {answer:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn on_cloud_a_master_admin_cannot_give_an_account_a_disposable_address(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        let answer = email_change(Some("someone@euploading.com"), admin.clone(), true).await?;
+        assert!(refused_as_disposable(&answer), "{answer:?}");
+        // An everyday address is set at once, as before.
+        assert_eq!(
+            email_change(Some("someone@gmail.com"), admin, true).await?,
+            Ok(())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oneuptimes_own_writes_are_not_asked() -> Result<(), Box<dyn std::error::Error>> {
+        let answer = email_change(
+            Some("someone@euploading.com"),
+            InteractionProps::root(),
+            true,
+        )
+        .await?;
+        assert_eq!(answer, Ok(()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_update_that_leaves_the_address_alone_is_not_asked(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        assert_eq!(email_change(None, person, true).await?, Ok(()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_everyday_address_goes_on_to_be_held_until_it_is_confirmed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The hook goes on to read the account, which this service's pool
+        // cannot: the change was not refused for its domain.
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        let answer = email_change(Some("someone@gmail.com"), person, true).await?;
+        assert!(!refused_as_disposable(&answer), "{answer:?}");
+        assert!(answer.is_err(), "the hook read no account: {answer:?}");
+        Ok(())
+    }
+
+    fn refused_as_blocked(answer: &Result<(), DbError>) -> bool {
+        matches!(answer, Err(DbError::BadData(m)) if m == BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE)
+    }
+
+    #[tokio::test]
+    async fn an_address_is_not_changed_to_one_at_a_blocked_domain_on_any_server(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let blocked = Some("blocked-mail.test\nschool.test");
+        for is_billing_enabled in [true, false] {
+            for props in [
+                InteractionProps::for_user(PERSON, None::<String>),
+                InteractionProps::master_admin(Some(PERSON)),
+            ] {
+                for email in ["someone@blocked-mail.test", " Someone@Mail.School.TEST "] {
+                    let answer = email_change_with_blocked_domains(
+                        Some(email),
+                        props.clone(),
+                        is_billing_enabled,
+                        blocked,
+                    )
+                    .await?;
+                    assert!(refused_as_blocked(&answer), "{email}: {answer:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_disposable_address_is_refused_as_disposable_before_the_blocked_list(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        let answer = email_change_with_blocked_domains(
+            Some("someone@mailinator.com"),
+            admin,
+            true,
+            Some("mailinator.com"),
+        )
+        .await?;
+        assert!(refused_as_disposable(&answer), "{answer:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_blocked_list_leaves_other_addresses_and_oneuptimes_own_writes_alone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let blocked = Some("blocked-mail.test");
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        assert_eq!(
+            email_change_with_blocked_domains(
+                Some("someone@notblocked-mail.test"),
+                admin,
+                false,
+                blocked,
+            )
+            .await?,
+            Ok(())
+        );
+        assert_eq!(
+            email_change_with_blocked_domains(
+                Some("someone@blocked-mail.test"),
+                InteractionProps::root(),
+                false,
+                blocked,
+            )
+            .await?,
+            Ok(())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_self_hosted_server_lets_an_account_have_any_address(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        let answer = email_change(Some("someone@euploading.com"), admin, false).await?;
+        assert_eq!(answer, Ok(()));
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        let answer = email_change(Some("someone@euploading.com"), person, false).await?;
+        assert!(!refused_as_disposable(&answer), "{answer:?}");
+        Ok(())
     }
 
     #[test]

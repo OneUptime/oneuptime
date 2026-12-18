@@ -32,10 +32,6 @@ empty class, which no default is given to.
 {{- if and $valkey.enabled $valkey.master.persistence.enabled -}}
 {{- $all = append $all (dict "name" "valkey" "class" $valkey.master.persistence.storageClass "claim" (printf "data-%s-valkey-0" $release)) -}}
 {{- end -}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
-{{- if and $queueValkey.enabled (($queueValkey.master).persistence).enabled -}}
-{{- $all = append $all (dict "name" "valkey-queue" "class" $queueValkey.master.persistence.storageClass "claim" (printf "data-%s-valkey-queue-0" $release)) -}}
-{{- end -}}
 {{- if and .Values.vllm.enabled .Values.vllm.persistence.enabled -}}
 {{- $all = append $all (dict "name" "vllm" "class" .Values.vllm.persistence.storageClass "claim" (printf "data-%s-vllm-0" $release)) -}}
 {{- end -}}

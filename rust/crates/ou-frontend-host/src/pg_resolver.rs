@@ -429,19 +429,6 @@ WHERE s."_id" = $1
   )
 LIMIT 1"#;
 
-/// Whether a signed-in OneUptime user is an active accepted member of `projectId`.
-const PROJECT_MEMBER_ACCESS_SQL: &str = r#"
-SELECT EXISTS (
-  SELECT 1
-  FROM "TeamMember" tm
-  LEFT JOIN "Team" t ON t."_id" = tm."teamId"
-  WHERE tm."projectId" = $1
-    AND tm."userId" = $2
-    AND tm."hasAcceptedInvitation" = true
-    AND tm."deletedAt" IS NULL
-    AND (tm."teamId" IS NULL OR (t."_id" IS NOT NULL AND t."deletedAt" IS NULL))
-)"#;
-
 const STATUS_PAGE_SESSION_PURPOSE: &str = "status-page-session";
 const STATUS_PAGE_MASTER_PASSWORD_COOKIE_PREFIX: &str = "status-page-master-password-";
 const STATUS_PAGE_MASTER_PASSWORD_TYPE: &str = "status-page-master-password";
@@ -943,7 +930,8 @@ impl PgFrontendResolver {
 
     /// Evaluates full status-page read access (`StatusPageService.hasReadAccess`) for RSS and
     /// maintenance calendar requests: IP allowlist first, then public flag, then private user/SSO
-    /// session cookie, then master-password cookie, then signed-in project member / master admin.
+    /// session cookie, then master-password cookie. A OneUptime account is no reader of a
+    /// private page: not a member of its project, nor a master admin.
     async fn has_status_page_read_access(
         &self,
         page: &StatusPageFeedRow,
@@ -994,35 +982,9 @@ impl PgFrontendResolver {
         }
 
         // 2. Master password cookie (`status-page-master-password-{statusPageId}`).
-        if page.enable_master_password
+        Ok(page.enable_master_password
             && page.has_master_password
-            && verify_master_password_cookie(headers, page.id, signing_key, now_ms)
-        {
-            return Ok(true);
-        }
-
-        // 3. Signed-in OneUptime project member / master admin (`user-token` cookie or Bearer).
-        if let Some(token) = request_access_token(headers) {
-            if let Ok(claims) = self.auth.resolve_user_session(token).await {
-                if !matches!(self.auth.is_user_blocked(&claims.user_id).await, Ok(true)) {
-                    if claims.is_master_admin {
-                        return Ok(true);
-                    }
-                    if let Ok(user_uuid) = Uuid::parse_str(&claims.user_id) {
-                        let is_member: bool = sqlx::query_scalar(PROJECT_MEMBER_ACCESS_SQL)
-                            .bind(page.project_id)
-                            .bind(user_uuid)
-                            .fetch_one(&self.pool)
-                            .await?;
-                        if is_member {
-                            return Ok(true);
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(false)
+            && verify_master_password_cookie(headers, page.id, signing_key, now_ms))
     }
 
     async fn rss_data_inner(

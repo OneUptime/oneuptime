@@ -13,8 +13,8 @@ use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
 use moka::sync::Cache as SyncCache;
 use ou_schema_ir::{
-    ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor, PgTableDescriptor, CH_TABLES,
-    PG_TABLES,
+    is_after_create_column_kept_from_updates, ChColumnDescriptor, ChTableDescriptor,
+    PgColumnDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1800,9 +1800,11 @@ pub fn generate_openapi_spec(
                         create_required.push(serde_json::Value::String(col.name.to_string()));
                     }
                 }
+                // A column OneUptime keeps once the record exists is in the update schema once
+                // the record's update hooks move the record for it, as Node's service did.
                 let update_perms = effective_column_update_permissions(table, col);
                 if !should_exclude_api_for_permissions(update_perms)
-                    && col.server_owned != Some("after-create")
+                    && !is_after_create_column_kept_from_updates(table.table_name, col)
                 {
                     update_props.insert(col.name.to_string(), prop_schema);
                 }
@@ -2929,10 +2931,11 @@ mod tests {
         let schemas = &spec.document["components"]["schemas"];
         let paths = spec.document["paths"].as_object().ok_or("paths")?;
 
-        // A model's columns, by their declared types.
+        // A model's columns, by their declared types. The database holds a list place NOT NULL,
+        // so no read of one is ever null.
         assert_eq!(
             schemas["AlertSeverity"]["properties"]["order"]["type"],
-            json!(["integer", "null"])
+            json!("integer")
         );
         assert_eq!(
             schemas["DataAsset"]["properties"]["rowCount"]["type"],

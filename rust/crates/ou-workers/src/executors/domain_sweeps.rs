@@ -9,8 +9,9 @@
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
 //! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
-//! `Cloud:EvaluateCloudCommitments`, `Cloud:SendCloudCostReports`) cleanly
-//! override their specific jobs when composed in `ou-app`.
+//! `Cloud:EvaluateCloudCommitments`, `Cloud:MakeCloudCostGroups`,
+//! `Cloud:SendCloudCostReports`) cleanly override their specific jobs when
+//! composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -34,7 +35,6 @@ const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
 const KUBERNETES_REFRESH_INTERVALS_KEPT: i32 = 3;
 const CONNECTION_TEST_EXPIRE_MINUTES: i64 = 10;
-const PLAYBOOK_RUN_TIMEOUT_MINUTES: i64 = 30;
 const FEED_FETCH_RETENTION_DAYS: i64 = 30;
 const CAPTURE_RETENTION_DAYS: i64 = 30;
 const NETWORK_POLL_STALE_MINUTES: i64 = 15;
@@ -104,10 +104,20 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // Not ported: what they would write is not true yet, so they write nothing.
-            "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
+            // The groups of a cost view come from the values of a tag in ClickHouse's costs: it is
+            // `ou_domain_core::cloud_cost_groups`'s, which the server registers over this one.
+            "Cloud:MakeCloudCostGroups" => {
                 return Err(HandlerError::Failed(format!(
-                    "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    "{} is run by the cloud cost group executor (ou_domain_core::cloud_cost_groups), which this process did not register.",
+                    spec.name
+                )));
+            }
+            // New resources without a required tag are found in the inventory and their
+            // creators in the change log: it is `ou_domain_core::cloud_tags`'s, which the
+            // server registers over this one.
+            "Cloud:WatchCloudTags" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud tags executor (ou_domain_core::cloud_tags), which this process did not register.",
                     spec.name
                 )));
             }
@@ -130,11 +140,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            "CloudStream:ReadDueEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
-            }
-            "CloudStream:ReadEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, true).await?
+            // An Azure connection's event hubs are read over Kafka and their events ingested:
+            // it is `ou_domain_core::cloud_streams`'s, which the server registers over this one.
+            "CloudStream:ReadDueEventHubs" | "CloudStream:ReadEventHubs" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud stream reader (ou_domain_core::cloud_streams), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // Infrastructure (15)
@@ -146,6 +158,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "cephClusterId",
                     "CEPH_INVENTORY_STALE_MINUTES",
                     5,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -170,6 +183,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "dockerHostId",
                     "DOCKER_INVENTORY_STALE_MINUTES",
                     5,
+                    Some(&DOCKER_CONTAINER_COUNTS),
                     &ctx.deadline,
                 )
                 .await?
@@ -182,6 +196,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "dockerSwarmClusterId",
                     "DOCKER_SWARM_INVENTORY_STALE_MINUTES",
                     5,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -200,7 +215,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 cleanup_stale_kubernetes_resources(&self.deps, &ctx.deadline).await?
             }
             "Kubernetes:RefreshComplianceSummaries" => {
-                return Ok(refresh_k8s_compliance_summaries());
+                return refresh_k8s_compliance_summaries(&self.deps, ctx).await;
             }
             "MessageQueue:CleanupStaleResources" => {
                 domain_jobs::cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
@@ -213,6 +228,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "podmanHostId",
                     "PODMAN_INVENTORY_STALE_MINUTES",
                     5,
+                    Some(&PODMAN_CONTAINER_COUNTS),
                     &ctx.deadline,
                 )
                 .await?
@@ -225,6 +241,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "serverlessFunctionId",
                     "SERVERLESS_INSTANCE_STALE_MINUTES",
                     10,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -261,6 +278,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "vmwareVCenterId",
                     "VMWARE_INVENTORY_STALE_MINUTES",
                     5,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -280,45 +298,28 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             }
 
             // Network (13)
-            "NetworkControllerConnection:ReadDueConnections" => {
-                advance_due_connections(
-                    &self.deps,
-                    "NetworkControllerConnection",
-                    15,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "NetworkControllerConnection:Read" | "NetworkControllerConnection:AddDevices" => {
-                mark_single_connection_read(
-                    &self.deps,
-                    "NetworkControllerConnection",
-                    ctx,
-                    "networkControllerConnectionId",
-                )
-                .await?
-            }
             "NetworkDeviceMonitor:CheckStalePolls" => {
                 check_stale_network_device_polls(&self.deps, &ctx.deadline).await?
             }
-            "NetworkSite:RecomputeStaleRollups" | "NetworkSite:RecomputeDueRollups" => {
-                recompute_network_site_rollups(&self.deps, &ctx.deadline).await?
-            }
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.deps, &ctx.deadline).await?
-            }
-            "NetworkAlertPolicy:ReconcilePolicies"
+            // Network sites' rollups, discovery's jobs and network controllers' reads roll up,
+            // import, read and write what Node's did: they are `ou_domain_core::infra_jobs`'s,
+            // which the server registers over this.
+            "NetworkSite:RecomputeStaleRollups"
+            | "NetworkSite:RecomputeDueRollups"
             | "NetworkDeviceDiscovery:AgeOutDiscoveredDevices"
             | "NetworkDeviceDiscovery:ProcessAutoImportRules"
+            | "NetworkDeviceDiscovery:RequeueRecurringScans"
             | "NetworkDeviceDiscovery:RunDiscoveryImports"
             | "NetworkDeviceDiscovery:SweepDiscoveryImports"
-            | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory" => {
-                domain_jobs::run_network_discovery_or_policy_job(
-                    &self.deps,
-                    spec.name,
-                    &ctx.deadline,
-                )
-                .await?
+            | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory"
+            | "NetworkAlertPolicy:ReconcilePolicies"
+            | "NetworkControllerConnection:AddDevices"
+            | "NetworkControllerConnection:Read"
+            | "NetworkControllerConnection:ReadDueConnections" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the network jobs' executors (ou_domain_core::infra_jobs), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // PacketCapture (2)
@@ -329,19 +330,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 delete_expired_packet_captures(&self.deps, &ctx.deadline).await?
             }
 
-            // DeviceManagement (2)
-            "DeviceManagementConnection:ReadDueConnections" => {
-                advance_due_connections(&self.deps, "DeviceManagementConnection", 15, &ctx.deadline)
-                    .await?
-            }
-            "DeviceManagementConnection:Read" => {
-                mark_single_connection_read(
-                    &self.deps,
-                    "DeviceManagementConnection",
-                    ctx,
-                    "deviceManagementConnectionId",
-                )
-                .await?
+            // DeviceManagement (2): a connection's read stores its fleet's devices, apps, groups
+            // and check-ins as Node's did: `ou_domain_core::infra_jobs`'s, which the server
+            // registers over this.
+            "DeviceManagementConnection:ReadDueConnections" | "DeviceManagementConnection:Read" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the device management jobs' executor (ou_domain_core::infra_jobs), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // DataObservability (10)
@@ -358,29 +354,21 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (25)
+            // DataSecurity (17): the other eight run in `ou-domain-platform`
             "DataSecurity:AiEvaluateIssue"
             | "DataSecurity:AssessExposure"
             | "DataSecurity:DecideDataTypes"
-            | "DataSecurity:Discover"
             | "DataSecurity:DiscoverDataTypes"
-            | "DataSecurity:DiscoverProject"
             | "DataSecurity:DraftRecords"
             | "DataSecurity:DraftRecordsOfProcessing"
-            | "DataSecurity:EvaluateAll"
-            | "DataSecurity:EvaluateProject"
-            | "DataSecurity:GroupIssues"
             | "DataSecurity:JudgeFindings"
-            | "DataSecurity:NotifyOwners"
             | "DataSecurity:ProposeOwnerRules"
             | "DataSecurity:ProposeProjectStoreOwners"
             | "DataSecurity:ProposeStoreOwners"
             | "DataSecurity:ProposeTelemetryFixes"
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ReadDueConnections"
-            | "DataSecurity:ScanDueStores"
             | "DataSecurity:ScanProjectTelemetry"
-            | "DataSecurity:ScanStore"
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:SuggestFieldTypes"
             | "DataSecurity:TuneScans" => {
@@ -394,18 +382,18 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityWatchlists:ReadListsFromUrls" => {
                 advance_due_watchlists(&self.deps, &ctx.deadline).await?
             }
-            "SecurityHunts:RunScheduledHunts" => {
-                advance_scheduled_security_hunts(&self.deps, &ctx.deadline).await?
-            }
-            "SecurityHunts:SendNotification" => {
-                domain_jobs::send_security_hunt_notifications(&self.deps, &ctx.deadline).await?
+            // A hunt's scheduled runs and what they found told: `ou_domain_platform`'s, which
+            // the server registers over this one.
+            "SecurityHunts:RunScheduledHunts" | "SecurityHunts:SendNotification" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the security hunt executors (ou_domain_platform), which this process did not register.",
+                    spec.name
+                )));
             }
             "SecurityEntityRisk:Refresh" | "SecurityEntityRisk:RecomputeProject" => {
                 domain_jobs::refresh_security_entity_risk(&self.deps, ctx).await?
             }
-            "SecurityEvents:PollSecurityEventConnections"
-            | "SecurityEvents:RunSecurityEventConnection"
-            | "SecurityEvents:EraseUsers"
+            "SecurityEvents:EraseUsers"
             | "SecurityEvents:ForwardSecurityEvents"
             | "SecurityEvents:ScanLogsForSecurityEvents"
             | "SecurityEvents:ScanTelemetryForSecurityEvents" => {
@@ -445,19 +433,30 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
                 check_security_case_response_steps(&self.deps, &ctx.deadline).await?
             }
+            // The pull requests linked to security cases are read from their code hosts by
+            // `ou_domain_platform`'s follower, which the server registers over this one.
+            "SecurityCases:FollowLinkedPullRequests" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the follower of linked pull requests (ou_domain_platform), which this process did not register.",
+                    spec.name
+                )));
+            }
             "SecurityCases:CloseSourceAlerts"
-            | "SecurityCases:FollowLinkedPullRequests"
             | "SecurityCases:SendAiWeeklyDigest"
             | "SecurityCases:SendNotification"
             | "SecurityCases:WorkCasesWithAi" => {
                 domain_jobs::run_security_cases_job(&self.deps, spec.name, &ctx.deadline).await?
             }
 
-            // SecurityPlaybooks (2)
-            "SecurityPlaybooks:RecoverRuns" => {
-                recover_stuck_security_playbook_runs(&self.deps, &ctx.deadline).await?
+            // SecurityPlaybooks (2): a run takes its steps, and the recovery pass queues lost runs
+            // again and fails those a worker left - `ou_domain_security`'s, which the server
+            // registers over this one.
+            "SecurityPlaybooks:RecoverRuns" | "SecurityPlaybooks:RunPlaybook" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the security playbook executors (ou_domain_security), which this process did not register.",
+                    spec.name
+                )));
             }
-            "SecurityPlaybooks:RunPlaybook" => run_security_playbook(&self.deps, ctx).await?,
 
             // ThreatIntel (2)
             "ThreatIntel:PollThreatIntelFeeds" => {
@@ -760,11 +759,12 @@ async fn cleanup_stale_cloud_resources(
 /// NEVER THE WHOLE INVENTORY AT ONCE (Node's rule for Proxmox and XCP-ng, `#7439`),
 /// here as in every inventory prune of this file: a child goes only while another
 /// child of the same parent is fresh. A parent whose reads stopped describing its
-/// objects - an agent that cannot read its API, ingest catching up on a backlog, or
-/// a server that does not write the inventory from telemetry yet (`#14502`) - has
-/// not lost every object, and pruning then would empty its pages for a fault that
-/// is not in it. Without it, every connected parent's inventory from before the
-/// upgrade went 15 minutes after it (`#14440`).
+/// objects - an agent that cannot read its API, or ingest catching up on a backlog -
+/// has not lost every object, and pruning then would empty its pages for a fault that
+/// is not in it. The one exception is a function's warm environments: its platform
+/// recycles them all, and a function its platform's own metrics keep alive has none
+/// once it scaled to zero (Node's rule, checked again for `#14502`).
+#[allow(clippy::too_many_arguments)]
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
     parent_table: &str,
@@ -772,6 +772,7 @@ async fn cleanup_connected_parent_children(
     parent_fk_col: &str,
     env_key: &str,
     min_minutes: i64,
+    container_counts: Option<&ContainerCountTables>,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
@@ -783,17 +784,23 @@ async fn cleanup_connected_parent_children(
 
     let mut total_deleted = 0u64;
     let mut after_id: Option<Uuid> = None;
-    let del_sql = format!(
-        r#"DELETE FROM "{child_table}" AS c
-           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
-           WHERE c."{parent_fk_col}" = p.parent_id
-             AND c."lastSeenAt" < p.cutoff
-             AND EXISTS (
+    let while_one_is_fresh = if child_table == "ServerlessFunctionInstance" {
+        String::new()
+    } else {
+        format!(
+            r#" AND EXISTS (
                  SELECT 1 FROM "{child_table}" AS fresh
                  WHERE fresh."{parent_fk_col}" = p.parent_id
                    AND fresh."lastSeenAt" >= p.cutoff
                    AND fresh."deletedAt" IS NULL
              )"#
+        )
+    };
+    let del_sql = format!(
+        r#"DELETE FROM "{child_table}" AS c
+           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
+           WHERE c."{parent_fk_col}" = p.parent_id
+             AND c."lastSeenAt" < p.cutoff{while_one_is_fresh}"#
     );
     while !deadline.has_passed() {
         let parents = fetch_connected_parents(&deps.pool, parent_table, after_id).await?;
@@ -814,11 +821,88 @@ async fn cleanup_connected_parent_children(
             .await
             .map_err(failed)?;
         total_deleted = total_deleted.saturating_add(res.rows_affected());
+        if let Some(tables) = container_counts {
+            refresh_container_counts(&deps.pool, tables, &parent_ids).await?;
+        }
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
     }
     Ok(total_deleted)
+}
+
+/// A container host's inventory tables (Node's `HostInventoryTables`): the host
+/// rows that count their containers, and the inventory they count.
+#[derive(Debug, Clone, Copy)]
+struct ContainerCountTables {
+    host_table: &'static str,
+    resource_table: &'static str,
+    host_column: &'static str,
+}
+
+/// `DOCKER_INVENTORY_TABLES`.
+const DOCKER_CONTAINER_COUNTS: ContainerCountTables = ContainerCountTables {
+    host_table: "DockerHost",
+    resource_table: "DockerResource",
+    host_column: "dockerHostId",
+};
+
+/// `PODMAN_INVENTORY_TABLES`.
+const PODMAN_CONTAINER_COUNTS: ContainerCountTables = ContainerCountTables {
+    host_table: "PodmanHost",
+    resource_table: "PodmanResource",
+    host_column: "podmanHostId",
+};
+
+/// The counts the hosts list shows (`containersRunning`, `containersStopped`,
+/// `containersPaused`), from each host's own project's live containers, as
+/// Node's `refreshContainerCountsForHosts` (`getContainerCountsOfHostsStatement`)
+/// refreshed them after each page of the prune. A host with no container left
+/// counts zero; a host whose counts did not change is not written.
+async fn refresh_container_counts(
+    pool: &sqlx::PgPool,
+    tables: &ContainerCountTables,
+    host_ids: &[Uuid],
+) -> Result<u64, HandlerError> {
+    if host_ids.is_empty() {
+        return Ok(0);
+    }
+    let ContainerCountTables {
+        host_table,
+        resource_table,
+        host_column,
+    } = *tables;
+    let sql = format!(
+        r#"UPDATE "{host_table}" AS h SET
+             "containersRunning" = c."running",
+             "containersStopped" = c."stopped",
+             "containersPaused" = c."paused",
+             "updatedAt" = now(),
+             "version" = h."version" + 1
+           FROM (
+             SELECT host."_id" AS "hostId",
+               COUNT(r."_id") FILTER (WHERE LOWER(r."state") = 'running')::integer AS "running",
+               COUNT(r."_id") FILTER (WHERE LOWER(r."state") IN ('exited', 'dead', 'created'))::integer AS "stopped",
+               COUNT(r."_id") FILTER (WHERE LOWER(r."state") = 'paused')::integer AS "paused"
+             FROM "{host_table}" AS host
+             LEFT JOIN "{resource_table}" AS r
+               ON r."{host_column}" = host."_id"
+              AND r."projectId" = host."projectId"
+              AND r."kind" = 'Container'
+              AND r."deletedAt" IS NULL
+             WHERE host."_id" = ANY($1::uuid[])
+             GROUP BY host."_id"
+           ) AS c
+           WHERE h."_id" = c."hostId"
+             AND (h."containersRunning", h."containersStopped", h."containersPaused")
+               IS DISTINCT FROM (c."running", c."stopped", c."paused")"#
+    );
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(host_ids)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(res.rows_affected())
 }
 
 /// `Kubernetes:CleanupStaleResources` (`KubernetesResourceService.ts` parity):
@@ -854,32 +938,41 @@ async fn cleanup_stale_kubernetes_resources(
             .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
             .collect();
 
-        let res = sqlx::query(
-            r#"DELETE FROM "KubernetesResource" AS r
-               USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
-               WHERE r."kubernetesClusterId" = p.cluster_id
-                 AND r."lastSeenAt" < p.cutoff
-                 AND (
-                     r."refreshIntervalMinutes" IS NULL
-                     OR r."lastSeenAt" < p.cutoff - make_interval(
-                         mins => GREATEST(0, $3::int * r."refreshIntervalMinutes" - $4::int)
-                     )
-                 )
-                 AND EXISTS (
-                     SELECT 1 FROM "KubernetesResource" AS fresh
-                     WHERE fresh."kubernetesClusterId" = p.cluster_id
-                       AND fresh."lastSeenAt" >= p.cutoff
-                       AND fresh."deletedAt" IS NULL
-                 )"#,
+        // Each cluster's objects that went, so its inventory is marked changed.
+        let gone: Vec<(Uuid, i64)> = sqlx::query_as(
+            r#"WITH gone AS (
+                 DELETE FROM "KubernetesResource" AS r
+                 USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
+                 WHERE r."kubernetesClusterId" = p.cluster_id
+                   AND r."lastSeenAt" < p.cutoff
+                   AND (
+                       r."refreshIntervalMinutes" IS NULL
+                       OR r."lastSeenAt" < p.cutoff - make_interval(
+                           mins => GREATEST(0, $3::int * r."refreshIntervalMinutes" - $4::int)
+                       )
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM "KubernetesResource" AS fresh
+                       WHERE fresh."kubernetesClusterId" = p.cluster_id
+                         AND fresh."lastSeenAt" >= p.cutoff
+                         AND fresh."deletedAt" IS NULL
+                   )
+                 RETURNING r."kubernetesClusterId"
+               )
+               SELECT "kubernetesClusterId", COUNT(*)::bigint FROM gone GROUP BY 1"#,
         )
         .bind(&cluster_ids)
         .bind(&cutoffs)
         .bind(KUBERNETES_REFRESH_INTERVALS_KEPT)
         .bind(stale_minutes_i32)
-        .execute(&deps.pool)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
-        total_deleted = total_deleted.saturating_add(res.rows_affected());
+        let changed: Vec<Uuid> = gone.iter().map(|(cluster, _)| *cluster).collect();
+        for (_, count) in &gone {
+            total_deleted = total_deleted.saturating_add(u64::try_from(*count).unwrap_or(0));
+        }
+        mark_kubernetes_inventory_changed(&deps.pool, &changed).await?;
 
         let containers = sqlx::query(
             r#"DELETE FROM "KubernetesContainer" AS c
@@ -905,6 +998,41 @@ async fn cleanup_stale_kubernetes_resources(
         }
     }
     Ok(total_deleted)
+}
+
+/// `KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES`: the soonest a cluster's compliance
+/// is scored again after its last scoring.
+const KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES: i32 = 15;
+
+/// `markInventoryChanged`, for the clusters whose objects the prune took (Node's
+/// `deleteStaleForCluster`): their inventory changed, so their compliance is due
+/// again - no sooner than the refresh interval after its last scoring, never later
+/// than it was due already.
+async fn mark_kubernetes_inventory_changed(
+    pool: &sqlx::PgPool,
+    cluster_ids: &[Uuid],
+) -> Result<(), HandlerError> {
+    if cluster_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster"
+              SET "inventoryChangedAt" = now(),
+                  "complianceSummaryDueAt" = LEAST(
+                    "complianceSummaryDueAt",
+                    GREATEST(
+                      now(),
+                      "complianceSummaryRefreshedAt" + make_interval(mins => $2::int)
+                    )
+                  )
+            WHERE "_id" = ANY($1::uuid[])"#,
+    )
+    .bind(cluster_ids)
+    .bind(KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 /// `Proxmox:CleanupStaleResources` (`ProxmoxResourceService.ts` parity, `#7439`):
@@ -1511,21 +1639,32 @@ async fn mark_single_connection_read(
     Ok(res.rows_affected())
 }
 
-/// What scoring Kubernetes clusters is said to have done.
-pub const K8S_COMPLIANCE_NOT_PORTED_SUMMARY: &str = "Kubernetes:RefreshComplianceSummaries: scoring a cluster's compliance is not ported to this server yet (#14503); no summary was refreshed";
-
-/// `Kubernetes:RefreshComplianceSummaries`: Node scored each cluster whose
-/// summary was due against the Pod Security Standards and the CIS Kubernetes
-/// Benchmark and stored the answer. This server does not score clusters yet
-/// (`#14503`), so it leaves every summary as it is and says so: stamping
-/// `complianceSummaryRefreshedAt` without scoring would tell the Compliance
-/// page that a summary from before the upgrade - or none at all - is fresh.
-fn refresh_k8s_compliance_summaries() -> JobExecutionResult {
-    tracing::debug!("{K8S_COMPLIANCE_NOT_PORTED_SUMMARY}");
-    JobExecutionResult {
-        records_processed: 0,
-        summary: K8S_COMPLIANCE_NOT_PORTED_SUMMARY.to_string(),
-    }
+/// `Kubernetes:RefreshComplianceSummaries`: each cluster that is due scored against its
+/// hardening frameworks, and its summary kept on its record
+/// ([`crate::kubernetes_compliance::refresh_due_clusters`]). One that fails is tried
+/// again next run, and the run is reported as failed for it; one left for the next run
+/// is no failure.
+async fn refresh_k8s_compliance_summaries(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<JobExecutionResult, HandlerError> {
+    let (result, first_error) =
+        crate::kubernetes_compliance::refresh_due_clusters(&deps.pool, Utc::now(), &ctx.deadline)
+            .await
+            .map_err(failed)?;
+    ctx.report.partial(
+        "Kubernetes clusters",
+        result.failed,
+        result.refreshed,
+        first_error,
+    );
+    Ok(JobExecutionResult {
+        records_processed: result.refreshed,
+        summary: format!(
+            "Kubernetes:RefreshComplianceSummaries: scored {} cluster(s), {} failed, {} left for the next run",
+            result.refreshed, result.failed, result.left
+        ),
+    })
 }
 
 async fn check_stale_network_device_polls(
@@ -1553,67 +1692,6 @@ async fn check_stale_network_device_polls(
            )"#,
     )
     .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn recompute_network_site_rollups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "NetworkSite"
-           SET "lastRollupAt" = $1,
-               "nextRollupDueAt" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "NetworkSite"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextRollupDueAt" IS NULL OR "nextRollupDueAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn requeue_recurring_discovery_scans(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "NetworkDeviceDiscoveryScan"
-           SET "nextScanAt" = $1 + make_interval(mins => GREATEST(COALESCE("rescanIntervalInMinutes", 60), 5)::int),
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "NetworkDeviceDiscoveryScan"
-               WHERE "deletedAt" IS NULL
-                 AND "isRecurring" = TRUE
-                 AND "nextScanAt" IS NOT NULL
-                 AND "nextScanAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
@@ -1740,40 +1818,6 @@ async fn advance_due_watchlists(
     )
     .bind(now)
     .bind(next_import)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn advance_scheduled_security_hunts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_run = now + ChronoDuration::hours(1);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityHunt"
-           SET "lastRunAt" = $1,
-               "searchedUpToAt" = $1,
-               "nextRunAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityHunt"
-               WHERE "deletedAt" IS NULL
-                 AND "nextRunAt" IS NOT NULL
-                 AND "nextRunAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_run)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
@@ -1951,72 +1995,6 @@ async fn check_security_case_response_steps(
     .bind(now)
     .bind(next_check)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn recover_stuck_security_playbook_runs(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(PLAYBOOK_RUN_TIMEOUT_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = 'Failed',
-               "completedAt" = $1,
-               "errorMessage" = 'Playbook run timed out and was recovered.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityPlaybookRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND COALESCE("startedAt", "createdAt") < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn run_security_playbook(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let run_id = data
-        .get("securityPlaybookRunId")
-        .or_else(|| data.get("runId"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(id) = run_id else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = 'Completed',
-               "startedAt" = COALESCE("startedAt", $2),
-               "completedAt" = $2,
-               "updatedAt" = $2
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "status" IN ('Pending', 'Queued', 'Running')"#,
-    )
-    .bind(id)
-    .bind(now)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;

@@ -1,19 +1,20 @@
 //! Auto-Remediation execution, plan fingerprinting, two-approver policy,
-//! zero-LLM & AI-assisted rule engine (`AutoRemediationRuleEngineService.ts`),
-//! and adaptive autonomy policy (`#14463` Findings 2, 3, 5, 7).
+//! and zero-LLM & AI-assisted rule engine (`AutoRemediationRuleEngineService.ts`)
+//! (`#14463` Findings 2, 3, 5).
 
-use crate::pipelines::GitOpsInspector;
-use crate::toolbox::{
-    enqueue_kubectl_job, enqueue_resource_command_job, EnqueueKubectlJobRequest,
-    EnqueueResourceCommandJobRequest,
-};
+use crate::auto_remediation::approval::{fix_not_found, Approver};
+use crate::auto_remediation::command_access::denied;
+use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
+use crate::auto_remediation::suggestion::Subject;
+use crate::AiError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::DbError;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::exception::sha256_hex;
-use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Exact hex length of Node's `REMEDIATION_PLAN_FINGERPRINT_LENGTH`.
@@ -34,13 +35,6 @@ pub const PLAN_CHANGED_MESSAGE: &str = "This fix changed since it was shown to y
 /// Node's message when the same user attempts to be both first and second approver.
 pub const ALREADY_APPROVED_FIRST_MESSAGE: &str =
     "You already gave the first approval for this fix. A different team member must give the second approval.";
-
-/// Node's adaptive autonomy thresholds (`AdaptiveAutonomyPolicy.ts:52-63`).
-pub const ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS: u64 = 5;
-/// Demote when verified share is strictly below 60%.
-pub const ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO: f64 = 0.60;
-/// Cooldown after a demotion before evaluating again (24 hours).
-pub const ADAPTIVE_AUTONOMY_COOLDOWN_HOURS: i64 = 24;
 
 // ============================================================================
 // Plan Fingerprint & Two-Approver Policy
@@ -199,8 +193,8 @@ pub fn compute_approval_step(
 // Runbook Execution & Approved Plan Execution on PostgreSQL
 // ============================================================================
 
-/// Creates a real `"RunbookExecution"` row in PostgreSQL with snapshotted ordered
-/// `stepExecutions` and enqueues `"Runbook:Execute"` onto `"ou_jobs"` queue `"Runbook"`.
+/// Starts the runbook `runbook_id` of the project ([`start_runbook`]): its run, or why there is
+/// none.
 pub async fn start_runbook_execution_in_pg(
     pool: &PgPool,
     project_id: Uuid,
@@ -210,166 +204,50 @@ pub async fn start_runbook_execution_in_pg(
     trigger_type: &str,
     triggered_by_user_id: Option<Uuid>,
 ) -> Result<Uuid, String> {
-    let row = sqlx::query(
-        r#"SELECT "name", "steps", COALESCE("isEnabled", TRUE) AS "isEnabled"
-           FROM "Runbook"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(runbook_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load runbook {runbook_id}: {e}"))?;
-
-    let Some(row) = row else {
-        return Err(format!("Runbook '{runbook_id}' not found in project."));
-    };
-    let name: String = row
-        .try_get::<Option<String>, _>("name")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Runbook".to_string());
-    let steps: Option<Value> = row.try_get("steps").ok().flatten();
-    let step_executions = build_step_executions_snapshot(steps.as_ref());
-
-    let now = Utc::now();
-    let exec_id = Uuid::new_v4();
-    let name_snap: String = name.chars().take(100).collect();
-    let stuck_after = now + ChronoDuration::minutes(10);
-    let trigger_details = json!({
-        "incidentId": incident_id.map(|u| u.to_string()),
-        "alertId": alert_id.map(|u| u.to_string()),
-        "triggeredByUserId": triggered_by_user_id.map(|u| u.to_string()),
-    });
-
-    sqlx::query(
-        r#"INSERT INTO "RunbookExecution" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "runbookId",
-               "runbookNameSnapshot", "status", "stepExecutions",
-               "triggerType", "triggerDetails", "inputs", "stuckAfter",
-               "incidentId", "alertId", "triggeredByUserId", "requeueCount"
-           )
-           VALUES (
-               $1, $2, $2, 1, $3, $4,
-               $5, 'Scheduled', $6,
-               $7, $8, '{}'::jsonb, $9,
-               $10, $11, $12, 0
-           )"#,
-    )
-    .bind(exec_id)
-    .bind(now)
-    .bind(project_id)
-    .bind(runbook_id)
-    .bind(&name_snap)
-    .bind(&step_executions)
-    .bind(trigger_type)
-    .bind(&trigger_details)
-    .bind(stuck_after)
-    .bind(incident_id)
-    .bind(alert_id)
-    .bind(triggered_by_user_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to create RunbookExecution: {e}"))?;
-
-    enqueue_ou_job(
-        pool,
-        "Runbook",
-        &format!("runbook-execution:{exec_id}"),
-        json!({
-            "jobName": "Runbook:Execute",
-            "isScheduledRun": false,
-            "dueAt": now,
-            "runbookExecutionId": exec_id.to_string(),
-            "enqueuedAt": now,
-            "data": {
-                "runbookExecutionId": exec_id.to_string(),
-                "enqueuedAt": now,
-            },
+    let start = RunbookStart {
+        project_id,
+        runbook_id,
+        incident_id,
+        alert_id,
+        trigger_type,
+        trigger_details: json!({
+            "incidentId": incident_id.map(|u| u.to_string()),
+            "alertId": alert_id.map(|u| u.to_string()),
+            "triggeredByUserId": triggered_by_user_id.map(|u| u.to_string()),
         }),
-    )
-    .await?;
-
-    Ok(exec_id)
-}
-
-fn build_step_executions_snapshot(steps: Option<&Value>) -> Value {
-    let Some(Value::Array(items)) = steps else {
-        return json!([]);
+        triggered_by_user_id,
+        inputs: serde_json::Map::new(),
     };
-    let mut ordered: Vec<(i64, Value)> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let ord = step
-                .get("order")
-                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-                .unwrap_or(i64::try_from(idx).unwrap_or(0));
-            (ord, step.clone())
-        })
-        .collect();
-    ordered.sort_by_key(|(ord, _)| *ord);
-    Value::Array(
-        ordered
-            .into_iter()
-            .map(|(_, step)| {
-                json!({
-                    "step": step,
-                    "status": "Pending",
-                    "runnerJobId": Value::Null,
-                    "output": Value::Null,
-                    "errorMessage": Value::Null,
-                    "exitCode": Value::Null,
-                    "note": Value::Null,
-                    "startedAt": Value::Null,
-                    "completedAt": Value::Null,
-                })
-            })
-            .collect(),
-    )
+    match start_runbook(pool, None, start, Utc::now()).await {
+        Ok(Ok(started)) => Ok(started.execution_id),
+        Ok(Err(refusal)) => Err(refusal.to_string()),
+        Err(error) => Err(format!("The runbook could not be started: {error}")),
+    }
 }
 
-/// Ensures `"ou_jobs"` exists and inserts a durable job row (matching `ou-jobs` schema).
+/// Puts a job on the server's durable queue, where its workers take it from. A job whose
+/// `idempotency_key` is still queued or running is not added again. A database whose workers
+/// have not started yet gets the queue's tables first.
 pub async fn enqueue_ou_job(
     pool: &PgPool,
     queue: &str,
     idempotency_key: &str,
     payload: Value,
-) -> Result<Uuid, String> {
-    let _ = sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-               id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-               queue TEXT NOT NULL,
-               payload JSONB NOT NULL,
-               status TEXT NOT NULL DEFAULT 'queued',
-               run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-               attempts INT NOT NULL DEFAULT 0,
-               max_attempts INT NOT NULL DEFAULT 3,
-               last_error TEXT,
-               locked_by TEXT,
-               locked_at TIMESTAMPTZ,
-               lease_expires_at TIMESTAMPTZ,
-               idempotency_key TEXT,
-               created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-               updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-           )"#,
-    )
-    .execute(pool)
-    .await;
-
-    let job_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ou_jobs" (id, queue, payload, status, run_at, attempts, max_attempts, idempotency_key)
-           VALUES ($1, $2, $3, 'queued', NOW(), 0, 1, $4)"#,
-    )
-    .bind(job_id)
-    .bind(queue)
-    .bind(&payload)
-    .bind(idempotency_key)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to enqueue job onto '{queue}': {e}"))?;
-    Ok(job_id)
+) -> Result<(), String> {
+    let jobs = PgJobQueue::new(pool.clone());
+    let mut job = EnqueueJob::new(queue, payload);
+    job.idempotency_key = Some(idempotency_key.to_string());
+    job.max_attempts = 1;
+    if jobs.enqueue(&job).await.is_ok() {
+        return Ok(());
+    }
+    jobs.ensure_schema()
+        .await
+        .map_err(|error| format!("could not prepare the job queue: {error}"))?;
+    jobs.enqueue(&job)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("could not add a job to the {queue} queue: {error}"))
 }
 
 /// Result of approving and dispatching an `AutoRemediationSuggestion` in PostgreSQL.
@@ -386,26 +264,26 @@ pub struct ApproveSuggestionOutcome {
     pub is_waiting_for_second_approval: bool,
     /// Created `RunbookExecution` UUID (for `Runbook` suggestions).
     pub runbook_execution_id: Option<Uuid>,
-    /// Dispatched `RunnerJob` UUIDs (for `CommandPlan` suggestions).
-    pub dispatched_job_ids: Vec<Uuid>,
 }
 
 /// Approves an existing `AutoRemediationSuggestion` in PostgreSQL with full Node parity:
 /// - Never creates a stray row; returns `Err` if missing or not `'Suggested'`.
+/// - Holds the approval to what `approver` may do ([`crate::auto_remediation::approval`]).
 /// - Validates `expectedPlanFingerprint`, `expectedApprovalStep`, and 2-approver rules.
 /// - Sets `verificationStatus = 'Pending'` and `verificationDeadlineAt`.
 /// - Actually executes the fix: starts `RunbookExecution` + `ou_jobs` for `Runbook`, or
-///   enqueues real `RunnerJob` rows for `CommandPlan` (kubectl / resource / runner).
+///   queues the run of a `CommandPlan`, whose commands run one after the other.
 #[allow(clippy::too_many_arguments)]
 pub async fn approve_and_execute_suggestion_pg(
     pool: &PgPool,
     project_id: Uuid,
     suggestion_id: Uuid,
-    approver_user_id: Option<Uuid>,
+    approver: Approver<'_>,
     expected_plan_fingerprint: Option<&str>,
     expected_approval_step: Option<&str>,
     approved_from: &str,
 ) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
+    let approver_user_id = approver.user_id().map_err(refused)?;
     let row = sqlx::query(
         r#"SELECT s."_id", s."projectId", s."version", s."status", s."suggestionType",
                   s."incidentId", s."alertId", s."runbookId", s."runbookNameSnapshot",
@@ -423,22 +301,22 @@ pub async fn approve_and_execute_suggestion_pg(
     .await
     .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    let row = row.filter(|row| row.try_get("projectId").ok() == Some(project_id));
     let Some(row) = row else {
         return Err((
             http::StatusCode::NOT_FOUND,
-            format!("Auto-remediation suggestion '{suggestion_id}' not found."),
+            fix_not_found(&suggestion_id.to_string()),
         ));
     };
-
-    let row_project_id: Uuid = row
-        .try_get("projectId")
-        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if row_project_id != project_id {
-        return Err((
-            http::StatusCode::FORBIDDEN,
-            "You are not authorized to approve a suggestion in another project.".to_string(),
-        ));
-    }
+    let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
+    let alert_id: Option<Uuid> = row.try_get("alertId").ok().flatten();
+    let subject = incident_id
+        .map(Subject::Incident)
+        .or_else(|| alert_id.map(Subject::Alert));
+    approver
+        .assert_may_approve(project_id, suggestion_id, subject)
+        .await
+        .map_err(refused)?;
 
     let enable_ai: bool = row.try_get("enableAi").unwrap_or(true);
     if !enable_ai {
@@ -464,8 +342,6 @@ pub async fn approve_and_execute_suggestion_pg(
         .ok()
         .flatten()
         .unwrap_or_else(|| "Runbook".to_string());
-    let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
-    let alert_id: Option<Uuid> = row.try_get("alertId").ok().flatten();
     let runbook_id: Option<Uuid> = row.try_get("runbookId").ok().flatten();
     let ai_run_id: Option<Uuid> = row.try_get("aiRunId").ok().flatten();
     let command_plan: Option<Value> = row.try_get("commandPlan").ok().flatten();
@@ -495,12 +371,32 @@ pub async fn approve_and_execute_suggestion_pg(
         }
     }
 
-    // Validate CommandPlan commands through GitOpsInspector before approving.
     if suggestion_type == "CommandPlan" {
-        if let Some(plan) = command_plan.as_ref() {
-            validate_command_plan_gitops(plan)
-                .map_err(|reason| (http::StatusCode::FORBIDDEN, reason))?;
+        if let Some(reason) = refusal_of_plan(command_plan.as_ref()) {
+            return Err((http::StatusCode::FORBIDDEN, reason));
         }
+        // Its commands run as OneUptime: here is where the person's own permissions count.
+        if let Some(plan) = CommandPlan::parse(command_plan.as_ref()) {
+            approver
+                .assert_may_change_what(project_id, &plan)
+                .await
+                .map_err(refused)?;
+        }
+    }
+    match suggestion_type.as_str() {
+        "Runbook" if runbook_id.is_none() => {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                "This suggestion has no runbook to start.".to_string(),
+            ));
+        }
+        "McpToolCalls" => {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                MCP_FIX_NOT_MADE_HERE_MESSAGE.to_string(),
+            ));
+        }
+        _ => {}
     }
 
     let approvals_needed =
@@ -571,7 +467,6 @@ pub async fn approve_and_execute_suggestion_pg(
             suggestion_type,
             is_waiting_for_second_approval: true,
             runbook_execution_id: None,
-            dispatched_job_ids: Vec::new(),
         });
     }
 
@@ -667,12 +562,11 @@ pub async fn approve_and_execute_suggestion_pg(
 
     // Dispatch actual execution!
     let mut runbook_execution_id = None;
-    let mut dispatched_job_ids = Vec::new();
 
     match suggestion_type.as_str() {
         "Runbook" => {
             if let Some(rb_id) = runbook_id {
-                let exec_id = start_runbook_execution_in_pg(
+                let started = start_runbook_execution_in_pg(
                     pool,
                     project_id,
                     rb_id,
@@ -681,8 +575,17 @@ pub async fn approve_and_execute_suggestion_pg(
                     "AutoRemediation",
                     approver_user_id,
                 )
-                .await
-                .map_err(|e| (http::StatusCode::BAD_REQUEST, e))?;
+                .await;
+                let exec_id = match started {
+                    Ok(exec_id) => exec_id,
+                    Err(reason) => {
+                        give_approval_back(pool, suggestion_id).await;
+                        return Err((
+                            http::StatusCode::BAD_REQUEST,
+                            format!("The proposed runbook could not be started, so nothing was approved. {reason}"),
+                        ));
+                    }
+                };
                 let _ = sqlx::query(
                     r#"UPDATE "AutoRemediationSuggestion"
                        SET "runbookExecutionId" = $1, "updatedAt" = NOW()
@@ -696,26 +599,18 @@ pub async fn approve_and_execute_suggestion_pg(
             }
         }
         "CommandPlan" => {
-            if let Some(mut plan) = command_plan {
-                dispatched_job_ids = dispatch_command_plan_jobs(
-                    pool,
-                    project_id,
-                    suggestion_id,
-                    ai_run_id,
-                    &mut plan,
-                )
-                .await
-                .map_err(|e| (http::StatusCode::BAD_REQUEST, e))?;
-                let _ = sqlx::query(
-                    r#"UPDATE "AutoRemediationSuggestion"
-                       SET "commandPlan" = $1, "updatedAt" = NOW()
-                       WHERE "_id" = $2"#,
-                )
-                .bind(&plan)
-                .bind(suggestion_id)
-                .execute(pool)
-                .await;
-            }
+            // Its commands run one after the other, which takes minutes: the workers do it.
+            enqueue_ou_job(
+                pool,
+                "Worker",
+                &format!("{RUN_APPROVED_PLAN_JOB}:{suggestion_id}"),
+                json!({
+                    "jobName": RUN_APPROVED_PLAN_JOB,
+                    "data": { "suggestionId": suggestion_id.to_string() },
+                }),
+            )
+            .await
+            .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
         }
         _ => {}
     }
@@ -737,195 +632,55 @@ pub async fn approve_and_execute_suggestion_pg(
         suggestion_type,
         is_waiting_for_second_approval: false,
         runbook_execution_id,
-        dispatched_job_ids,
     })
 }
 
-fn validate_command_plan_gitops(plan: &Value) -> Result<(), String> {
-    let mut annotations = HashMap::new();
-    if let Some(Value::Object(ann)) = plan.get("annotations") {
-        for (k, v) in ann {
-            if let Some(s) = v.as_str() {
-                annotations.insert(k.clone(), s.to_string());
-            }
-        }
-    }
-    if let Some(cmd) = plan.get("command").and_then(Value::as_str) {
-        let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
-        if !verdict.allowed {
-            return Err(verdict
-                .reason
-                .unwrap_or_else(|| "Command blocked by policy.".to_string()));
-        }
-    }
-    if let Some(cmds) = plan.get("commands").and_then(Value::as_array) {
-        for c in cmds {
-            if let Some(cmd) = c.get("command").and_then(Value::as_str) {
-                let mut cmd_ann = annotations.clone();
-                if let Some(Value::Object(a)) = c.get("annotations") {
-                    for (k, v) in a {
-                        if let Some(s) = v.as_str() {
-                            cmd_ann.insert(k.clone(), s.to_string());
-                        }
-                    }
-                }
-                let verdict = GitOpsInspector::evaluate_command(cmd, &cmd_ann);
-                if !verdict.allowed {
-                    return Err(verdict
-                        .reason
-                        .unwrap_or_else(|| "Command blocked by policy.".to_string()));
-                }
-            }
-        }
-    }
-    Ok(())
+/// Why a fix through MCP servers is not approved here: nothing on this server makes one yet
+/// (#14877).
+pub const MCP_FIX_NOT_MADE_HERE_MESSAGE: &str = "This OneUptime server cannot make changes through MCP servers yet, so this fix cannot be approved. Make the changes yourself, or dismiss it.";
+
+/// What `error` says of an approval, as this module's answers say it.
+fn refused(error: DbError) -> (http::StatusCode, String) {
+    let reason = error.to_string();
+    let status = match AiError::from(error) {
+        AiError::BadData(_) => http::StatusCode::BAD_REQUEST,
+        AiError::NotFound(_) => http::StatusCode::NOT_FOUND,
+        AiError::Conflict(_) => http::StatusCode::CONFLICT,
+        AiError::Forbidden(_) | AiError::Unauthorized(_) => http::StatusCode::FORBIDDEN,
+        _ => http::StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, reason)
 }
 
-async fn dispatch_command_plan_jobs(
-    pool: &PgPool,
-    project_id: Uuid,
-    suggestion_id: Uuid,
-    ai_run_id: Option<Uuid>,
-    plan: &mut Value,
-) -> Result<Vec<Uuid>, String> {
-    let now = Utc::now();
-    let mut job_ids = Vec::new();
-
-    if let Some(cmds) = plan.get_mut("commands").and_then(Value::as_array_mut) {
-        for cmd_obj in cmds.iter_mut() {
-            let Some(command) = cmd_obj
-                .get("command")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            let tier = cmd_obj
-                .get("tier")
-                .and_then(Value::as_str)
-                .unwrap_or("SafeWrite")
-                .to_string();
-            let step_type = cmd_obj
-                .get("stepType")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-
-            let dispatched_id = if let Some(cluster_id) = cmd_obj
-                .get("kubernetesClusterId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                let enq = enqueue_kubectl_job(
-                    pool,
-                    EnqueueKubectlJobRequest {
-                        project_id,
-                        cluster_id,
-                        command: command.clone(),
-                        origin: "AiRemediation".to_string(),
-                        tier,
-                        ai_run_id,
-                        suggestion_id: Some(suggestion_id),
-                        timeout_in_ms: cmd_obj.get("timeoutInMs").and_then(Value::as_i64),
-                        allow_writes: true,
-                    },
-                )
-                .await?;
-                enq.job_id
-            } else if let Some(resource_id) = cmd_obj
-                .get("resourceId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                let resource_type = cmd_obj
-                    .get("resourceType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let enq = enqueue_resource_command_job(
-                    pool,
-                    EnqueueResourceCommandJobRequest {
-                        project_id,
-                        resource_type,
-                        resource_id,
-                        command: command.clone(),
-                        origin: "AiRemediation".to_string(),
-                        tier,
-                        ai_run_id,
-                        suggestion_id: Some(suggestion_id),
-                        timeout_in_ms: cmd_obj.get("timeoutInMs").and_then(Value::as_i64),
-                        allow_writes: true,
-                    },
-                )
-                .await?;
-                enq.job_id
-            } else {
-                // Runner Bash job fallback.
-                let runner_id = cmd_obj
-                    .get("runnerId")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s).ok());
-                let job_id = Uuid::new_v4();
-                let step_id = format!("ai-remediation-{job_id}");
-                let claim_deadline = now + ChronoDuration::seconds(120);
-                sqlx::query(
-                    r#"INSERT INTO "RunnerJob" (
-                           "_id", "createdAt", "updatedAt", "version", "projectId",
-                           "stepId", "runsOnGlobalRunner",
-                           "status", "stepType", "origin", "script", "payload",
-                           "timeoutInMs", "claimDeadlineAt",
-                           "aiRunId", "autoRemediationSuggestionId", "targetAgentId"
-                       )
-                       VALUES (
-                           $1, $2, $2, 1, $3,
-                           $11, FALSE,
-                           'Pending', $4, 'AiRemediation', $5, $6,
-                           60000, $7,
-                           $8, $9, $10
-                       )"#,
-                )
-                .bind(job_id)
-                .bind(now)
-                .bind(project_id)
-                .bind(if step_type.is_empty() {
-                    "Bash"
-                } else {
-                    step_type
-                })
-                .bind(&command)
-                .bind(json!({ "command": command, "tier": tier }))
-                .bind(claim_deadline)
-                .bind(ai_run_id)
-                .bind(suggestion_id)
-                .bind(runner_id)
-                .bind(&step_id)
-                .execute(pool)
-                .await
-                .map_err(|e| format!("failed to enqueue RunnerJob for CommandPlan: {e}"))?;
-                job_id
-            };
-
-            if let Some(obj) = cmd_obj.as_object_mut() {
-                obj.insert("runnerJobId".to_string(), json!(dispatched_id.to_string()));
-                obj.insert("status".to_string(), json!("Pending"));
-                obj.insert("executedAt".to_string(), json!(now.to_rfc3339()));
-            }
-            job_ids.push(dispatched_id);
-        }
+/// Gives back the approval of a fix whose runbook did not start, so that it waits for one again.
+async fn give_approval_back(pool: &PgPool, suggestion_id: Uuid) {
+    let given_back = sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "status" = 'Suggested', "updatedAt" = NOW(), "version" = "version" + 1
+           WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+    )
+    .bind(suggestion_id)
+    .execute(pool)
+    .await;
+    if let Err(error) = given_back {
+        tracing::error!(%suggestion_id, %error, "the approval of a fix that did not start was not given back");
     }
+}
 
-    if let Some(obj) = plan.as_object_mut() {
-        obj.insert(
-            "executionStatus".to_string(),
-            json!(if job_ids.is_empty() {
-                "Completed"
-            } else {
-                "Running"
-            }),
-        );
-    }
-    Ok(job_ids)
+/// The job that runs the commands of a fix a person approved
+/// ([`crate::auto_remediation::approved_plan`]).
+pub const RUN_APPROVED_PLAN_JOB: &str = "AutoRemediation:RunApprovedPlan";
+
+/// Why the commands of a plan may not be approved: it is none this server can run, or one of
+/// them never runs, whoever approves it.
+pub(crate) fn refusal_of_plan(plan: Option<&Value>) -> Option<String> {
+    let Some(plan) = CommandPlan::parse(plan) else {
+        return Some("This fix's command plan is missing or cannot be run.".to_string());
+    };
+    plan.commands.iter().find_map(|command| {
+        let reason = denied(command, &command.command)?;
+        Some(format!("Command {} cannot run: {reason}", command.sequence))
+    })
 }
 
 /// Posts a markdown line onto `"IncidentFeed"` or `"AlertFeed"`.
@@ -972,879 +727,5 @@ pub async fn post_remediation_feed(
         .bind(ai_run_id)
         .execute(pool)
         .await;
-    }
-}
-
-// ============================================================================
-// Auto-Remediation Rule Engine (`AutoRemediationRuleEngineService.ts`, #14463 #5)
-// ============================================================================
-
-/// Outcome of evaluating `AutoRemediationRule` rows for one incident or alert.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RuleEvaluationOutcome {
-    /// Written `AutoRemediationDecision._id`.
-    pub decision_id: Uuid,
-    /// `true` when an existing `WaitingForInvestigation` decision row was settled via CAS.
-    pub settled_waiting_decision: bool,
-    /// Decision entries recorded on `"AutoRemediationDecision"`.
-    pub entries: Vec<Value>,
-    /// Created `AutoRemediationSuggestion._id`s.
-    pub suggestion_ids: Vec<Uuid>,
-    /// Auto-started `RunbookExecution._id`s (for `FullAuto` runbook rules).
-    pub started_runbook_execution_ids: Vec<Uuid>,
-}
-
-/// Evaluates enabled `"AutoRemediationRule"` rows for an Incident (including zero-LLM
-/// `FullAuto` runbook execution with hourly limit + verification window) (`#14463` Finding 5).
-pub async fn evaluate_rules_for_incident(
-    pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-) -> Result<RuleEvaluationOutcome, String> {
-    let subject = sqlx::query(
-        r#"SELECT i."title", i."description", i."incidentSeverityId"
-           FROM "Incident" i
-           WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load incident for rule evaluation: {e}"))?
-    .ok_or_else(|| format!("Incident '{incident_id}' not found in project."))?;
-
-    let title: String = subject
-        .try_get::<Option<String>, _>("title")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let description: String = subject
-        .try_get::<Option<String>, _>("description")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let severity_id: Option<Uuid> = subject.try_get("incidentSeverityId").ok().flatten();
-    let monitor_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1"#)
-            .bind(incident_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-    let label_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "labelId" FROM "IncidentLabel" WHERE "incidentId" = $1"#)
-            .bind(incident_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-
-    evaluate_rules_for_subject(
-        pool,
-        project_id,
-        SubjectForRules {
-            entity_type: "Incident",
-            incident_id: Some(incident_id),
-            alert_id: None,
-            title,
-            description,
-            severity_id,
-            monitor_ids,
-            label_ids,
-        },
-    )
-    .await
-}
-
-/// Evaluates enabled `"AutoRemediationRule"` rows for an Alert (including zero-LLM
-/// `FullAuto` runbook execution with hourly limit + verification window) (`#14463` Finding 5).
-pub async fn evaluate_rules_for_alert(
-    pool: &PgPool,
-    project_id: Uuid,
-    alert_id: Uuid,
-) -> Result<RuleEvaluationOutcome, String> {
-    let subject = sqlx::query(
-        r#"SELECT a."title", a."description", a."alertSeverityId", a."monitorId"
-           FROM "Alert" a
-           WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-    )
-    .bind(alert_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load alert for rule evaluation: {e}"))?
-    .ok_or_else(|| format!("Alert '{alert_id}' not found in project."))?;
-
-    let title: String = subject
-        .try_get::<Option<String>, _>("title")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let description: String = subject
-        .try_get::<Option<String>, _>("description")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let severity_id: Option<Uuid> = subject.try_get("alertSeverityId").ok().flatten();
-    let monitor_ids: Vec<Uuid> = subject
-        .try_get::<Option<Uuid>, _>("monitorId")
-        .ok()
-        .flatten()
-        .into_iter()
-        .collect();
-    let label_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "labelId" FROM "AlertLabel" WHERE "alertId" = $1"#)
-            .bind(alert_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-
-    evaluate_rules_for_subject(
-        pool,
-        project_id,
-        SubjectForRules {
-            entity_type: "Alert",
-            incident_id: None,
-            alert_id: Some(alert_id),
-            title,
-            description,
-            severity_id,
-            monitor_ids,
-            label_ids,
-        },
-    )
-    .await
-}
-
-struct SubjectForRules {
-    entity_type: &'static str,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    title: String,
-    description: String,
-    severity_id: Option<Uuid>,
-    monitor_ids: Vec<Uuid>,
-    label_ids: Vec<Uuid>,
-}
-
-async fn evaluate_rules_for_subject(
-    pool: &PgPool,
-    project_id: Uuid,
-    subject: SubjectForRules,
-) -> Result<RuleEvaluationOutcome, String> {
-    let now = Utc::now();
-
-    // 1. Project switches (`enableAi`, `enableAutomatic{Incident,Alert}Remediation`).
-    let proj = sqlx::query(
-        r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi",
-                  COALESCE("enableAutomaticIncidentRemediation", FALSE) AS "incRem",
-                  COALESCE("enableAutomaticAlertRemediation", FALSE) AS "alertRem"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load Project switches: {e}"))?
-    .ok_or_else(|| "Project not found.".to_string())?;
-
-    let enable_ai: bool = proj.try_get("enableAi").unwrap_or(true);
-    let remediation_on = if subject.entity_type == "Incident" {
-        proj.try_get::<bool, _>("incRem").unwrap_or(false)
-    } else {
-        proj.try_get::<bool, _>("alertRem").unwrap_or(false)
-    };
-
-    if !enable_ai {
-        let entries = vec![json!({ "lane": "project", "reason": "EnableAiOff" })];
-        let (decision_id, settled_waiting_decision) = record_remediation_decision(
-            pool,
-            project_id,
-            subject.incident_id,
-            subject.alert_id,
-            &entries,
-            now,
-        )
-        .await?;
-        return Ok(RuleEvaluationOutcome {
-            decision_id,
-            settled_waiting_decision,
-            entries,
-            suggestion_ids: Vec::new(),
-            started_runbook_execution_ids: Vec::new(),
-        });
-    }
-
-    if !remediation_on {
-        let entries = vec![json!({ "lane": "project", "reason": "RemediationOff" })];
-        let (decision_id, settled_waiting_decision) = record_remediation_decision(
-            pool,
-            project_id,
-            subject.incident_id,
-            subject.alert_id,
-            &entries,
-            now,
-        )
-        .await?;
-        return Ok(RuleEvaluationOutcome {
-            decision_id,
-            settled_waiting_decision,
-            entries,
-            suggestion_ids: Vec::new(),
-            started_runbook_execution_ids: Vec::new(),
-        });
-    }
-
-    // 2. Existing suggestions cap (`MAX_SUGGESTIONS_PER_SUBJECT = 3`).
-    let existing_count: i64 = if let Some(inc_id) = subject.incident_id {
-        sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "AutoRemediationSuggestion"
-               WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(inc_id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0)
-    } else if let Some(al_id) = subject.alert_id {
-        sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "AutoRemediationSuggestion"
-               WHERE "projectId" = $1 AND "alertId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(al_id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0)
-    } else {
-        0
-    };
-
-    if existing_count >= MAX_SUGGESTIONS_PER_SUBJECT {
-        let entries = vec![json!({ "lane": "rule", "reason": "SuggestionLimitReached" })];
-        let (decision_id, settled_waiting_decision) = record_remediation_decision(
-            pool,
-            project_id,
-            subject.incident_id,
-            subject.alert_id,
-            &entries,
-            now,
-        )
-        .await?;
-        return Ok(RuleEvaluationOutcome {
-            decision_id,
-            settled_waiting_decision,
-            entries,
-            suggestion_ids: Vec::new(),
-            started_runbook_execution_ids: Vec::new(),
-        });
-    }
-
-    // 3. Load enabled AutoRemediationRule rows for this entity type.
-    let rules = sqlx::query(
-        r#"SELECT "_id", "name", COALESCE("fixes", TRUE) AS "fixes",
-                  COALESCE("executionMode", 'Suggest') AS "executionMode",
-                  COALESCE("remediationAction", 'OneUptimeAI') AS "remediationAction",
-                  "titlePattern", "descriptionPattern",
-                  "verificationWindowMinutes",
-                  COALESCE("autoResolveOnVerifiedRecovery", FALSE) AS "autoResolve"
-           FROM "AutoRemediationRule"
-           WHERE "projectId" = $1
-             AND "triggerEntityType" = $2
-             AND COALESCE("isEnabled", TRUE) = TRUE
-             AND "deletedAt" IS NULL
-           ORDER BY "name" ASC, "_id" ASC"#,
-    )
-    .bind(project_id)
-    .bind(subject.entity_type)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("failed to load AutoRemediationRule rows: {e}"))?;
-
-    let mut entries = Vec::new();
-    let mut suggestion_ids = Vec::new();
-    let mut started_exec_ids = Vec::new();
-    let mut matched_any = false;
-    let mut matched_fixing = false;
-    let mut remaining_budget = MAX_SUGGESTIONS_PER_SUBJECT - existing_count;
-
-    for rule in &rules {
-        if remaining_budget <= 0 {
-            break;
-        }
-        let rule_id: Uuid = rule.try_get("_id").map_err(|e| e.to_string())?;
-        let rule_name: String = rule
-            .try_get::<Option<String>, _>("name")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "Rule".to_string());
-        let fixes: bool = rule.try_get("fixes").unwrap_or(true);
-        let exec_mode: String = rule
-            .try_get::<Option<String>, _>("executionMode")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "Suggest".to_string());
-        let action: String = rule
-            .try_get::<Option<String>, _>("remediationAction")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "OneUptimeAI".to_string());
-        let title_pat: Option<String> = rule.try_get("titlePattern").ok().flatten();
-        let desc_pat: Option<String> = rule.try_get("descriptionPattern").ok().flatten();
-        let window_mins: i64 = rule
-            .try_get::<Option<i32>, _>("verificationWindowMinutes")
-            .ok()
-            .flatten()
-            .map(i64::from)
-            .unwrap_or(DEFAULT_VERIFICATION_WINDOW_MINUTES)
-            .max(1);
-        let auto_resolve: bool = rule.try_get("autoResolve").unwrap_or(false);
-
-        if !rule_matches_subject(
-            pool,
-            rule_id,
-            &subject,
-            title_pat.as_deref(),
-            desc_pat.as_deref(),
-        )
-        .await
-        {
-            continue;
-        }
-        matched_any = true;
-        if !fixes {
-            continue;
-        }
-        matched_fixing = true;
-
-        // Fetch attached runbooks for deterministic Runbooks action or attached runbook list.
-        let runbooks = sqlx::query(
-            r#"SELECT r."_id", r."name"
-               FROM "AutoRemediationRuleRunbook" j
-               INNER JOIN "Runbook" r ON r."_id" = j."runbookId" AND r."deletedAt" IS NULL
-               WHERE j."autoRemediationRuleId" = $1 AND COALESCE(r."isEnabled", TRUE) = TRUE
-               ORDER BY r."name" ASC"#,
-        )
-        .bind(rule_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        if action == "Runbooks" || !runbooks.is_empty() {
-            for rb in runbooks {
-                if remaining_budget <= 0 {
-                    break;
-                }
-                let rb_id: Uuid = rb.try_get("_id").map_err(|e| e.to_string())?;
-                let rb_name: String = rb
-                    .try_get::<Option<String>, _>("name")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "Runbook".to_string());
-
-                // Check hourly FullAuto circuit breaker.
-                let mut effective_mode = exec_mode.clone();
-                if effective_mode == "FullAuto" {
-                    let recent_auto: i64 = sqlx::query_scalar(
-                        r#"SELECT COUNT(*) FROM "AutoRemediationSuggestion"
-                           WHERE "autoRemediationRuleId" = $1
-                             AND "status" = 'AutoExecuted'
-                             AND "createdAt" >= $2
-                             AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(rule_id)
-                    .bind(now - ChronoDuration::hours(1))
-                    .fetch_one(pool)
-                    .await
-                    .unwrap_or(0);
-                    if recent_auto >= MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR {
-                        effective_mode = "Suggest".to_string();
-                        entries.push(json!({
-                            "lane": "rule",
-                            "reason": "HourlyLimitReached",
-                            "ruleId": rule_id.to_string(),
-                            "ruleName": rule_name,
-                        }));
-                    }
-                }
-
-                let sug_id = Uuid::new_v4();
-                let rule_snap: String = rule_name.chars().take(100).collect();
-                let rb_snap: String = rb_name.chars().take(100).collect();
-
-                if effective_mode == "FullAuto" {
-                    let exec_id = start_runbook_execution_in_pg(
-                        pool,
-                        project_id,
-                        rb_id,
-                        subject.incident_id,
-                        subject.alert_id,
-                        "AutoRemediation",
-                        None,
-                    )
-                    .await?;
-                    let verify_deadline = now + ChronoDuration::minutes(window_mins);
-                    sqlx::query(
-                        r#"INSERT INTO "AutoRemediationSuggestion" (
-                               "_id", "createdAt", "updatedAt", "version", "projectId",
-                               "autoRemediationRuleId", "ruleNameSnapshot",
-                               "incidentId", "alertId",
-                               "runbookId", "runbookNameSnapshot",
-                               "status", "executionMode", "suggestionType",
-                               "runbookExecutionId", "verificationStatus", "verificationDeadlineAt",
-                               "verificationWindowMinutes", "autoResolveOnRecovery",
-                               "rationaleMarkdown"
-                           )
-                           VALUES (
-                               $1, $2, $2, 1, $3,
-                               $4, $5,
-                               $6, $7,
-                               $8, $9,
-                               'AutoExecuted', 'FullAuto', 'Runbook',
-                               $10, 'Pending', $11,
-                               $12, $13,
-                               $14
-                           )"#,
-                    )
-                    .bind(sug_id)
-                    .bind(now)
-                    .bind(project_id)
-                    .bind(rule_id)
-                    .bind(&rule_snap)
-                    .bind(subject.incident_id)
-                    .bind(subject.alert_id)
-                    .bind(rb_id)
-                    .bind(&rb_snap)
-                    .bind(exec_id)
-                    .bind(verify_deadline)
-                    .bind(i32::try_from(window_mins).unwrap_or(15))
-                    .bind(auto_resolve)
-                    .bind(format!(
-                        "Matched Full Auto rule '{rule_name}'; automatically started runbook '{rb_name}'."
-                    ))
-                    .execute(pool)
-                    .await
-                    .map_err(|e| format!("failed to insert FullAuto suggestion: {e}"))?;
-
-                    post_remediation_feed(
-                        pool,
-                        project_id,
-                        subject.incident_id,
-                        subject.alert_id,
-                        None,
-                        &format!(
-                            "OneUptime AI automatically started runbook **{rb_name}** (rule: **{rule_name}**)."
-                        ),
-                        now,
-                    )
-                    .await;
-
-                    suggestion_ids.push(sug_id);
-                    started_exec_ids.push(exec_id);
-                    remaining_budget -= 1;
-                    entries.push(json!({
-                        "lane": "rule",
-                        "reason": "FullAutoRunbookStarted",
-                        "ruleId": rule_id.to_string(),
-                        "ruleName": rule_name,
-                        "runbookId": rb_id.to_string(),
-                        "runbookName": rb_name,
-                        "runbookExecutionId": exec_id.to_string(),
-                    }));
-                } else {
-                    sqlx::query(
-                        r#"INSERT INTO "AutoRemediationSuggestion" (
-                               "_id", "createdAt", "updatedAt", "version", "projectId",
-                               "autoRemediationRuleId", "ruleNameSnapshot",
-                               "incidentId", "alertId",
-                               "runbookId", "runbookNameSnapshot",
-                               "status", "executionMode", "suggestionType",
-                               "verificationWindowMinutes", "autoResolveOnRecovery",
-                               "rationaleMarkdown"
-                           )
-                           VALUES (
-                               $1, $2, $2, 1, $3,
-                               $4, $5,
-                               $6, $7,
-                               $8, $9,
-                               'Suggested', 'Suggest', 'Runbook',
-                               $10, $11,
-                               $12
-                           )"#,
-                    )
-                    .bind(sug_id)
-                    .bind(now)
-                    .bind(project_id)
-                    .bind(rule_id)
-                    .bind(&rule_snap)
-                    .bind(subject.incident_id)
-                    .bind(subject.alert_id)
-                    .bind(rb_id)
-                    .bind(&rb_snap)
-                    .bind(i32::try_from(window_mins).unwrap_or(15))
-                    .bind(auto_resolve)
-                    .bind(format!(
-                        "Matched rule '{rule_name}'; suggested runbook '{rb_name}' for approval."
-                    ))
-                    .execute(pool)
-                    .await
-                    .map_err(|e| format!("failed to insert Suggest suggestion: {e}"))?;
-
-                    suggestion_ids.push(sug_id);
-                    remaining_budget -= 1;
-                    entries.push(json!({
-                        "lane": "rule",
-                        "reason": "RunbookSuggested",
-                        "ruleId": rule_id.to_string(),
-                        "ruleName": rule_name,
-                        "runbookId": rb_id.to_string(),
-                        "runbookName": rb_name,
-                    }));
-                }
-            }
-        } else {
-            // OneUptimeAI planning rule: create Planning suggestion + Queued RemediationPlan AIRun.
-            let run_id = Uuid::new_v4();
-            sqlx::query(
-                r#"INSERT INTO "AIRun" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId",
-                       "runType", "status", "attemptCount", "handedBackCount",
-                       "triggeredByIncidentId", "triggeredByAlertId"
-                   )
-                   VALUES ($1, $2, $2, 1, $3, 'RemediationPlan', 'Queued', 0, 0, $4, $5)"#,
-            )
-            .bind(run_id)
-            .bind(now)
-            .bind(project_id)
-            .bind(subject.incident_id)
-            .bind(subject.alert_id)
-            .execute(pool)
-            .await
-            .map_err(|e| format!("failed to insert RemediationPlan AIRun: {e}"))?;
-
-            let _ = enqueue_ou_job(
-                pool,
-                "AIInvestigation",
-                &format!("ai-investigation:{run_id}"),
-                json!({
-                    "jobName": "RunAIInvestigation",
-                    "runId": run_id.to_string(),
-                    "aiRunId": run_id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "runType": "RemediationPlan",
-                }),
-            )
-            .await;
-
-            let sug_id = Uuid::new_v4();
-            let rule_snap: String = rule_name.chars().take(100).collect();
-            sqlx::query(
-                r#"INSERT INTO "AutoRemediationSuggestion" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId",
-                       "autoRemediationRuleId", "ruleNameSnapshot",
-                       "incidentId", "alertId",
-                       "status", "executionMode", "suggestionType", "aiRunId",
-                       "verificationWindowMinutes", "autoResolveOnRecovery"
-                   )
-                   VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, 'Planning', $8, 'CommandPlan', $9, $10, $11)"#,
-            )
-            .bind(sug_id)
-            .bind(now)
-            .bind(project_id)
-            .bind(rule_id)
-            .bind(&rule_snap)
-            .bind(subject.incident_id)
-            .bind(subject.alert_id)
-            .bind(&exec_mode)
-            .bind(run_id)
-            .bind(i32::try_from(window_mins).unwrap_or(15))
-            .bind(auto_resolve)
-            .execute(pool)
-            .await
-            .map_err(|e| format!("failed to insert Planning suggestion: {e}"))?;
-
-            suggestion_ids.push(sug_id);
-            remaining_budget -= 1;
-            entries.push(json!({
-                "lane": "rule",
-                "reason": "AiPlanningStarted",
-                "ruleId": rule_id.to_string(),
-                "ruleName": rule_name,
-                "aiRunId": run_id.to_string(),
-            }));
-        }
-    }
-
-    if !matched_any {
-        entries.push(json!({
-            "lane": "rule",
-            "reason": "NotMatchedByAnyRule",
-            "rulesChecked": rules.len(),
-        }));
-    } else if !matched_fixing {
-        entries.push(json!({
-            "lane": "rule",
-            "reason": "MatchedRulesDoNotFix",
-            "rulesChecked": rules.len(),
-        }));
-    }
-
-    let (decision_id, settled_waiting_decision) = record_remediation_decision(
-        pool,
-        project_id,
-        subject.incident_id,
-        subject.alert_id,
-        &entries,
-        now,
-    )
-    .await?;
-    Ok(RuleEvaluationOutcome {
-        decision_id,
-        settled_waiting_decision,
-        entries,
-        suggestion_ids,
-        started_runbook_execution_ids: started_exec_ids,
-    })
-}
-
-async fn rule_matches_subject(
-    pool: &PgPool,
-    rule_id: Uuid,
-    subject: &SubjectForRules,
-    title_pattern: Option<&str>,
-    description_pattern: Option<&str>,
-) -> bool {
-    if let Some(pat) = title_pattern.map(str::trim).filter(|s| !s.is_empty()) {
-        match Regex::new(pat) {
-            Ok(re) if re.is_match(&subject.title) => {}
-            _ => return false,
-        }
-    }
-    if let Some(pat) = description_pattern.map(str::trim).filter(|s| !s.is_empty()) {
-        match Regex::new(pat) {
-            Ok(re) if re.is_match(&subject.description) => {}
-            _ => return false,
-        }
-    }
-
-    // Monitor filter (empty = wildcard).
-    let rule_monitors: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "monitorId" FROM "AutoRemediationRuleMonitor" WHERE "autoRemediationRuleId" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    if !rule_monitors.is_empty()
-        && !subject
-            .monitor_ids
-            .iter()
-            .any(|m| rule_monitors.contains(m))
-    {
-        return false;
-    }
-
-    // Severity filter (empty = wildcard).
-    let sev_table = if subject.entity_type == "Incident" {
-        ("AutoRemediationRuleIncidentSeverity", "incidentSeverityId")
-    } else {
-        ("AutoRemediationRuleAlertSeverity", "alertSeverityId")
-    };
-    let sev_sql = format!(
-        r#"SELECT "{}" FROM "{}" WHERE "autoRemediationRuleId" = $1"#,
-        sev_table.1, sev_table.0
-    );
-    let rule_sevs: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sev_sql.as_str()))
-        .bind(rule_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-    if !rule_sevs.is_empty() && !subject.severity_id.is_some_and(|s| rule_sevs.contains(&s)) {
-        return false;
-    }
-
-    // Label filter (empty = wildcard).
-    let rule_labels: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "labelId" FROM "AutoRemediationRuleLabel" WHERE "autoRemediationRuleId" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    rule_labels.is_empty() || subject.label_ids.iter().any(|l| rule_labels.contains(l))
-}
-
-async fn record_remediation_decision(
-    pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    entries: &[Value],
-    now: DateTime<Utc>,
-) -> Result<(Uuid, bool), String> {
-    let entries_val = Value::Array(entries.to_vec());
-
-    // Prefer atomically settling an existing WaitingForInvestigation decision row for this subject.
-    let settled_id: Option<Uuid> = if let Some(inc_id) = incident_id {
-        sqlx::query_scalar(
-            r#"UPDATE "AutoRemediationDecision"
-               SET "stage" = 'Evaluated',
-                   "entries" = $3,
-                   "updatedAt" = $4,
-                   "version" = "version" + 1
-               WHERE "_id" = (
-                   SELECT "_id" FROM "AutoRemediationDecision"
-                   WHERE "projectId" = $1
-                     AND "incidentId" = $2
-                     AND "stage" = 'WaitingForInvestigation'
-                     AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" DESC
-                   LIMIT 1
-               )
-                 AND "stage" = 'WaitingForInvestigation'
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(inc_id)
-        .bind(&entries_val)
-        .bind(now)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("failed to settle WaitingForInvestigation decision: {e}"))?
-    } else if let Some(al_id) = alert_id {
-        sqlx::query_scalar(
-            r#"UPDATE "AutoRemediationDecision"
-               SET "stage" = 'Evaluated',
-                   "entries" = $3,
-                   "updatedAt" = $4,
-                   "version" = "version" + 1
-               WHERE "_id" = (
-                   SELECT "_id" FROM "AutoRemediationDecision"
-                   WHERE "projectId" = $1
-                     AND "alertId" = $2
-                     AND "stage" = 'WaitingForInvestigation'
-                     AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" DESC
-                   LIMIT 1
-               )
-                 AND "stage" = 'WaitingForInvestigation'
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(al_id)
-        .bind(&entries_val)
-        .bind(now)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("failed to settle WaitingForInvestigation decision: {e}"))?
-    } else {
-        None
-    };
-
-    if let Some(existing_id) = settled_id {
-        return Ok((existing_id, true));
-    }
-
-    let id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AutoRemediationDecision" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "incidentId", "alertId", "stage", "entries"
-           )
-           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Evaluated', $6)"#,
-    )
-    .bind(id)
-    .bind(now)
-    .bind(project_id)
-    .bind(incident_id)
-    .bind(alert_id)
-    .bind(&entries_val)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to insert AutoRemediationDecision: {e}"))?;
-    Ok((id, false))
-}
-
-// ============================================================================
-// Adaptive Autonomy Policy Helper (`AdaptiveAutonomyPolicy.ts`, #14463 #7)
-// ============================================================================
-
-/// Outcome of evaluating a `FullAuto` rule's verification history under Node's
-/// `AdaptiveAutonomyPolicy` (>= 5 settled runs, < 60% verified, 24h cooldown).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AdaptiveAutonomyEvaluation {
-    /// Whether the rule should be demoted from `FullAuto` to `Suggest`.
-    pub should_demote: bool,
-    /// Number of settled (`Verified` + `Failed`) runs considered.
-    pub settled_count: u64,
-    /// Number of `Verified` runs.
-    pub verified_count: u64,
-    /// Verified ratio (`0.0..=1.0`), `None` if `settled_count == 0`.
-    pub verified_ratio: Option<f64>,
-    /// Human-readable reason for audit log / feed / owner email.
-    pub reason: String,
-}
-
-/// Evaluates whether a `FullAuto` rule should be demoted to `Suggest` matching
-/// `packages/Common/Utils/AI/AdaptiveAutonomyPolicy.ts:52-63`.
-pub fn evaluate_adaptive_autonomy_policy(
-    verified_count: u64,
-    failed_count: u64,
-    last_demoted_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> AdaptiveAutonomyEvaluation {
-    let settled_count = verified_count.saturating_add(failed_count);
-    let verified_ratio = if settled_count > 0 {
-        Some(verified_count as f64 / settled_count as f64)
-    } else {
-        None
-    };
-
-    if let Some(last) = last_demoted_at {
-        if now - last < ChronoDuration::hours(ADAPTIVE_AUTONOMY_COOLDOWN_HOURS) {
-            return AdaptiveAutonomyEvaluation {
-                should_demote: false,
-                settled_count,
-                verified_count,
-                verified_ratio,
-                reason: "Within 24-hour adaptive autonomy demotion cooldown.".to_string(),
-            };
-        }
-    }
-
-    if settled_count < ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS {
-        return AdaptiveAutonomyEvaluation {
-            should_demote: false,
-            settled_count,
-            verified_count,
-            verified_ratio,
-            reason: format!(
-                "Only {settled_count} settled runs (minimum {ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS} required)."
-            ),
-        };
-    }
-
-    let ratio = verified_ratio.unwrap_or(1.0);
-    if ratio < ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO {
-        let pct = (ratio * 100.0).round();
-        AdaptiveAutonomyEvaluation {
-            should_demote: true,
-            settled_count,
-            verified_count,
-            verified_ratio,
-            reason: format!(
-                "Demoted rule from FullAuto to Suggest: {verified_count}/{settled_count} ({pct}%) verified is below the 60% threshold."
-            ),
-        }
-    } else {
-        AdaptiveAutonomyEvaluation {
-            should_demote: false,
-            settled_count,
-            verified_count,
-            verified_ratio,
-            reason: format!(
-                "Rule kept in FullAuto: {verified_count}/{settled_count} verified meets the 60% threshold."
-            ),
-        }
     }
 }

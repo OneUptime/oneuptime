@@ -12,51 +12,63 @@ use crate::probe_scheduling::{
 pub use crate::probe_scheduling::{
     ProbeSchedulingLane, ProbeSchedulingLimiter, ProbeSchedulingReconnect, SchedulingSlot,
 };
+use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
-    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_CLAIM,
+    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
     GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
 };
-use crate::secondary::{
-    parse_syslog_message, syslog_to_log_row, ParsedSyslogMessage, LARGE_BODY_LIMIT,
-};
+use crate::secondary::{syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
-    capture_request_id, ct_eq_bytes, current_request_id, decode_http_body, header_str, json_error,
-    json_error_with_retry_after, json_refusal, parse_multipart_form, sha256_hex,
-    to_error_reference, unexplained_server_error_parts, write_ch_rows, wrong_key_client,
+    capture_request_id, client_address, ct_eq_bytes, current_request_id, declared_body_length,
+    decode_http_body, header_str, json_error, json_error_with_retry_after, json_refusal,
+    parse_multipart_form, to_error_reference, unexplained_server_error_parts, write_ch_rows,
     ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Version};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use http_body_util::BodyExt as _;
+use ou_cache::CacheBackend;
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
 use ou_monitor::ingest_jobs::{
     ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
 };
-use ou_monitor::probe_extras::{pending_work_feature, ProbeSchedulingMetrics};
+use ou_monitor::probe_extras::{
+    pending_work_feature, ProbeSchedulingLaneState, ProbeSchedulingMetrics,
+};
 use ou_monitor::probe_flow_syslog::{
     build_network_flow_v1_rows, build_probe_syslog_log_item_v3_rows,
     insert_network_flows_clickhouse, insert_syslog_rows_clickhouse, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
+use ou_monitor::probe_refusal_alarm::SchedulingOutcome;
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
-use ou_security::ClientIpResolver;
+use ou_network_events::syslog::message::{parse_syslog_message, ParsedSyslogMessage};
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_security::{
+    ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
+    RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
+};
+use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::io::Write as _;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,10 +91,11 @@ pub const WRONG_PROBE_ID_OR_KEY_MESSAGE: &str = "No probe has this ID and key. O
 pub const MISSING_PROBE_ID_OR_KEY_MESSAGE: &str = "The request did not carry a probe ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs.";
 /// Node's answer to an address that sent too many different wrong keys for a
 /// probe (`WRONG_PROBE_KEYS_MESSAGE`).
-pub const WRONG_PROBE_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this probe, so its requests for this probe are refused for now. Wait for the time in the Retry-After header, then send the key the probe has in OneUptime.";
+pub const WRONG_PROBE_KEYS_MESSAGE: &str = ou_security::WRONG_PROBE_KEYS_MESSAGE;
 /// Node's answer to an address that sent too many different wrong
 /// registration keys (`WRONG_PROBE_REGISTRATION_KEYS_MESSAGE`).
-pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str = "This address has sent too many different wrong probe registration keys, so its registrations are refused for now. Wait for the time in the Retry-After header, then register with the REGISTER_PROBE_KEY the OneUptime server is set to.";
+pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str =
+    ou_security::WRONG_PROBE_REGISTRATION_KEYS_MESSAGE;
 /// `POST /register` while `REGISTER_PROBE_KEY` is unset or shipped (`REGISTRATION_DISABLED_MESSAGE`).
 pub const REGISTRATION_DISABLED_MESSAGE: &str = "Global probe registration is turned off on this installation because REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository. Set REGISTER_PROBE_KEY to a long random value on the OneUptime server, and give each global probe the same value, to register one.";
 /// `POST /register` with a missing, shipped or wrong `registerProbeKey`
@@ -270,70 +283,6 @@ pub fn read_probe_key_headers(headers: &HeaderMap) -> Option<(Option<String>, Op
 }
 
 // ============================================================================
-// 2. Wrong-Key Brute-Force Rate Limiter (the ProbeSchedulingLimiter is `probe_scheduling`'s)
-// ============================================================================
-
-/// Tracks distinct wrong keys per `(client_ip, component_id)` within a window
-/// so brute-forcing triggers `429 + Retry-After` while a misconfigured probe
-/// repeating a single stale key is never locked out.
-#[derive(Debug)]
-pub struct WrongKeyLimiter {
-    max_distinct_wrong_keys: usize,
-    window: Duration,
-    buckets: Mutex<HashMap<String, (Instant, HashSet<String>)>>,
-}
-
-impl WrongKeyLimiter {
-    /// Creates a limiter triggering `429` once `max_distinct_wrong_keys` distinct
-    /// wrong secrets are seen within `window`.
-    pub fn new(max_distinct_wrong_keys: usize, window: Duration) -> Self {
-        Self {
-            max_distinct_wrong_keys: max_distinct_wrong_keys.max(1),
-            window,
-            buckets: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Checks whether `bucket_key` is already locked out before doing any lookup.
-    pub fn check_blocked(&self, bucket_key: &str) -> Option<u64> {
-        let now = Instant::now();
-        let mut guard = self.buckets.lock();
-        if let Some((start, hashes)) = guard.get(bucket_key) {
-            if now.duration_since(*start) >= self.window {
-                guard.remove(bucket_key);
-                return None;
-            }
-            if hashes.len() >= self.max_distinct_wrong_keys {
-                let remaining = self.window.saturating_sub(now.duration_since(*start));
-                return Some(remaining.as_secs().max(1));
-            }
-        }
-        None
-    }
-
-    /// Records a wrong presented secret and returns `Some(retry_after_secs)` if
-    /// the brute-force ceiling is reached.
-    pub fn record_wrong_key(&self, bucket_key: &str, presented_secret: &str) -> Option<u64> {
-        let now = Instant::now();
-        let hash = sha256_hex(presented_secret.as_bytes());
-        let mut guard = self.buckets.lock();
-        let entry = guard
-            .entry(bucket_key.to_string())
-            .or_insert_with(|| (now, HashSet::new()));
-        if now.duration_since(entry.0) >= self.window {
-            entry.0 = now;
-            entry.1.clear();
-        }
-        entry.1.insert(hash);
-        if entry.1.len() >= self.max_distinct_wrong_keys {
-            let remaining = self.window.saturating_sub(now.duration_since(entry.0));
-            return Some(remaining.as_secs().max(1));
-        }
-        None
-    }
-}
-
-// ============================================================================
 // 3. Probe Registry, Inbound Email Config & ProbeIngestState
 // ============================================================================
 
@@ -406,8 +355,9 @@ pub struct ProbeIngestState {
     pub scheduling_limiter: Arc<ProbeSchedulingLimiter>,
     /// When the answer to a scheduling request asks the probe's connection to reconnect.
     pub scheduling_reconnect: Arc<ProbeSchedulingReconnect>,
-    /// Wrong-key brute-force limiter.
-    pub wrong_key_limiter: Arc<WrongKeyLimiter>,
+    /// The different wrong probe keys and registration keys each client sent
+    /// (`WrongComponentKeyLimit`): in the counter every server shares, in production.
+    pub wrong_keys: Arc<WrongComponentKeyLimit>,
     /// Who a wrong key is counted for (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// Last-alive throttle tracker (`probe_id -> Instant` of last stamp).
@@ -428,10 +378,83 @@ pub struct ProbeIngestState {
     pub work_store: Option<Arc<PgProbeWorkStore>>,
     /// Optional direct ClickHouse client for `NetworkFlowV1` & `LogItemV3` inserts (#14428).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
+    /// The ingestion budgets the syslog a probe forwards counts against.
+    pub budget_gate: Option<Arc<dyn IngestionBudgetGate>>,
     /// Whether hosted billing is enabled (used for billing-aware flow device attribution).
     pub is_billing_enabled: bool,
     /// Rolling scheduling metrics recorder (#14055).
     pub scheduling_metrics: Arc<ProbeSchedulingMetrics>,
+    /// The most network devices one fetch hands a probe, and what a probe
+    /// that asks for no number is handed (`NETWORK_DEVICE_POLL_FETCH_LIMIT`).
+    pub network_device_poll_fetch_limit: i64,
+    /// Each probe's last pending count (`ProbePendingCount`).
+    pub pending_counts: PendingCounts,
+}
+
+/// How long a probe waits for its pending count when its last one is kept
+/// (`PENDING_COUNT_ANSWER_WITHIN_MS`).
+pub const PENDING_COUNT_ANSWER_WITHIN: Duration = Duration::from_secs(2);
+/// How long a probe's last pending count is kept (`LAST_PENDING_COUNT_KEPT_FOR_SECONDS`).
+pub const LAST_PENDING_COUNT_KEPT_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// Each probe's last pending count, which every `app` server keeps in Valkey
+/// (`ProbePendingCount.ts`): what a probe is answered when a count is refused a slot, fails or
+/// is slow. Never 0, which would scale its KEDA autoscaler down: three reads that fail drop it
+/// to one replica.
+#[derive(Clone, Default)]
+pub struct PendingCounts {
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for PendingCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingCounts")
+            .field("is_kept", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl PendingCounts {
+    /// Counts kept in `cache`.
+    pub fn in_cache(cache: Arc<dyn CacheBackend>) -> Self {
+        Self { cache: Some(cache) }
+    }
+
+    fn key(probe_id: &str) -> String {
+        format!("probe-pending-count-{probe_id}")
+    }
+
+    /// The probe's last count, when one is kept and is a whole number.
+    pub async fn last(&self, probe_id: &str) -> Option<i64> {
+        let cache = self.cache.as_ref()?;
+        match cache.get(&Self::key(probe_id)).await {
+            Ok(Some(value)) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                value.parse().ok()
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::debug!(%error, "could not read probe {probe_id}'s last pending count");
+                None
+            }
+        }
+    }
+
+    /// Keeps the probe's count for [`LAST_PENDING_COUNT_KEPT_FOR`].
+    pub async fn keep(&self, probe_id: &str, count: i64) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let kept = cache
+            .set(
+                &Self::key(probe_id),
+                count.max(0).to_string(),
+                LAST_PENDING_COUNT_KEPT_FOR,
+            )
+            .await;
+        if let Err(error) = kept {
+            tracing::debug!(%error, "could not keep probe {probe_id}'s pending count");
+        }
+    }
 }
 
 impl std::fmt::Debug for ProbeIngestState {
@@ -458,7 +481,7 @@ impl ProbeIngestState {
             ingest_buffer,
             scheduling_limiter,
             scheduling_reconnect: Arc::new(ProbeSchedulingReconnect::default()),
-            wrong_key_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
+            wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
             client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
             last_alive_write_count: Arc::new(Mutex::new(HashMap::new())),
@@ -467,9 +490,44 @@ impl ProbeIngestState {
             heartbeat_stores: ProbeHeartbeatStores::default(),
             work_store: None,
             clickhouse: None,
+            budget_gate: None,
             is_billing_enabled: false,
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
+            network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
+            pending_counts: PendingCounts::default(),
         }
+        .observing_scheduling_lanes()
+    }
+
+    /// Has the scheduling metrics report what the limiter's lanes hold
+    /// (`ProbeSchedulingMetrics.observe`): requests running, waiting, and the slots each
+    /// lane has, by Node's lane names.
+    fn observing_scheduling_lanes(self) -> Self {
+        let limiter = Arc::downgrade(&self.scheduling_limiter);
+        self.scheduling_metrics.observe(Arc::new(move |name: &str| {
+            let Some(lane) = ProbeSchedulingLane::ALL
+                .into_iter()
+                .find(|lane| lane.name() == name)
+            else {
+                return ProbeSchedulingLaneState::default();
+            };
+            limiter
+                .upgrade()
+                .map(|limiter| ProbeSchedulingLaneState {
+                    running: limiter.active_count(lane) as u64,
+                    waiting: limiter.waiting_count(lane) as u64,
+                    max_concurrent_requests: limiter.limits(lane).max_running as u64,
+                })
+                .unwrap_or_default()
+        }));
+        self
+    }
+
+    /// Counts the different wrong probe keys and registration keys each client sends in
+    /// `limit` (the counter every server shares, in production).
+    pub fn with_wrong_component_keys(mut self, limit: Arc<WrongComponentKeyLimit>) -> Self {
+        self.wrong_keys = limit;
+        self
     }
 
     /// Serves probes from Node's probe tables.
@@ -501,6 +559,12 @@ impl ProbeIngestState {
         self
     }
 
+    /// Counts the syslog a probe forwards against its projects' ingestion budgets.
+    pub fn with_budget_gate(mut self, gate: Arc<dyn IngestionBudgetGate>) -> Self {
+        self.budget_gate = Some(gate);
+        self
+    }
+
     /// Configures whether hosted billing is enabled for flow attribution.
     pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
         self.is_billing_enabled = enabled;
@@ -510,16 +574,29 @@ impl ProbeIngestState {
     /// Attaches a [`ProbeSchedulingMetrics`] recorder.
     pub fn with_scheduling_metrics(mut self, metrics: ProbeSchedulingMetrics) -> Self {
         self.scheduling_metrics = Arc::new(metrics);
+        self.observing_scheduling_lanes()
+    }
+
+    /// Hands a probe at most `limit` network devices a fetch, and that many
+    /// to a probe that asks for none (`NETWORK_DEVICE_POLL_FETCH_LIMIT`).
+    pub fn with_network_device_poll_fetch_limit(mut self, limit: i64) -> Self {
+        self.network_device_poll_fetch_limit = limit.max(1);
+        self
+    }
+
+    /// Keeps each probe's last pending count in `cache` (Valkey, or the process's own).
+    pub fn with_pending_count_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.pending_counts = PendingCounts::in_cache(cache);
         self
     }
 
     /// Holds the probes' requests for work to `limiter`, whose lanes are then read as
-    /// OneUptime's own metrics.
+    /// OneUptime's own metrics, and by the scheduling view whichever of the two was given first.
     pub fn with_scheduling_limiter(mut self, limiter: ProbeSchedulingLimiter) -> Self {
         let limiter = Arc::new(limiter);
         observe_scheduling_lanes(&limiter);
         self.scheduling_limiter = limiter;
-        self
+        self.observing_scheduling_lanes()
     }
 
     /// Whether a heartbeat of this probe was written (or is being written)
@@ -626,19 +703,14 @@ impl ProbeIngestState {
         }
 
         let probe_id_norm = id_raw.to_ascii_lowercase();
-        let bucket = wrong_key_client(headers, peer, &self.client_ip)
-            .map(|client| format!("probe:{client}:{probe_id_norm}"));
-
-        if let Some(retry_after) = bucket
-            .as_deref()
-            .and_then(|bucket| self.wrong_key_limiter.check_blocked(bucket))
-        {
-            return Err(json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                WRONG_PROBE_KEYS_MESSAGE,
-                retry_after,
-            ));
-        }
+        // A client that sent too many different wrong keys for this probe is refused
+        // before its key is looked up (`WrongComponentKeyLimit.checkBeforeLookup`).
+        let client = client_address(headers, peer, &self.client_ip);
+        let check = self
+            .wrong_keys
+            .check_before_lookup(ComponentKeyKind::Probe, &client, &probe_id_norm)
+            .await
+            .map_err(|refusal| wrong_probe_keys_refusal(&refusal))?;
 
         // Shipped/placeholder keys and mismatched keys all share the exact same
         // anti-enumeration refusal and brute-force accounting path.
@@ -659,17 +731,19 @@ impl ProbeIngestState {
             })
         };
 
+        // Too many different wrong keys for this probe from this client: refused, whichever
+        // key this request carries. A wrong key is counted only for a probe there is, and a
+        // probe that still holds an old key sends that one key, so it is never refused for it.
+        let refusal = self
+            .wrong_keys
+            .check_component_key(&check, probe_key, found.is_some(), || {
+                self.has_probe_with_id(&probe_id_norm)
+            })
+            .await;
+        if let Some(refusal) = refusal {
+            return Err(wrong_probe_keys_refusal(&refusal));
+        }
         let Some(probe) = found else {
-            if let Some(retry_after) = bucket
-                .as_deref()
-                .and_then(|bucket| self.wrong_key_limiter.record_wrong_key(bucket, key_raw))
-            {
-                return Err(json_error_with_retry_after(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    WRONG_PROBE_KEYS_MESSAGE,
-                    retry_after,
-                ));
-            }
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 WRONG_PROBE_ID_OR_KEY_MESSAGE,
@@ -684,6 +758,15 @@ impl ProbeIngestState {
             },
         );
         Ok(probe)
+    }
+
+    /// Whether a probe of this id exists (`ProbeService.hasProbeWithId`); a probe that
+    /// cannot be looked up is counted as one, as its key could be right.
+    async fn has_probe_with_id(&self, probe_id: &str) -> bool {
+        match &self.probe_store {
+            Some(store) => store.has_probe_with_id(probe_id).await.unwrap_or(true),
+            None => self.probes.read().contains_key(probe_id),
+        }
     }
 
     /// Authorizes standard JSON probe routes (Mode 2 header OR Mode 1 body).
@@ -732,64 +815,66 @@ impl ProbeIngestState {
         Ok((probe, json_body))
     }
 
-    /// Authorizes large collection upload routes using ALL 3 modes in order:
-    /// Mode 2 (headers before body read) -> Mode 3 (opening <= 4 KiB bytes before
-    /// full 50 MiB JSON parse) -> full body parse.
+    /// Authorizes a collection before its body is read (Node's `PROBE_COLLECTION_MIDDLEWARES`,
+    /// #10222, #10260): a probe its headers name is checked before a byte of the body is read,
+    /// and then has its body read whole; an older probe, which names itself only at the start of
+    /// its report, has its body read no further than that opening until the key there is checked.
+    /// A client without the right key is refused after a few kilobytes at most, however large,
+    /// compressed or shaped the body it sends; the rest of it is never read.
     async fn authorize_collection_request(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
-        body: &Bytes,
+        mut body: Body,
     ) -> Result<(ProbeRecord, Value), Response> {
-        // Mode 2: Header URI-encoded auth before touching body bytes
-        let probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
-            self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
-                .await?
+        let (probe, read_so_far) = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
+            let probe = self
+                .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
+                .await?;
+            (probe, Vec::new())
         } else {
-            // Mode 3: Inflate/read opening bytes and check credentials BEFORE full JSON.parse
-            let decoded_head =
-                match decode_http_body(headers, body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
-                    Ok(b) => b,
-                    Err(WireCodecError::TooLarge { max_bytes }) => {
-                        return Err(json_error(
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            format!("Collection body exceeds {max_bytes} bytes."),
-                        ))
-                    }
-                    Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
-                };
-            let opening = parse_probe_report_opening(&decoded_head).ok_or_else(|| {
+            let opening = read_report_opening(headers, &mut body).await?;
+            let credentials = parse_probe_report_opening(&opening.inflated).ok_or_else(|| {
                 json_error(StatusCode::BAD_REQUEST, MISSING_PROBE_ID_OR_KEY_MESSAGE)
             })?;
             let probe = self
                 .verify_credentials(
                     headers,
                     peer,
-                    Some(&opening.probe_id),
-                    Some(&opening.probe_key),
+                    Some(&credentials.probe_id),
+                    Some(&credentials.probe_key),
                     None,
                 )
                 .await?;
-            let parsed: Value = serde_json::from_slice(&decoded_head).map_err(|_| {
-                json_error(
-                    StatusCode::BAD_REQUEST,
-                    "Collection body must be valid JSON.",
-                )
-            })?;
-            return Ok((probe, parsed));
+            (probe, opening.sent)
         };
 
+        let sent = read_rest_of_collection(headers, body, read_so_far).await?;
         let decoded =
-            match decode_http_body(headers, body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
+            match decode_http_body(headers, &sent, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
                 Ok(b) => b,
                 Err(WireCodecError::TooLarge { max_bytes }) => {
-                    return Err(json_error(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        format!("Collection body exceeds {max_bytes} bytes."),
-                    ))
+                    return Err(collection_too_large(max_bytes));
                 }
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
+        // Counted before it is parsed, up to a collection's values (`REPORT_REQUEST_BODY_LIMIT`).
+        let limit = RequestBodyLimit::report();
+        let mut tally = JsonElementTally::new(limit);
+        if !tally.add(&decoded) {
+            let (passed, most) = match tally.count().passed {
+                Some(JsonElementLimit::ObjectsArraysAndStrings) => (
+                    JsonElementLimit::ObjectsArraysAndStrings,
+                    limit.objects_arrays_and_strings,
+                ),
+                _ => (JsonElementLimit::Values, limit.values),
+            };
+            return Err(GzipBodyError::TooManyJsonValues {
+                passed,
+                limit: most,
+            }
+            .into_response());
+        }
         let parsed: Value = serde_json::from_slice(&decoded).map_err(|_| {
             json_error(
                 StatusCode::BAD_REQUEST,
@@ -798,6 +883,174 @@ impl ProbeIngestState {
         })?;
         Ok((probe, parsed))
     }
+}
+
+/// How many of a report's first bytes, as sent, are read for its opening at most
+/// (`MAX_BYTES_READ_FOR_OPENING`): what a socket read holds. Any compressor writes an opening of a
+/// few kilobytes in a few kilobytes, so only a body made to inflate to nothing reaches it, and its
+/// opening is then what those bytes inflated to.
+pub const MAX_BYTES_READ_FOR_OPENING: usize = 64 * 1024;
+
+/// Node's refusal of a body compressed in a way it does not inflate (`encodingUnsupported`).
+pub const ENCODING_UNSUPPORTED_MESSAGE: &str = "The request body is compressed in a way OneUptime does not read, so this did not finish. Send it uncompressed, or with a Content-Encoding of gzip or deflate.";
+
+/// A collection larger than a probe may send.
+fn collection_too_large(max_bytes: usize) -> Response {
+    json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("Collection body exceeds {max_bytes} bytes."),
+    )
+}
+
+/// A report's opening (`RequestBodyOpening`, its first step): what was read of the body for it,
+/// as sent, and what that inflated to, no more than an opening's bytes.
+struct ReportOpening {
+    sent: Vec<u8>,
+    inflated: Vec<u8>,
+}
+
+/// Where an opening inflates to: it keeps the first `MAX_REPORT_OPENING_BYTES`, and refuses more,
+/// which stops the inflate there.
+struct OpeningSink(Vec<u8>);
+
+impl OpeningSink {
+    fn is_full(&self) -> bool {
+        self.0.len() >= MAX_REPORT_OPENING_BYTES
+    }
+}
+
+impl std::io::Write for OpeningSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let room = MAX_REPORT_OPENING_BYTES.saturating_sub(self.0.len());
+        if room == 0 {
+            return Err(std::io::Error::other("the opening is read"));
+        }
+        let taken = data.len().min(room);
+        self.0.extend_from_slice(&data[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What an opening is read through, by the body's `Content-Encoding` (`decoderFor`): inflated for
+/// gzip (any encoding that names it) and deflate, as it is for none.
+enum OpeningInflate {
+    Plain(OpeningSink),
+    Gzip(flate2::write::GzDecoder<OpeningSink>),
+    Deflate(flate2::write::ZlibDecoder<OpeningSink>),
+}
+
+impl OpeningInflate {
+    /// The inflate for `encoding`, or Node's 415 for one it does not read.
+    fn for_encoding(encoding: Option<&str>) -> Result<Self, Response> {
+        let encoding = encoding.unwrap_or("").trim().to_ascii_lowercase();
+        let sink = OpeningSink(Vec::new());
+        if encoding.contains("gzip") {
+            return Ok(Self::Gzip(flate2::write::GzDecoder::new(sink)));
+        }
+        match encoding.as_str() {
+            "" | "identity" => Ok(Self::Plain(sink)),
+            "deflate" => Ok(Self::Deflate(flate2::write::ZlibDecoder::new(sink))),
+            _ => Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(json!({ "error": ENCODING_UNSUPPORTED_MESSAGE })),
+            )
+                .into_response()),
+        }
+    }
+
+    fn sink(&self) -> &OpeningSink {
+        match self {
+            Self::Plain(sink) => sink,
+            Self::Gzip(decoder) => decoder.get_ref(),
+            Self::Deflate(decoder) => decoder.get_ref(),
+        }
+    }
+
+    /// Inflates `data` into the opening until it is full; a body that does not inflate is
+    /// refused in Node's words (#10597). Bytes past the end of a compressed stream add nothing to
+    /// its opening: the whole body is inflated again, and judged, once its probe is known.
+    fn take(&mut self, data: &[u8]) -> Result<(), Response> {
+        if self.sink().is_full() {
+            return Ok(());
+        }
+        let written = match self {
+            Self::Plain(sink) => sink.write_all(data),
+            Self::Gzip(decoder) => decoder.write_all(data).and_then(|()| decoder.flush()),
+            Self::Deflate(decoder) => decoder.write_all(data).and_then(|()| decoder.flush()),
+        };
+        match written {
+            Ok(()) => Ok(()),
+            Err(_) if self.sink().is_full() => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::WriteZero => Ok(()),
+            Err(_) => Err(GzipBodyError::CorruptGzip.into_response()),
+        }
+    }
+
+    /// What the body inflated to so far: at most an opening's bytes.
+    fn opening(&self) -> Vec<u8> {
+        self.sink().0.clone()
+    }
+}
+
+/// Reads a report's opening (`RequestBodyOpening`, step 1): its first `MAX_REPORT_OPENING_BYTES`
+/// as it inflates - all of it when it is shorter, or what `MAX_BYTES_READ_FOR_OPENING` bytes as
+/// sent inflated to - and no further. Nothing is counted or parsed, so neither the shape of the
+/// body nor its size costs more.
+async fn read_report_opening(
+    headers: &HeaderMap,
+    body: &mut Body,
+) -> Result<ReportOpening, Response> {
+    let mut inflate = OpeningInflate::for_encoding(header_str(headers, "content-encoding"))?;
+    let mut sent: Vec<u8> = Vec::new();
+    while !inflate.sink().is_full() && sent.len() < MAX_BYTES_READ_FOR_OPENING {
+        let Some(frame) = body.frame().await else {
+            break;
+        };
+        let Ok(frame) = frame else {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if sent.len().saturating_add(data.len()) > LARGE_BODY_LIMIT {
+            return Err(collection_too_large(LARGE_BODY_LIMIT));
+        }
+        sent.extend_from_slice(&data);
+        inflate.take(&data)?;
+    }
+    Ok(ReportOpening {
+        sent,
+        inflated: inflate.opening(),
+    })
+}
+
+/// Reads the rest of a collection whose probe is known, after `read_so_far`, held to a
+/// collection's size as sent: a declared length past it is refused before more is read, and a
+/// body that grows past it at the chunk that does.
+async fn read_rest_of_collection(
+    headers: &HeaderMap,
+    mut body: Body,
+    mut sent: Vec<u8>,
+) -> Result<Vec<u8>, Response> {
+    if declared_body_length(headers).is_some_and(|declared| declared > LARGE_BODY_LIMIT as u64) {
+        return Err(collection_too_large(LARGE_BODY_LIMIT));
+    }
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        };
+        if let Ok(data) = frame.into_data() {
+            if sent.len().saturating_add(data.len()) > LARGE_BODY_LIMIT {
+                return Err(collection_too_large(LARGE_BODY_LIMIT));
+            }
+            sent.extend_from_slice(&data);
+        }
+    }
+    Ok(sent)
 }
 
 /// Builds the Axum router mounting all 19 `ProbeIngest/*` route groups under
@@ -934,7 +1187,29 @@ pub fn router(state: ProbeIngestState) -> Router {
         .merge(probe_routes)
         .merge(email_routes)
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            probe_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// The probe routes that take in telemetry, counted in the telemetry ingestion metrics as Node
+/// counted them: the flows and the syslog a probe forwards.
+fn probe_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    if method != Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[
+            (
+                "/probe/network-flow",
+                IngestRoute::new("probe", "probe-network-flow"),
+            ),
+            ("/probe/syslog", IngestRoute::new("logs", "probe-syslog")),
+        ],
+    )
 }
 
 fn queue_unavailable_503() -> Response {
@@ -1000,6 +1275,26 @@ fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
     ));
 }
 
+/// How many network devices one fetch may hand a probe
+/// (`getDevicePollRequestLimit`): what it asked for, whole, never more than
+/// `fetch_limit`; `fetch_limit` when it asked for no number of 1 or more, as
+/// a probe from before #9499 does.
+fn network_device_poll_request_limit(requested: Option<&Value>, fetch_limit: i64) -> i64 {
+    let fetch_limit = fetch_limit.max(1);
+    let Some(asked) = requested
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 1.0)
+    else {
+        return fetch_limit;
+    };
+    let whole = asked.floor();
+    if whole >= fetch_limit as f64 {
+        fetch_limit
+    } else {
+        whole as i64
+    }
+}
+
 /// A slot in the lane for the probe `probe_id` (`ProbeSchedulingMiddleware.limit`), once one
 /// is free, kept until the request's answer is decided ([`answer_scheduled_request`]); or the
 /// answer a busy lane gives - its queue full, or the wait too long: 429 with Retry-After to a
@@ -1013,18 +1308,31 @@ async fn scheduling_slot(
     required_capability: &str,
     busy_answer: Value,
 ) -> Result<Option<SchedulingSlot>, Response> {
+    // From the first probe request this replica schedules, it writes its view for the
+    // others to read (`ProbeSchedulingFleetMetrics.ensurePublishing`).
+    state.scheduling_metrics.ensure_publishing();
     let asked_at = Instant::now();
     match state.scheduling_limiter.acquire(lane, probe_id).await {
         Ok(slot) => {
             state
                 .scheduling_metrics
                 .record_slot_wait(lane.name(), asked_at.elapsed().as_secs_f64() * 1000.0);
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Granted,
+                Some(probe_id),
+            );
             Ok(hold_until_answered(slot))
         }
         Err(refusal) => {
             state
                 .scheduling_metrics
                 .record_refusal(lane.name(), refusal.is_queue_full());
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Refused,
+                Some(probe_id),
+            );
             state.scheduling_limiter.note_busy(lane);
             if probe_has_capability(body, required_capability) {
                 return Err(json_error_with_retry_after(
@@ -1121,6 +1429,16 @@ fn store_failure(err: &ProbeStoreError) -> Response {
     response
 }
 
+/// A client refused for the different wrong keys it sent for one probe: 429, when it may try
+/// again in `Retry-After`, and what to do (`WrongComponentKeyLimit.answerRefusal`).
+fn wrong_probe_keys_refusal(refusal: &WrongKeyRefusal) -> Response {
+    json_error_with_retry_after(
+        StatusCode::TOO_MANY_REQUESTS,
+        WRONG_PROBE_KEYS_MESSAGE,
+        refusal.retry_after_seconds,
+    )
+}
+
 /// The probe a key check found in Node's tables, holding the key it presented.
 fn probe_record(stored: StoredProbe, presented_key: &str) -> ProbeRecord {
     ProbeRecord {
@@ -1161,31 +1479,23 @@ async fn probe_register(
         return json_error(StatusCode::BAD_REQUEST, INVALID_REGISTER_PROBE_KEY_MESSAGE);
     }
 
-    let reg_bucket = wrong_key_client(&headers, peer, &state.client_ip)
-        .map(|client| format!("probe-reg:{client}"));
-    if let Some(retry) = reg_bucket
-        .as_deref()
-        .and_then(|bucket| state.wrong_key_limiter.check_blocked(bucket))
+    // Nor one guess after another: a client may present only so many different wrong
+    // registration keys, and once it has, every registration it sends is refused until its
+    // window ends, the right key too (`WrongComponentKeyLimit.checkRegistrationKey`).
+    let is_right = ct_eq_bytes(presented_reg.as_bytes(), expected_reg_key.as_bytes());
+    let client = client_address(&headers, peer, &state.client_ip);
+    if let Some(refusal) = state
+        .wrong_keys
+        .check_registration_key(&client, Some(presented_reg), is_right)
+        .await
     {
         return json_error_with_retry_after(
             StatusCode::TOO_MANY_REQUESTS,
             WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
-            retry,
+            refusal.retry_after_seconds,
         );
     }
-
-    if !ct_eq_bytes(presented_reg.as_bytes(), expected_reg_key.as_bytes()) {
-        if let Some(retry) = reg_bucket.as_deref().and_then(|bucket| {
-            state
-                .wrong_key_limiter
-                .record_wrong_key(bucket, presented_reg)
-        }) {
-            return json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
-                retry,
-            );
-        }
+    if !is_right {
         return json_error(StatusCode::BAD_REQUEST, INVALID_REGISTER_PROBE_KEY_MESSAGE);
     }
 
@@ -1574,6 +1884,18 @@ async fn probe_metrics_queue_size(
     }
 }
 
+/// Why a pending count was not made.
+enum PendingCountFailure {
+    Busy,
+    Store(ProbeStoreError),
+}
+
+/// `POST /monitor/pending-count`: how much of the probe's work is due, which its KEDA
+/// autoscaler scales by (`ProbePendingCount.get`). The count runs in the work lane, as the
+/// probe's other requests do, and is kept for next time. With a last count kept, a count that
+/// is refused a slot, fails or takes longer than [`PENDING_COUNT_ANSWER_WITHIN`] answers it
+/// instead, and a slow one is still kept once it is made. With none, a busy lane is 429 with
+/// Retry-After, as Node answered it.
 async fn monitor_pending_count(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -1581,14 +1903,58 @@ async fn monitor_pending_count(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
-    let count = match &state.probe_store {
-        Some(store) => store
-            .count_pending_work(&probe.id, Utc::now())
-            .await
-            .map_err(|err| store_failure(&err))?,
-        None => 0,
+    let answer = |count: i64| (StatusCode::OK, Json(json!({ "count": count }))).into_response();
+    let Some(store) = state.probe_store.clone() else {
+        return Ok(answer(0));
     };
-    Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
+    let probe_id = probe.id.clone();
+    let last = state.pending_counts.last(&probe_id).await;
+    let counting = tokio::spawn({
+        let state = state.clone();
+        let probe_id = probe_id.clone();
+        async move {
+            let lane = ProbeSchedulingLane::Work;
+            let Ok(slot) = state
+                .scheduling_limiter
+                .acquire(lane, &format!("{probe_id}:pending-count"))
+                .await
+            else {
+                state.scheduling_limiter.note_busy(lane);
+                return Err(PendingCountFailure::Busy);
+            };
+            let count = store
+                .count_pending_work(&probe_id, Utc::now())
+                .await
+                .map_err(PendingCountFailure::Store)?;
+            drop(slot);
+            state.pending_counts.keep(&probe_id, count).await;
+            Ok(count)
+        }
+    });
+    let Some(last) = last else {
+        return match counting.await {
+            Ok(Ok(count)) => Ok(answer(count)),
+            Ok(Err(PendingCountFailure::Busy)) => Err(json_error_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                PROBE_SCHEDULING_BUSY_MESSAGE,
+                PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECS,
+            )),
+            Ok(Err(PendingCountFailure::Store(err))) => Err(store_failure(&err)),
+            Err(err) => Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("The pending count stopped: {err}"),
+            )),
+        };
+    };
+    match tokio::time::timeout(PENDING_COUNT_ANSWER_WITHIN, counting).await {
+        Ok(Ok(Ok(count))) => Ok(answer(count)),
+        _ => {
+            tracing::debug!(
+                "Probe {probe_id}'s pending count could not be made now; answered with its last count, {last}."
+            );
+            Ok(answer(last))
+        }
+    }
 }
 
 async fn monitor_list(
@@ -1645,14 +2011,10 @@ async fn monitor_list(
     }
 
     if !claim.monitors.is_empty() {
-        let handed: Vec<(Option<DateTime<Utc>>, Option<i64>)> = claim
-            .monitors
-            .iter()
-            .map(|_| (Some(poll_started_at), None))
-            .collect();
+        // How late each monitor was handed out, past the time its interval made it due.
         state
             .scheduling_metrics
-            .record_monitors_handed_out(Utc::now(), &handed);
+            .record_monitors_handed_out(poll_started_at, &claim.handed_out);
     } else if let Some(next_at) = next_due {
         record_pending_work_hint(
             &state,
@@ -1704,7 +2066,7 @@ async fn monitor_test_list(
     )
     .await?;
     let now = Utc::now();
-    let (tests, withheld) = match &state.probe_store {
+    let (tests, withheld, asked_at) = match &state.probe_store {
         Some(store) => store
             .claim_monitor_tests_for_request(
                 &probe.id,
@@ -1713,7 +2075,7 @@ async fn monitor_test_list(
             )
             .await
             .map_err(|err| store_failure(&err))?,
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
 
     for report in &withheld {
@@ -1736,11 +2098,11 @@ async fn monitor_test_list(
         }
     }
 
-    if !tests.is_empty() {
-        let asked: Vec<DateTime<Utc>> = vec![now; tests.len()];
+    if !asked_at.is_empty() {
+        // How long each test waited for a probe, from when someone asked for it.
         state
             .scheduling_metrics
-            .record_monitor_tests_handed_out(Utc::now(), &asked);
+            .record_monitor_tests_handed_out(now, &asked_at);
     }
 
     Ok((StatusCode::OK, Json(entity_list(tests))).into_response())
@@ -1770,11 +2132,8 @@ async fn network_device_list(
         )
             .into_response());
     };
-    let requested_limit = data
-        .get("limit")
-        .and_then(Value::as_i64)
-        .filter(|&n| n > 0)
-        .unwrap_or(DEFAULT_NETWORK_DEVICE_POLL_CLAIM);
+    let requested_limit =
+        network_device_poll_request_limit(data.get("limit"), state.network_device_poll_fetch_limit);
     let supports_v3_ctx = probe_has_capability(&data, "snmp-v3-context")
         || probe_has_capability(&data, "SnmpV3Context");
     let poll_started_at = Utc::now();
@@ -1782,6 +2141,18 @@ async fn network_device_list(
         .claim_network_devices(&probe.id, requested_limit, supports_v3_ctx, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
+    // A full batch to a probe from before #9499, which asks once a minute:
+    // the fetch limit, not the devices' own intervals, decides how often its
+    // fleet is polled. A probe that asks again while devices are due is
+    // handed full batches as it catches up: nothing to say.
+    let asks_again_while_due = data.get("limit").is_some_and(Value::is_number);
+    if is_full_batch && !asks_again_while_due {
+        tracing::warn!(
+            probe_id = %probe.id,
+            "Probe {} claimed a full batch of {requested_limit} network device(s) and asks for devices only once a minute: more devices are due than one fetch can hand out, so this fleet is polling slower than its configured intervals. Update the probe: one of this release asks again while devices are due, polling up to its PROBE_NETWORK_DEVICE_POLL_CONCURRENCY at once. Or raise NETWORK_DEVICE_POLL_FETCH_LIMIT, or spread the devices across more probes.",
+            probe.id
+        );
+    }
 
     if devices.is_empty() {
         let next_due = work
@@ -2342,12 +2713,14 @@ pub const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: &str =
 /// (getUnreadableProbeReport for "syslog messages").
 pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messages this OneUptime server cannot read (syslogMessages is missing or empty). Update the probe to the release this OneUptime server runs, then restart it.";
 
-/// Writes a probe's syslog batch as log rows. Node's probe sends each
-/// message already read (ProbeSyslogIngestService's SyslogMessage:
-/// sourceIpAddress, facility, severity, message) and matches it to a
-/// network device; that is not ported. This reads each item as a raw
-/// syslog line (the item itself, or its `raw` or `message` text) and skips
-/// one that holds none, as Node skips a malformed message.
+/// Writes a probe's syslog batch as log rows (`ProbeSyslogIngestService`). A
+/// probe posts each message with what it read of it (`sourceIpAddress`,
+/// `facility`, `severity`, `message`) and the line it heard (`raw`): each is
+/// read again from that line and stored for every network device it is from
+/// (`build_probe_syslog_log_item_v3_rows`). Without the database, and for an
+/// item with none of those fields, each item is read as a raw syslog line
+/// (the item itself, or its `raw` or `message` text) for the probe's project,
+/// and one that holds none is skipped.
 async fn probe_syslog(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -2396,6 +2769,7 @@ async fn probe_syslog(
                     let parsed = ParsedSyslogMessage {
                         raw: msg_text.to_string(),
                         message: msg_text.to_string(),
+                        content: None,
                         priority: obj
                             .get("priority")
                             .and_then(Value::as_u64)
@@ -2429,6 +2803,7 @@ async fn probe_syslog(
                             .map(ToString::to_string),
                         msg_id: None,
                         structured_data: HashMap::new(),
+                        structured_data_raw: None,
                     };
                     rows.push(syslog_to_log_row(&project_id, &parsed));
                     continue;
@@ -2460,6 +2835,14 @@ async fn probe_syslog(
         }
     }
 
+    // Each project's share, held to its budgets.
+    let mut held = None;
+    if let Some(gate) = state.budget_gate.as_deref() {
+        let mut batch = HeldBatch::of(gate, rows).await;
+        rows = std::mem::take(&mut batch.rows);
+        held = Some(batch);
+    }
+
     let insert_result = if let Some(ch) = &state.clickhouse {
         insert_syslog_rows_clickhouse(ch, &rows)
             .await
@@ -2470,6 +2853,9 @@ async fn probe_syslog(
             .await
             .map_err(|_| ())
     };
+    if let Some(batch) = held {
+        batch.settle(insert_result.is_ok()).await;
+    }
     if insert_result.is_err() {
         return Err(json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2685,10 +3071,10 @@ async fn collection_ingest_for(
     kind: &str,
     headers: HeaderMap,
     peer: Option<IpAddr>,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     let (probe, data) = state
-        .authorize_collection_request(&headers, peer, &body)
+        .authorize_collection_request(&headers, peer, body)
         .await?;
     Ok(enqueue_or_503(
         &state,
@@ -2718,7 +3104,7 @@ async fn host_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "host", h, p, b).await
 }
@@ -2734,7 +3120,7 @@ async fn vmware_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "vmware", h, p, b).await
 }
@@ -2750,7 +3136,7 @@ async fn xcpng_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "xcp-ng", h, p, b).await
 }
@@ -2766,7 +3152,7 @@ async fn storage_array_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "storage-array", h, p, b).await
 }
@@ -2782,7 +3168,7 @@ async fn openstack_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "openstack", h, p, b).await
 }
@@ -3191,5 +3577,44 @@ mod tests {
         let cfg_dbg = format!("{email_cfg:?}");
         assert!(cfg_dbg.contains("[REDACTED]"));
         assert!(!cfg_dbg.contains("sendgrid-secret-xyz"));
+    }
+
+    #[test]
+    fn network_device_poll_fetch_limit_bounds_each_fetch_and_feeds_older_probes() {
+        let read = |value: Option<&str>| {
+            let env = ou_config::EnvSource::from_pairs(
+                value.map(|value| ("NETWORK_DEVICE_POLL_FETCH_LIMIT", value)),
+            );
+            let mut warnings = Vec::new();
+            let limit = crate::probe_work::network_device_poll_fetch_limit(&env, &mut warnings);
+            (limit, warnings.len())
+        };
+        assert_eq!(read(None), (250, 0));
+        assert_eq!(read(Some("")), (250, 0));
+        assert_eq!(read(Some("1000")), (1000, 0));
+        assert_eq!(read(Some("0")), (250, 1));
+        assert_eq!(read(Some("lots")), (250, 1));
+
+        // What a probe asks for, whole, never more than the limit.
+        let asked = |limit: Value, fetch_limit| {
+            network_device_poll_request_limit(Some(&limit), fetch_limit)
+        };
+        assert_eq!(asked(json!(100), 250), 100);
+        assert_eq!(asked(json!(12.7), 250), 12);
+        assert_eq!(asked(json!(400), 250), 250);
+        // Above Node's old 250 once the setting raises it.
+        assert_eq!(asked(json!(600), 1000), 600);
+        // A probe from before #9499 asks for no number: it is handed the limit.
+        assert_eq!(network_device_poll_request_limit(None, 250), 250);
+        assert_eq!(network_device_poll_request_limit(None, 1000), 1000);
+        for nothing in [json!(0), json!(-5), json!("50"), json!(null)] {
+            assert_eq!(asked(nothing.clone(), 250), 250, "{nothing}");
+        }
+
+        // The state hands it on.
+        let (state, _, _) = ProbeIngestState::in_memory();
+        assert_eq!(state.network_device_poll_fetch_limit, 250);
+        let state = state.with_network_device_poll_fetch_limit(0);
+        assert_eq!(state.network_device_poll_fetch_limit, 1);
     }
 }

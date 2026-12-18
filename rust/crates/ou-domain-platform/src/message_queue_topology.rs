@@ -7,7 +7,9 @@
 //! - validates `{ startTime?, endTime? }` (default 1h, max 93d);
 //! - loads live `MessageQueue` rows through `PgService` with the caller's
 //!   `InteractionProps` (so queue read / label permissions hold);
-//! - computes canonical queue entity keys matching `EntityKey.keyForMessageQueue`;
+//! - keys each queue as ingest keys its spans (`buildMessageQueueTopologyKeys`): the
+//!   identity its stored `queueIdentifier` parses to (`ou_message_queues::identity`), under
+//!   `EntityKey.keyForMessageQueue`;
 //! - aggregates `SpanItemV3` across the 5 canonical span groups (`publish`,
 //!   `send`, `awsSend`, `consume`, `receivedBatch`) scoped by `TelemetryReadScope`;
 //! - resolves service display names from `Service` with the caller's props;
@@ -31,11 +33,14 @@ use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_message_queues::identity::parse_message_queue_identifier;
+pub use ou_message_queues::identity::MessageQueueIdentity;
+use ou_message_queues::system::messaging_system_descriptor;
 use ou_schema_ir::find_ch_table;
+use ou_telemetry::correlation::key_for_message_queue as message_queue_entity_key;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use tracing::debug;
 use uuid::Uuid;
@@ -70,17 +75,6 @@ pub static MESSAGE_QUEUE_TOPOLOGY_AUTH: Unserved = Unserved::thrown(
     ],
     "",
 );
-
-/// Canonical messaging queue identity (`MessageQueueIdentity`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageQueueIdentity {
-    /// Identity family (`aws_sqs`, `aws.sns`, `gcp_pubsub`, `servicebus`, `eventhubs`, `jms`, ...).
-    pub system: String,
-    /// Azure Service Bus / Event Hubs namespace, or empty string.
-    pub broker_scope: String,
-    /// Lowercased, trimmed destination name.
-    pub destination: String,
-}
 
 /// Live `MessageQueue` row loaded from PostgreSQL.
 #[derive(Debug, Clone)]
@@ -174,120 +168,90 @@ fn bad_data(message: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(resp.body)).into_response()
 }
 
-fn canonicalize_value(raw: &str) -> String {
-    raw.trim().to_ascii_lowercase()
-}
+/// What a caller is told when the topology could not be read for them.
+const SCOPE_UNREADABLE: &str =
+    "Could not work out which services you may read, so no topology was read. Please try again.";
 
-fn has_control_char(value: &str) -> bool {
-    value.bytes().any(|b| b < 0x20 || b == 0x7f)
-}
-
-/// Normalizes specific system aliases to their canonical messaging system family
-/// matching `MessagingSystem.ts` (`normalizeMessagingSystem` + `getMessagingIdentitySystem`).
-pub fn canonical_messaging_system(raw: &str) -> Option<String> {
-    let norm = canonicalize_value(raw);
-    if norm.is_empty() || has_control_char(&norm) {
-        return None;
-    }
-    let specific = match norm.as_str() {
-        "aws.sqs" | "amazonsqs" | "sqs" | "aws_sqs" => "aws_sqs",
-        "aws_sns" | "amazonsns" | "sns" | "aws.sns" => "aws.sns",
-        "gcp.pubsub" | "pubsub" | "google_pubsub" | "gcp_pubsub" => "gcp_pubsub",
-        "azure_servicebus" | "azure.servicebus" | "microsoft.servicebus" | "servicebus" => {
-            "servicebus"
-        }
-        "azure_eventhubs" | "azure.eventhubs" | "microsoft.eventhub" | "eventhubs" => "eventhubs",
-        "azure_eventgrid" | "azure.eventgrid" | "microsoft.eventgrid" | "eventgrid" => "eventgrid",
-        "artemis" | "activemq_artemis" | "activemq" | "jms" => "jms",
-        "apache_pulsar" | "pulsar" => "pulsar",
-        "jetstream" | "nats" => "nats",
-        other => other,
+/// The services whose spans the caller may read (`TelemetryReadAccess.getScope(Span)` and
+/// `toServiceFilter`). When that cannot be worked out the request is refused, as Node's thrown
+/// error refused it, and nothing is read: carrying on with no filter would read every service.
+async fn caller_service_filter(
+    pool: &sqlx::PgPool,
+    props: &InteractionProps,
+) -> Result<TelemetryServiceFilter, Response> {
+    let refused = || {
+        let resp = build_error_response(
+            ExceptionCode::ServerException,
+            SCOPE_UNREADABLE,
+            ErrorField::Error,
+            None,
+            None,
+            None,
+        );
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(resp.body)).into_response()
     };
-    Some(specific.to_string())
+    let Some(span_table) = find_ch_table("SpanItemV3") else {
+        tracing::error!("message queue topology: the span table's metadata is missing");
+        return Err(refused());
+    };
+    let scopes = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())));
+    let scoped = match scopes
+        .scope_to_table(caller_from_props(props), span_table, OperationKind::Read)
+        .await
+    {
+        Ok(scoped) => scoped,
+        Err(error) => {
+            tracing::error!(%error, "message queue topology: the caller's read scope could not be read");
+            return Err(refused());
+        }
+    };
+    let read_scope = ou_analytics_api::scope::TelemetryReadScope {
+        readable_ids: scoped.readable_resource_ids,
+        blocked_ids: scoped.blocked_resource_ids,
+    };
+    Ok(read_scope.to_service_filter(None, None))
 }
 
-fn is_namespace_scoped_system(system: &str) -> bool {
-    matches!(system, "servicebus" | "eventhubs")
+/// `MESSAGE_QUEUE_AWS_RPC_SYSTEMS`: the systems whose spans name a publish only by the AWS
+/// SDK operation.
+const AWS_RPC_SYSTEMS: [&str; 2] = ["aws_sqs", "aws.sns"];
+
+/// `MESSAGE_QUEUE_POLLED_RECEIVE_SYSTEMS`: the systems whose consumer receive spans time a
+/// poll, not the work.
+const POLLED_RECEIVE_SYSTEMS: [&str; 1] = ["aws_sqs"];
+
+/// `canonicalSystemOf`: the system a queue's own system names, aliases accepted; "" for one
+/// the catalog does not know.
+fn canonical_system_of(system: &str) -> &'static str {
+    messaging_system_descriptor(system).map_or("", |descriptor| descriptor.system)
 }
 
+/// `isMessageQueueAwsRpcSystem`, of a queue's own (specific) system.
 fn is_aws_rpc_system(system: &str) -> bool {
-    matches!(system, "aws_sqs" | "aws.sns")
+    AWS_RPC_SYSTEMS.contains(&canonical_system_of(system))
 }
 
+/// `isMessageQueuePolledReceiveSystem`, of a queue's own (specific) system.
 fn is_polled_receive_system(system: &str) -> bool {
-    system == "aws_sqs"
+    POLLED_RECEIVE_SYSTEMS.contains(&canonical_system_of(system))
 }
 
-fn escape_identity_token(token: &str) -> String {
-    let mut out = String::with_capacity(token.len());
-    for ch in token.chars() {
-        if matches!(ch, '\\' | '|' | '=') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Computes the 16-hex-char `message.queue` entity key matching `EntityKey.keyForMessageQueue`.
+/// `keyForMessageQueue`: the `message.queue` key ingest stamps on the spans and datapoints of
+/// the queue `identity` is (`MessagingEntityKeys`).
 pub fn key_for_message_queue(project_id: &str, identity: &MessageQueueIdentity) -> String {
-    let mut attrs: BTreeMap<&str, String> = BTreeMap::new();
-    attrs.insert(
-        "messaging.destination.name",
-        canonicalize_value(&identity.destination),
-    );
-    attrs.insert("messaging.system", canonicalize_value(&identity.system));
-    let scope = canonicalize_value(&identity.broker_scope);
-    if !scope.is_empty() && is_namespace_scoped_system(&identity.system) {
-        attrs.insert("oneuptime.messaging.broker.scope", scope);
-    }
-
-    let parts: Vec<String> = attrs
-        .iter()
-        .map(|(k, v)| format!("{}={}", escape_identity_token(k), escape_identity_token(v)))
-        .collect();
-    let preimage = format!("{project_id}|message.queue|{}", parts.join("|"));
-    let digest = Sha256::digest(preimage.as_bytes());
-    hex::encode(&digest[..8])
+    message_queue_entity_key(
+        project_id,
+        &identity.system,
+        &identity.destination,
+        Some(&identity.broker_scope),
+    )
 }
 
-/// Resolves a live `MessageQueue` row's canonical identity, falling back to `queueIdentifier`.
+/// The identity of a live `MessageQueue` row: what its stored `queueIdentifier` parses to
+/// (`parseMessageQueueIdentifier`), canonical as ingest's is. A row whose identifier does
+/// not parse is no queue's telemetry, and has no key (`buildMessageQueueTopologyKeys`).
 pub fn queue_identity_of(row: &TopologyQueueRow) -> Option<MessageQueueIdentity> {
-    let mut raw_system = row.messaging_system.trim().to_string();
-    let mut raw_scope = row.broker_scope.trim().to_string();
-    let mut raw_dest = row.destination_name.trim().to_string();
-
-    if (raw_system.is_empty() || raw_dest.is_empty()) && !row.queue_identifier.trim().is_empty() {
-        let mut parts = row.queue_identifier.splitn(3, '|');
-        let id_sys = parts.next().unwrap_or_default().trim();
-        let id_scope = parts.next().unwrap_or_default().trim();
-        let id_dest = parts.next().unwrap_or_default().trim();
-        if raw_system.is_empty() {
-            raw_system = id_sys.to_string();
-        }
-        if raw_scope.is_empty() {
-            raw_scope = id_scope.to_string();
-        }
-        if raw_dest.is_empty() {
-            raw_dest = id_dest.to_string();
-        }
-    }
-
-    let system = canonical_messaging_system(&raw_system)?;
-    let destination = canonicalize_value(&raw_dest);
-    if destination.is_empty() || has_control_char(&destination) {
-        return None;
-    }
-    let broker_scope = if is_namespace_scoped_system(&system) {
-        canonicalize_value(&raw_scope)
-    } else {
-        String::new()
-    };
-    Some(MessageQueueIdentity {
-        system,
-        broker_scope,
-        destination,
-    })
+    parse_message_queue_identifier(&row.queue_identifier)
 }
 
 fn parse_window_edge(field: &str, value: Option<&Value>) -> Result<Option<DateTime<Utc>>, String> {
@@ -321,7 +285,7 @@ pub fn resolve_topology_window(
     Ok((start_time, end_time))
 }
 
-fn caller_from_props(props: &InteractionProps) -> CallerContext {
+pub(crate) fn caller_from_props(props: &InteractionProps) -> CallerContext {
     let mut caller = CallerContext {
         tenant_id: props.normalized_tenant_id(),
         api_key: props.api_key_id.clone(),
@@ -1012,10 +976,11 @@ pub async fn post_message_queue_topology(
         if queue_id_by_key.contains_key(&key) {
             continue;
         }
-        if is_aws_rpc_system(&ident.system) {
+        // What a group reads of a queue is decided by its own, specific system.
+        if is_aws_rpc_system(&q.messaging_system) {
             aws_rpc_keys.push(key.clone());
         }
-        if is_polled_receive_system(&ident.system) {
+        if is_polled_receive_system(&q.messaging_system) {
             polled_receive_keys.push(key.clone());
         } else {
             non_polled_receive_keys.push(key.clone());
@@ -1029,21 +994,10 @@ pub async fn post_message_queue_topology(
 
     if !all_keys.is_empty() {
         if let Some(ch_cfg) = state.config.clickhouse.as_ref() {
-            let mut service_filter = TelemetryServiceFilter::default();
-            if let Some(span_table) = find_ch_table("SpanItemV3") {
-                let scopes = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())));
-                let caller = caller_from_props(props);
-                if let Ok(scoped) = scopes
-                    .scope_to_table(caller, span_table, OperationKind::Read)
-                    .await
-                {
-                    let read_scope = ou_analytics_api::scope::TelemetryReadScope {
-                        readable_ids: scoped.readable_resource_ids,
-                        blocked_ids: scoped.blocked_resource_ids,
-                    };
-                    service_filter = read_scope.to_service_filter(None, None);
-                }
-            }
+            let service_filter = match caller_service_filter(&pool, props).await {
+                Ok(service_filter) => service_filter,
+                Err(refused) => return refused,
+            };
 
             let stmt = build_topology_statement(
                 &ch_cfg.database,
@@ -1169,8 +1123,105 @@ pub async fn post_message_queue_topology(
 mod tests {
     use super::*;
 
+    /// A member of the project whose span reads are narrowed to labelled services, or who is
+    /// kept from the AI conversations other people had, needs the database to say which
+    /// services those are; a caller who may read every span does not.
+    fn member(permissions: Vec<UserPermission>) -> InteractionProps {
+        let project = "7f8f8e1c-5b0f-4c5e-9a7e-3d2f1a0b9c8d";
+        let mut props = InteractionProps::for_user("u-1", Some(project));
+        props.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    }
+
+    fn allow(permission: &str, label_ids: Vec<String>) -> UserPermission {
+        UserPermission {
+            label_ids,
+            ..UserPermission::allow(permission)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_whose_services_cannot_be_worked_out_is_refused_and_nothing_is_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A database that cannot be reached: the scope cannot be read.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(2))
+            .connect_lazy("postgres://127.0.0.1:1/none")?;
+        for props in [
+            member(vec![allow(
+                "ReadTelemetryServiceTraces",
+                vec!["0b4a1c3e-9d7f-4e2a-8c6b-5f1e2d3c4b5a".to_string()],
+            )]),
+            member(vec![allow("ReadTelemetryServiceTraces", Vec::new())]),
+        ] {
+            let Err(refused) = caller_service_filter(&pool, &props).await else {
+                return Err("a scope that could not be read was used as no filter".into());
+            };
+            assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(refused.into_body(), usize::MAX).await?;
+            let body: Value = serde_json::from_slice(&body)?;
+            assert_eq!(body["error"], json!(SCOPE_UNREADABLE));
+        }
+        // An owner reads every service's spans: nothing to work out, nothing refused.
+        let owner = member(vec![allow("ProjectOwner", Vec::new())]);
+        let Ok(filter) = caller_service_filter(&pool, &owner).await else {
+            return Err("an owner was refused".into());
+        };
+        assert_eq!(filter.service_ids, None);
+        assert!(filter.excluded_service_ids.is_none_or(|ids| ids.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_is_keyed_by_its_stored_identity_as_ingest_keys_its_spans() -> Result<(), String> {
+        let row = |system: &str, destination: &str, identifier: &str| TopologyQueueRow {
+            id: "q-1".to_string(),
+            name: destination.to_string(),
+            messaging_system: system.to_string(),
+            destination_name: destination.to_string(),
+            broker_scope: String::new(),
+            broker_address: String::new(),
+            queue_identifier: identifier.to_string(),
+            discovery_source: "telemetry".to_string(),
+            last_seen_at: None,
+            broker_metrics_last_seen_at: None,
+        };
+        // A destination with a capital JavaScript lowercases and `to_ascii_lowercase` did not:
+        // its key is the one ingest stamps, from the canonical identity.
+        let spanish = row("RabbitMQ", "Pedidos-Ñ", "rabbitmq||pedidos-ñ");
+        let identity = queue_identity_of(&spanish).ok_or("the identifier parses")?;
+        let ingest =
+            ou_message_queues::identity::to_message_queue_identity("RabbitMQ", None, "Pedidos-Ñ");
+        assert_eq!(Some(&identity), ingest.as_ref());
+        assert_eq!(
+            key_for_message_queue("p-1", &identity),
+            message_queue_entity_key("p-1", "rabbitmq", "pedidos-ñ", None)
+        );
+        // A row's identifier is what keys it, whatever its columns say; one that does not parse
+        // keys nothing.
+        assert_eq!(
+            queue_identity_of(&row("kafka", "Orders", "kafka||orders")).map(|i| i.destination),
+            Some("orders".to_string())
+        );
+        assert_eq!(queue_identity_of(&row("kafka", "orders", "orders")), None);
+        // What a group reads of a queue is its own system's, aliases accepted.
+        assert!(is_aws_rpc_system("AmazonSQS"));
+        assert!(is_aws_rpc_system("aws.sns"));
+        assert!(is_polled_receive_system("sqs"));
+        assert!(!is_polled_receive_system("aws.sns"));
+        assert!(!is_aws_rpc_system("activemq"));
+        Ok(())
+    }
+
     #[test]
     fn key_for_message_queue_matches_node_entity_key() {
+        use sha2::{Digest, Sha256};
         let ident = MessageQueueIdentity {
             system: "aws_sqs".to_string(),
             broker_scope: String::new(),

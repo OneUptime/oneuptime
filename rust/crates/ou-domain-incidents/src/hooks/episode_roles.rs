@@ -1,0 +1,571 @@
+//! The roles people hold on an incident episode (Node's `IncidentEpisodeRoleMemberService`,
+//! #14522): a role given on the episode is given on each of its incidents, one taken off is taken
+//! off them, and one handed to another person (Reassign, #10191) or moved to another role (#10274)
+//! in one write is changed in them the same way - each as whoever did it on the episode, so each
+//! incident's feed names them (`FeedFollowOnWriteProps`). A Reassign or a move is held to one row,
+//! to a person and role the episode does not have yet. Whoever holds the role now is invited to
+//! the episode's channels whose rules add the people given a role, and the channels' topic is set
+//! again, naming the episode's Incident Commander.
+//! The roles a grouping rule gives on the episode it opens are given the same way
+//! ([`give_grouping_rule_roles`]).
+//!
+//! What a change does in the incidents never fails the change: an incident it cannot change is
+//! logged, and the others are changed. The invitation and the topic go on in the background, as
+//! Node did not wait for them.
+
+use super::role_feed_text::RoleCause;
+use super::roles::{check_role_change, invite_holder, refresh_topic, RoleChange, RoleTable};
+use super::{columns, find_rows, id_of, is_project_member, object, read, table};
+use async_trait::async_trait;
+use ou_db_pg::relation_id::read as read_id;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay, WorkspaceRecord};
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+};
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// A Reassign that names nobody (`EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE`).
+pub const EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE: &str =
+    "An episode role is always held by someone. To take this person off the role, remove them from it instead.";
+/// A Reassign of more than one row (`REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE`).
+pub const REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE: &str =
+    "Reassign one episode role at a time.";
+/// A Reassign to someone who holds the role already (`ALREADY_HOLDS_EPISODE_ROLE_MESSAGE`).
+pub const ALREADY_HOLDS_EPISODE_ROLE_MESSAGE: &str =
+    "This person already holds this role on this episode. Choose someone else to hand it to.";
+/// A move to no role (`EPISODE_ROLE_REQUIRED_MESSAGE`).
+pub const EPISODE_ROLE_REQUIRED_MESSAGE: &str =
+    "A person on an episode always holds a role. To take them off this one, remove them from it instead.";
+/// A move of more than one row (`MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE`).
+pub const MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE: &str =
+    "Move one person to another episode role at a time.";
+/// A move to a role the person holds already (`ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE`).
+pub const ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE: &str =
+    "This person already holds that role on this episode. To take them off the role they hold now, remove them from it instead.";
+
+/// An episode's role rows.
+const EPISODE_ROLES: RoleTable = RoleTable {
+    table: "IncidentEpisodeRoleMember",
+    record_column: "incidentEpisodeId",
+    holder_required: EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE,
+    reassign_one_at_a_time: REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+    not_a_member: None,
+    already_holds: ALREADY_HOLDS_EPISODE_ROLE_MESSAGE,
+    role_required: EPISODE_ROLE_REQUIRED_MESSAGE,
+    move_one_at_a_time: MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+    already_holds_target: ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
+};
+
+/// Registers the hooks of `IncidentEpisodeRoleMember`.
+pub(super) fn register(
+    registry: &mut PgHookRegistry,
+    workspace_messaging: &WorkspaceMessagingRelay,
+) -> Result<(), HookRegistryError> {
+    registry.register(
+        EPISODE_ROLES.table,
+        Arc::new(EpisodeRoleHooks {
+            workspace_messaging: workspace_messaging.clone(),
+        }),
+    )
+}
+
+/// The hooks of `IncidentEpisodeRoleMember`.
+#[derive(Debug)]
+struct EpisodeRoleHooks {
+    workspace_messaging: WorkspaceMessagingRelay,
+}
+
+/// The role rows a delete removes, read before it.
+#[derive(Debug)]
+struct RolesToRemove {
+    rows: Vec<PgRow>,
+}
+
+/// The episode, as its channels know it.
+fn record_of(project_id: &str, episode_id: &str) -> WorkspaceRecord {
+    WorkspaceRecord::new(project_id, WorkspaceEventType::IncidentEpisode, episode_id)
+}
+
+/// `FeedFollowOnWriteProps.get`: OneUptime's own write, following a change made by `props` -
+/// naming `user_id` (who the change's row says made it) or the props' person, else the API key
+/// or the workflow that made it.
+fn follow_on_props(props: &InteractionProps, user_id: Option<&str>) -> InteractionProps {
+    let mut follow_on = InteractionProps::root();
+    let user_id = user_id
+        .filter(|user_id| !user_id.is_empty())
+        .map(str::to_string)
+        .or_else(|| props.user_id.clone().filter(|user_id| !user_id.is_empty()));
+    if let Some(user_id) = user_id {
+        follow_on.user_id = Some(user_id);
+        return follow_on;
+    }
+    if props.api_key_id.as_deref().is_some_and(|id| !id.is_empty()) {
+        follow_on.api_key_id.clone_from(&props.api_key_id);
+        follow_on.api_key_name.clone_from(&props.api_key_name);
+        return follow_on;
+    }
+    let workflow_name = props
+        .workflow_name
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    if !workflow_name.is_empty() {
+        follow_on.workflow_id.clone_from(&props.workflow_id);
+        follow_on.workflow_name = Some(workflow_name.to_string());
+    }
+    follow_on
+}
+
+/// The incidents of the episode (`IncidentEpisodeMember`), read as OneUptime.
+async fn incidents_of_episode(
+    ctx: HookContext<'_>,
+    episode_id: &str,
+    project_id: &str,
+) -> Result<Vec<String>, DbError> {
+    let rows = read(
+        ctx,
+        "IncidentEpisodeMember",
+        object([
+            ("incidentEpisodeId", json!(episode_id)),
+            ("projectId", json!(project_id)),
+        ]),
+        &["incidentId"],
+        None,
+    )
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| id_of(row, "incidentId"))
+        .filter(|id| !id.is_empty())
+        .collect())
+}
+
+/// The incident's role row of `user_id` in `role_id`, if any.
+async fn held_by(
+    ctx: HookContext<'_>,
+    incident_id: &str,
+    user_id: &str,
+    role_id: &str,
+    project_id: &str,
+) -> Result<Option<String>, DbError> {
+    let rows = find_rows(
+        ctx,
+        "IncidentMember",
+        object([
+            ("incidentId", json!(incident_id)),
+            ("userId", json!(user_id)),
+            ("incidentRoleId", json!(role_id)),
+            ("projectId", json!(project_id)),
+        ]),
+        columns(&["_id"]),
+        None,
+        1,
+    )
+    .await?;
+    Ok(rows
+        .first()
+        .map(|row| id_of(row, "_id"))
+        .filter(|id| !id.is_empty()))
+}
+
+/// `propagateRoleToIncidentsInEpisode`: the role given on the episode, given on each of its
+/// incidents where the person does not hold it yet, as `props`. A role an on-call policy gave
+/// was told by its page, so its incidents tell nothing more. What fails is logged.
+async fn propagate_role(
+    ctx: HookContext<'_>,
+    episode_id: &str,
+    user_id: &str,
+    role_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    cause: Option<&RoleCause>,
+) {
+    let outcome: Result<(), DbError> = async {
+        for incident_id in incidents_of_episode(ctx, episode_id, project_id).await? {
+            if held_by(ctx, &incident_id, user_id, role_id, project_id)
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            let mut member = object([
+                ("incidentId", json!(incident_id)),
+                ("userId", json!(user_id)),
+                ("incidentRoleId", json!(role_id)),
+                ("projectId", json!(project_id)),
+            ]);
+            if let Some(RoleCause::OnCallPolicy { .. }) = cause {
+                member.insert("isMemberNotified".to_string(), json!(true));
+            }
+            let mut create_by = CreateBy::new(member, props.clone());
+            if let Some(cause) = cause {
+                create_by.misc_data_props = cause.to_misc();
+            }
+            ctx.service
+                .create_with(table("IncidentMember")?, create_by)
+                .await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = outcome {
+        tracing::error!("Failed to propagate role to incidents in episode: {error}");
+    }
+}
+
+/// The people `assignments` (a grouping rule's `episodeMemberRoleAssignments`) names, each with
+/// the role they are given (`GroupingRuleEpisodeAdditions.memberRolesOf`): an assignment that
+/// names no person or no role is left out.
+fn member_roles_of(assignments: Option<&Value>) -> Vec<(String, String)> {
+    let id = |assignment: &Value, key: &str| {
+        assignment
+            .get(key)
+            .and_then(read_id)
+            .filter(|id| !id.is_empty())
+    };
+    assignments
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|assignment| {
+            Some((id(assignment, "userId")?, id(assignment, "incidentRoleId")?))
+        })
+        .collect()
+}
+
+/// Gives the episode `episode_id` the roles the grouping rule that opened it names
+/// (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode`): each as OneUptime, through the
+/// service, so that its incidents are given them too and the person is invited to its channels. A
+/// person who has left the project is given none, nor a role they hold on the episode already.
+/// What fails is logged, and the other roles are given.
+pub(super) async fn give_grouping_rule_roles(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    episode_id: &str,
+    rule_id: &str,
+) {
+    let rule = find_rows(
+        ctx,
+        "IncidentGroupingRule",
+        object([("_id", json!(rule_id)), ("projectId", json!(project_id))]),
+        columns(&["episodeMemberRoleAssignments"]),
+        None,
+        1,
+    )
+    .await;
+    let rule = match rule {
+        Ok(rows) => rows.into_iter().next(),
+        Err(error) => {
+            tracing::error!(
+                episode_id,
+                rule_id,
+                "Error reading the roles a grouping rule gives its episode: {error}"
+            );
+            return;
+        }
+    };
+    let assignments = rule
+        .as_ref()
+        .and_then(|rule| rule.get("episodeMemberRoleAssignments"));
+    for (user_id, role_id) in member_roles_of(assignments) {
+        if let Err(error) =
+            give_grouping_rule_role(ctx, project_id, episode_id, &user_id, &role_id).await
+        {
+            tracing::error!(
+                episode_id,
+                rule_id,
+                user_id,
+                role_id,
+                "Error adding member role assignment to episode: {error}"
+            );
+        }
+    }
+}
+
+/// One of a grouping rule's roles (`addMemberRole`).
+async fn give_grouping_rule_role(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    episode_id: &str,
+    user_id: &str,
+    role_id: &str,
+) -> Result<(), DbError> {
+    // The rule can name a person who has since left the project.
+    if !is_project_member(ctx, project_id, user_id).await? {
+        return Ok(());
+    }
+    let given = find_rows(
+        ctx,
+        "IncidentEpisodeRoleMember",
+        object([
+            ("incidentEpisodeId", json!(episode_id)),
+            ("userId", json!(user_id)),
+            ("incidentRoleId", json!(role_id)),
+        ]),
+        columns(&["_id"]),
+        None,
+        1,
+    )
+    .await?;
+    if !given.is_empty() {
+        return Ok(());
+    }
+    let role = object([
+        ("projectId", json!(project_id)),
+        ("incidentEpisodeId", json!(episode_id)),
+        ("userId", json!(user_id)),
+        ("incidentRoleId", json!(role_id)),
+    ]);
+    ctx.service
+        .create(
+            table("IncidentEpisodeRoleMember")?,
+            role,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// `removeRoleFromIncidentsInEpisode`: the role taken off the episode, taken off each of its
+/// incidents, as `props`. What fails is logged.
+async fn remove_role(
+    ctx: HookContext<'_>,
+    episode_id: &str,
+    user_id: &str,
+    role_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) {
+    let outcome: Result<(), DbError> = async {
+        for incident_id in incidents_of_episode(ctx, episode_id, project_id).await? {
+            let query = object([
+                ("incidentId", json!(incident_id)),
+                ("userId", json!(user_id)),
+                ("incidentRoleId", json!(role_id)),
+                ("projectId", json!(project_id)),
+            ]);
+            let mut delete_by = DeleteBy::new(query, props.clone());
+            delete_by.limit = 1;
+            ctx.service
+                .delete_by(table("IncidentMember")?, delete_by)
+                .await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = outcome {
+        tracing::error!("Failed to remove role from incidents in episode: {error}");
+    }
+}
+
+/// `changeRoleInIncident`: the episode's change in one of its incidents - the row of the
+/// person in the role the episode gave them now names the person and role the episode's row
+/// names; where that is held already the other row only goes; where nobody held it from the
+/// episode it is given.
+async fn change_role_in_incident(
+    ctx: HookContext<'_>,
+    incident_id: &str,
+    change: &RoleChange,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let from = held_by(
+        ctx,
+        incident_id,
+        &change.from_user_id,
+        &change.from_role_id,
+        &change.project_id,
+    )
+    .await?;
+    let to = held_by(
+        ctx,
+        incident_id,
+        &change.to_user_id,
+        &change.to_role_id,
+        &change.project_id,
+    )
+    .await?;
+    let members = table("IncidentMember")?;
+    match (from, to) {
+        (Some(from), None) => {
+            let mut data = Map::new();
+            if change.is_handed_on() {
+                data.insert("userId".to_string(), json!(change.to_user_id));
+            }
+            if change.is_moved() {
+                data.insert("incidentRoleId".to_string(), json!(change.to_role_id));
+            }
+            let row = object([("_id", json!(from))]);
+            ctx.service.update_one_by(members, row, data, props).await?;
+        }
+        (Some(from), Some(_)) => {
+            let id =
+                Uuid::parse_str(&from).map_err(|error| DbError::Database(error.to_string()))?;
+            ctx.service
+                .delete_one_by_id(members, id, false, props)
+                .await?;
+        }
+        (None, Some(_)) => {}
+        (None, None) => {
+            let member = object([
+                ("incidentId", json!(incident_id)),
+                ("userId", json!(change.to_user_id)),
+                ("incidentRoleId", json!(change.to_role_id)),
+                ("projectId", json!(change.project_id)),
+            ]);
+            ctx.service
+                .create(members, member, props, Vec::new())
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl ModelHooks for EpisodeRoleHooks {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let episode_id = id_of(&created, "incidentEpisodeId");
+        let project_id = id_of(&created, "projectId");
+        let user_id = id_of(&created, "userId");
+        let role_id = id_of(&created, "incidentRoleId");
+        if episode_id.is_empty()
+            || project_id.is_empty()
+            || user_id.is_empty()
+            || role_id.is_empty()
+        {
+            return Ok(created);
+        }
+        let creator = id_of(&created, "createdByUserId");
+        let props = follow_on_props(&on_create.create_by.props, Some(&creator));
+        let cause = RoleCause::read(
+            &on_create.create_by.misc_data_props,
+            &on_create.create_by.props,
+        );
+        propagate_role(
+            ctx,
+            &episode_id,
+            &user_id,
+            &role_id,
+            &project_id,
+            &props,
+            cause.as_ref(),
+        )
+        .await;
+        let record = record_of(&project_id, &episode_id);
+        invite_holder(&self.workspace_messaging, record.clone(), &user_id).await;
+        refresh_topic(&self.workspace_messaging, record).await;
+        Ok(created)
+    }
+
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        check_role_change(ctx, &EPISODE_ROLES, update_by).await?;
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(change) = RoleChange::take_written(&mut on_update.update_by, updated_ids) else {
+            return Ok(());
+        };
+        let props = follow_on_props(&on_update.update_by.props, None);
+        match incidents_of_episode(ctx, &change.record_id, &change.project_id).await {
+            Ok(incidents) => {
+                for incident_id in incidents {
+                    if let Err(error) =
+                        change_role_in_incident(ctx, &incident_id, &change, &props).await
+                    {
+                        tracing::error!(
+                            "Failed to change role {} in incident {incident_id} of episode {}: {error}",
+                            change.from_role_id,
+                            change.record_id
+                        );
+                    }
+                }
+            }
+            Err(error) => tracing::error!(
+                "Failed to read the incidents of episode {} to change a role in them: {error}",
+                change.record_id
+            ),
+        }
+        let record = record_of(&change.project_id, &change.record_id);
+        invite_holder(
+            &self.workspace_messaging,
+            record.clone(),
+            &change.to_user_id,
+        )
+        .await;
+        refresh_topic(&self.workspace_messaging, record).await;
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = columns(&[
+            "_id",
+            "incidentEpisodeId",
+            "projectId",
+            "userId",
+            "incidentRoleId",
+        ]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(RolesToRemove { rows }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(removed) = on_delete.carry_forward.take::<RolesToRemove>() else {
+            return Ok(());
+        };
+        let props = follow_on_props(&on_delete.delete_by.props, None);
+        for row in &removed.rows {
+            let episode_id = id_of(row, "incidentEpisodeId");
+            let project_id = id_of(row, "projectId");
+            remove_role(
+                ctx,
+                &episode_id,
+                &id_of(row, "userId"),
+                &id_of(row, "incidentRoleId"),
+                &project_id,
+                &props,
+            )
+            .await;
+            if !episode_id.is_empty() {
+                refresh_topic(
+                    &self.workspace_messaging,
+                    record_of(&project_id, &episode_id),
+                )
+                .await;
+            }
+        }
+        Ok(())
+    }
+}

@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwoordt niet
 
-Valkey bewaart de wachtrijen van achtergrondtaken en de live-updates. Zolang het niet antwoordt, stoppen achtergrondtaken en live-updates. Draaien de wachtrijen op een eigen Valkey (`VALKEY_QUEUE_HOST`, of `valkey.queue.enabled` in de Helm-waarden), dan zegt de bevinding **Wachtrij-Valkey**, en stoppen ook de ingestie van telemetrie en de updates van sondes. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
+Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates, en ook alles wat een teller of een lock nodig heeft. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-De laatste opdracht antwoordt `PONG` wanneer Valkey werkt. Voer `npm start` uit om het opnieuw te starten. Met uw eigen Valkey controleert u of `VALKEY_HOST` en `VALKEY_QUEUE_HOST` in `config.env` ernaar wijzen, en of de server het kan bereiken.
+De laatste opdracht antwoordt `PONG` wanneer Valkey werkt. Voer `npm start` uit om het opnieuw te starten. Controleer bij een eigen Valkey dat `VALKEY_HOST` in `config.env` ernaar verwijst en dat de server het kan bereiken.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Er is alleen een pod `my-oneuptime-valkey-queue-0` met `valkey.queue.enabled`. `OOMKilled` in `kubectl describe pod`: verhoog `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` voor de wachtrij-Valkey) en voer daarna `helm upgrade` uit.
+`OOMKilled` in `kubectl describe pod`: verhoog `valkey.master.resources.limits.memory` en voer daarna `helm upgrade` uit.
 :::
 
 ## PostgreSQL-status
@@ -172,7 +172,7 @@ Kijk welke containers verbindingen vasthouden, in welke toestand, en welke query
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Heeft OneUptime meer verbindingen nodig, stel `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` dan hoger in dan 20, de standaardwaarde, en houd de pool van elke container binnen de `max_connections` van PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Voer daarna `npm start` uit.
+Heeft OneUptime meer verbindingen nodig, stel `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` dan hoger in dan 50, de standaardwaarde, en houd de pool van elke container binnen de `max_connections` van PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Voer daarna `npm start` uit.
 @tab Kubernetes
 Kijk welke pods verbindingen vasthouden, in welke toestand, en welke query's het langst lopen:
 
@@ -406,7 +406,7 @@ Start de replica, of corrigeer het adres ervan, en voer daarna `helm upgrade` ui
 
 ### PostgreSQL-sessie-instellingen
 
-OneUptime vraagt PostgreSQL bij het verbinden om `lock_timeout` en `jit=off`. Een connection pooler vóór PostgreSQL, zoals uw eigen PgBouncer, heeft ze laten vallen, dus een query kan eindeloos op een lock wachten.
+Met `DATABASE_LOCK_TIMEOUT_MS` en `DATABASE_DISABLE_JIT` ingesteld vraagt OneUptime PostgreSQL bij het verbinden om `lock_timeout` en `jit=off`. Een connection pooler vóór PostgreSQL, zoals uw eigen PgBouncer, heeft ze laten vallen, dus een query kan eindeloos op een lock wachten.
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ Verhoog `VALKEY_MAX_MEMORY` in `config.env` (`2gb` als het leeg is) en voer daar
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Verhoog `valkey.master.resources.limits.memory` (de `maxmemory` van Valkey is een deel ervan), of stel `valkey.maxmemory` in. Om de wachtrijen gescheiden te houden van de cache, stelt u `valkey.queue.enabled: true` in. Voer daarna `helm upgrade` uit.
+Verhoog `valkey.master.resources.limits.memory` (de `maxmemory` van Valkey is een deel ervan), of stel `valkey.maxmemory` in. Voer daarna `helm upgrade` uit.
 :::
 
 ### Valkey-sleutelverwijderingen
@@ -564,13 +564,9 @@ Een vol volume: verhoog `valkey.master.persistence.size` en voer daarna `helm up
 
 ### Valkey is opnieuw gestart
 
-De Valkey die de wachtrijen van OneUptime bevat, is in de afgelopen dag opnieuw gestart: de container of pod ervan werd herstart, gestopt vanwege zijn geheugen of naar een andere node verplaatst, of de server ervan werd opnieuw opgestart. Standaard bewaart Valkey niets op schijf, dus het komt leeg terug, en elke taak die erin wachtte, gaat verloren: meldingen die nog niet zijn verstuurd, zoals de e-mails, sms'jes en oproepen voor een zojuist geopend incident, workflowuitvoeringen, nieuwe pogingen die op hun beurt wachten, en monitorresultaten en telemetrie die nog niet zijn verwerkt. Geplande taken gaan niet verloren: elke OneUptime-server voegt ze opnieuw toe zodra Valkey terug is.
+Valkey is de afgelopen dag herstart: de container of pod is herstart, gestopt vanwege het geheugen of naar een andere node verplaatst, of de server is herstart. Standaard bewaart Valkey niets op schijf, dus het komt leeg terug. Er gaat geen taak in de wachtrij verloren, want de wachtrijen van OneUptime staan in PostgreSQL. De caches, tellers van snelheidslimieten en locks die Valkey bevatte, maakt OneUptime gaandeweg opnieuw, dus de oplossing is uitzoeken waarom het is herstart.
 
-De bevinding zegt tot een dag erna wanneer Valkey opnieuw startte. Houdt Valkey een append-only-bestand bij, dan zegt ze dat de taken in de wachtrij bewaard zijn gebleven. Verliest Valkey wat het vasthield terwijl OneUptime draait, dan legt OneUptime ook vast welke wachtrijen taken bevatten en hoeveel, en noemen de bevinding Verloren telemetrie en de kaart Uitval en verloren telemetrie ze.
-
-Met de wachtrijen op een eigen Valkey (`VALKEY_QUEUE_HOST`, of `valkey.queue.enabled` op Kubernetes) wordt elke Valkey onder een eigen bevinding gecontroleerd: `valkey-restarted` voor de hoofd-Valkey en `valkey-restarted-queue` voor de wachtrij-Valkey. De hoofd-Valkey bevat dan geen taken in de wachtrij, dus als die leeg terugkomt, zegt de bevinding in plaats daarvan wat verloren ging: pushmeldingen waarvan OneUptime de bezorging nog niet had gecontroleerd, de vergrendelingen die voorkomen dat twee servers tegelijk hetzelfde werk doen, tellingen zoals die van verkeerde tweefactorcodes, en caches. OneUptime maakt die gaandeweg opnieuw aan, dus de oplossing is uitzoeken waarom die opnieuw is gestart. De wachtrij-Valkey bewaart zijn taken alleen met een eigen append-only-bestand, zoals hieronder.
-
-Het bewaren van de taken heeft een prijs: Valkey schrijft elke wijziging naar schijf, in een append-only-bestand dat elke seconde wordt gesynchroniseerd, wat schijfruimte kost en op een trage schijf wat vertraging toevoegt. Op Kubernetes wordt de geheugenlimiet ervan ook lager ingesteld, om ruimte te laten voor het herschrijven van het bestand.
+Valkey kan na een herstart behouden wat het bevat, maar dat heeft een prijs: het schrijft elke wijziging naar schijf, in een append-only-bestand dat elke seconde wordt gesynchroniseerd, wat schijfruimte kost en op een trage schijf wat vertraging toevoegt. Op Kubernetes wordt ook de geheugenlimiet lager gezet, om ruimte te laten voor het herschrijven van het bestand.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Om de taken in de wachtrij over een herstart heen te bewaren, stelt u `VALKEY_APPEND_ONLY=yes` in `config.env` in en voert u daarna `npm start` uit. Valkey herstart één keer om het aan te zetten, en die herstart bewaart niet wat het vasthield.
-
-Stel voor een eigen wachtrij-Valkey (`VALKEY_QUEUE_HOST`) in plaats daarvan `appendonly yes` in de configuratie ervan in: `VALKEY_APPEND_ONLY` geldt alleen voor de Valkey die Docker Compose draait.
+Om na een herstart te behouden wat Valkey bevat, stelt u `VALKEY_APPEND_ONLY=yes` in `config.env` in en voert u daarna `npm start` uit. Valkey herstart één keer om het aan te zetten, en die herstart behoudt niet wat het bevatte.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Om de taken in de wachtrij over een herstart heen te bewaren, draait u de wachtrijen op een eigen Valkey die op schijf wordt bewaard (`valkey.queue.enabled: true`), of stelt u `valkey.master.persistence.enabled: true` in, op een snelle schijf, en voert u daarna `helm upgrade` uit. Kubernetes laat een upgrade geen volume toevoegen aan de StatefulSet van Valkey, dus verwijder daarvoor eerst de StatefulSet en laat de pod ervan draaien: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-De wachtrij-Valkey (`valkey.queue.enabled`) houdt een append-only-bestand bij, tenzij `valkey.queue.master.persistence.enabled` `false` is: zet het op `true` en voer `helm upgrade` uit, nadat u de StatefulSet ervan op dezelfde manier hebt verwijderd (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Stel voor een eigen wachtrij-Valkey (`externalValkey.queue`) `appendonly yes` in de configuratie ervan in.
+Om na een herstart te behouden wat Valkey bevat, stelt u `valkey.master.persistence.enabled: true` in, op een snelle schijf, en voert u daarna `helm upgrade` uit. Kubernetes laat een upgrade geen volume toevoegen aan de StatefulSet van Valkey, dus verwijder daarvoor eerst de StatefulSet en laat de pod ervan draaien: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse-status
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetrie geweigerd
 
-OneUptime weigert telemetrie die het niet kan bijhouden, en vraagt afzenders het later opnieuw te proberen. Het weigert de telemetrie van alle projecten zolang zijn wachtrij-Valkey meer dan `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` van zijn geheugen gebruikt, en één soort telemetrie van één project zolang er meer dan `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches ervan wachten. Monitoren blijven hoe dan ook controleren.
+OneUptime weigert telemetrie die het niet kan bijhouden, en vraagt afzenders het later opnieuw te proberen. Het weigert de telemetrie van alle projecten zolang Valkey meer dan `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` van zijn geheugen gebruikt, en één soort telemetrie van één project zolang er meer dan `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches ervan wachten. Monitoren blijven hoe dan ook controleren.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Voor alle projecten: verhoog `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` voor een eigen wachtrij-Valkey), en zoek daarna uit waarom de wachtrij zo veel bevat: workers die achterlopen, of ClickHouse dat weigert wat ze opslaan. Voor één project: stel de budgetten ervan in op de pagina **Ingestiebudgetten** ervan, of verhoog `telemetry.projectQueueLimit`. Voer daarna `helm upgrade` uit.
+Voor alle projecten: verhoog `valkey.master.resources.limits.memory`, en zoek daarna uit waarom de wachtrij zo veel bevat: workers die achterlopen, of ClickHouse dat weigert wat ze opslaan. Voor één project: stel de budgetten ervan in op de pagina **Ingestiebudgetten** ervan, of verhoog `telemetry.projectQueueLimit`. Voer daarna `helm upgrade` uit.
 :::
 
 ### Klokken wijken af

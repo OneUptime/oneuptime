@@ -1,0 +1,234 @@
+//! AI Insights' scan (Node's `Utils/AI/SRE/Insights`): the `AIInsight:ScanForInsights` job.
+//!
+//! Every 15 minutes the scan goes through the projects with AI Insights
+//! (`enableAiInsights`) or a telemetry lane's insights switch on, runs the detectors each one
+//! has on, files what they find through the store (one row per finding, refreshed while it
+//! stays open, quiet for a while after a person resolves or dismisses it, at most
+//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and moves each
+//! new row from `Detected` to `ActionRequired`. What waits for a triage then gets one
+//! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
+//!
+//! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
+//! exceptions and error log spikes, the Exceptions lane's missing stack traces, the Profiles
+//! lane's slow code and the Traces lane's failing, slow and untraced operations (one look at the
+//! project's traces an hour, shared by the lane's three detectors, [`lane_look`]). Every other
+//! detector of Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI
+//! Insights and telemetry AI settings pages say so. Neither does what Node did with a new finding after
+//! filing it: its fix pull request, the priority ranking before the cap, the correlation of
+//! findings into one episode and the detector tuning learnt from verdicts.
+
+pub mod error_logs;
+pub mod exception_text;
+pub mod exceptions;
+pub mod lane_look;
+pub mod looks;
+pub mod profiles;
+pub mod scanner;
+pub mod stack_traces;
+pub mod store;
+pub mod trace_insight;
+pub mod traces;
+
+use std::collections::HashSet;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_ch::ClickHouseClient;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+pub use scanner::{InsightScanSummary, InsightScanner, ScannedProject};
+pub use store::{UpsertCandidatesResult, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN};
+
+/// `AIInsightType.NewException`.
+pub const NEW_EXCEPTION: &str = "NewException";
+/// `AIInsightType.ExceptionSpike`.
+pub const EXCEPTION_SPIKE: &str = "ExceptionSpike";
+/// `AIInsightType.ErrorLogSpike`.
+pub const ERROR_LOG_SPIKE: &str = "ErrorLogSpike";
+/// `AIInsightType.ExceptionMissingStackTrace`.
+pub const EXCEPTION_MISSING_STACK_TRACE: &str = "ExceptionMissingStackTrace";
+/// `AIInsightType.ProfileHotspot`.
+pub const PROFILE_HOTSPOT: &str = "ProfileHotspot";
+/// `AIInsightType.TraceSlowOperation`.
+pub const TRACE_SLOW_OPERATION: &str = "TraceSlowOperation";
+/// `AIInsightType.TraceFailingOperation`.
+pub const TRACE_FAILING_OPERATION: &str = "TraceFailingOperation";
+/// `AIInsightType.TraceMissingTracing`.
+pub const TRACE_MISSING_TRACING: &str = "TraceMissingTracing";
+
+/// The insight types whose detectors run on this server.
+pub const PORTED_INSIGHT_TYPES: [&str; 8] = [
+    NEW_EXCEPTION,
+    EXCEPTION_SPIKE,
+    ERROR_LOG_SPIKE,
+    EXCEPTION_MISSING_STACK_TRACE,
+    PROFILE_HOTSPOT,
+    TRACE_FAILING_OPERATION,
+    TRACE_SLOW_OPERATION,
+    TRACE_MISSING_TRACING,
+];
+
+/// Node's detectors that do not run on this server, by the insight type each files: AI
+/// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
+/// (`getTelemetryAiDetectors`).
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 18] = [
+    "TraceLatencyRegression",
+    "DeployRegression",
+    "LlmBadAnswerSpike",
+    "LlmToolLoop",
+    "LlmCostRegression",
+    "RumFrustrationSpike",
+    "RumWebVitalsRegression",
+    "ProductFunnelDrop",
+    "MetricDrift",
+    "DataDrift",
+    "FeatureFlagRegression",
+    "LogErrorPattern",
+    "LogMissingLogging",
+    "LogNoisyPattern",
+    "MetricHighCardinality",
+    "MetricHistogramBuckets",
+    "MetricMissingMetrics",
+    "MetricMissingRequestMetrics",
+];
+
+/// `AIInsightSeverity.High`.
+pub const SEVERITY_HIGH: &str = "High";
+/// `AIInsightSeverity.Medium`.
+pub const SEVERITY_MEDIUM: &str = "Medium";
+/// `AIInsightSeverity.Low`.
+pub const SEVERITY_LOW: &str = "Low";
+
+/// One finding a detector hands the store (Node's `InsightCandidate`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsightCandidate {
+    /// `AIInsightType`.
+    pub insight_type: &'static str,
+    /// The finding's identity in its project: the row it refreshes while open.
+    pub fingerprint: String,
+    /// The row's title (plain text).
+    pub title: String,
+    /// The finding's evidence as a person reads it (Markdown).
+    pub detail_markdown: String,
+    /// `High`, `Medium` or `Low`.
+    pub severity: &'static str,
+    /// The evidence JSON the Dashboard and the triage read.
+    pub evidence: Value,
+    /// The service it was found in, by name.
+    pub service_name: Option<String>,
+    /// The service it was found in, when the id is a `Service`'s.
+    pub telemetry_service_id: Option<Uuid>,
+    /// The exception group it is about.
+    pub telemetry_exception_id: Option<Uuid>,
+    /// A trace showing it.
+    pub trace_id: Option<String>,
+    /// The metric it is about.
+    pub metric_name: Option<String>,
+}
+
+/// What a detector reads a project's telemetry with, for one scan (Node's
+/// `InsightScanContext`).
+#[derive(Clone, Copy)]
+pub struct DetectorContext<'a> {
+    /// The server's database.
+    pub pool: &'a PgPool,
+    /// The telemetry database; the detectors that read it find nothing without one.
+    pub clickhouse: Option<&'a ClickHouseClient>,
+    /// The project scanned.
+    pub project_id: Uuid,
+    /// The scan's one clock: every window is measured from it.
+    pub now: DateTime<Utc>,
+    /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
+    /// without them.
+    pub telemetry: Option<&'a (dyn crate::code_task::telemetry::TelemetryReads + 'static)>,
+}
+
+/// The reads are a service, not data: only what the scan is about is printed.
+impl std::fmt::Debug for DetectorContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetectorContext")
+            .field("project_id", &self.project_id)
+            .field("now", &self.now)
+            .field("reads_profiles", &self.telemetry.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A deterministic sensor over one project's telemetry (Node's `InsightDetector`).
+#[async_trait]
+pub trait InsightDetector: Send + Sync + std::fmt::Debug {
+    /// The `AIInsightType` it files.
+    fn insight_type(&self) -> &'static str;
+
+    /// What it finds in the project now.
+    async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String>;
+}
+
+/// The name of the project's service `primary_entity_id`, when it is one (an exception's or
+/// a log line's entity can be a host or a cluster too).
+pub(crate) async fn service_name_of(pool: &PgPool, primary_entity_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(primary_entity_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .filter(|name| !name.is_empty())
+}
+
+/// The company AI tools whose conversations a connection imports (`isCompanyToolProvider`).
+const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
+
+/// The project's services whose company AI tool's conversations only owners and admins read
+/// (`LlmConversationPrivacy.getRestrictedServiceIds`), a deleted connection's too, lower-cased:
+/// a detector leaves them out, since an insight is read by people who may not read those.
+pub(crate) async fn restricted_service_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<HashSet<String>, String> {
+    let rows = sqlx::query(
+        r#"SELECT "serviceId", "provider", "conversationReaders"
+             FROM "LlmObservabilityConnection"
+            WHERE "projectId" = $1 AND "serviceId" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut restricted = HashSet::new();
+    for row in &rows {
+        let service: Option<Uuid> = row
+            .try_get("serviceId")
+            .map_err(|error| error.to_string())?;
+        let provider: Option<String> =
+            row.try_get("provider").map_err(|error| error.to_string())?;
+        let readers: Option<String> = row
+            .try_get("conversationReaders")
+            .map_err(|error| error.to_string())?;
+        if let Some(service) = service {
+            let is_tool = provider
+                .as_deref()
+                .is_some_and(|provider| COMPANY_TOOL_PROVIDERS.contains(&provider));
+            if is_tool && readers.as_deref() != Some("everyone") {
+                restricted.insert(service.to_string());
+            }
+        }
+    }
+    Ok(restricted)
+}
+
+/// A time as ClickHouse reads a `DateTime64(9)` parameter (UTC).
+pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
+    ou_db_ch::format_clickhouse_datetime64(at)
+}
+
+/// JavaScript's `toFixed`: `digits` decimals.
+pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
+    let value = if value.is_finite() { value } else { 0.0 };
+    format!("{value:.digits$}")
+}

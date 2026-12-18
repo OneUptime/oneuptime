@@ -27,7 +27,7 @@ OneUptime API 的每个资源都是一条命令，共 450 多条，从 `incident
 ## 开始之前
 
 - **Node.js 和 npm**：当前的 LTS 版本，用于安装 CLI。
-- **CLI 已为其构建的计算机**：glibc 2.38 或更新版本的 x64 或 arm64 Linux（例如 Ubuntu 24.04、Debian 13、Fedora 39 或 RHEL 10 及更新版本），Intel 或 Apple 芯片的 macOS，或 x64 的 Windows。Alpine Linux 及其他没有 glibc 的 Linux 系统暂不支持。
+- **CLI 已为其构建的计算机**：任何发行版的 x64 或 arm64 Linux（包括 Alpine、Debian 12 和 Ubuntu 22.04），Intel 或 Apple 芯片的 macOS，或 x64 或 arm64 的 Windows。
 - **项目的 API 密钥。** 在 **项目设置 → 高级 → API 密钥** 中通过 **创建API 密钥** 创建：参见 [创建 API 密钥](/docs/api-reference/api-reference#创建-api-密钥)。
 - **在 OneUptime Cloud 上，需要 Growth 套餐或更高。** 项目的 API 密钥只在该套餐上有效：参见 [低于其套餐时的 API 密钥和 SCIM](/docs/api-reference/api-reference#低于其套餐时的-api-密钥和-scim)。
 

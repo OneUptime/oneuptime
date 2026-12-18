@@ -26,7 +26,7 @@ pub enum AddressTier {
 }
 
 /// SSRF validation errors.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum SsrfError {
     /// URL could not be parsed or had no host.
     #[error("invalid URL: {0}")]
@@ -150,7 +150,8 @@ pub fn classify_ipv4(ip: Ipv4Addr) -> AddressTier {
     if a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224 {
         return AddressTier::Forbidden;
     }
-    // Private ranges: RFC 1918, CGNAT, IETF protocol, benchmarking, RFC 5737 docs
+    // Private ranges: RFC 1918, CGNAT, IETF protocol, benchmarking, RFC 5737 docs,
+    // and GKE Autopilot / VPC-native default internal Services CIDR (34.118.224.0/20).
     if a == 10
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && b == 168)
@@ -160,6 +161,7 @@ pub fn classify_ipv4(ip: Ipv4Addr) -> AddressTier {
         || (a == 192 && b == 0 && c == 2)
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
+        || (a == 34 && b == 118 && (c & 0xf0) == 224)
     {
         return AddressTier::Private;
     }
@@ -237,19 +239,86 @@ pub fn classify_ipv6(ip: Ipv6Addr) -> AddressTier {
     AddressTier::Public
 }
 
-/// Classifies any IPv4 or IPv6 address.
-pub fn classify_ip(ip: IpAddr) -> AddressTier {
+/// Reads the runtime Kubernetes API server IP from `KUBERNETES_SERVICE_HOST`
+/// when running inside a Kubernetes pod.
+pub(crate) fn kubernetes_service_host_ip() -> Option<IpAddr> {
+    let raw = std::env::var("KUBERNETES_SERVICE_HOST").ok()?;
+    let trimmed = raw.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    unbracketed.parse::<IpAddr>().ok()
+}
+
+/// Returns `true` when `ip` (or an IPv4 address embedded inside an IPv4-mapped
+/// IPv6 address) equals the cluster's `KUBERNETES_SERVICE_HOST`.
+pub(crate) fn matches_kubernetes_service_host(ip: IpAddr, k8s_host: Option<IpAddr>) -> bool {
+    let Some(k8s_ip) = k8s_host else {
+        return false;
+    };
+    if ip == k8s_ip {
+        return true;
+    }
+    match (ip, k8s_ip) {
+        (IpAddr::V6(v6), IpAddr::V4(k8s_v4)) => v6.to_ipv4_mapped() == Some(k8s_v4),
+        (IpAddr::V4(v4), IpAddr::V6(k8s_v6)) => k8s_v6.to_ipv4_mapped() == Some(v4),
+        _ => false,
+    }
+}
+
+/// Classifies an IP address with an explicit `KUBERNETES_SERVICE_HOST` override
+/// (always `Forbidden` so `allow_private_networks = true` cannot reach the
+/// cluster API server unless explicitly allowlisted).
+pub fn classify_ip_with_k8s_host(ip: IpAddr, k8s_host: Option<IpAddr>) -> AddressTier {
+    if matches_kubernetes_service_host(ip, k8s_host) {
+        return AddressTier::Forbidden;
+    }
     match ip {
         IpAddr::V4(v4) => classify_ipv4(v4),
         IpAddr::V6(v6) => classify_ipv6(v6),
     }
 }
 
-/// Returns `true` if `hostname` is an always-forbidden literal (`localhost`,
-/// `*.localhost`, `metadata.google.internal`).
+/// Classifies any IPv4 or IPv6 address, treating the pod's runtime
+/// `KUBERNETES_SERVICE_HOST` as always `Forbidden`.
+pub fn classify_ip(ip: IpAddr) -> AddressTier {
+    classify_ip_with_k8s_host(ip, kubernetes_service_host_ip())
+}
+
+/// Returns `true` if `hostname` is an always-forbidden literal (loopback,
+/// cloud metadata, or container-host aliases matching `SSRFProtection.ts`).
 pub fn is_forbidden_hostname(hostname: &str) -> bool {
     let lower = hostname.trim_end_matches('.').to_ascii_lowercase();
-    lower == "localhost" || lower.ends_with(".localhost") || lower == "metadata.google.internal"
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower == "metadata"
+        || lower == "metadata.goog"
+        || lower == "metadata.google.internal"
+        || lower.ends_with(".google.internal")
+        || lower == "instance-data"
+        || lower == "instance-data.ec2.internal"
+        || lower == "host.docker.internal"
+        || lower == "gateway.docker.internal"
+}
+
+/// Returns `true` if `hostname` names a cluster-internal or single-label local
+/// service (`*.cluster.local`, `*.svc`, or a single-label dotless hostname such
+/// as `oneuptime-postgresql` or `redis`). Treated as `AddressTier::Private`:
+/// blocked by default without DNS resolution, and permitted when
+/// `allow_private_networks` is enabled or the host is explicitly allowlisted.
+pub fn is_private_hostname(hostname: &str) -> bool {
+    let lower = hostname.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() || is_forbidden_hostname(&lower) {
+        return false;
+    }
+    if lower.ends_with(".cluster.local") || lower.ends_with(".svc") {
+        return true;
+    }
+    // Single-label dotless hostnames (not IPv6 literals) cannot be public
+    // internet domains; they resolve only via local /etc/hosts or cluster DNS
+    // search paths (e.g., Kubernetes default.svc.cluster.local).
+    !lower.contains('.') && !lower.contains(':')
 }
 
 /// Policy controlling SSRF validation for outbound HTTP requests.
@@ -277,11 +346,38 @@ impl Default for SsrfPolicy {
 }
 
 impl SsrfPolicy {
+    /// Checks a bare hostname (brackets already stripped) against forbidden and
+    /// private hostname rules before any DNS resolution occurs.
+    pub fn validate_hostname(&self, bare_host: &str) -> Result<(), SsrfError> {
+        let host_allowlisted = self.allowlist.iter().any(|e| e.matches_host(bare_host));
+        if host_allowlisted {
+            return Ok(());
+        }
+        if is_forbidden_hostname(bare_host) {
+            return Err(self.blocked_err(format!("forbidden host '{bare_host}'")));
+        }
+        if !self.allow_private_networks && is_private_hostname(bare_host) {
+            return Err(self.blocked_err(format!("private host '{bare_host}' is blocked")));
+        }
+        Ok(())
+    }
+
     /// Checks whether `host` and a slice of resolved `addrs` are permitted under this policy.
     pub fn validate_url_and_ips(
         &self,
         raw_url: &str,
         resolved_ips: &[IpAddr],
+    ) -> Result<Url, SsrfError> {
+        self.validate_url_and_ips_with_k8s_host(raw_url, resolved_ips, kubernetes_service_host_ip())
+    }
+
+    /// Same as [`Self::validate_url_and_ips`] with an explicit
+    /// `KUBERNETES_SERVICE_HOST` value (for deterministic tests).
+    pub fn validate_url_and_ips_with_k8s_host(
+        &self,
+        raw_url: &str,
+        resolved_ips: &[IpAddr],
+        k8s_host: Option<IpAddr>,
     ) -> Result<Url, SsrfError> {
         let parsed = Url::parse(raw_url).map_err(|e| SsrfError::InvalidUrl(e.to_string()))?;
         let scheme = parsed.scheme().to_ascii_lowercase();
@@ -297,12 +393,10 @@ impl SsrfPolicy {
             .unwrap_or(host);
 
         let host_allowlisted = self.allowlist.iter().any(|e| e.matches_host(bare_host));
-        if is_forbidden_hostname(bare_host) && !host_allowlisted {
-            return Err(self.blocked_err(format!("forbidden host '{bare_host}'")));
-        }
+        self.validate_hostname(bare_host)?;
 
         if let Ok(ip_lit) = bare_host.parse::<IpAddr>() {
-            self.check_ip(ip_lit, host_allowlisted)?;
+            self.check_ip_with_k8s_host(ip_lit, host_allowlisted, k8s_host)?;
             return Ok(parsed);
         }
 
@@ -310,16 +404,21 @@ impl SsrfPolicy {
             return Err(self.resolution_err(format!("DNS returned no addresses for '{bare_host}'")));
         }
         for &ip in resolved_ips {
-            self.check_ip(ip, host_allowlisted)?;
+            self.check_ip_with_k8s_host(ip, host_allowlisted, k8s_host)?;
         }
         Ok(parsed)
     }
 
-    fn check_ip(&self, ip: IpAddr, host_allowlisted: bool) -> Result<(), SsrfError> {
+    fn check_ip_with_k8s_host(
+        &self,
+        ip: IpAddr,
+        host_allowlisted: bool,
+        k8s_host: Option<IpAddr>,
+    ) -> Result<(), SsrfError> {
         if host_allowlisted || self.allowlist.iter().any(|e| e.matches_ip(ip)) {
             return Ok(());
         }
-        match classify_ip(ip) {
+        match classify_ip_with_k8s_host(ip, k8s_host) {
             AddressTier::Public => Ok(()),
             AddressTier::Private if self.allow_private_networks => Ok(()),
             AddressTier::Private => Err(self.blocked_err(format!("private IP '{ip}' is blocked"))),
@@ -352,6 +451,7 @@ impl SsrfPolicy {
 pub struct PinnedDnsResolver {
     expected_host: String,
     pinned_addrs: Arc<Vec<SocketAddr>>,
+    finds_a_proxy: bool,
 }
 
 impl PinnedDnsResolver {
@@ -361,7 +461,17 @@ impl PinnedDnsResolver {
         Self {
             expected_host: expected_host.into().to_ascii_lowercase(),
             pinned_addrs: Arc::new(addrs),
+            finds_a_proxy: false,
         }
+    }
+
+    /// The same, for a client that goes through the outbound proxy the environment names: any
+    /// other name it is asked for is that proxy's, which the operator chose and no check is
+    /// about, and is looked up as usual.
+    #[must_use]
+    pub fn finding_a_proxy(mut self) -> Self {
+        self.finds_a_proxy = true;
+        self
     }
 }
 
@@ -370,7 +480,15 @@ impl Resolve for PinnedDnsResolver {
         let requested = name.as_str().to_ascii_lowercase();
         let expected = self.expected_host.clone();
         let addrs = Arc::clone(&self.pinned_addrs);
+        let finds_a_proxy = self.finds_a_proxy;
         Box::pin(async move {
+            if requested != expected && finds_a_proxy {
+                let found: Vec<SocketAddr> = tokio::net::lookup_host((requested.as_str(), 0))
+                    .await
+                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
+                    .collect();
+                return Ok(Box::new(found.into_iter()) as Addrs);
+            }
             if requested != expected {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,

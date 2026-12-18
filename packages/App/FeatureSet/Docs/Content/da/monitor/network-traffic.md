@@ -263,8 +263,6 @@ Klik på en adresse, eller find den, så indsnævres siden til den med et kort o
 
 ### DNS-navne fra sonden
 
-Sonden i denne udgivelse slår endnu ikke adresser op i DNS: indtil den gør det, kommer flowene uden DNS-navne, en adresse, som intet andet navngiver, viser intet navn, og variablerne nedenfor har ingen virkning.
-
 DNS-navne slås op af den sonde, der modtog flowene, med den resolver, dens vært bruger: inde i jeres netværk, hvor private adresser har navne. Sonden beholder kun et navn, når navnets egne A- eller AAAA-poster peger tilbage på adressen, så en forældet eller forfalsket reverse-post navngiver intet, og et navn i sondeværtens hosts-fil bruges, som det er. Den sender navnene med flowene, og de gemmes sammen med dem: et tidsrum viser de navne, dets adresser havde dengang.
 
 Opslagene holder aldrig flowene tilbage. De travleste adresser slås op først, højst 300 i minuttet og otte ad gangen; et navn huskes i en time, en adresse uden navn i 30 minutter, og et opslag, der mislykkedes, prøves igen efter 5 minutter. Loopback-, link-local-, multicast- og broadcast-adresser slås aldrig op. De globale sonder i en hostet OneUptime, som alle konti deler, slår kun offentlige adresser op; jeres egne sonder, og sonderne i jeres egen OneUptime-installation, slår også private adresser op.
@@ -305,7 +303,8 @@ Hvis Trafik-siden stadig viser sine opsætningstrin:
 Hvis en adresse ikke viser noget navn:
 
 - **Giv den et.** Klik på adressen og derefter på **Giv adressen et navn** på kortet over tallene.
-- **DNS-navne.** Sonden i denne udgivelse slår endnu ikke adresser op i DNS, så hverken en DNS-post eller `PROBE_FLOW_NAME_DNS_SERVERS` giver en adresse et navn: giv den et navn som ovenfor.
+- **Dens DNS-navne.** Navnets egen A- eller AAAA-post skal pege tilbage på adressen; en reverse-post alene er ikke nok. Et navn, der tilføjes i DNS, navngiver de flows, der kommer efter det.
+- **Sondens resolver.** Hvis sondens vært ikke kan se jeres interne DNS, så sæt `PROBE_FLOW_NAME_DNS_SERVERS` til en DNS-server, der har jeres reverse-zoner.
 
 Hvis en Meraki-forbindelse siger, at den ikke kan læse:
 

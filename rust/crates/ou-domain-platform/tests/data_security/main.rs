@@ -1,0 +1,11 @@
+//! Data Security's discovery and evaluation, as Node's do them: its rules against what Node's
+//! own answer (`node_rules.json`), and each job against a real PostgreSQL holding the Node
+//! release's schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
+
+mod ai;
+mod discovery;
+mod evaluation;
+mod grouping;
+mod registry;
+mod rules;
+mod support;

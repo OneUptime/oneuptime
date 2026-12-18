@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -273,6 +273,38 @@ impl StripeBillingProvider {
             return Err(err);
         }
         Ok(invoice_id)
+    }
+
+    /// Ends a subscription now and settles it on one final invoice: the metered usage it
+    /// has recorded and not yet invoiced, less a credit for the unused part of a period
+    /// paid in advance (`cancelSubscriptionWithFinalInvoice`). For a project whose billing
+    /// a cloud marketplace takes over: the card is charged for what it already owes, and
+    /// nothing after. A subscription Stripe no longer has needs nothing.
+    pub async fn cancel_subscription_with_final_invoice(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(), BillingError> {
+        let url = format!(
+            "{}/subscriptions/{subscription_id}?invoice_now=true&prorate=true",
+            self.api_base
+        );
+        let response = self
+            .client
+            .delete(&url)
+            .bearer_auth(&self.secret_key)
+            .header("Stripe-Version", PINNED_STRIPE_VERSION)
+            .send()
+            .await
+            .map_err(stripe_transport_error)?;
+        let status = response.status().as_u16();
+        let body_text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) || is_subscription_already_gone(status, &body_text) {
+            return Ok(());
+        }
+        Err(BillingError::StripeApi {
+            status,
+            message: stripe_error_message(&body_text),
+        })
     }
 
     /// Stripe, asked as Node's provider asks it ([`StripeApi`]).
@@ -630,6 +662,14 @@ impl BillingProvider for StripeBillingProvider {
 
     async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
         self.api().has_payment_methods(customer_id).await
+    }
+
+    async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        self.api().metered_billing_start(customer_id, now).await
     }
 
     async fn set_default_payment_method(

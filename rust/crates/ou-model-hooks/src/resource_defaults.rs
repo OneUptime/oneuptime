@@ -2,7 +2,7 @@
 //! invariants matching Node's `DatabaseService` subclasses for:
 //!
 //! - `Domain` (`DomainService`)
-//! - `Monitor` (`MonitorService`: default operational status, secret keys, `monitorSteps` IDs, probe attachment)
+//! - `Monitor` (`MonitorService`: default operational status, secret keys, `monitorSteps` IDs, probe attachment, its channels' follow-up job, "Monitor Created" and "Monitor Updated")
 //! - `ScheduledMaintenance` (`ScheduledMaintenanceService`: scheduled state, atomic counter/prefix, initial timeline row)
 //! - `ServiceLevelObjective` (`ServiceLevelObjectiveService`: downtime statuses, numeric coercion, `nextEvaluationAt`, 3 recommended burn-rate rules)
 //! - `MonitorSecret` (`MonitorSecretService`: `monitorAccess` validation and unused list clearing)
@@ -13,10 +13,21 @@
 //! - `IncidentCustomField` (`IncidentCustomFieldService`: unique `variableKey` generation + immutability)
 //! - `WorkspaceNotificationRule` (`WorkspaceNotificationRuleService`: default `updatesToPost` for On-Call rules)
 
+use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::cloud_cost_report::holds_any_of;
+use crate::deps::HookCache;
+use crate::edit_entries::select_to_tell;
 use crate::js;
 use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use crate::private_user_invitations::{
+    InvitationCarry, InvitationDecision, PrivateUserInvitation, PrivateUserInvitationsRelay,
+    PrivateUserResource,
+};
+use crate::record_entries::RecordFeeds;
+use crate::record_follow_up;
+use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
 use chrono::{
@@ -25,12 +36,15 @@ use chrono::{
 };
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
-    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
+    DeleteBy, FailedStatement, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference,
+    UpdateBy,
 };
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
+use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_tz::Tz;
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
@@ -142,7 +156,51 @@ pub fn is_test_domain(domain: &str) -> bool {
         .any(|reserved| d == *reserved || d.ends_with(&format!(".{reserved}")))
 }
 
-/// `Domain` hooks (`DomainService.onBeforeCreate`).
+/// What a create or a rename is told when its domain holds no name
+/// (`DOMAIN_NAME_REFUSAL_MESSAGE`).
+pub const DOMAIN_NAME_REFUSAL_MESSAGE: &str = "Domain must be a domain name such as example.com, sent as text or as {\"_type\": \"Domain\", \"value\": \"example.com\"}.";
+
+/// What an update that marks a domain verified by hand is told: the mark says that its TXT
+/// record was found, which Verify looks up.
+pub const DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE: &str = "A domain is verified by its TXT record. Add the record, then choose Verify in Project Settings > Advanced > Domains.";
+
+/// A domain's name as it is saved and compared (`DomainService.normalizeName`).
+fn domain_name(value: Option<&Value>) -> Option<String> {
+    extract_str(value).map(|name| name.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Whether `name` reads as a domain name (`Domain.isValidDomain`): at most 253 characters,
+/// labels of letters, digits and inner hyphens, and a last one of 2 to 63 letters.
+fn is_domain_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.rsplit_once('.').is_some_and(|(labels, top)| {
+            is_valid_dns_subdomain(labels)
+                && (2..=63).contains(&top.len())
+                && top.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+}
+
+/// The name a create or a rename stores (`DomainService.toStoredDomain`): a value that holds
+/// no name is refused, and so is a name no domain has.
+fn stored_domain(value: &Value) -> Result<String, DbError> {
+    let name = domain_name(Some(value))
+        .ok_or_else(|| DbError::BadData(DOMAIN_NAME_REFUSAL_MESSAGE.to_string()))?;
+    if !is_domain_name(&name) {
+        return Err(DbError::BadData(format!(
+            "Domain {} is not in valid format.",
+            js::refused_value(&name)
+        )));
+    }
+    Ok(name)
+}
+
+/// `Domain` hooks (`DomainService.onBeforeCreate`, `onBeforeUpdate`).
+///
+/// A domain is verified by its name. A verified one offers its project's single sign-on to
+/// every address on it, and lets the project serve status pages, dashboards and forms under it:
+/// renamed, it is a domain nobody has proved, so the rename takes its verification away and
+/// its TXT record is looked up again, under the new name. Saving the same name back changes
+/// nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DomainHooks;
 
@@ -153,25 +211,22 @@ impl ModelHooks for DomainHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if let Some(raw_domain) = extract_str(create_by.data.get("domain")) {
-            let normalized = raw_domain.trim().trim_end_matches('.').to_ascii_lowercase();
-            create_by
-                .data
-                .insert("domain".to_string(), Value::String(normalized.clone()));
-            if !create_by.props.is_root
-                && create_by.data.get("isVerified") == Some(&Value::Bool(true))
-                && !is_test_domain(&normalized)
-            {
-                return Err(DbError::BadData(
-                    "Domain cannot be verified during creation. Please verify the domain after creation. Please set isVerified to false.".to_string(),
-                ));
-            }
-        } else if !create_by.props.is_root
+        let name = match create_by.data.get("domain") {
+            None | Some(Value::Null) => None,
+            Some(sent) => Some(stored_domain(sent)?),
+        };
+        if !create_by.props.is_root
             && create_by.data.get("isVerified") == Some(&Value::Bool(true))
+            && !name.as_deref().is_some_and(is_test_domain)
         {
             return Err(DbError::BadData(
                 "Domain cannot be verified during creation. Please verify the domain after creation. Please set isVerified to false.".to_string(),
             ));
+        }
+        if let Some(name) = name {
+            create_by
+                .data
+                .insert("domain".to_string(), Value::String(name));
         }
 
         let random_token = Uuid::new_v4().simple().to_string();
@@ -183,6 +238,71 @@ impl ModelHooks for DomainHooks {
 
         Ok(OnCreate::new(create_by))
     }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.props.is_root {
+            return Ok(OnUpdate::new(update_by));
+        }
+        if let Some(sent) = update_by.data.get("domain") {
+            let name = stored_domain(sent)?;
+            update_by
+                .data
+                .insert("domain".to_string(), Value::String(name));
+        }
+        // Whoever may update the domain may write the mark, as Node's API took it, but only
+        // its TXT record verifies it: Verify looks the record up (`/domain/check-txt/:id`), so
+        // a write that sets the mark is refused, pointing there. A name reserved for tests has
+        // no record to find, and is verified as written, as Node's `onBeforeUpdate` did.
+        if update_by.data.get("isVerified") == Some(&Value::Bool(true)) {
+            let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let is_proved_by_hand = rows.iter().any(|row| {
+                !domain_name(row.get("domain")).is_some_and(|name| is_test_domain(&name))
+            });
+            if is_proved_by_hand {
+                return Err(DbError::BadData(
+                    DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// The verified mark is OneUptime's to write, so it is taken off once the caller's own
+    /// columns have passed their check.
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.props.is_root {
+            return Ok(());
+        }
+        let Some(name) = domain_name(update_by.data.get("domain")) else {
+            return Ok(());
+        };
+        let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        if rows
+            .iter()
+            .any(|row| domain_name(row.get("domain")).as_deref() != Some(name.as_str()))
+        {
+            update_by
+                .data
+                .insert("isVerified".to_string(), Value::Bool(false));
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -193,8 +313,199 @@ impl ModelHooks for DomainHooks {
 /// - Stamps the project's canonical operational `MonitorStatus` onto `currentMonitorStatusId`.
 /// - Generates secret keys for `Server`, `Incoming Request`, and `Incoming Email` monitors.
 /// - Assigns and preserves stable UUIDs and `defaultMonitorStatusId` inside `monitorSteps`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MonitorHooks;
+/// - Writes a new monitor's "Monitor Created" entry, and holds its follow-up job while its create
+///   runs (`WorkspaceCreatedMessageFirst`): the job opens its Slack, Microsoft Teams, Mattermost
+///   and Matrix channels, posts "Monitor Created" there, and then what the create said meanwhile
+///   (`MonitorService.handleWorkspaceOperationsAsync`).
+/// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
+///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
+/// - Archives a deleted monitor's channels where its rules say so, telling them first
+///   (`MonitorService.onBeforeDelete`).
+#[derive(Debug, Clone, Default)]
+pub struct MonitorHooks {
+    postgres: Option<PgPool>,
+    /// What the monitor's feed is written, and its channels told, with.
+    feeds: RecordFeeds,
+}
+
+impl MonitorHooks {
+    /// The hooks, queueing a new monitor's follow-up job on `postgres` and writing its feed with
+    /// `feeds`.
+    pub fn new(postgres: Option<PgPool>, feeds: RecordFeeds) -> Self {
+        Self { postgres, feeds }
+    }
+
+    /// Its project's enabled label rules, then its owner rules, applied to the monitor just
+    /// created (`MonitorLabelRuleEngineService.applyRulesToMonitor` and its owner twin, run by
+    /// `MonitorService.onCreateSuccess`). Never fails the create: what goes wrong is logged.
+    async fn apply_label_and_owner_rules(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: &str,
+        monitor_id: &str,
+    ) {
+        let (Some(kind), Ok(project), Ok(monitor)) = (
+            ruled_resource("Monitor"),
+            Uuid::try_parse(project_id),
+            Uuid::try_parse(monitor_id),
+        ) else {
+            return;
+        };
+        match self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    ctx.service,
+                    &self.feeds.dashboard_url,
+                    kind,
+                    project,
+                    monitor,
+                )
+                .await;
+            }
+            None => tracing::error!(
+                project_id,
+                monitor_id,
+                "Error applying monitor rules: the database is not reachable from this process"
+            ),
+        }
+    }
+
+    /// What a new monitor's create does once the monitor is written, but for its feed and its
+    /// follow-up job: its probes, its first status, and the owners picked on its create form.
+    async fn after_create(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &OnCreate,
+        created: &PgRow,
+        (project_id, monitor_id): (&str, &str),
+    ) {
+        let (project_id, monitor_id) = (project_id.to_string(), monitor_id.to_string());
+        // 1. Attach picked or default auto-enabled probes for probable monitors.
+        if let Some(monitor_type) = extract_str(created.get("monitorType")) {
+            if is_probable_monitor(&monitor_type) {
+                if let Some(monitor_probe_table) = find_table("MonitorProbe") {
+                    let selected =
+                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
+                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
+                        Ok(probe_ids) => {
+                            for probe_id in probe_ids {
+                                let mut mp_data = PgRow::new();
+                                mp_data.insert(
+                                    "projectId".to_string(),
+                                    Value::String(project_id.clone()),
+                                );
+                                mp_data.insert(
+                                    "monitorId".to_string(),
+                                    Value::String(monitor_id.clone()),
+                                );
+                                mp_data
+                                    .insert("probeId".to_string(), Value::String(probe_id.clone()));
+                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
+
+                                let mut mp_create = CreateBy::new(mp_data, root_props());
+                                mp_create
+                                    .misc_data_props
+                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
+
+                                if let Err(err) = ctx
+                                    .service
+                                    .create_with(monitor_probe_table, mp_create)
+                                    .await
+                                {
+                                    tracing::error!(
+                                        project_id = %project_id,
+                                        monitor_id = %monitor_id,
+                                        probe_id = %probe_id,
+                                        error = %err,
+                                        "Failed to attach probe in MonitorHooks::on_create_success"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                monitor_id = %monitor_id,
+                                error = %err,
+                                "Add probes failed in MonitorHooks::on_create_success"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
+        if let Some(status_id) = created
+            .get("currentMonitorStatusId")
+            .and_then(ou_db_pg::relation_id::read)
+        {
+            if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
+                let starts_at = parse_timestamp(created.get("createdAt"))
+                    .unwrap_or_else(Utc::now)
+                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let mut tl_data = PgRow::new();
+                tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+                tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
+                tl_data.insert("monitorStatusId".to_string(), Value::String(status_id));
+                tl_data.insert("startsAt".to_string(), Value::String(starts_at));
+                tl_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
+                tl_data.insert(
+                    "rootCause".to_string(),
+                    Value::String(
+                        "This status was created when the monitor was created.".to_string(),
+                    ),
+                );
+                if let Some(user_id) = on_create.create_by.props.user_id.clone().or_else(|| {
+                    created
+                        .get("createdByUserId")
+                        .and_then(ou_db_pg::relation_id::read)
+                }) {
+                    tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
+                }
+                if let Err(err) = ctx
+                    .service
+                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
+                    .await
+                {
+                    tracing::error!(
+                        project_id = %project_id,
+                        monitor_id = %monitor_id,
+                        error = %err,
+                        "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
+                    );
+                }
+            }
+        }
+
+        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
+        attach_picked_owners(
+            ctx,
+            &project_id,
+            &monitor_id,
+            MONITOR_OWNER_PICKS,
+            &on_create.create_by.misc_data_props,
+        )
+        .await;
+    }
+}
+
+/// The monitors an update writes the name, the description or the labels of, as they were
+/// before it: what their "Monitor Updated" entries compare them with.
+#[derive(Debug, Clone)]
+struct EditedMonitors {
+    before: Vec<PgRow>,
+}
+
+/// What a deleted monitor's channels hear before those its rules archive are archived
+/// (`MonitorService.onBeforeDelete`).
+pub const MONITOR_DELETED_IN_ITS_CHANNELS: &str =
+    "🗑️ This monitor is deleted. The channel is being archived.";
 
 async fn find_default_operational_status_id(
     ctx: HookContext<'_>,
@@ -563,114 +874,24 @@ impl ModelHooks for MonitorHooks {
             return Ok(created);
         };
 
-        // 1. Attach picked or default auto-enabled probes for probable monitors.
-        if let Some(monitor_type) = extract_str(created.get("monitorType")) {
-            if is_probable_monitor(&monitor_type) {
-                if let Some(monitor_probe_table) = find_table("MonitorProbe") {
-                    let selected =
-                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
-                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
-                        Ok(probe_ids) => {
-                            for probe_id in probe_ids {
-                                let mut mp_data = PgRow::new();
-                                mp_data.insert(
-                                    "projectId".to_string(),
-                                    Value::String(project_id.clone()),
-                                );
-                                mp_data.insert(
-                                    "monitorId".to_string(),
-                                    Value::String(monitor_id.clone()),
-                                );
-                                mp_data
-                                    .insert("probeId".to_string(), Value::String(probe_id.clone()));
-                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
-
-                                let mut mp_create = CreateBy::new(mp_data, root_props());
-                                mp_create
-                                    .misc_data_props
-                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
-
-                                if let Err(err) = ctx
-                                    .service
-                                    .create_with(monitor_probe_table, mp_create)
-                                    .await
-                                {
-                                    tracing::error!(
-                                        project_id = %project_id,
-                                        monitor_id = %monitor_id,
-                                        probe_id = %probe_id,
-                                        error = %err,
-                                        "Failed to attach probe in MonitorHooks::on_create_success"
-                                    );
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                project_id = %project_id,
-                                monitor_id = %monitor_id,
-                                error = %err,
-                                "Add probes failed in MonitorHooks::on_create_success"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
-        if let Some(status_id) = created
-            .get("currentMonitorStatusId")
-            .and_then(ou_db_pg::relation_id::read)
-        {
-            if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
-                let starts_at = parse_timestamp(created.get("createdAt"))
-                    .unwrap_or_else(Utc::now)
-                    .to_rfc3339_opts(SecondsFormat::Millis, true);
-                let mut tl_data = PgRow::new();
-                tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
-                tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
-                tl_data.insert("monitorStatusId".to_string(), Value::String(status_id));
-                tl_data.insert("startsAt".to_string(), Value::String(starts_at));
-                tl_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
-                tl_data.insert(
-                    "rootCause".to_string(),
-                    Value::String(
-                        "This status was created when the monitor was created.".to_string(),
-                    ),
-                );
-                if let Some(user_id) = on_create.create_by.props.user_id.clone().or_else(|| {
-                    created
-                        .get("createdByUserId")
-                        .and_then(ou_db_pg::relation_id::read)
-                }) {
-                    tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
-                }
-                if let Err(err) = ctx
-                    .service
-                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
-                    .await
-                {
-                    tracing::error!(
-                        project_id = %project_id,
-                        monitor_id = %monitor_id,
-                        error = %err,
-                        "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
-                    );
-                }
-            }
-        }
-
-        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
-        attach_picked_owners(
-            ctx,
-            &project_id,
-            &monitor_id,
-            MONITOR_OWNER_PICKS,
-            &on_create.create_by.misc_data_props,
-        )
-        .await;
-
+        // What the create says of the monitor - its owners - waits for its "Monitor Created"
+        // message in its channels, which its follow-up job opens once the create is done
+        // (`WorkspaceCreatedMessageFirst.hold`, `handleWorkspaceOperationsAsync`).
+        let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &monitor_id);
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        self.after_create(ctx, on_create, &created, (&project_id, &monitor_id))
+            .await;
+        // Its project's label rules, then its owner rules, once the owners its form picked are
+        // in and before it is announced: "Monitor Created" names the labels they add, its
+        // notification rules match on them, and the owners they add wait for it.
+        self.apply_label_and_owner_rules(ctx, &project_id, &monitor_id)
+            .await;
+        // Its "Monitor Created" entry, filed when it was created, in Node's words: its name,
+        // description, status, type and labels. Its channels hear it from the follow-up job.
+        self.feeds
+            .write_created(ctx.service, &record, &on_create.create_by.props)
+            .await;
+        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
         Ok(created)
     }
 
@@ -683,15 +904,28 @@ impl ModelHooks for MonitorHooks {
             .data
             .get("monitorSteps")
             .is_some_and(|v| !v.is_null());
+        // A monitor's "Monitor Updated" entry is written for an update a project's member or key
+        // makes: OneUptime's own updates write none (`MonitorService.onUpdateSuccess`).
+        let told = update_by
+            .props
+            .tenant_id
+            .as_ref()
+            .and_then(|_| select_to_tell(WorkspaceEventType::Monitor, &update_by.data));
+        let tells = told.is_some();
+        if !writes_steps && !tells {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let mut select = told.unwrap_or_default();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
         if writes_steps {
-            let mut select = Map::new();
-            select.insert("_id".to_string(), Value::Bool(true));
-            select.insert("projectId".to_string(), Value::Bool(true));
             select.insert("monitorSteps".to_string(), Value::Bool(true));
-            let matched = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
+        }
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if writes_steps {
             let stored_steps = if matched.len() == 1 {
                 matched[0].get("monitorSteps").cloned()
             } else {
@@ -716,7 +950,83 @@ impl ModelHooks for MonitorHooks {
                 assign_monitor_steps_ids(steps, stored_steps.as_ref(), fallback_status.as_deref());
             }
         }
+        if tells {
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(EditedMonitors { before: matched }),
+            ));
+        }
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// The channels of the monitors a delete removes are told so, and archived where their rules
+    /// say: a monitor that posts to no channel is not read again for them.
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        for column in ["_id", "projectId", "postUpdatesToWorkspaceChannels"] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        let monitors = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        for monitor in &monitors {
+            let posts_to_channels = monitor
+                .get("postUpdatesToWorkspaceChannels")
+                .and_then(Value::as_array)
+                .is_some_and(|channels| !channels.is_empty());
+            let (Some(id), Some(project_id)) = (
+                monitor.get("_id").and_then(ou_db_pg::relation_id::read),
+                monitor
+                    .get("projectId")
+                    .and_then(ou_db_pg::relation_id::read),
+            ) else {
+                continue;
+            };
+            if posts_to_channels {
+                let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
+                self.feeds
+                    .workspace_messaging
+                    .archive_record_channels(&record, MONITOR_DELETED_IN_ITS_CHANNELS)
+                    .await;
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(edited) = on_update.carry_forward.take::<EditedMonitors>() else {
+            return Ok(());
+        };
+        let (data, props) = (&on_update.update_by.data, &on_update.update_by.props);
+        for row in &edited.before {
+            let (Some(id), Some(project_id)) = (
+                row.get("_id").and_then(ou_db_pg::relation_id::read),
+                row.get("projectId").and_then(ou_db_pg::relation_id::read),
+            ) else {
+                continue;
+            };
+            if !updated_ids
+                .iter()
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id))
+            {
+                continue;
+            }
+            let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
+            self.feeds
+                .tell_edited(ctx.service, &record, data, row, props)
+                .await;
+        }
+        Ok(())
     }
 }
 
@@ -1937,6 +2247,10 @@ fn validate_expires_at(value: Option<&Value>) -> Result<Option<String>, DbError>
     ))
 }
 
+/// The Valkey namespace of the ingestion keys' generations, which the ingest
+/// processes read each key under (`TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE`).
+pub const TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE: &str = "telemetry-ingestion-key-generation";
+
 /// `TelemetryIngestionKey` hooks (`TelemetryIngestionKeyService`):
 /// - On create: defaults `secretKey`, `keyType` (`Server`, `Browser`, `Mobile`), validates
 ///   `allowedOrigins`, `pinnedServiceName`, `requestsPerMinuteLimit`, and `expiresAt`, and
@@ -1944,8 +2258,41 @@ fn validate_expires_at(value: Option<&Value>) -> Result<Option<String>, DbError>
 /// - On update: forbids `keyType` changes, validates `allowedOrigins` (forbidding emptying a
 ///   `Browser` key's list), trims/nulls `pinnedServiceName` (forbidding unpinning `Mobile` keys),
 ///   and coerces/validates `requestsPerMinuteLimit` and `expiresAt`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TelemetryIngestionKeyHooks;
+/// - After an update or a delete: starts a new generation of each key (`forgetKeys`), so every
+///   process that keeps what it read of a key reads it again within a second, instead of serving
+///   a key turned off or deleted for as long as it keeps it.
+#[derive(Clone, Default)]
+pub struct TelemetryIngestionKeyHooks {
+    cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for TelemetryIngestionKeyHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryIngestionKeyHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl TelemetryIngestionKeyHooks {
+    /// Hooks that start the keys' new generations in `cache` (none without one).
+    pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
+        Self { cache }
+    }
+
+    /// `forgetKeys`: a new generation of each key, under its lower-cased id.
+    async fn forget_keys(&self, ids: &[Uuid]) {
+        if let Some(cache) = &self.cache {
+            bump_cache_generations(
+                cache.as_ref(),
+                TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+                ids.iter().map(|id| id.to_string().to_ascii_lowercase()),
+                DEFAULT_GENERATION_TTL,
+            )
+            .await;
+        }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for TelemetryIngestionKeyHooks {
@@ -2098,6 +2445,36 @@ impl ModelHooks for TelemetryIngestionKeyHooks {
         }
 
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_keys(updated_ids).await;
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_keys(deleted_ids).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_keys(deleted_ids).await;
+        Ok(())
     }
 }
 
@@ -2410,6 +2787,53 @@ const DEFAULT_ON_CALL_UPDATES_TO_POST: [&str; 2] = ["OnCallNow", "NobodyOnCall"]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorkspaceNotificationRuleHooks;
 
+/// Why setting up a rule that posts security data takes a Security role
+/// (`SECURITY_RULE_PERMISSION_MESSAGES`): a Security Case rule posts security cases, a Security
+/// Hunt rule what hunts find, to the channels it names. `None` for every other kind of rule.
+fn security_rule_refusal(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "Security Case" => Some(
+            "A Security Case rule posts security cases to Slack and Microsoft Teams, so it takes a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.",
+        ),
+        "Security Hunt" => Some(
+            "A Security Hunt rule posts what hunts find to Slack and Microsoft Teams, so it takes a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.",
+        ),
+        _ => None,
+    }
+}
+
+/// The first rule of `rows` that posts security data, by its kind (`findSecurityRuleEventType`).
+fn first_security_rule_type(rows: &[PgRow]) -> Option<String> {
+    rows.iter()
+        .filter_map(|row| extract_str(row.get("eventType")))
+        .find(|event_type| security_rule_refusal(event_type).is_some())
+}
+
+/// `WorkspaceNotificationRuleService.assertMaySetUpSecurityRules`: a rule that posts security
+/// data is set up only by a role that may create a security playbook in the project, refused
+/// with why; OneUptime itself and a server admin may.
+fn assert_may_set_up_security_rules(
+    props: &InteractionProps,
+    event_type: &str,
+) -> Result<(), DbError> {
+    let Some(refusal) = security_rule_refusal(event_type) else {
+        return Ok(());
+    };
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let playbook_creators =
+        find_table("SecurityPlaybook").map_or(&[][..], |table| table.create_permissions());
+    let may_set_up = props
+        .normalized_tenant_id()
+        .is_some_and(|project| holds_any_of(props, &project, playbook_creators));
+    if may_set_up {
+        Ok(())
+    } else {
+        Err(DbError::NotAuthorized(refusal.to_string()))
+    }
+}
+
 #[async_trait]
 impl ModelHooks for WorkspaceNotificationRuleHooks {
     async fn on_before_create(
@@ -2417,6 +2841,9 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        if let Some(event_type) = extract_str(create_by.data.get("eventType")) {
+            assert_may_set_up_security_rules(&create_by.props, &event_type)?;
+        }
         let is_on_call_rule =
             extract_str(create_by.data.get("eventType")).as_deref() == Some("On-Call Duty Policy");
         if is_on_call_rule {
@@ -2442,8 +2869,13 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
             .get("notificationRule")
             .and_then(Value::as_object)
             .is_some_and(|rule| !rule.contains_key("updatesToPost"));
+        // A rule that posts security data, as sent or as stored, is changed only by those who
+        // may set one up (`assertMaySetUpSecurityRules`).
+        let sent_security_type = extract_str(update_by.data.get("eventType"))
+            .filter(|event_type| security_rule_refusal(event_type).is_some());
+        let reads_stored_type = !update_by.props.is_root && sent_security_type.is_none();
 
-        if omits_updates_to_post {
+        if omits_updates_to_post || reads_stored_type {
             let mut select = Map::new();
             select.insert("_id".to_string(), Value::Bool(true));
             select.insert("eventType".to_string(), Value::Bool(true));
@@ -2452,7 +2884,12 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            if matched.len() == 1 {
+            if reads_stored_type {
+                if let Some(event_type) = first_security_rule_type(&matched) {
+                    assert_may_set_up_security_rules(&update_by.props, &event_type)?;
+                }
+            }
+            if omits_updates_to_post && matched.len() == 1 {
                 if let Some(stored_updates) = matched[0]
                     .get("notificationRule")
                     .and_then(Value::as_object)
@@ -2467,7 +2904,30 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
                 }
             }
         }
+        if let Some(event_type) = sent_security_type.filter(|_| !update_by.props.is_root) {
+            assert_may_set_up_security_rules(&update_by.props, &event_type)?;
+        }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root {
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            select.insert("eventType".to_string(), Value::Bool(true));
+            let matched = ctx
+                .service
+                .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+                .await?;
+            if let Some(event_type) = first_security_rule_type(&matched) {
+                assert_may_set_up_security_rules(&delete_by.props, &event_type)?;
+            }
+        }
+        Ok(OnDelete::new(delete_by))
     }
 
     /// Node clears the two columns in `onUpdateSuccess`, with a write of its own after the
@@ -2848,6 +3308,8 @@ pub const FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE: &str =
     "You have reached the maximum allowed status page limit for the free plan. Please upgrade your plan to add more status pages.";
 pub const UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE: &str =
     "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more status pages.";
+/// The status pages a project on the Free plan may have when
+/// `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` does not say.
 pub const ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN: u64 = 1;
 
 fn is_valid_email_domain_entry(domain: &str) -> bool {
@@ -2973,7 +3435,7 @@ fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(days))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(days)))
 }
 
 fn days_in_month_for_report(year: i32, month: u32) -> u32 {
@@ -2990,7 +3452,7 @@ fn days_in_month_for_report(year: i32, month: u32) -> u32 {
 }
 
 fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
-    let total_months = (dt.year() * 12 + (dt.month0() as i32)) + months;
+    let total_months = (dt.year() * 12 + (dt.month0() as i32)).saturating_add(months);
     let new_year = total_months.div_euclid(12);
     let new_month0 = total_months.rem_euclid(12) as u32;
     let max_day = days_in_month_for_report(new_year, new_month0 + 1);
@@ -3005,7 +3467,7 @@ fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(i64::from(months) * 30))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(i64::from(months) * 30)))
 }
 
 fn parse_report_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
@@ -3046,7 +3508,10 @@ pub fn compute_status_page_send_next_report_by(
 
     for step in 1..=2000i64 {
         let candidate = match interval_type {
-            "Hour" | "Hours" => anchor + ChronoDuration::hours(count.saturating_mul(step)),
+            "Hour" | "Hours" => ou_tz::later(
+                anchor,
+                ChronoDuration::try_hours(count.saturating_mul(step)),
+            ),
             "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
             "Week" | "Weeks" => {
                 add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
@@ -3101,15 +3566,33 @@ fn stored_bool_value(value: Option<&Value>) -> Option<bool> {
 ///   when reporting settings change.
 /// - On create success: seeds recommended `StatusPageHistoryChartBarColorRule` rows when
 ///   `miscDataProps.addRecommendedBarColorRules == true` (all-or-none) and attaches picked owners.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct StatusPageHooks {
     billing_enabled: bool,
+    /// The status pages a project on the Free plan may have
+    /// (`ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN`).
+    free_plan_limit: u64,
+}
+
+impl Default for StatusPageHooks {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl StatusPageHooks {
     /// Creates `StatusPageHooks` configured with whether billing limits are enabled.
     pub const fn new(billing_enabled: bool) -> Self {
-        Self { billing_enabled }
+        Self {
+            billing_enabled,
+            free_plan_limit: ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN,
+        }
+    }
+
+    /// The same, letting a project on the Free plan have `limit` status pages.
+    pub const fn with_free_plan_limit(mut self, limit: u64) -> Self {
+        self.free_plan_limit = limit;
+        self
     }
 }
 
@@ -3120,6 +3603,10 @@ impl ModelHooks for StatusPageHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        // Only this hook says when the next report is due, a stage later: never the request.
+        create_by
+            .misc_data_props
+            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY);
         let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
             return Err(DbError::BadData(
                 "The status page has no project.".to_string(),
@@ -3183,7 +3670,7 @@ impl ModelHooks for StatusPageHooks {
                     .count_by(ctx.table, count_q, None, &root_no_hooks(), false)
                     .await?
                     .count;
-                if count >= ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN {
+                if count >= self.free_plan_limit {
                     return Err(DbError::BadData(
                         FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE.to_string(),
                     ));
@@ -3432,6 +3919,10 @@ impl ModelHooks for StatusPageHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook says when the next report is due, a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY);
         validate_status_page_write(&mut update_by.data)?;
 
         // Normalize `reportRecurringTime` alias onto `reportRecurringInterval`.
@@ -4344,6 +4835,15 @@ impl PrivateUserTableKind {
         matches!(self, Self::StatusPage)
     }
 
+    /// The resource as the invitations name it.
+    const fn invited_to(self) -> PrivateUserResource {
+        match self {
+            Self::StatusPage => PrivateUserResource::StatusPage,
+            Self::Dashboard => PrivateUserResource::Dashboard,
+            Self::Form => PrivateUserResource::Form,
+        }
+    }
+
     const fn already_invited_message(self) -> &'static str {
         match self {
             Self::StatusPage => "This user is already invited to this status page.",
@@ -4369,14 +4869,66 @@ struct PrivateUserUpdateCarry {
 ///   `resetPasswordExpires` (+1 day).
 /// - Clears reset/magic tokens when email or password changes, and revokes active
 ///   private sessions on password change or user deletion.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PrivateUserHooks {
     kind: PrivateUserTableKind,
+    invitations: PrivateUserInvitationsRelay,
 }
 
 impl PrivateUserHooks {
-    pub const fn new(kind: PrivateUserTableKind) -> Self {
-        Self { kind }
+    pub fn new(kind: PrivateUserTableKind) -> Self {
+        Self {
+            kind,
+            invitations: PrivateUserInvitationsRelay::default(),
+        }
+    }
+
+    /// The same, the invitation a new private user is emailed counted and sent through
+    /// `invitations` once the app fills it (`PrivateUserServiceBase`).
+    pub fn with_invitations(mut self, invitations: PrivateUserInvitationsRelay) -> Self {
+        self.invitations = invitations;
+        self
+    }
+
+    /// The project and the single-sign-on rule of the resource `parent_id`, as the invitation
+    /// reads them; `None` for a resource that is gone.
+    async fn invitation_resource(
+        &self,
+        ctx: HookContext<'_>,
+        parent_id: &str,
+    ) -> Result<Option<(String, bool)>, DbError> {
+        let Some(parent_table) = find_table(self.kind.parent_table()) else {
+            return Ok(None);
+        };
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(parent_id.to_string()));
+        let mut select = Map::new();
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("requireSsoForLogin".to_string(), Value::Bool(true));
+        let row = ctx
+            .service
+            .find_by(
+                parent_table,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next();
+        Ok(row.and_then(|row| {
+            let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+            let require_sso = row
+                .get("requireSsoForLogin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((project_id, require_sso))
+        }))
     }
 
     async fn revoke_sessions_for_users(
@@ -4384,12 +4936,12 @@ impl PrivateUserHooks {
         ctx: HookContext<'_>,
         user_ids: &[Uuid],
         reason: &str,
-    ) {
+    ) -> Result<(), DbError> {
         if user_ids.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(session_table) = find_table(self.kind.session_table()) else {
-            return;
+            return Ok(());
         };
         let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         for user_id in user_ids {
@@ -4406,11 +4958,15 @@ impl PrivateUserHooks {
                 "revokedReason".to_string(),
                 Value::String(reason.to_string()),
             );
-            let _ = ctx
-                .service
-                .update_by(session_table, UpdateBy::new(q, upd, root_no_hooks()))
-                .await;
+            // With the session table's own hooks: the audit log says how each ended.
+            ctx.service
+                .update_by(
+                    session_table,
+                    UpdateBy::new(q, upd, InteractionProps::root()),
+                )
+                .await?;
         }
+        Ok(())
     }
 }
 
@@ -4463,7 +5019,7 @@ impl ModelHooks for PrivateUserHooks {
 
     async fn on_create_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
         if self.kind.has_password_column() {
@@ -4473,7 +5029,65 @@ impl ModelHooks for PrivateUserHooks {
                 .data
                 .insert("hasPassword".to_string(), Value::Bool(has_pw));
         }
+
+        // The invitation the create emails, counted in the resource's project before anything
+        // is written (`assertTeamMaySend`, #10179): none for a user single sign-on adds, or of a
+        // resource that takes only single sign-on.
+        let Some(invitations) = self.invitations.get() else {
+            return Ok(());
+        };
+        let data = &on_create.create_by.data;
+        let is_sso = data
+            .get("isSsoUser")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let email = extract_str(data.get("email")).map(|email| email.trim().to_string());
+        let (id_key, _, _) = self.kind.parent_keys();
+        let parent_id = data.get(id_key).and_then(ou_db_pg::relation_id::read);
+        let (Some(email), Some(parent_id), false) = (email, parent_id, is_sso) else {
+            return Ok(());
+        };
+        if email.is_empty() {
+            return Ok(());
+        }
+        let Some((project_id, false)) = self.invitation_resource(ctx, &parent_id).await? else {
+            return Ok(());
+        };
+        let decision = invitations
+            .decide(self.kind.invited_to(), &project_id, &parent_id, &email)
+            .await?;
+        on_create.carry_forward = CarryForward::new(InvitationCarry {
+            decision: Some(decision),
+            resource_id: parent_id,
+            is_sending: false,
+        });
         Ok(())
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        // A create that failed before its invitation went out gives its count back.
+        let Some(on_create) = on_create else {
+            return;
+        };
+        let Some(carry) = on_create.carry_forward.take::<InvitationCarry>() else {
+            return;
+        };
+        if carry.is_sending {
+            return;
+        }
+        if let (Some(InvitationDecision::Send(count)), Some(invitations)) =
+            (carry.decision, self.invitations.get())
+        {
+            invitations
+                .give_back(self.kind.invited_to(), &carry.resource_id, count)
+                .await;
+        }
     }
 
     async fn on_create_success(
@@ -4482,6 +5096,18 @@ impl ModelHooks for PrivateUserHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
+        // From here on the invitation may have gone out (`onCreateError`).
+        let mut sends_invitation = false;
+        if let Some(carry) = on_create.carry_forward.get_mut::<InvitationCarry>() {
+            carry.is_sending = true;
+            match carry.decision {
+                // Emailed for this status page within the window (#10259): the user is kept,
+                // with no link minted and no invitation sent.
+                Some(InvitationDecision::AlreadySent) => return Ok(created),
+                Some(InvitationDecision::Send(_)) => sends_invitation = true,
+                None => {}
+            }
+        }
         let is_sso = created
             .get("isSsoUser")
             .and_then(Value::as_bool)
@@ -4518,7 +5144,7 @@ impl ModelHooks for PrivateUserHooks {
         let mut require_sso = false;
         if let Some(parent_table) = find_table(self.kind.parent_table()) {
             let mut pq = Map::new();
-            pq.insert("_id".to_string(), Value::String(parent_id));
+            pq.insert("_id".to_string(), Value::String(parent_id.clone()));
             let mut psel = Map::new();
             psel.insert("requireSsoForLogin".to_string(), Value::Bool(true));
             if let Some(parent_row) = ctx
@@ -4580,6 +5206,22 @@ impl ModelHooks for PrivateUserHooks {
                     "resetPasswordExpires".to_string(),
                     Value::String(expires_iso),
                 );
+                // The invitation, with the link's token, which only the email ever holds.
+                let email = extract_str(created.get("email"))
+                    .or_else(|| extract_str(on_create.create_by.data.get("email")))
+                    .map(|email| email.trim().to_string());
+                if let (true, Some(invitations), Some(email)) =
+                    (sends_invitation, self.invitations.get(), email)
+                {
+                    let invitations = Arc::clone(invitations);
+                    let invitation = PrivateUserInvitation {
+                        kind: self.kind.invited_to(),
+                        resource_id: parent_id.clone(),
+                        email,
+                        token: raw_token,
+                    };
+                    tokio::spawn(async move { invitations.send(invitation).await });
+                }
             }
         }
 
@@ -4726,7 +5368,7 @@ impl ModelHooks for PrivateUserHooks {
             .is_some_and(|c| c.password_changed);
         if password_changed {
             self.revoke_sessions_for_users(ctx, updated_ids, "Password changed")
-                .await;
+                .await?;
         }
         Ok(())
     }
@@ -4738,7 +5380,7 @@ impl ModelHooks for PrivateUserHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         self.revoke_sessions_for_users(ctx, deleted_ids, "User deleted")
-            .await;
+            .await?;
         Ok(())
     }
 }
@@ -4856,7 +5498,7 @@ fn validate_subscriber_generic_webhook(raw: &str) -> Result<(), DbError> {
         ));
     };
     let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) {
+    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
         return Err(DbError::BadData("Webhook URL is not allowed.".to_string()));
     }
     if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
@@ -4894,14 +5536,147 @@ struct SubscriberCreateCarry {
 /// - Mints 64-hex `unsubscribeToken` and `subscriptionConfirmationToken` on create, applies
 ///   auto-confirm defaults for team-added / non-email subscribers, defaults
 ///   `sendYouHaveSubscribedMessage = true`, and soft-deletes replaced stale rows on create success.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StatusPageSubscriberHooks {
     billing_enabled: bool,
+    /// The app's PostgreSQL, where the hooks write when a subscription was cancelled.
+    postgres: Option<PgPool>,
+}
+
+/// What an update that turns a cancelled subscription back on is told when another subscription
+/// of its page has its contact (`CONTACT_ALREADY_SUBSCRIBED_MESSAGE`).
+pub const CONTACT_ALREADY_SUBSCRIBED_MESSAGE: &str = "This status page already has a subscriber with this contact. A phone number, email address or webhook can be subscribed to a status page once, however it is written.";
+
+/// The columns a subscriber is reached at (`SUBSCRIBER_CONTACT_COLUMNS`).
+const SUBSCRIBER_CONTACT_COLUMNS: [&str; 5] = [
+    "subscriberEmail",
+    "subscriberPhone",
+    "slackIncomingWebhookUrl",
+    "microsoftTeamsIncomingWebhookUrl",
+    "subscriberWebhook",
+];
+
+/// What an update hands from before its write to after (`UnsubscribedAtCarryForward`): the
+/// value it writes to `isUnsubscribed`, and the subscriptions it cancels - those that were on.
+#[derive(Debug, Clone)]
+struct SubscriberUpdateCarry {
+    is_unsubscribed: bool,
+    being_unsubscribed: Vec<String>,
+}
+
+/// Whether `row` is a subscription of one of `contacts` (a column and its value), however either
+/// is written (`findSubscriptionsOfContacts`, `SubscriberContactKey`): an email address whatever
+/// its case, a phone number by its line (`+1 415 555 0100` and `0014155550100` ring one phone),
+/// and a webhook - a subscriber's own, a Slack or a Microsoft Teams channel's - by the address it
+/// is sent to.
+fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> bool {
+    contacts.iter().any(|(column, contact)| {
+        extract_str(row.get(*column)).is_some_and(|held| match *column {
+            "subscriberEmail" => held.eq_ignore_ascii_case(contact),
+            "subscriberPhone" => {
+                let line = phone_line(contact);
+                !line.is_empty() && phone_line(&held) == line
+            }
+            _ => webhook_address(&held) == webhook_address(contact),
+        })
+    })
 }
 
 impl StatusPageSubscriberHooks {
-    pub const fn new(billing_enabled: bool) -> Self {
-        Self { billing_enabled }
+    pub fn new(billing_enabled: bool, postgres: Option<PgPool>) -> Self {
+        Self {
+            billing_enabled,
+            postgres,
+        }
+    }
+
+    /// Node's `checkContactsNotTakenWhenSubscribedAgain`: an update that turns cancelled
+    /// subscriptions back on may not leave their page with two subscriptions of one contact
+    /// that are on. A cancelled subscription whose contact another subscription of its page
+    /// has taken since, or one the same update turns on, stays cancelled, and the update is
+    /// refused. One that is on already is left alone. The subscribers are the rows the update
+    /// writes, and the update is held to them.
+    async fn check_contacts_not_taken_when_subscribed_again(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let mut select: Map<String, Value> = ["_id", "statusPageId", "projectId", "isUnsubscribed"]
+            .iter()
+            .chain(SUBSCRIBER_CONTACT_COLUMNS.iter())
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
+        let subscribers = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        // Every one the update writes is on once it is written.
+        let turned_on: HashSet<String> = subscribers
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        select.remove("statusPageId");
+        select.remove("projectId");
+        for subscriber in &subscribers {
+            let read = |column: &str| subscriber.get(column).and_then(ou_db_pg::relation_id::read);
+            let was_cancelled = subscriber.get("isUnsubscribed") == Some(&Value::Bool(true));
+            let (Some(id), Some(page), Some(project), true) = (
+                read("_id"),
+                read("statusPageId"),
+                read("projectId"),
+                was_cancelled,
+            ) else {
+                continue;
+            };
+            // Its contacts as the update leaves them.
+            let contacts: Vec<(&str, String)> = SUBSCRIBER_CONTACT_COLUMNS
+                .iter()
+                .filter_map(|column| {
+                    extract_str(update_by.data.get(*column))
+                        .or_else(|| extract_str(subscriber.get(*column)))
+                        .map(|contact| (*column, contact))
+                })
+                .collect();
+            if contacts.is_empty() {
+                continue;
+            }
+            let page_query = Map::from_iter([
+                ("statusPageId".to_string(), Value::String(page)),
+                ("projectId".to_string(), Value::String(project)),
+            ]);
+            let others = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    page_query,
+                    Some(&select),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            let is_taken = others.iter().any(|other| {
+                let other_id = other
+                    .get("_id")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_on = other.get("isUnsubscribed") != Some(&Value::Bool(true))
+                    || turned_on.contains(&other_id);
+                other_id != id.to_ascii_lowercase()
+                    && is_on
+                    && has_one_of_contacts(other, &contacts)
+            });
+            if is_taken {
+                return Err(DbError::BadData(
+                    CONTACT_ALREADY_SUBSCRIBED_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn validate_resources_belong_to_page(
@@ -5285,22 +6060,13 @@ impl ModelHooks for StatusPageSubscriberHooks {
             .rows;
         let now = Utc::now();
         let mut replaced_ids: Vec<String> = Vec::new();
+        let contacts: Vec<(&str, String)> = SUBSCRIBER_CONTACT_COLUMNS
+            .into_iter()
+            .zip([&email, &phone, &slack, &teams, &webhook])
+            .filter_map(|(column, contact)| Some((column, contact.as_deref()?.trim().to_string())))
+            .collect();
         for row in &existing_rows {
-            let matches = email.as_deref().is_some_and(|e| {
-                extract_str(row.get("subscriberEmail"))
-                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
-            }) || phone.as_deref().is_some_and(|p| {
-                extract_str(row.get("subscriberPhone")).is_some_and(|v| v.trim() == p.trim())
-            }) || slack.as_deref().is_some_and(|s| {
-                extract_str(row.get("slackIncomingWebhookUrl"))
-                    .is_some_and(|v| v.trim() == s.trim())
-            }) || teams.as_deref().is_some_and(|t| {
-                extract_str(row.get("microsoftTeamsIncomingWebhookUrl"))
-                    .is_some_and(|v| v.trim() == t.trim())
-            }) || webhook.as_deref().is_some_and(|w| {
-                extract_str(row.get("subscriberWebhook")).is_some_and(|v| v.trim() == w.trim())
-            });
-            if matches {
+            if has_one_of_contacts(row, &contacts) {
                 if subscriber_holds_contact(row, now) {
                     return Err(DbError::BadData(
                         "You are already subscribed to this status page.".to_string(),
@@ -5452,7 +6218,91 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
 
-        Ok(OnUpdate::new(update_by))
+        // A cancelled subscription turned back on, where its contact is taken.
+        if update_by.data.get("isUnsubscribed") == Some(&Value::Bool(false)) {
+            Self::check_contacts_not_taken_when_subscribed_again(ctx, &mut update_by).await?;
+        }
+
+        // Which subscriptions the update cancels is known only before it runs: afterwards
+        // every row it wrote reads cancelled, one cancelled long ago among them.
+        let Some(is_unsubscribed) = update_by
+            .data
+            .get("isUnsubscribed")
+            .and_then(Value::as_bool)
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let mut being_unsubscribed = Vec::new();
+        if is_unsubscribed {
+            let select = Map::from_iter(
+                ["_id", "isUnsubscribed"].map(|column| (column.to_string(), Value::Bool(true))),
+            );
+            let matched = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            being_unsubscribed = matched
+                .iter()
+                .filter(|row| row.get("isUnsubscribed") != Some(&Value::Bool(true)))
+                .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+                .collect();
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(SubscriberUpdateCarry {
+                is_unsubscribed,
+                being_unsubscribed,
+            }),
+        ))
+    }
+
+    /// Node's `onUpdateSuccess`: Unsubscribed At follows Is Unsubscribed on every write that
+    /// sets it - the team's Status or Unsubscribe in the dashboard, the API, a workflow. The
+    /// subscriptions the update cancelled are stamped now; those it turned back on lose the
+    /// old date, which no longer describes them. Written with a statement of its own, as Node
+    /// wrote it, so the row is not updated a second time.
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<SubscriberUpdateCarry>() else {
+            return Ok(());
+        };
+        let (Some(pool), false) = (&self.postgres, updated_ids.is_empty()) else {
+            return Ok(());
+        };
+        let written = if carry.is_unsubscribed {
+            let cancelled: Vec<Uuid> = carry
+                .being_unsubscribed
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .filter(|id| updated_ids.contains(id))
+                .collect();
+            if cancelled.is_empty() {
+                return Ok(());
+            }
+            sqlx::query(
+                r#"UPDATE "StatusPageSubscriber" SET "unsubscribedAt" = $1
+                   WHERE "_id" = ANY($2) AND "isUnsubscribed" = true AND "unsubscribedAt" IS NULL"#,
+            )
+            .bind(Utc::now())
+            .bind(&cancelled)
+            .execute(pool)
+            .await
+        } else {
+            sqlx::query(
+                r#"UPDATE "StatusPageSubscriber" SET "unsubscribedAt" = NULL
+                   WHERE "_id" = ANY($1) AND "isUnsubscribed" = false AND "unsubscribedAt" IS NOT NULL"#,
+            )
+            .bind(updated_ids)
+            .execute(pool)
+            .await
+        };
+        written
+            .map(|_| ())
+            .map_err(|error| DbError::Database(error.to_string()))
     }
 }
 
@@ -5972,6 +6822,10 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the columns it writes a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY);
         let wants_renotify_on_publish = is_strict_yes(
             update_by
                 .misc_data_props
@@ -6406,6 +7260,10 @@ impl ModelHooks for SubscriberUpdateNotificationHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the columns it writes a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(SUBSCRIBER_UPDATE_CARRY_KEY);
         let data_flag = update_by
             .data
             .remove(SHOULD_SEND_SUBSCRIBER_NOTIFICATION_KEY);
@@ -7409,6 +8267,175 @@ mod tests {
         .await?;
         assert_eq!(sp_next_off, None);
 
+        Ok(())
+    }
+    /// What the subscriber and report hooks keep between their stages is theirs alone: a write
+    /// whose own misc data carries their keys changes what its data names, and nothing else.
+    #[tokio::test]
+    async fn live_pg_hook_state_keys_are_written_by_the_hooks_never_the_request(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mut registry = PgHookRegistry::new();
+        registry.register("StatusPage", Arc::new(StatusPageHooks::new(false)))?;
+        register_subscriber_notification_hooks(&mut registry)?;
+        let svc = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig {
+                hooks: registry,
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        let (project_id, state_id, severity_id, incident_id, ann_id) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ($1, NOW(), NOW(), 1, 'ModelHooks State Keys', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("mh-keys-{}", project_id.simple()))
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version")
+               VALUES ($1, $2, 'Investigating', 'investigating', '#ef4444', 1, true, 1)"#,
+        )
+        .bind(state_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, $2, 'Major', 'major', '#ef4444', 1, 1)"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("RESET session_replication_role")
+            .execute(&mut *conn)
+            .await?;
+        drop(conn);
+        sqlx::query(
+            r#"INSERT INTO "Incident" (
+                   "_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId",
+                   "subscriberNotificationStatusOnIncidentCreated", "version"
+               ) VALUES ($1, $2, 'DB Outage', $3, $4, $5, 'Skipped', 1)"#,
+        )
+        .bind(incident_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", incident_id.simple()))
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageAnnouncement" ("_id", "projectId", "title", "description", "showAnnouncementAt", "version")
+               VALUES ($1, $2, 'Maintenance', 'Initial', NOW(), 1)"#,
+        )
+        .bind(ann_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let by_id = |id: String| {
+            let mut query = Map::new();
+            query.insert("_id".to_string(), json!(id));
+            query
+        };
+        let only = |key: &str, value: Value| {
+            let mut map = Map::new();
+            map.insert(key.to_string(), value);
+            map
+        };
+
+        // An incident's title changed, with the subscriber hook's key in the write's misc data.
+        let inc_table = find_table("Incident").ok_or("Incident table")?;
+        let mut renamed = UpdateBy::new(
+            by_id(incident_id.to_string()),
+            only("title", json!("DB Outage (EU)")),
+            root_props(),
+        );
+        renamed.misc_data_props = only(
+            INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY,
+            json!({"description": "Planted", "subscriberNotificationStatusOnIncidentCreated": "Pending"}),
+        );
+        assert_eq!(svc.update_by(inc_table, renamed).await?, 1);
+        let (title, description, status): (String, Option<String>, Option<String>) =
+            sqlx::query_as(
+                r#"SELECT "title", "description", "subscriberNotificationStatusOnIncidentCreated" FROM "Incident" WHERE "_id" = $1"#,
+            )
+            .bind(incident_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            (title.as_str(), description, status.as_deref()),
+            ("DB Outage (EU)", None, Some("Skipped"))
+        );
+
+        // An announcement's description changed, with the update notification's key.
+        let ann_table =
+            find_table("StatusPageAnnouncement").ok_or("StatusPageAnnouncement table")?;
+        let mut described = UpdateBy::new(
+            by_id(ann_id.to_string()),
+            only("description", json!("Updated")),
+            root_props(),
+        );
+        described.misc_data_props = only(
+            SUBSCRIBER_UPDATE_CARRY_KEY,
+            json!({"title": "Planted", "subscriberNotificationStatusOnAnnouncementUpdated": "Pending"}),
+        );
+        assert_eq!(svc.update_by(ann_table, described).await?, 1);
+        let (ann_title, ann_description, ann_status): (String, String, Option<String>) =
+            sqlx::query_as(
+                r#"SELECT "title", "description", "subscriberNotificationStatusOnAnnouncementUpdated" FROM "StatusPageAnnouncement" WHERE "_id" = $1"#,
+            )
+            .bind(ann_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            (ann_title.as_str(), ann_description.as_str(), ann_status),
+            ("Maintenance", "Updated", None)
+        );
+
+        // A status page without reports, made and renamed with the report hook's key.
+        let sp_table = find_table("StatusPage").ok_or("StatusPage table")?;
+        let planted_report = only(
+            STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY,
+            json!("2001-01-01T00:00:00.000Z"),
+        );
+        let mut sp_data = only("projectId", json!(project_id.to_string()));
+        sp_data.insert("name".to_string(), json!("Public Status"));
+        let mut made = CreateBy::new(sp_data, root_props());
+        made.misc_data_props = planted_report.clone();
+        let sp_id = svc
+            .create_with(sp_table, made)
+            .await?
+            .record
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("created status page _id")?;
+        let mut sp_renamed = UpdateBy::new(
+            by_id(sp_id.clone()),
+            only("name", json!("Status")),
+            root_props(),
+        );
+        sp_renamed.misc_data_props = planted_report;
+        assert_eq!(svc.update_by(sp_table, sp_renamed).await?, 1);
+        let (sp_name, sp_next): (String, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "name", "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&sp_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!((sp_name.as_str(), sp_next), ("Status", None));
         Ok(())
     }
 }

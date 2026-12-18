@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1132,26 +1132,24 @@ pub fn to_reverse_lookup_name(ip: &str) -> Option<String> {
     Some(format!("{d}.{c}.{b}.{a}.in-addr.arpa"))
 }
 
-fn load_hosts_file_map(path: &Path) -> HashMap<String, String> {
+/// The name a hosts file gives each address: the first of its names that is one, on the first
+/// line that has any. A file that cannot be read gives none.
+pub(crate) fn hosts_file_names(path: &Path) -> HashMap<IpAddr, String> {
     let Ok(contents) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
-    let mut map = HashMap::new();
+    let mut names = HashMap::new();
     for line in contents.lines() {
         let stripped = line.split('#').next().unwrap_or("").trim();
         let mut parts = stripped.split_whitespace();
-        let Some(ip) = parts.next() else { continue };
-        if ip.parse::<Ipv4Addr>().is_err() {
+        let Some(address) = parts.next().and_then(|it| it.parse::<IpAddr>().ok()) else {
             continue;
-        }
-        for candidate in parts {
-            if let Some(name) = normalize_reverse_dns_name(candidate) {
-                map.entry(ip.to_string()).or_insert(name);
-                break;
-            }
+        };
+        if let Some(name) = parts.find_map(normalize_reverse_dns_name) {
+            names.entry(address.to_canonical()).or_insert(name);
         }
     }
-    map
+    names
 }
 
 #[derive(Debug, Clone)]
@@ -1282,10 +1280,11 @@ pub async fn attach_reverse_dns_hostnames(
         };
     }
 
-    let hosts_map = match &cfg.hosts_file_override {
-        Some(p) => load_hosts_file_map(p),
-        None => load_hosts_file_map(Path::new("/etc/hosts")),
-    };
+    let hosts_file = cfg
+        .hosts_file_override
+        .as_deref()
+        .unwrap_or(Path::new("/etc/hosts"));
+    let hosts_names = hosts_file_names(hosts_file);
 
     let servers: Vec<SocketAddr> = match &cfg.servers_override {
         Some(list) => list.clone(),
@@ -1302,7 +1301,8 @@ pub async fn attach_reverse_dns_hostnames(
     let mut to_query: Vec<String> = Vec::new();
 
     for ip in &distinct_ips {
-        if let Some(local_name) = hosts_map.get(ip) {
+        let local_name = ip.parse().ok().and_then(|ip: IpAddr| hosts_names.get(&ip));
+        if let Some(local_name) = local_name {
             name_by_ip.insert(ip.clone(), local_name.clone());
         } else {
             to_query.push(ip.clone());

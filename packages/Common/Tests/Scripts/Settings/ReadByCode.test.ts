@@ -5,6 +5,7 @@ import { describe, expect, test } from "@jest/globals";
 import {
   CodeReads,
   ComposeProgram,
+  ENTERPRISE_READS_FILE,
   RustToken,
   RustTokenKind,
   cargoDependenciesOf,
@@ -26,7 +27,10 @@ import {
 } from "../../../../../Scripts/Settings/Config/SettingFilesOnDisk";
 import { SETTINGS_NO_LONGER_READ } from "../../../../../Scripts/Settings/Config/NoLongerRead";
 import { SETTING_GROUPS } from "../../../../../Scripts/Settings/Config/Settings";
-import { SettingNotRead } from "../../../../../Scripts/Settings/Config/SettingFiles";
+import {
+  SettingNotRead,
+  renderReadByEnterprise,
+} from "../../../../../Scripts/Settings/Config/SettingFiles";
 import {
   SettingDefinition,
   SettingType,
@@ -270,6 +274,7 @@ describe("nginx's and Docker Compose's reads", () => {
       rust: new Map([
         ["PROBE_NAME", new Set(["rust/crates/ou-probe/src/config.rs"])],
       ]),
+      enterprise: new Set(),
       nginx: new Set(),
       programs: new Map([
         ["packages/BrowserRunner/src", new Set(["MAX_DISK"])],
@@ -413,6 +418,75 @@ describe("the crates the services are built from", () => {
     expect(names).not.toContain("ou-codegen");
     expect(names).not.toContain("ou-cli");
     expect(names).not.toContain("ou-testkit");
+  });
+});
+
+/*
+ * Core is built and tested without ee/ (Common Test removes it, and this
+ * suite runs in the Enterprise Edition Test with ee/ there too), and the
+ * files made from the code must be the same either way: without this, 35
+ * settings only the Enterprise Edition reads were ones nothing reads.
+ */
+describe("a checkout without the Enterprise Edition", () => {
+  const checkout: () => string = (): string => {
+    return folderWith({
+      "rust/Cargo.toml": "[workspace]",
+      "rust/bins/oneuptime/Cargo.toml": "[dependencies]\n",
+      "rust/bins/oneuptime/src/main.rs": 'const A: &str = "BOTH_READ";',
+      "ee/Rust/Cargo.toml": "[workspace]",
+      "ee/Rust/oneuptime-enterprise/Cargo.toml": "[dependencies]\n",
+      "ee/Rust/oneuptime-enterprise/src/main.rs":
+        'const B: &str = "BOTH_READ";\nconst C: &str = "ENTERPRISE_READS";',
+      [ENTERPRISE_READS_FILE]: renderReadByEnterprise(["FORMERLY_READ"]),
+    });
+  };
+
+  test("reads what the Enterprise Edition reads from the list npm run generate-settings wrote where it is", () => {
+    const root: string = checkout();
+    const there: CodeReads = codeReadsOf(root);
+
+    // Where ee/ is there, its code says what it reads, never the list.
+    expect(Array.from(there.rust.keys()).sort()).toEqual([
+      "BOTH_READ",
+      "ENTERPRISE_READS",
+    ]);
+    expect(Array.from(there.enterprise).sort()).toEqual([
+      "BOTH_READ",
+      "ENTERPRISE_READS",
+    ]);
+
+    fs.writeFileSync(
+      path.join(root, ENTERPRISE_READS_FILE),
+      renderReadByEnterprise(Array.from(there.enterprise)),
+    );
+    fs.rmSync(path.join(root, "ee"), { recursive: true });
+
+    const gone: CodeReads = codeReadsOf(root);
+
+    expect(Array.from(gone.rust.keys()).sort()).toEqual(
+      Array.from(there.rust.keys()).sort(),
+    );
+    expect(Array.from(gone.enterprise).sort()).toEqual(
+      Array.from(there.enterprise).sort(),
+    );
+  });
+
+  test("in this repository, a setting only the Enterprise Edition reads is read, with ee/ there or not", () => {
+    const byCode: SettingsReadByCode = settingsReadByCode(REPOSITORY_ROOT);
+
+    for (const name of [
+      "ENTERPRISE_LICENSE_TOKEN",
+      "ENTERPRISE_MARKETPLACE",
+      "HELP_AND_SUPPORT_CHAT",
+    ]) {
+      expect(byCode.readByEnterprise).toContain(name);
+      expect(byCode.read).toContain(name);
+      expect(
+        byCode.notRead.map((setting: SettingNotRead): string => {
+          return setting.name;
+        }),
+      ).not.toContain(name);
+    }
   });
 });
 

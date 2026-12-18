@@ -14,10 +14,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_telemetry::exception::sha256_hex;
+use parking_lot::RwLock;
 use uuid::Uuid;
 
 use crate::agentic::LlmCompletionBackend;
-use crate::billing::{auto_recharge_settings, AiBilling};
+use crate::billing::{auto_recharge_settings, AiBilling, AutoRechargeState};
 use crate::daily_limits::ProjectAiDailyLimit;
 use crate::daily_usage::AiDailyUsageCall;
 use crate::governance::{get_daily_usage_lanes, is_autonomous_ai_feature, AI_DISABLED_MESSAGE};
@@ -25,14 +26,23 @@ use crate::llm::{
     js_substring, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
     LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LlmError, LlmType, StopReason,
 };
+use crate::llm_provider_choice::{
+    decide_llm_provider, LlmProviderCandidate, LlmProviderFallbackReason, LlmProviderOptions,
+    RuleLlmProviderChoice,
+};
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
     NoopAiNotificationSender,
 };
 use crate::prompt_text::omit_embedded_data_from_messages;
+use crate::run_queue::{
+    QueueingSkip, BUDGET_CHECK_FAILED, BUDGET_CHECK_FAILED_REASON, DAILY_BUDGET_EXHAUSTED,
+    INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
+};
 use crate::store::{
-    is_unowned_global_provider, provider_for_chat, AiLogStore, LlmLogRecord, LlmLogStatus,
-    LlmProviderRecord, LlmProviderStore, ProjectAiRow, ProjectAiStore,
+    is_provider_usable_by, is_unowned_global_provider, provider_for_chat, provider_for_project,
+    AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderRecord, LlmProviderStore, ProjectAiRow,
+    ProjectAiStore,
 };
 use crate::telemetry::{
     build_gen_ai_metric_record, GenAiMetricOutcome, GenAiRequestAttributesInput,
@@ -40,8 +50,8 @@ use crate::telemetry::{
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::usage::{
-    project_daily_limit_message, record_ai_token_limit_run_error, AiUsage, AlreadyRead,
-    ProjectAiDailyLimitStatus, RecordAiTokenLimitKind, BOTH_SUBJECTS_MESSAGE,
+    is_billed_on, project_daily_limit_message, record_ai_token_limit_run_error, AiUsage,
+    AlreadyRead, ProjectAiDailyLimitStatus, RecordAiTokenLimitKind, BOTH_SUBJECTS_MESSAGE,
 };
 
 /// A call for a project there is no row of (`assertProjectAIEnabledOnRow`).
@@ -210,6 +220,14 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         }
     }
 
+    /// Whether one of the project's own daily AI limits stops new AI work now
+    /// (`getReachedProjectDailyLimit`), for automatic work that skips rather than fails on its
+    /// first model call. A limit that cannot be read stops nothing, since the call checks it
+    /// again. Without a budget to read, nothing is reached.
+    async fn reached_project_daily_limit(&self, _project_id: Uuid) -> bool {
+        false
+    }
+
     /// Makes the call (`executeWithLogging`): refused, with an AI Log saying why, when the
     /// project's AI is off, it has no provider, its AI credits are used up or a daily limit or
     /// lane budget is reached; else sent to the provider, logged, and billed when the provider
@@ -230,6 +248,77 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         _alert_id: Option<Uuid>,
     ) -> Result<Option<String>, DbError> {
         Ok(None)
+    }
+
+    /// What keeps the project's automatic AI work from starting at all, if anything does, the
+    /// first of (`AIInvestigationEngine.getDisabledReason`, past the project's own switches):
+    /// - no LLM provider it could use: `llm_provider_id`, when a rule picks one and the project
+    ///   may use it, else the project's own (`provider_missing`);
+    /// - OneUptime's provider without AI credits to pay it, and nothing that adds some
+    ///   (`insufficient_ai_balance`);
+    /// - one of the project's own daily limits reached (`project_daily_limit_reached`).
+    ///
+    /// Without a provider or a budget to read, nothing is known to.
+    async fn automatic_work_blocker(
+        &self,
+        _project_id: Uuid,
+        _llm_provider_id: Option<Uuid>,
+    ) -> Result<Option<&'static str>, DbError> {
+        Ok(None)
+    }
+
+    /// The LLM provider for work a rule starts, from the provider the rule picks
+    /// (`LlmProviderChoice.decideIfPicked`): the pick, else what it falls back to, and what the
+    /// run's activity says of it. With no pick nothing is read or said, and each call resolves
+    /// the project's provider itself. A service that decides nothing hands the pick to every
+    /// call as it is.
+    async fn decide_llm_provider(
+        &self,
+        _project_id: Uuid,
+        picked_provider_id: Option<Uuid>,
+    ) -> RuleLlmProviderChoice {
+        RuleLlmProviderChoice::as_picked(picked_provider_id)
+    }
+
+    /// Why automatic AI work about `incident_id` or `alert_id` is not to be queued at all, if
+    /// it is not: the cost gates of Node's `InvestigationQueue.enqueue`.
+    /// - The lane's daily autonomous token budget is used up (`daily_budget_exhausted`).
+    /// - That budget cannot be read (`budget_check_failed`).
+    /// - The project has reached one of its own daily AI limits
+    ///   (`project_daily_limit_reached`). A limit that cannot be read stops nothing, because
+    ///   the model call still refuses past it.
+    ///
+    /// Without a budget to count, nothing is skipped.
+    async fn queueing_must_skip(
+        &self,
+        _project_id: Uuid,
+        _incident_id: Option<Uuid>,
+        _alert_id: Option<Uuid>,
+    ) -> Option<QueueingSkip> {
+        None
+    }
+}
+
+/// The project's AI service, handed to a part of the server that was built before it. The
+/// model hooks are registered before the AI service exists, so they hold this relay. It is
+/// empty until [`Self::set`].
+#[derive(Debug, Clone, Default)]
+pub struct ProjectLlmRelay(Arc<RwLock<Option<Arc<dyn ProjectLlm>>>>);
+
+impl ProjectLlmRelay {
+    /// An empty relay.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Hands over the AI service.
+    pub fn set(&self, llm: Arc<dyn ProjectLlm>) {
+        *self.0.write() = Some(llm);
+    }
+
+    /// The AI service, once it was handed over.
+    pub fn get(&self) -> Option<Arc<dyn ProjectLlm>> {
+        self.0.read().clone()
     }
 }
 
@@ -617,6 +706,114 @@ impl AiService {
                 let message = format!("AI: Auto Recharge could not refill the used-up AI credits of project {project_id}: {error}");
                 tracing::error!("{message}");
                 balance
+            }
+        }
+    }
+
+    /// The provider for work a rule starts, from its pick (`LlmProviderChoice.decide`): the
+    /// pick, when the project may use it and nothing stops it; else the project's default,
+    /// else the global provider. Never fails: a provider that cannot be read is a pick that
+    /// cannot be used, and a budget that cannot be read stops nothing, since the call checks it
+    /// again.
+    pub async fn decide_rule_llm_provider(
+        &self,
+        project_id: Uuid,
+        picked_provider_id: Uuid,
+    ) -> RuleLlmProviderChoice {
+        let picked = match self.providers.provider_by_id(picked_provider_id).await {
+            Ok(provider) => provider.filter(|provider| is_provider_usable_by(provider, project_id)),
+            Err(error) => {
+                tracing::error!(%project_id, "AI: could not read the LLM provider {picked_provider_id} a rule picks; using the project's provider: {error}");
+                None
+            }
+        };
+        let blocker = match &picked {
+            Some(provider) => self.blocker_of_picked(project_id, provider).await,
+            None => None,
+        };
+        let picked_candidate = picked.as_ref().map(LlmProviderCandidate::of);
+        // The pick, used as it is: nothing else to read.
+        if picked.is_some() && blocker.is_none() {
+            let decision = decide_llm_provider(&LlmProviderOptions {
+                picked_provider_id: Some(picked_provider_id),
+                picked_provider: picked_candidate.as_ref(),
+                ..LlmProviderOptions::default()
+            });
+            return RuleLlmProviderChoice::decided(
+                Some(picked_provider_id),
+                decision,
+                &[picked.as_ref()],
+            );
+        }
+        let project_provider = provider_for_project(self.providers.as_ref(), project_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%project_id, "AI: could not read the LLM provider of a project: {error}");
+                None
+            });
+        let project_candidate = project_provider.as_ref().map(LlmProviderCandidate::of);
+        let is_project_default = project_provider
+            .as_ref()
+            .is_some_and(|provider| !provider.is_global_llm);
+        let decision = decide_llm_provider(&LlmProviderOptions {
+            picked_provider_id: Some(picked_provider_id),
+            picked_provider: picked_candidate.as_ref(),
+            picked_provider_blocker: blocker,
+            project_default: project_candidate.as_ref().filter(|_| is_project_default),
+            global_provider: project_candidate.as_ref().filter(|_| !is_project_default),
+        });
+        RuleLlmProviderChoice::decided(
+            Some(picked_provider_id),
+            decision,
+            &[picked.as_ref(), project_provider.as_ref()],
+        )
+    }
+
+    /// What stops `provider`, which a rule picks, from running now, when the project's AI
+    /// credits pay for it (`getBlocker`): the credits used up with nothing to refill them first
+    /// (`getAiBalanceBlocker`), or the project's daily AI spend limit reached. Nothing stops a
+    /// provider they do not pay for here: the token limit and the lanes' budgets stop every
+    /// provider alike. What cannot be read stops nothing.
+    async fn blocker_of_picked(
+        &self,
+        project_id: Uuid,
+        provider: &LlmProviderRecord,
+    ) -> Option<LlmProviderFallbackReason> {
+        if !is_billed_on(Some(provider), self.usage.is_billing_enabled()) {
+            return None;
+        }
+        let project = match self.projects.project_ai_row(project_id).await {
+            Ok(project) => project,
+            Err(error) => {
+                tracing::error!(%project_id, "AI: could not check the AI credits of a project for the LLM provider a rule picks; not stopping on them: {error}");
+                return None;
+            }
+        };
+        if let Some(row) = project.as_ref() {
+            let is_used_up = row.ai_current_balance_in_usd_cents <= 0
+                && self.billing.auto_recharge_state(project_id, row).await
+                    != AutoRechargeState::Ready;
+            if is_used_up {
+                return Some(LlmProviderFallbackReason::CreditsUsedUp);
+            }
+        }
+        let already = AlreadyRead {
+            project: Some(project.as_ref()),
+            is_billed: Some(true),
+            llm_provider: Some(Some(provider)),
+        };
+        match self
+            .usage
+            .project_daily_limit_status(project_id, already, Utc::now())
+            .await
+        {
+            Ok(status) if status.reached_limit == Some(ProjectAiDailyLimit::Spend) => {
+                Some(LlmProviderFallbackReason::SpendLimitReached)
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::error!(%project_id, "AI: could not check the daily AI spend limit of a project for the LLM provider a rule picks; not stopping on it: {error}");
+                None
             }
         }
     }
@@ -1095,6 +1292,109 @@ impl ProjectLlm for AiService {
             .reached_project_daily_limit(project_id, now)
             .await
             .map(|status| project_daily_limit_message(&status)))
+    }
+
+    async fn queueing_must_skip(
+        &self,
+        project_id: Uuid,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    ) -> Option<QueueingSkip> {
+        let now = Utc::now();
+        match self
+            .usage
+            .autonomous_daily_budget_status(project_id, incident_id, alert_id, now)
+            .await
+        {
+            Ok(budget) if budget.exhausted => {
+                let kind = if incident_id.is_some() {
+                    RecordAiTokenLimitKind::Incident
+                } else {
+                    RecordAiTokenLimitKind::Alert
+                };
+                return Some(QueueingSkip {
+                    code: DAILY_BUDGET_EXHAUSTED,
+                    reason: record_ai_token_limit_run_error(kind, &budget),
+                    budget: Some(budget),
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI: budget check failed, not enqueueing investigation"
+                );
+                return Some(QueueingSkip {
+                    code: BUDGET_CHECK_FAILED,
+                    reason: BUDGET_CHECK_FAILED_REASON.to_string(),
+                    budget: None,
+                });
+            }
+        }
+        self.reached_project_daily_limit(project_id, now)
+            .await
+            .map(|status| QueueingSkip {
+                code: PROJECT_DAILY_LIMIT_REACHED,
+                reason: project_daily_limit_message(&status),
+                budget: None,
+            })
+    }
+
+    async fn automatic_work_blocker(
+        &self,
+        project_id: Uuid,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<Option<&'static str>, DbError> {
+        // The provider the work would use: a rule's pick, or what it falls back to
+        // (`getProviderOrBalanceReason`).
+        let provider = match llm_provider_id {
+            Some(picked) => {
+                self.decide_rule_llm_provider(project_id, picked)
+                    .await
+                    .provider_row
+            }
+            None => provider_for_project(self.providers.as_ref(), project_id).await?,
+        };
+        let Some(provider) = provider else {
+            return Ok(Some(PROVIDER_MISSING));
+        };
+        let is_billed = self.usage.is_billing_enabled()
+            && provider.is_global_llm
+            && cost_per_million_tokens_for_call(&provider, false) > 0;
+        if is_billed {
+            // Credits Auto Recharge adds before the next call hold nothing back; one whose last
+            // charge failed adds none until it may try the card again (`getAiBalanceBlocker`).
+            if let Some(project) = self.projects.project_ai_row(project_id).await? {
+                if project.ai_current_balance_in_usd_cents <= 0
+                    && self.billing.auto_recharge_state(project_id, &project).await
+                        != AutoRechargeState::Ready
+                {
+                    return Ok(Some(INSUFFICIENT_AI_BALANCE));
+                }
+            }
+        }
+        Ok(self
+            .reached_project_daily_limit(project_id, Utc::now())
+            .await
+            .map(|_| PROJECT_DAILY_LIMIT_REACHED))
+    }
+
+    async fn decide_llm_provider(
+        &self,
+        project_id: Uuid,
+        picked_provider_id: Option<Uuid>,
+    ) -> RuleLlmProviderChoice {
+        match picked_provider_id {
+            Some(picked) => self.decide_rule_llm_provider(project_id, picked).await,
+            None => RuleLlmProviderChoice::no_pick(),
+        }
+    }
+
+    async fn reached_project_daily_limit(&self, project_id: Uuid) -> bool {
+        AiService::reached_project_daily_limit(self, project_id, Utc::now())
+            .await
+            .is_some()
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {

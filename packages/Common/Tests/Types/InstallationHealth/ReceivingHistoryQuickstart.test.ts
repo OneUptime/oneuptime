@@ -202,7 +202,7 @@ describe("the other installs read what they read before", () => {
         ServerInstallKind.DockerCompose,
       ),
     ).toBe(
-      "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
+      "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.master.persistence.enabled: true and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
     );
   });
 });

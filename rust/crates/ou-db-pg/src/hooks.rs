@@ -83,6 +83,11 @@ pub struct CreateBy {
     /// The fields of the caller's record the create leaves out, for the caller to be told
     /// (Node's `fieldsLeftOut`).
     pub fields_left_out: Vec<String>,
+    /// Columns OneUptime itself writes on this create (Node's `ServerSetColumns`), such as
+    /// an owner row an import adds already marked as told. They are written after the
+    /// caller's own columns are checked, so the caller's permissions do not decide them.
+    /// Only server code sets them: nothing a request sends reaches this map.
+    pub server_set_columns: PgRow,
 }
 
 impl CreateBy {
@@ -93,6 +98,7 @@ impl CreateBy {
             misc_data_props: Map::new(),
             props,
             fields_left_out: Vec::new(),
+            server_set_columns: PgRow::new(),
         }
     }
 }
@@ -264,7 +270,8 @@ impl DeleteBy {
     }
 }
 
-fn id_query(id: Uuid) -> Map<String, Value> {
+/// The query naming the one row `id`.
+pub(crate) fn id_query(id: Uuid) -> Map<String, Value> {
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.to_string()));
     query
@@ -278,6 +285,10 @@ pub struct OnCreate {
     pub create_by: CreateBy,
     /// What the hook hands on to the create's later hooks.
     pub carry_forward: CarryForward,
+    /// Whether the record starts the workflows that listen for a new one of its kind, once
+    /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
+    /// `onTriggerWorkflow` that leaves a record out).
+    pub starts_workflows: bool,
 }
 
 impl OnCreate {
@@ -291,6 +302,7 @@ impl OnCreate {
         Self {
             create_by,
             carry_forward,
+            starts_workflows: true,
         }
     }
 }
@@ -662,6 +674,20 @@ pub trait ModelHooks: Send + Sync {
         Ok(())
     }
 
+    /// The record that stands already for what a create asks for, on a table whose Node service
+    /// answers such a create with it instead of refusing it (`RumSessionPinService.create`: a
+    /// recording pinned twice is pinned). Asked once the create's permission checks have passed,
+    /// before every other hook, and once more when a unique index refuses the insert: another
+    /// create made the record meanwhile. The create answers with it, and writes nothing. Not
+    /// asked when the props say `ignore_hooks`.
+    async fn standing_record(
+        &self,
+        _ctx: HookContext<'_>,
+        _create_by: &CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        Ok(None)
+    }
+
     /// Node's `ProjectReferencesService.checkCreateBeforeReferences`: on a table whose Node
     /// service checks the records its writes name (`project_references`), what the service
     /// checks of a create before that check, which runs before `on_before_create`. Run, as the
@@ -694,6 +720,14 @@ pub trait ModelHooks: Send + Sync {
 
     /// Node's `getListsCheckedByService`: as `relations_checked_by_service`, for lists.
     fn lists_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// Node's `getUniqueColumnsCheckedOnUpdate`: the `@UniqueColumnBy` columns these hooks hold
+    /// unique themselves on an update, in words of their own, which the generic update check
+    /// then leaves out, so a clash is refused once. A column named here must be checked by the
+    /// hooks on every update that writes it.
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
         Vec::new()
     }
 
@@ -927,6 +961,17 @@ fn both_layers(base: Vec<&'static str>, own: Vec<&'static str>) -> Vec<&'static 
 
 #[async_trait]
 impl ModelHooks for Layered {
+    async fn standing_record(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        match self.base.standing_record(ctx, create_by).await? {
+            Some(record) => Ok(Some(record)),
+            None => self.own.standing_record(ctx, create_by).await,
+        }
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -1258,6 +1303,13 @@ impl ModelHooks for Layered {
         both_layers(
             self.base.lists_checked_by_service(write),
             self.own.lists_checked_by_service(write),
+        )
+    }
+
+    fn unique_columns_checked_on_update(&self) -> Vec<&'static str> {
+        both_layers(
+            self.base.unique_columns_checked_on_update(),
+            self.own.unique_columns_checked_on_update(),
         )
     }
 }

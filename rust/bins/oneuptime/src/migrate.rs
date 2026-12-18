@@ -27,23 +27,19 @@
 //! release's does; a startup migration that fails is recorded, and the run
 //! goes on.
 
-use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend};
+use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend, ValkeyTimeouts};
 use ou_config::setup::SetupConfig;
 use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::{
     apply_clickhouse_baseline, plan_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient,
     ClickHouseConfig, ClusterTarget,
 };
-use ou_db_pg::baseline::{
-    apply_bridge_migrations, decide, decide_with_bridge, inspect_database,
-    pending_bridge_migrations,
-};
-use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::baseline::{decide, decide_with_bridge, inspect_database, pending_bridge_migrations};
 use ou_db_pg::{
-    plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
-    validate_online_ddl, AdvisoryLockPolicy, Baseline, BaselineStep, BeforeApplying, DatabaseState,
-    MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
-    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    applied_rust_migrations, apply_pending_bridge_migrations, plan_schema_migrations,
+    run_schema_migrations_then, run_schema_migrations_with, rust_schema_migrations,
+    validate_online_ddl, Baseline, BaselineStep, DatabaseState, MigrationOptions, PgError,
+    SchemaMigrationPlan, SchemaMigrationReport, SqlMigration, StatementLockPolicy,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
@@ -66,7 +62,7 @@ use ou_setup::startup::{
 };
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{Connection, PgConnection, PgPool};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -171,25 +167,6 @@ struct Run<'a> {
     /// This release's own schema migrations, which apply after the Node
     /// baseline.
     schema_migrations: &'a [SqlMigration],
-}
-
-/// Ordered registry of PostgreSQL schema migrations owned by the Rust server
-/// and applied after the frozen baseline (`rust/crates/ou-db-pg/baseline/`).
-///
-/// Each migration is recorded in `ou_schema_migrations`, checked against
-/// `ou_db_pg::validate_online_ddl`, and applied under the PostgreSQL schema
-/// migration advisory lock. Append new migrations here in ascending
-/// millisecond-timestamp order; see `Docs/migrations/README.md`.
-pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    vec![SqlMigration {
-        timestamp: 1_809_353_779_301,
-        name: "AddIncidentSeverityHistory".to_string(),
-        sql: include_str!(
-            "../../../crates/ou-db-pg/migrations/1809353779301-AddIncidentSeverityHistory.sql"
-        )
-        .to_string(),
-        non_transactional: false,
-    }]
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
@@ -306,13 +283,65 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
 
 /// A client of the ClickHouse in `settings`, patient enough for `ON CLUSTER` DDL.
 pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClient, String> {
+    migration_clickhouse_client(settings, None)
+}
+
+/// The key of how long an `ON CLUSTER` DDL statement waits for every host.
+const DISTRIBUTED_DDL_TASK_TIMEOUT_KEY: &str = "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS";
+
+/// `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS`: how long the initiator
+/// of an `ON CLUSTER` DDL statement waits for every host to apply it
+/// (ClickHouse's `distributed_ddl_task_timeout`), any whole number as Node
+/// read it: 0 queues the task and answers at once, a negative one sets no
+/// server-side limit. Unset, none is sent and ClickHouse's own 180 seconds
+/// hold, as before; a value that is no whole number is a warning, and unset.
+pub fn distributed_ddl_task_timeout(env: &EnvSource) -> Option<i64> {
+    env.get_non_empty(DISTRIBUTED_DDL_TASK_TIMEOUT_KEY)?;
+    let mut warnings = Vec::new();
+    let seconds = env.parse_int(
+        DISTRIBUTED_DDL_TASK_TIMEOUT_KEY,
+        0,
+        None,
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    warnings.is_empty().then_some(seconds)
+}
+
+/// How long the migrations' client waits for an answer: 10 minutes, or with
+/// a DDL wait of `ddl_task_timeout` seconds set, at least 30 minutes and that
+/// wait with two minutes to spare, as Node's migration pool waited (an
+/// `ON CLUSTER` statement sends nothing while it waits).
+pub fn migration_request_timeout(ddl_task_timeout: Option<i64>) -> Duration {
+    match ddl_task_timeout {
+        None => Duration::from_secs(600),
+        Some(seconds) => {
+            let wait = u64::try_from(seconds.saturating_add(120)).unwrap_or(0);
+            Duration::from_secs(wait.max(30 * 60))
+        }
+    }
+}
+
+/// [`clickhouse_client`], sending `distributed_ddl_task_timeout` with every
+/// statement when `ddl_task_timeout` is set, and waiting for its answers as
+/// long as [`migration_request_timeout`] says.
+pub fn migration_clickhouse_client(
+    settings: &ClickHouseSettings,
+    ddl_task_timeout: Option<i64>,
+) -> Result<ClickHouseClient, String> {
     let mut config = ClickHouseConfig::new(settings.url.clone());
     config.database = settings.database.clone();
     config.username = settings.username.clone();
     config.password = settings.password.clone();
-    config.request_timeout = Duration::from_secs(600);
+    config.request_timeout = migration_request_timeout(ddl_task_timeout);
     config.tls_ca_pem = settings.tls.as_ref().map(|tls| tls.ca_pem.clone());
     config.tls_client_pem = settings.tls.as_ref().and_then(|tls| tls.client_pem.clone());
+    if let Some(seconds) = ddl_task_timeout {
+        config.statement_settings = vec![("distributed_ddl_task_timeout", seconds.to_string())];
+    }
     ClickHouseClient::new(config).map_err(say)
 }
 
@@ -368,7 +397,8 @@ impl Prepared {
             .map(|migration| migration.name.clone())
             .collect();
         let settings = &run.config.clickhouse;
-        let clickhouse = clickhouse_client(settings)?;
+        let clickhouse =
+            migration_clickhouse_client(settings, distributed_ddl_task_timeout(run.env))?;
         let target = ClusterTarget::new(
             &settings.database,
             &settings.cluster,
@@ -432,11 +462,12 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
     if !configured_wait.is_zero() {
         migration_options.lock_policy.wait_timeout = configured_wait;
     }
+    migration_options.statement_lock = migration_statement_lock_policy(run.env);
     let (bridged, backup_taken) = apply_pending_bridge_migrations(
         pool,
         &prepared.baseline,
         run.schema_migrations,
-        migration_options.lock_policy,
+        migration_options,
         &take_backup,
     )
     .await
@@ -612,73 +643,49 @@ fn schema_migrations_that_ran(
     baseline.iter().chain(&postgres.applied).cloned().collect()
 }
 
-async fn applied_rust_migrations(conn: &mut PgConnection) -> Result<BTreeSet<String>, PgError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.ou_schema_migrations') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
-    if !exists {
-        return Ok(BTreeSet::new());
+/// How the statements of a schema migration wait for a table's lock
+/// (`DATABASE_MIGRATION_LOCK_TIMEOUT_MS`, a whole number of milliseconds, 0
+/// waiting as long as it takes) and how long a migration that ran out is
+/// tried again (`DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS`, 0 never), as the
+/// Node release's `SchemaMigrationRunner` held them. Unset, a migration
+/// waits as long as it takes, as before; with a lock wait set and the retry
+/// unset, Node's ten minutes of retries.
+pub fn migration_statement_lock_policy(env: &EnvSource) -> StatementLockPolicy {
+    let mut warnings = Vec::new();
+    let lock_timeout_ms = env.parse_int(
+        "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
+        0,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    let retry_ms = env.parse_int(
+        "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",
+        DEFAULT_MIGRATION_LOCK_RETRY_MS,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let names: Vec<String> =
-        sqlx::query_scalar("SELECT name::text FROM public.ou_schema_migrations")
-            .fetch_all(&mut *conn)
-            .await?;
-    Ok(names.into_iter().collect())
+    let lock_timeout = u64::try_from(lock_timeout_ms)
+        .ok()
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis);
+    StatementLockPolicy {
+        lock_timeout,
+        retry_for: match lock_timeout {
+            Some(_) => Duration::from_millis(u64::try_from(retry_ms).unwrap_or(0)),
+            None => Duration::ZERO,
+        },
+        ..StatementLockPolicy::default()
+    }
 }
 
-async fn apply_pending_bridge_migrations(
-    pool: &PgPool,
-    baseline: &Baseline,
-    schema_migrations: &[SqlMigration],
-    lock_policy: AdvisoryLockPolicy,
-    before_applying: BeforeApplying<'_, '_>,
-) -> Result<(Vec<String>, bool), PgError> {
-    {
-        let mut conn = pool.acquire().await?;
-        let state = inspect_database(&mut conn).await?;
-        if pending_bridge_migrations(&state, baseline).is_empty() {
-            return Ok((Vec::new(), false));
-        }
-    }
-
-    let mut lock_conn = pool.acquire().await?.detach();
-    acquire_advisory_lock(
-        &mut lock_conn,
-        SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
-        lock_policy,
-    )
-    .await?;
-
-    let result = async {
-        let state = inspect_database(&mut lock_conn).await?;
-        let pending_bridge = pending_bridge_migrations(&state, baseline);
-        if pending_bridge.is_empty() {
-            return Ok((Vec::new(), false));
-        }
-        let applied_rust = applied_rust_migrations(&mut lock_conn).await?;
-        let all_pending: Vec<String> = pending_bridge
-            .iter()
-            .map(|bridge| bridge.name.to_string())
-            .chain(
-                schema_migrations
-                    .iter()
-                    .filter(|migration| !applied_rust.contains(&migration.name))
-                    .map(|migration| migration.name.clone()),
-            )
-            .collect();
-        before_applying(all_pending)
-            .await
-            .map_err(PgError::BeforeApplying)?;
-        let applied = apply_bridge_migrations(&mut lock_conn, baseline).await?;
-        Ok((applied, true))
-    }
-    .await;
-
-    release_advisory_lock(&mut lock_conn, SCHEMA_MIGRATION_ADVISORY_LOCK_ID).await;
-    let _ = lock_conn.close().await;
-    result
-}
+/// How long a migration that runs out of its lock wait is tried again when
+/// `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` does not say (Node's ten minutes).
+const DEFAULT_MIGRATION_LOCK_RETRY_MS: i64 = 10 * 60 * 1000;
 
 async fn plan_with_bridge(
     pool: &PgPool,
@@ -741,67 +748,150 @@ fn describe_pending_names(names: &[&str]) -> String {
     }
 }
 
+/// What the database still lacks of this release's schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SchemaPending {
+    /// All of it: why.
+    Schema(String),
+    /// These schema migrations: how many, and their names as a line says them.
+    Migrations { count: usize, names: String },
+    /// Something else, or it could not be read: what.
+    Other(String),
+}
+
+impl SchemaPending {
+    fn reason(&self) -> String {
+        match self {
+            Self::Schema(why) | Self::Other(why) => why.clone(),
+            Self::Migrations { count, names } => {
+                format!("{count} schema migration(s) pending: {names}")
+            }
+        }
+    }
+
+    /// The first line of the wait, in the words of Node's `SchemaMigrationWait`:
+    /// diagnose.sh (`SCHEMA_WAIT_WORDS`) quotes it, and the two below, for a
+    /// rollout that has stalled.
+    fn waiting_line(&self, timeout: Duration) -> String {
+        let waits_for = match self {
+            Self::Schema(why) => {
+                format!("the database schema to be created before starting: {why}")
+            }
+            Self::Migrations { count, names } => {
+                format!("{count} schema migration(s) to be applied before starting: {names}")
+            }
+            Self::Other(what) => format!("the database schema before starting: {what}"),
+        };
+        format!(
+            "Waiting for {waits_for}. This process does not apply the schema migrations itself \
+             (RUN_DATABASE_MIGRATIONS_ON_BOOT=false; in the Helm chart the migrate Job does), and its code needs them. \
+             Waiting up to {} s (DATABASE_MIGRATION_WAIT_TIMEOUT_MS).",
+            timeout.as_secs()
+        )
+    }
+
+    fn still_waiting_line(&self, waited: Duration) -> String {
+        let waits_for = match self {
+            Self::Schema(why) => format!("the database schema to be created: {why}"),
+            Self::Migrations { count, names } => format!("{count} schema migration(s): {names}"),
+            Self::Other(what) => format!("the database schema: {what}"),
+        };
+        format!(
+            "Still waiting, after {} s, for {waits_for}.",
+            waited.as_secs()
+        )
+    }
+
+    fn gave_up_line(&self, waited: Duration) -> String {
+        let waited_for = match self {
+            Self::Migrations { count, names } => {
+                format!("{count} schema migration(s) to be applied: {names}")
+            }
+            Self::Schema(why) | Self::Other(why) => {
+                format!("the schema migrations to be applied: {why}")
+            }
+        };
+        format!(
+            "Gave up after {} s waiting for {waited_for}. \
+             This process does not apply schema migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), \
+             and it does not start on a schema older than its code. Whatever applies them - in the \
+             Helm chart, the migrate Job - has not finished: check its log. \
+             DATABASE_MIGRATION_WAIT_TIMEOUT_MS sets how long this waits (0: start without waiting).",
+            waited.as_secs()
+        )
+    }
+}
+
 async fn check_schema_readiness_once(
     pool: &PgPool,
     baseline: &Baseline,
     rust_migrations: &[SqlMigration],
-) -> Result<(), String> {
+) -> Result<(), SchemaPending> {
+    let unread = |err: PgError| SchemaPending::Other(say(err));
     let mut conn = pool
         .acquire()
         .await
-        .map_err(|err| format!("could not connect to PostgreSQL: {err}"))?;
-    let state = inspect_database(&mut conn).await.map_err(say)?;
+        .map_err(|err| SchemaPending::Other(format!("could not connect to PostgreSQL: {err}")))?;
+    let state = inspect_database(&mut conn).await.map_err(unread)?;
     match &state {
         DatabaseState::Empty => {
-            return Err("database is empty (schema baseline has not been applied yet)".to_string());
+            return Err(SchemaPending::Schema(
+                "database is empty (schema baseline has not been applied yet)".to_string(),
+            ));
         }
         DatabaseState::Interrupted { next_statement, .. } => {
-            return Err(format!(
+            return Err(SchemaPending::Schema(format!(
                 "schema baseline application is still in progress (at statement {next_statement})"
-            ));
+            )));
         }
         DatabaseState::Foreign { relations } => {
-            return Err(format!(
+            return Err(SchemaPending::Other(format!(
                 "database is not a OneUptime database (tables: {relations:?})"
-            ));
+            )));
         }
         DatabaseState::Migrated { .. } => {}
     }
     match decide(&state, baseline) {
         Ok(BaselineStep::AlreadyApplied { .. }) => {}
         Ok(BaselineStep::Apply { .. }) => {
-            return Err("schema baseline has not been applied yet".to_string());
+            return Err(SchemaPending::Schema(
+                "schema baseline has not been applied yet".to_string(),
+            ));
         }
         Err(PgError::BehindBaseline {
             missing,
             first_missing,
         }) => {
-            return Err(format!(
-                "{missing} baseline schema migration(s) pending, first {first_missing}"
-            ));
+            let names = match missing.saturating_sub(1) {
+                0 => first_missing,
+                more => format!("{first_missing} (and {more} more)"),
+            };
+            return Err(SchemaPending::Migrations {
+                count: missing,
+                names,
+            });
         }
         Err(PgError::DataMigrationsBehind { missing }) => {
-            return Err(format!(
+            return Err(SchemaPending::Other(format!(
                 "{} baseline data migration(s) pending, first {}",
                 missing.len(),
                 missing.first().map_or("unknown", String::as_str)
-            ));
+            )));
         }
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(unread(err)),
     }
     if !rust_migrations.is_empty() {
-        let applied = applied_rust_migrations(&mut conn).await.map_err(say)?;
+        let applied = applied_rust_migrations(&mut conn).await.map_err(unread)?;
         let pending: Vec<&str> = rust_migrations
             .iter()
             .filter(|migration| !applied.contains(&migration.name))
             .map(|migration| migration.name.as_str())
             .collect();
         if !pending.is_empty() {
-            return Err(format!(
-                "{} schema migration(s) pending: {}",
-                pending.len(),
-                describe_pending_names(&pending)
-            ));
+            return Err(SchemaPending::Migrations {
+                count: pending.len(),
+                names: describe_pending_names(&pending),
+            });
         }
     }
     Ok(())
@@ -853,7 +943,8 @@ pub async fn wait_for_schema_readiness_with(
     if policy.timeout.is_zero() {
         return match check_schema_readiness_once(pool, baseline, rust_migrations).await {
             Ok(()) => Ok("database schema is current".to_string()),
-            Err(reason) => {
+            Err(pending) => {
+                let reason = pending.reason();
                 tracing::warn!(
                     "{reason}. DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied."
                 );
@@ -879,27 +970,20 @@ pub async fn wait_for_schema_readiness_with(
                 }
                 return Ok("database schema is current".to_string());
             }
-            Err(reason) => {
+            Err(pending) => {
                 let waited = started.elapsed();
                 if waited >= policy.timeout {
-                    let message = format!(
-                        "Gave up after {} s waiting for database schema migrations to be applied: {reason}. \
-                         This process does not apply schema migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), \
-                         and it does not start on a schema older than its code. Whatever applies them - in the \
-                         Helm chart, the migrate Job - has not finished: check its log. \
-                         DATABASE_MIGRATION_WAIT_TIMEOUT_MS sets how long this waits (0: start without waiting).",
-                        waited.as_secs()
-                    );
+                    let message = pending.gave_up_line(waited);
                     tracing::error!("{message}");
                     return Err(SchemaWaitError::TimedOut(message));
                 }
                 if logged_at.is_none_or(|at| at.elapsed() >= policy.log_interval) {
-                    tracing::info!(
-                        waited_s = waited.as_secs(),
-                        timeout_s = policy.timeout.as_secs(),
-                        reason = %reason,
-                        "Waiting for database schema migrations to be applied before marking ready (RUN_DATABASE_MIGRATIONS_ON_BOOT=false)."
-                    );
+                    let line = match logged_at {
+                        None => pending.waiting_line(policy.timeout),
+                        Some(_) => pending.still_waiting_line(waited),
+                    };
+                    // Said at every LOG_LEVEL but OFF, as a migration's own lines are.
+                    tracing::info!(operator_notice = true, "{line}");
                     logged_at = Some(tokio::time::Instant::now());
                 }
                 let sleep_for = poll.min(policy.timeout.saturating_sub(waited));
@@ -1032,10 +1116,16 @@ async fn known_setup_token(
 /// none set, as then no sign-up runs meanwhile.
 async fn connect_valkey(env: &EnvSource) -> Result<Option<ValkeyCacheBackend>, String> {
     match CacheMode::from_env(env).map_err(say)? {
-        CacheMode::Valkey { url, tls } => ValkeyCacheBackend::connect_with_tls(&url, &tls)
-            .await
-            .map(Some)
-            .map_err(|err| format!("could not connect to Valkey (REDIS_HOST, REDIS_PORT): {err}")),
+        CacheMode::Valkey { url, tls } => {
+            // The server says what is wrong with these settings.
+            let timeouts = ValkeyTimeouts::from_env(env, &mut Vec::new());
+            ValkeyCacheBackend::connect_with(&url, &tls, timeouts)
+                .await
+                .map(Some)
+                .map_err(|err| {
+                    format!("could not connect to Valkey (REDIS_HOST, REDIS_PORT): {err}")
+                })
+        }
         CacheMode::InProcess { .. } => Ok(None),
     }
 }
@@ -1170,6 +1260,7 @@ mod tests {
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
     use ou_http_kit::testing::{run_again, TestCa};
+    use ou_setup::change_event::{instance_change_names, migrations_ran_summary};
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
     use sqlx::ConnectOptions;
     use std::ffi::OsString;
@@ -1462,6 +1553,65 @@ mod tests {
         Ok(url)
     }
 
+    #[tokio::test]
+    async fn on_cluster_ddl_carries_clickhouse_distributed_ddl_task_timeout_seconds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Unset: nothing sent, and the client's ten minutes.
+        assert_eq!(distributed_ddl_task_timeout(&EnvSource::new()), None);
+        assert_eq!(migration_request_timeout(None), Duration::from_secs(600));
+        let set =
+            EnvSource::from_pairs([("CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS", "3600")]);
+        assert_eq!(distributed_ddl_task_timeout(&set), Some(3600));
+        // At least 30 minutes, and the wait with two to spare.
+        assert_eq!(
+            migration_request_timeout(Some(3600)),
+            Duration::from_secs(3720)
+        );
+        assert_eq!(
+            migration_request_timeout(Some(180)),
+            Duration::from_secs(1800)
+        );
+        assert_eq!(
+            migration_request_timeout(Some(-1)),
+            Duration::from_secs(1800)
+        );
+        let bad =
+            EnvSource::from_pairs([("CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS", "3m")]);
+        assert_eq!(distributed_ddl_task_timeout(&bad), None);
+
+        // A statement sent through the migrations' client carries the setting.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !request_is_whole(&request) {
+                let read = socket.read(&mut chunk).await?;
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let line = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+                line.len()
+            );
+            socket.write_all(response.as_bytes()).await?;
+            socket.shutdown().await?;
+            Ok::<(), std::io::Error>(())
+        });
+        let client = migration_clickhouse_client(&fake_settings(url), Some(3600))?;
+        let sent = client
+            .execute("CREATE TABLE t ON CLUSTER 'oneuptime' (a UInt8) ENGINE = Memory")
+            .await?;
+        server.await??;
+        assert!(sent.contains("distributed_ddl_task_timeout=3600"), "{sent}");
+        Ok(())
+    }
+
     fn fake_settings(url: String) -> ClickHouseSettings {
         ClickHouseSettings {
             url,
@@ -1647,7 +1797,47 @@ mod tests {
         Ok(env)
     }
 
-    /// The database against what the Node release's run `run` left.
+    /// The names of this release's own schema migrations, in the order `oneuptime migrate` applies
+    /// them after the baseline.
+    fn own_migration_names() -> Vec<String> {
+        rust_schema_migrations()
+            .into_iter()
+            .map(|migration| migration.name)
+            .collect()
+    }
+
+    /// The Node release's change log entry for the schema migrations a new installation ran, with
+    /// this release's own after the Node release's: `oneuptime migrate` applies them after the
+    /// baseline, and its entry counts and names them as it does the baseline's
+    /// (`record_schema_migrations_ran`). Any other entry is the Node release's as it is.
+    fn with_this_releases_own_migrations(node_entry: &Value) -> Value {
+        let mut entry = node_entry.clone();
+        if entry["kind"] != "migrations-ran" {
+            return entry;
+        }
+        let own = own_migration_names();
+        let node_count = entry["metadata"]["migrationCount"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or_default();
+        let count = node_count + own.len();
+        let named: Vec<String> = entry["metadata"]["migrations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .chain(own)
+            .collect();
+        let named = instance_change_names(&named);
+        entry["summary"] = json!(migrations_ran_summary(&named, count));
+        entry["metadata"]["migrations"] = json!(named);
+        entry["metadata"]["migrationCount"] = json!(count);
+        entry
+    }
+
+    /// The database against what the Node release's run `run` left, and this release's own
+    /// schema migrations after the Node release's.
     async fn compare_with_node(pool: &PgPool, fixture: &Value, run: usize) -> TestResult {
         let secret = fixture["encryptionSecret"].as_str().unwrap_or_default();
         let node = &fixture["runs"][run]["rows"];
@@ -1660,27 +1850,13 @@ mod tests {
             ("MigrationFailure", "migrationFailures"),
         ] {
             let written = rows(pool, table).await?;
-            let left = node[rows_of].as_array().cloned().unwrap_or_default();
+            let mut left = node[rows_of].as_array().cloned().unwrap_or_default();
+            if table == "InstanceChangeEvent" {
+                left = left.iter().map(with_this_releases_own_migrations).collect();
+            }
             assert_eq!(written.len(), left.len(), "{table} after run {run}");
             for (rust, node) in written.iter().zip(&left) {
-                let mut expected = node.clone();
-                // The frozen Node fixture predates this release's Rust migrations.
-                if table == "InstanceChangeEvent" && node["kind"] == "migrations-ran" {
-                    let baseline_count = node["metadata"]["migrationCount"]
-                        .as_u64()
-                        .ok_or("fixture migration count is missing")?;
-                    let count = baseline_count + u64::try_from(rust_schema_migrations().len())?;
-                    expected["metadata"]["migrationCount"] = json!(count);
-                    expected["summary"] = json!(node["summary"]
-                        .as_str()
-                        .ok_or("fixture migration summary is missing")?
-                        .replacen(
-                            &format!("{baseline_count} schema migrations"),
-                            &format!("{count} schema migrations"),
-                            1
-                        ));
-                }
-                compare(rust, &expected, secret, &OWN);
+                compare(rust, node, secret, &OWN);
             }
         }
         // Deeper in crates/ou-setup: here, that each is there.
@@ -2115,37 +2291,6 @@ mod tests {
     }
 
     #[test]
-    fn rust_schema_migrations_are_ordered_unique_and_online_ddl_safe() {
-        let migrations = rust_schema_migrations();
-        let mut seen = BTreeSet::new();
-        let mut last_ts = i64::MIN;
-        for migration in &migrations {
-            assert!(
-                !migration.name.trim().is_empty(),
-                "migration name must not be empty"
-            );
-            assert!(
-                seen.insert(migration.name.as_str()),
-                "duplicate Rust schema migration name: {}",
-                migration.name
-            );
-            assert!(
-                migration.timestamp >= last_ts,
-                "Rust schema migration {} ({}) is out of timestamp order (previous {last_ts})",
-                migration.name,
-                migration.timestamp
-            );
-            last_ts = migration.timestamp;
-            let violations = ou_db_pg::validate_online_ddl(&migration.sql);
-            assert!(
-                violations.is_empty(),
-                "Rust schema migration {} violates OnlineDdl rules: {violations:?}",
-                migration.name
-            );
-        }
-    }
-
-    #[test]
     fn database_migration_wait_timeout_parses_env_and_defaults_to_15_minutes() {
         assert_eq!(
             database_migration_wait_timeout(&EnvSource::new()),
@@ -2181,8 +2326,11 @@ mod tests {
         let pool = pg.connect().await?;
 
         // Shape the database identically to a released OneUptime 18.7.0 install:
-        // roll back the 2 post-18.7.0 TypeORM migrations and remove the deferred
-        // background worker `:Swept` data migration marker.
+        // roll back the 2 post-18.7.0 TypeORM migrations, remove the deferred
+        // background worker `:Swept` data migration marker, and take away what
+        // this release's own migrations made (a test database holds it,
+        // unrecorded): 18.7.0 had no `GlobalConfig.blockedEmailDomains`, and
+        // `DatabaseServerDiscoverySourceAsNode` rewrites rows, of which it has none.
         for stmt in [
             r#"ALTER TABLE public."EnterpriseLicenseActivity" DROP CONSTRAINT IF EXISTS "FK_f05342f8ee8f9746b8ce5cd542d""#,
             r#"ALTER TABLE public."EnterpriseLicenseAccessLink" DROP CONSTRAINT IF EXISTS "FK_09235788742ff0c9c16ea6df72f""#,
@@ -2194,13 +2342,32 @@ mod tests {
             r#"ALTER TABLE public."IncidentPostmortemDocument" DROP COLUMN IF EXISTS "mentionedByUserIds""#,
             r#"DELETE FROM public.migrations WHERE name IN ('AddPostmortemMentionedByUserIds1809352000000', 'AddEnterpriseLicenseCustomerAccess1809353779000')"#,
             r#"DELETE FROM public."DataMigrations" WHERE name = 'MergeBackExceptionsSplitByFailedLookups:Swept'"#,
+            r#"ALTER TABLE public."GlobalConfig" DROP COLUMN IF EXISTS "blockedEmailDomains""#,
         ] {
             sqlx::query(sqlx::AssertSqlSafe(stmt))
                 .execute(&pool)
                 .await?;
         }
+        // An upgrade applies the 2 post-18.7.0 migrations, then this release's own.
+        let bridge = [
+            "AddPostmortemMentionedByUserIds1809352000000",
+            "AddEnterpriseLicenseCustomerAccess1809353779000",
+        ];
+        let own = own_migration_names();
+        let upgrade: Vec<&str> = bridge
+            .iter()
+            .copied()
+            .chain(own.iter().map(String::as_str))
+            .collect();
+        let has_blocked_email_domains = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'GlobalConfig' AND column_name = 'blockedEmailDomains')",
+            )
+            .fetch_one(&pool)
+        };
+        assert!(!has_blocked_email_domains().await?);
 
-        // Non-migrating pod refuses to mark ready while the baseline and release migrations are absent.
+        // Non-migrating pod refuses to mark ready while those 2 migrations are absent.
         let shutdown = ou_runtime::ShutdownController::new();
         let wait_before = wait_for_schema_readiness_with(
             &pool,
@@ -2222,30 +2389,21 @@ mod tests {
 
         let env = test_env(&pg, &ch, &[("APP_VERSION", "18.8.0")])?;
 
-        // Dry run plans both post-18.7.0 bridges and the release migration.
+        // Dry run succeeds and plans both post-18.7.0 migrations, then this release's own.
         let planned: Value = serde_json::from_str(&run_migrate(&env, DRY).await?)?;
         assert_eq!(planned["postgres"]["baseline"]["kind"], "alreadyApplied");
-        assert_eq!(
-            planned["postgres"]["pending"],
-            json!([
-                "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000",
-                "AddIncidentSeverityHistory"
-            ])
-        );
+        assert_eq!(planned["postgres"]["pending"], json!(upgrade));
+        assert!(!has_blocked_email_domains().await?);
 
-        // Wet run upgrades cleanly, creates the tables/columns, and records them in `migrations`.
+        // Wet run upgrades cleanly, creates the tables/columns, and records them in
+        // `migrations`, and this release's own in `ou_schema_migrations`.
         let report: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
         assert_eq!(report["postgres"]["existingDatabase"], true);
-        assert_eq!(
-            report["postgres"]["applied"],
-            json!([
-                "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000",
-                "AddIncidentSeverityHistory"
-            ])
-        );
+        assert_eq!(report["postgres"]["applied"], json!(upgrade));
         assert_eq!(report["records"]["schemaMigrationsRan"], true);
+        assert!(has_blocked_email_domains().await?);
+        let recorded = applied_rust_migrations(&mut *pool.acquire().await?).await?;
+        assert_eq!(recorded, own.iter().cloned().collect::<BTreeSet<_>>());
 
         let has_col: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'IncidentPostmortemDocument' AND column_name = 'mentionedByUserIds')",
@@ -2268,9 +2426,7 @@ mod tests {
 
         let severity_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'IncidentFeed' AND column_name IN ('incidentSeverityChangedFromName', 'incidentSeverityChangedToName') ORDER BY column_name",
-        )
-        .fetch_all(&pool)
-        .await?;
+        ).fetch_all(&pool).await?;
         assert_eq!(
             severity_columns,
             [
@@ -2299,6 +2455,30 @@ mod tests {
         assert_eq!(again["postgres"]["applied"], json!([]));
         pool.close().await;
         Ok(())
+    }
+
+    /// diagnose.sh (`SCHEMA_WAIT_WORDS`) finds a pod's wait by these words, and
+    /// Tests/Ops/DiagnoseRollout.test.js feeds it Node's.
+    #[test]
+    fn a_wait_for_the_schema_is_said_in_the_words_diagnose_reads() {
+        let migrations = SchemaPending::Migrations {
+            count: 2,
+            names: "AddFoo1809230000000, AddBar1809230000001".to_string(),
+        };
+        assert!(migrations.waiting_line(Duration::from_secs(900)).starts_with(
+            "Waiting for 2 schema migration(s) to be applied before starting: AddFoo1809230000000, AddBar1809230000001. This process does not"
+        ));
+        assert_eq!(
+            migrations.still_waiting_line(Duration::from_secs(60)),
+            "Still waiting, after 60 s, for 2 schema migration(s): AddFoo1809230000000, AddBar1809230000001."
+        );
+        assert!(migrations.gave_up_line(Duration::from_secs(900)).starts_with(
+            "Gave up after 900 s waiting for 2 schema migration(s) to be applied: AddFoo1809230000000"
+        ));
+        let empty = SchemaPending::Schema("database is empty".to_string());
+        assert!(empty.waiting_line(Duration::from_secs(900)).starts_with(
+            "Waiting for the database schema to be created before starting: database is empty. "
+        ));
     }
 
     #[tokio::test]

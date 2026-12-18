@@ -23,9 +23,8 @@ Each profile's keys:
                      each service's pods and what each requests and is
                      limited to, when its own values are the chart's own
   persistence        the size of a new volume of each built-in database
-  operators, queueValkey
-                     the operator-managed databases' instances, replicas and
-                     shards, and the queue Valkey of a new install
+  operators          the operator-managed databases' instances, replicas and
+                     shards
   databaseMaxOpenConnections, postgresMaxConnections, pgbouncer,
   clickhouse, valkeyIoThreads
                      the pools, connection limits, mark caches and I/O
@@ -59,12 +58,11 @@ valkeyIoThreads: 0
 # Sizes for the operator-managed databases, used when they are on and their
 # own setting is left at its stock 1 (oneuptime.cnpg.instances,
 # oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
-# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+# new ClickHouseInstallation.
 operators:
   cnpgInstances: 1
   altinityReplicas: 1
   altinityShards: 1
-queueValkey: false
 autoscaling:
   minReplicas: 1
   maxReplicas: 10
@@ -208,12 +206,11 @@ valkeyIoThreads: 2
 # Sizes for the operator-managed databases, used when they are on and their
 # own setting is left at its stock 1 (oneuptime.cnpg.instances,
 # oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
-# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+# new ClickHouseInstallation.
 operators:
   cnpgInstances: 3
   altinityReplicas: 2
   altinityShards: 1
-queueValkey: true
 autoscaling:
   minReplicas: 2
   maxReplicas: 20
@@ -356,12 +353,11 @@ valkeyIoThreads: 4
 # Sizes for the operator-managed databases, used when they are on and their
 # own setting is left at its stock 1 (oneuptime.cnpg.instances,
 # oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
-# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+# new ClickHouseInstallation.
 operators:
   cnpgInstances: 3
   altinityReplicas: 2
   altinityShards: 2
-queueValkey: true
 autoscaling:
   minReplicas: 3
   maxReplicas: 50
@@ -502,12 +498,11 @@ valkeyIoThreads: 4
 # Sizes for the operator-managed databases, used when they are on and their
 # own setting is left at its stock 1 (oneuptime.cnpg.instances,
 # oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
-# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+# new ClickHouseInstallation.
 operators:
   cnpgInstances: 3
   altinityReplicas: 2
   altinityShards: 4
-queueValkey: true
 autoscaling:
   minReplicas: 4
   maxReplicas: 100

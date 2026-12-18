@@ -4,11 +4,13 @@
 //! foreign-page origin guard, JSON body enforcement, separate read/submit rate limits),
 //! and `FormFollowUpRecordAPI`.
 
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::file_response::{
     attachment_response, cached_image_response, compute_etag, is_etag_matched,
     DEFAULT_STATUS_GREEN_FAVICON_PNG,
 };
 use crate::node_rows::object_id;
+use crate::pg_forms_security::{canonical_follow_up_type, follow_up_target_table_and_column};
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
     build_public_form, create_form_target_and_submission, get_form_questions_for_template,
@@ -24,8 +26,8 @@ use crate::state::{
     StatusPageMasterPageRecord, StatusPageRecord, StoredFile,
 };
 use crate::status_page_content;
+use crate::status_page_reach;
 use crate::status_page_subscribers;
-use crate::unserved::{refusing, Check, Unserved};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
     custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
@@ -35,16 +37,16 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put, MethodFilter};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{encrypt, sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
+use ou_db_pg::{find_table, AuditEvent, DatabaseRequestType, WorkflowTriggerEvent};
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::request_host::{normalize_request_host, request_host};
-use ou_http_kit::ssrf::{is_forbidden_hostname, SsrfPolicy};
+use ou_http_kit::ssrf::{is_forbidden_hostname, is_private_hostname, SsrfPolicy};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{
@@ -392,7 +394,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/status-page-announcement/reach",
-            post(announcement_reach),
+            post(status_page_reach::announcement),
         )
         // -- Embedded Forms on Status Page --
         .route(
@@ -424,22 +426,24 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(status_page_form_follow_up_stop),
         )
         // -- ScheduledMaintenanceAPI & Companions --
-        .route(
-            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
-            refusing(MethodFilter::POST, &GENERATE_NOTE_FROM_AI),
-        )
+        // (`/scheduled-maintenance/generate-note-from-ai/:id`, which drafts a note with
+        // OneUptime AI, is served by `ou-domain-incidents` with the other "Generate with AI"
+        // routes.)
         .route(
             "/scheduled-maintenance/public-note-reach",
-            post(maintenance_public_note_reach),
+            post(status_page_reach::maintenance_public_note),
         )
-        .route("/scheduled-maintenance/reach", post(maintenance_reach))
+        .route(
+            "/scheduled-maintenance/reach",
+            post(status_page_reach::maintenance_event),
+        )
         .route(
             "/scheduled-maintenance-template/reach",
-            post(maintenance_template_reach),
+            post(status_page_reach::maintenance_template),
         )
         .route(
             "/scheduled-maintenance-external-calendar/{id}/read-now",
-            refusing(MethodFilter::POST, &EXTERNAL_CALENDAR_READ_NOW),
+            post(crate::external_calendar_read_now::post_external_calendar_read_now),
         )
         .route(
             "/scheduled-maintenance-public-note/attachment/{projectId}/{noteId}/{fileId}",
@@ -565,7 +569,7 @@ async fn resolve_status_page(
         .find_status_page(id_or_domain)
         .await?
         .ok_or_else(|| PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()))?;
-    if page.is_archived {
+    if page.is_archived || page.is_project_blocked {
         return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
     }
     Ok(page)
@@ -639,73 +643,75 @@ fn status_page_jwt_id_claim(claims: &Map<String, Value>, key: &str) -> Option<St
     }
 }
 
-/// Verifies a signed private status page user session cookie (`user-token-{statusPageId}`)
-/// issued by `ou-auth` or legacy Node and checks that the session is still live in the store
-/// (`StatusPageService.findSignedInSession`).
-async fn has_valid_private_user_session_cookie(
+/// The address of the private user signed in to this status page on this request
+/// (`StatusPageService.getSignedInPrivateUserEmail`), `None` when no one is: the page's own
+/// sign-in cookie (`user-token-{statusPageId}`), signed by `ou-auth` or Node, and the session
+/// behind it read live from the store. The address is the private user's own, never the
+/// token's.
+pub(crate) async fn signed_in_status_page_reader(
     state: &PlatformDomainState,
     headers: &HeaderMap,
     status_page_id: &str,
-) -> Result<bool, PlatformError> {
+) -> Result<Option<String>, PlatformError> {
     let cookie_name = format!("user-token-{status_page_id}");
     let Some(token) = extract_cookie_value(headers, &cookie_name) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Ok(claims) =
         verify_hs256_jwt::<Map<String, Value>>(&token, &state.config.token_signing_key)
     else {
-        return Ok(false);
+        return Ok(None);
     };
-
-    let now_ts = state.config.now().timestamp();
-    if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
-        if exp <= now_ts {
-            return Ok(false);
-        }
-    } else {
-        return Ok(false);
+    let is_live = claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .is_some_and(|exp| exp > state.config.now().timestamp());
+    let is_for_this_page = status_page_jwt_id_claim(&claims, "statusPageId")
+        .is_some_and(|page| page.eq_ignore_ascii_case(status_page_id));
+    let is_a_session = match claims.get("purpose") {
+        None => true,
+        Some(purpose) => purpose.as_str() == Some("status-page-session"),
+    };
+    if !is_live || !is_for_this_page || !is_a_session {
+        return Ok(None);
     }
-
-    let Some(claimed_page) = status_page_jwt_id_claim(&claims, "statusPageId") else {
-        return Ok(false);
+    let (Some(session_id), Some(user_id)) = (
+        status_page_jwt_id_claim(&claims, "sessionId"),
+        status_page_jwt_id_claim(&claims, "userId"),
+    ) else {
+        return Ok(None);
     };
-    if !claimed_page.eq_ignore_ascii_case(status_page_id) {
-        return Ok(false);
-    }
-
-    let Some(session_id) = status_page_jwt_id_claim(&claims, "sessionId") else {
-        return Ok(false);
-    };
-    let Some(user_id) = status_page_jwt_id_claim(&claims, "userId") else {
-        return Ok(false);
-    };
-
-    match claims.get("purpose") {
-        Some(Value::String(p)) if p == "status-page-session" => {}
-        None => {}
-        _ => return Ok(false),
-    }
-
     state
         .store
-        .has_active_status_page_private_session(status_page_id, &session_id, &user_id)
+        .signed_in_status_page_reader(status_page_id, &session_id, &user_id)
         .await
 }
 
-/// A status page its caller may read (`StatusPageService.hasReadAccess`):
-/// one that is there and not archived, and public, or private with a live
-/// private user session cookie (`user-token-{id}`, checked first) or its
-/// master password cookie (`status-page-master-password-{id}`).
+/// A status page its caller may read (`StatusPageService.hasReadAccess`): one that is there,
+/// not archived and of no blocked project. An IP allow list is asked first, of a public page
+/// too; then the page is public, or private with a live private user session
+/// (`user-token-{id}`) or its master password's cookie (`status-page-master-password-{id}`).
 pub(crate) async fn resolve_readable_status_page(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
 ) -> Result<StatusPageRecord, PlatformError> {
     let page = resolve_status_page(state, id_or_domain).await?;
+    if !ip_allowlist_allows(&page.ip_allowlist, headers.client_ip()) {
+        return Err(PlatformError::Forbidden(match headers.client_ip() {
+            Some(ip) => {
+                format!("Your IP address {ip} is blocked from accessing this status page.")
+            }
+            None => "Unable to verify IP address for status page access.".to_string(),
+        }));
+    }
     if page.is_public {
         return Ok(page);
     }
-    if has_valid_private_user_session_cookie(state, headers, &page.id).await? {
+    if signed_in_status_page_reader(state, headers, &page.id)
+        .await?
+        .is_some()
+    {
         return Ok(page);
     }
     if page.master_password.is_some() {
@@ -737,25 +743,45 @@ fn public_page_not_found_response() -> Response {
         .into_response()
 }
 
+/// The public page a feed is asked for, when whoever asks may read it.
+async fn public_feed_page(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    id_or_domain: &str,
+) -> Result<Option<StatusPageRecord>, PlatformError> {
+    match resolve_readable_status_page(state, headers, id_or_domain).await {
+        Ok(page) => Ok(Some(page).filter(|page| page.is_public)),
+        Err(
+            PlatformError::NotFound(_)
+            | PlatformError::Forbidden(_)
+            | PlatformError::NotAuthenticated(_),
+        ) => Ok(None),
+        Err(failed) => Err(failed),
+    }
+}
+
 async fn status_page_rss_by_host(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Response, PlatformError> {
     let host = extract_host_without_port(&headers);
-    Ok(match state.store.find_status_page(&host).await? {
-        Some(page) if page.is_public && !page.is_archived => rss_response(&state, &page).await?,
-        _ => public_page_not_found_response(),
+    Ok(match public_feed_page(&state, &headers, &host).await? {
+        Some(page) => rss_response(&state, &page).await?,
+        None => public_page_not_found_response(),
     })
 }
 
 async fn status_page_rss_by_id(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    Ok(match state.store.find_status_page(&status_page_id).await? {
-        Some(page) if page.is_public && !page.is_archived => rss_response(&state, &page).await?,
-        _ => public_page_not_found_response(),
-    })
+    Ok(
+        match public_feed_page(&state, &headers, &status_page_id).await? {
+            Some(page) => rss_response(&state, &page).await?,
+            None => public_page_not_found_response(),
+        },
+    )
 }
 
 async fn rss_response(
@@ -785,11 +811,19 @@ async fn status_page_llms_by_id(
     Path(status_page_id): Path<String>,
 ) -> Result<Response, PlatformError> {
     Ok(match state.store.find_status_page(&status_page_id).await? {
-        Some(page) if page.is_public && !page.is_archived => {
+        Some(page) if is_status_page_llms_txt_served(&page) => {
             status_page_llms_txt_response(&page, &headers, true)
         }
         _ => status_page_llms_not_found_response(),
     })
+}
+
+/// Whether a status page's `llms.txt` is served: for a public page that is there - not
+/// archived, not of a blocked project, which read as no page at all. It names only the page's
+/// title and the addresses of its feed and API (Node's `handleLlmsTxt`), which say nothing the
+/// page's own access does not decide.
+pub(crate) fn is_status_page_llms_txt_served(page: &StatusPageRecord) -> bool {
+    page.is_public && !page.is_archived && !page.is_project_blocked
 }
 
 /// Shared response builder for `/llms.txt`.
@@ -844,22 +878,21 @@ fn status_page_public_description(page: &StatusPageRecord) -> &str {
         .unwrap_or(page.description.as_str())
 }
 
-fn is_status_page_record_open_to_everyone(page: &StatusPageRecord) -> bool {
+pub(crate) fn is_status_page_record_open_to_everyone(page: &StatusPageRecord) -> bool {
     !page.is_archived
         && !page.is_project_blocked
         && page.is_public
+        && page.ip_allowlist.is_empty()
+        && !page.require_sso_for_login
         && page.master_password.is_none()
 }
 
 async fn status_page_seo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     let page = resolve_status_page(&state, &id_or_domain).await?;
-    if page.is_project_blocked {
-        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
-    }
     let payload = json!({
         "_id": page.id,
         "id": page.id,
@@ -889,9 +922,6 @@ async fn status_page_asset_inner(
     default_fallback: Option<(&'static [u8], &'static str)>,
 ) -> Result<Response, PlatformError> {
     let page = resolve_status_page(state, id_or_domain).await?;
-    if page.is_project_blocked {
-        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
-    }
     let cache_control = if is_status_page_record_open_to_everyone(&page) {
         PUBLIC_STATUS_PAGE_IMAGE_CACHE_CONTROL
     } else {
@@ -920,7 +950,7 @@ async fn status_page_asset_inner(
 
 async fn status_page_favicon(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     status_page_asset_inner(
@@ -937,7 +967,7 @@ async fn status_page_favicon(
 
 async fn status_page_logo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     status_page_asset_inner(
@@ -954,7 +984,7 @@ async fn status_page_logo(
 
 async fn status_page_dark_logo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     status_page_asset_inner(
@@ -971,7 +1001,7 @@ async fn status_page_dark_logo(
 
 async fn status_page_cover_image(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     status_page_asset_inner(
@@ -1033,7 +1063,7 @@ fn badge_text(status: StatusCode, text: &'static str) -> Response {
 /// compared in constant time). Every failure is Node's catch-all 500.
 async fn status_page_badge(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
@@ -1199,7 +1229,7 @@ pub(crate) fn attachment_not_found() -> PlatformError {
 /// a file of an announcement the page shows, to anyone who may read the page.
 async fn status_page_announcement_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((status_page_id, announcement_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
     if ![&status_page_id, &announcement_id, &file_id]
@@ -1237,7 +1267,7 @@ async fn status_page_announcement_attachment(
 /// a file of a published note of an event the page shows.
 async fn status_page_maintenance_note_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((status_page_id, maintenance_id, note_id, file_id)): Path<(
         String,
         String,
@@ -1293,7 +1323,7 @@ async fn status_page_maintenance_note_attachment(
 async fn status_page_overview(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
     Query(query): Query<status_page_content::OverviewQuery>,
     body: Bytes,
@@ -1329,7 +1359,7 @@ async fn status_page_overview(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &payload,
     ))
 }
@@ -1337,7 +1367,7 @@ async fn status_page_overview(
 async fn status_page_summary(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1474,7 +1504,7 @@ async fn status_page_summary(
 async fn status_page_incidents(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1486,7 +1516,7 @@ async fn status_page_incidents(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &json!({ "incidents": content.incidents }),
     ))
 }
@@ -1494,7 +1524,7 @@ async fn status_page_incidents(
 async fn status_page_incident_item(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((id_or_domain, incident_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1518,7 +1548,7 @@ async fn status_page_incident_item(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &json!({ "incident": item }),
     ))
 }
@@ -1526,7 +1556,7 @@ async fn status_page_incident_item(
 async fn status_page_episodes(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1537,7 +1567,7 @@ async fn status_page_episodes(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &json!({ "episodes": content.episodes }),
     ))
 }
@@ -1545,7 +1575,7 @@ async fn status_page_episodes(
 async fn status_page_episode_item(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((id_or_domain, episode_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1569,7 +1599,7 @@ async fn status_page_episode_item(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &json!({ "episode": item }),
     ))
 }
@@ -1577,7 +1607,7 @@ async fn status_page_episode_item(
 async fn status_page_maintenances(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1589,7 +1619,7 @@ async fn status_page_maintenances(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &json!({ "scheduledMaintenanceEvents": content.scheduled_maintenances }),
     ))
 }
@@ -1597,7 +1627,7 @@ async fn status_page_maintenances(
 async fn status_page_maintenance_item(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((id_or_domain, maintenance_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
@@ -1621,7 +1651,7 @@ async fn status_page_maintenance_item(
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
-        page.is_public,
+        is_status_page_record_open_to_everyone(&page),
         &json!({ "scheduledMaintenance": item }),
     ))
 }
@@ -1699,7 +1729,7 @@ fn entity_array_response(items: Vec<Value>) -> Value {
 
 async fn status_page_resources(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
@@ -1716,9 +1746,6 @@ async fn status_page_subscriber_resources(
     Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
     let page = resolve_status_page(&state, &status_page_id).await?;
-    if page.is_project_blocked {
-        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
-    }
     let _sub =
         status_page_subscribers::verify_subscriber_token(&state, &page.id, &subscriber_id, &token)
             .await?;
@@ -1749,7 +1776,7 @@ fn parse_uptime_date_param(raw: Option<&Value>) -> Result<Option<DateTime<Utc>>,
 
 async fn status_page_uptime(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -2154,7 +2181,7 @@ fn build_master_page_payload(
 async fn status_page_master_page(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
 ) -> Result<Response, PlatformError> {
     if !is_uuid(&status_page_id) {
@@ -2265,9 +2292,6 @@ async fn status_page_sso(
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_status_page(&state, &status_page_id).await?;
-    if page.is_project_blocked {
-        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
-    }
     if let (Some(pool), Some(page_uuid)) = (state.store.pg_pool(), id_of(&page.id)) {
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "description", "signOnURL"
@@ -2317,9 +2341,6 @@ async fn status_page_oidc(
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_status_page(&state, &status_page_id).await?;
-    if page.is_project_blocked {
-        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
-    }
     if let (Some(pool), Some(page_uuid)) = (state.store.pg_pool(), id_of(&page.id)) {
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "description"
@@ -2381,6 +2402,10 @@ async fn status_page_cname_verification(
         .map(|_| Json(json!({})))
         .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
 }
+
+/// What somebody who may not edit a record is told when they answer the people following its
+/// request (`FormFollowUp.getRecordForChange`).
+const MAY_NOT_EDIT_FOLLOWED_RECORD: &str = "Only people who may edit this record can reply to the people following its request, or change who follows it.";
 
 /// Node's answer to a CNAME token that is not the domain's
 /// (`FORM_CUSTOM_DOMAIN_TOKEN_MESSAGE`, and `StatusPageAPI`'s own).
@@ -2497,7 +2522,7 @@ pub(crate) fn is_uuid(value: &str) -> bool {
 }
 
 /// Node's `Response.setNoCacheHeaders`.
-fn insert_no_cache_headers(headers: &mut HeaderMap) {
+pub(crate) fn insert_no_cache_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
@@ -2608,69 +2633,153 @@ async fn record_attachment(
     Ok(attachment_response(&file, headers))
 }
 
-async fn announcement_reach(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    let status_page_ids = extract_string_array(&body, "statusPageIds");
-    let mut subscriber_count = 0usize;
-    for sp_id in &status_page_ids {
-        subscriber_count += state
-            .store
-            .list_subscribers(sp_id)
-            .await?
-            .into_iter()
-            .filter(|s| !s.is_unsubscribed)
-            .count();
-    }
-    Ok(Json(json!({
-        "statusPageCount": status_page_ids.len(),
-        "subscriberCount": subscriber_count,
-    })))
-}
-
 // ============================================================================
 // Embedded Forms on Status Page Handlers
 // ============================================================================
 
+/// One of a status page's forms, open on that page to a visitor who may read the page.
+struct EmbeddedForm {
+    form: FormRecord,
+    status_page_id: String,
+    /// The address of the private user signed in to the page, when one is.
+    reader: Option<String>,
+}
+
+impl EmbeddedForm {
+    fn page(&self) -> FormPage<'_> {
+        FormPage::StatusPage {
+            id: &self.status_page_id,
+            reader: self.reader.as_deref(),
+        }
+    }
+}
+
+/// The forms a status page shows its visitor, and the visitor's own requests on them
+/// (`StatusPageForms.listFormsAndRequests`): those that are on, of the page's project, open
+/// to the visitor's address, and - where one asks for a sign-in - only to the page's signed
+/// in private users.
 async fn status_page_list_forms(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+) -> Result<Response, PlatformError> {
+    let no_form = FormRateLimit::resolve_form_key(None);
+    enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &no_form).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let reader = signed_in_status_page_reader(&state, &headers, &page.id).await?;
+    let reader = parse_follow_up_email(reader.as_deref());
     let mut forms = Vec::new();
-    for fid in &page.embedded_form_ids {
-        if let Some(f) = state.store.get_form(fid).await? {
-            if f.is_enabled {
-                forms.push(json!({
-                    "id": f.id,
-                    "title": f.title,
-                    "description": f.description,
-                }));
+    let mut requests: Vec<(String, Value)> = Vec::new();
+    let mut includes_shared_requests = false;
+    for form_id in &page.embedded_form_ids {
+        let Some(form) = state.store.get_form(form_id).await? else {
+            continue;
+        };
+        if !form.is_enabled
+            || !form.project_id.eq_ignore_ascii_case(&page.project_id)
+            || (form.require_sign_in && reader.is_none())
+            || !ip_allowlist_allows(&form.ip_allowlist, headers.client_ip())
+        {
+            continue;
+        }
+        let settings = state.store.get_form_security_settings(&form.id).await?;
+        let name = form.title.trim();
+        let mut summary = Map::from_iter([
+            ("formId".to_string(), json!(form.id)),
+            ("name".to_string(), json!(name)),
+            (
+                "enableFollowUps".to_string(),
+                json!(settings.enable_follow_ups),
+            ),
+            (
+                "allowSignedInVisitorsToSeeAllRequests".to_string(),
+                json!(settings.allow_signed_in_visitors_to_see_all_requests),
+            ),
+            ("requireSignIn".to_string(), json!(form.require_sign_in)),
+        ]);
+        let description = form.description.trim();
+        if !description.is_empty() {
+            summary.insert("description".to_string(), json!(description));
+        }
+        forms.push(Value::Object(summary));
+        if let Some(reader) = reader.as_deref().filter(|_| settings.enable_follow_ups) {
+            includes_shared_requests |= settings.allow_signed_in_visitors_to_see_all_requests;
+            for (last_activity, mut request) in
+                requests_of_visitor(&state, &form, settings, reader).await?
+            {
+                request.insert("formId".to_string(), json!(form.id));
+                request.insert("formName".to_string(), json!(name));
+                requests.push((last_activity, Value::Object(request)));
             }
         }
     }
-    Ok(Json(json!({ "forms": forms })))
+    requests.sort_by(|a, b| b.0.cmp(&a.0));
+    let requests: Vec<Value> = requests.into_iter().map(|(_, request)| request).collect();
+    let mut answer = Map::from_iter([
+        ("forms".to_string(), Value::Array(forms)),
+        ("requests".to_string(), Value::Array(requests)),
+    ]);
+    if let Some(reader) = reader {
+        answer.insert("signedInAs".to_string(), Value::String(reader));
+    }
+    if includes_shared_requests {
+        answer.insert("includesSharedRequests".to_string(), Value::Bool(true));
+    }
+    Ok(no_cache_json_response(Value::Object(answer)))
 }
 
+/// A form of a status page its visitor may read (`StatusPageForms.resolveAttachedForm`): on,
+/// of the page's project, and open to the visitor as the form's own page would be - to their
+/// address, and where the form asks for a sign-in, to the page's signed in private users.
 async fn resolve_embedded_form(
     state: &PlatformDomainState,
+    headers: &RequestHeaders,
     status_page_id: &str,
     form_id: &str,
-) -> Result<FormRecord, PlatformError> {
-    let page = resolve_status_page(state, status_page_id).await?;
-    if !page.embedded_form_ids.iter().any(|id| id == form_id) {
-        return Err(PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()));
+) -> Result<EmbeddedForm, PlatformError> {
+    let page = resolve_readable_status_page(state, headers, status_page_id).await?;
+    let reader = signed_in_status_page_reader(state, headers, &page.id).await?;
+    let attached = page
+        .embedded_form_ids
+        .iter()
+        .find(|id| id.eq_ignore_ascii_case(form_id));
+    let form = match attached {
+        Some(id) => state.store.get_form(id).await?,
+        None => None,
     }
-    let form = state
-        .store
-        .get_form(form_id)
-        .await?
-        .filter(|f| f.is_enabled)
-        .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
-    Ok(form)
+    .filter(|form| form.is_enabled && form.project_id.eq_ignore_ascii_case(&page.project_id))
+    .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
+    let reader = parse_follow_up_email(reader.as_deref());
+    if form.require_sign_in && reader.is_none() {
+        return Err(PlatformError::NotAuthenticated(
+            FORM_SIGN_IN_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    check_form_ip_allowlist(&form, headers)?;
+    Ok(EmbeddedForm {
+        form,
+        status_page_id: page.id,
+        reader,
+    })
+}
+
+/// Counts a request to a status page's form under that form, as on the form's own page
+/// (`FormRateLimitFormSource.FormId`).
+async fn limit_embedded_form(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    bucket: FormRateLimitBucket,
+    form_id: &str,
+) -> Result<(), PlatformError> {
+    let form_key = FormRateLimit::resolve_form_key(Some(form_id));
+    enforce_form_rate_limit(state, headers, bucket, &form_key).await
+}
+
+/// The JSON a status page's form is sent.
+fn embedded_form_payload(headers: &HeaderMap, body: &Bytes) -> Result<Value, PlatformError> {
+    require_json_content_type(headers)?;
+    serde_json::from_slice(body)
+        .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))
 }
 
 async fn status_page_get_form(
@@ -2678,12 +2787,10 @@ async fn status_page_get_form(
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    if form.require_sign_in {
-        require_signed_in_form_session(&state, &form, &headers).await?;
-    }
-    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form).await?;
-    let built = build_public_form(&form, &inputs, state.config.captcha.is_enabled());
+    limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
+    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &embedded.form).await?;
+    let built = build_public_form(&embedded.form, &inputs, state.config.captcha.is_enabled());
     Ok(no_cache_json_response(built.public_json))
 }
 
@@ -2693,80 +2800,64 @@ async fn status_page_submit_form(
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
-    require_json_content_type(&headers)?;
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    let payload: Value = serde_json::from_slice(&body)
-        .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    submit_form_core(&state, &form, &headers, &payload, Some(&status_page_id)).await
+    let payload = embedded_form_payload(&headers, &body)?;
+    limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
+    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    submit_form_core(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
 async fn status_page_form_follow_up(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
-    Json(body): Json<Value>,
+    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    handle_public_follow_up_get(&state, &form, &headers, &body).await
+    let payload = embedded_form_payload(&headers, &body)?;
+    limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
+    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    handle_public_follow_up_get(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
 async fn status_page_form_follow_up_reply(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
-    Json(body): Json<Value>,
+    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    handle_public_follow_up_reply(&state, &form, &headers, &body).await
+    let payload = embedded_form_payload(&headers, &body)?;
+    limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
+    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    handle_public_follow_up_reply(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
 async fn status_page_form_follow_up_people(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
-    Json(body): Json<Value>,
+    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    handle_public_follow_up_add_person(&state, &form, &headers, &body).await
+    let payload = embedded_form_payload(&headers, &body)?;
+    limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
+    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    handle_public_follow_up_add_person(&state, &embedded.form, &headers, &payload, embedded.page())
+        .await
 }
 
 async fn status_page_form_follow_up_stop(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
-    Json(body): Json<Value>,
+    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    handle_public_follow_up_stop(&state, &form, &headers, &body).await
+    let payload = embedded_form_payload(&headers, &body)?;
+    limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
+    let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
+    handle_public_follow_up_stop(&state, &embedded.form, &headers, &payload, embedded.page()).await
 }
 
 // ============================================================================
 // Scheduled Maintenance Handlers
 // ============================================================================
-
-async fn maintenance_public_note_reach(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    announcement_reach(State(state), headers, Json(body)).await
-}
-
-async fn maintenance_reach(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    announcement_reach(State(state), headers, Json(body)).await
-}
-
-async fn maintenance_template_reach(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    announcement_reach(State(state), headers, Json(body)).await
-}
 
 async fn maintenance_public_note_attachment(
     State(state): State<Arc<PlatformDomainState>>,
@@ -3136,6 +3227,46 @@ async fn find_signed_in_form_session(
         .await
 }
 
+/// The page a form is open on, which says who its visitor is.
+#[derive(Debug, Clone, Copy)]
+enum FormPage<'a> {
+    /// The form's own page: whoever signed in to the form.
+    Own,
+    /// A status page that shows the form (`StatusPageForms`): the private user signed in to
+    /// that page, by their own address, and no one else.
+    StatusPage {
+        id: &'a str,
+        reader: Option<&'a str>,
+    },
+}
+
+impl<'a> FormPage<'a> {
+    /// The status page the form is open on, if it is open on one.
+    const fn status_page_id(self) -> Option<&'a str> {
+        match self {
+            Self::Own => None,
+            Self::StatusPage { id, .. } => Some(id),
+        }
+    }
+}
+
+/// The address the form's visitor is signed in with (`verifiedVisitorEmail`), `None` when no
+/// one is.
+async fn signed_in_form_visitor(
+    state: &PlatformDomainState,
+    form: &FormRecord,
+    headers: &HeaderMap,
+    settings: FormSecuritySettings,
+    page: FormPage<'_>,
+) -> Result<Option<String>, PlatformError> {
+    match page {
+        FormPage::StatusPage { reader, .. } => Ok(parse_follow_up_email(reader)),
+        FormPage::Own => Ok(find_signed_in_form_session(state, form, headers, settings)
+            .await?
+            .map(|session| session.email)),
+    }
+}
+
 async fn require_signed_in_form_session(
     state: &PlatformDomainState,
     form: &FormRecord,
@@ -3213,7 +3344,7 @@ async fn form_public_submit(
     let form = resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    submit_form_core(&state, &form, &headers, &payload, None).await
+    submit_form_core(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_public_follow_up(
@@ -3229,7 +3360,7 @@ async fn form_public_follow_up(
     let form = resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_get(&state, &form, &headers, &payload).await
+    handle_public_follow_up_get(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_public_follow_up_reply(
@@ -3245,7 +3376,7 @@ async fn form_public_follow_up_reply(
     let form = resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_reply(&state, &form, &headers, &payload).await
+    handle_public_follow_up_reply(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_public_follow_up_people(
@@ -3261,7 +3392,7 @@ async fn form_public_follow_up_people(
     let form = resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_add_person(&state, &form, &headers, &payload).await
+    handle_public_follow_up_add_person(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_public_follow_up_stop(
@@ -3277,7 +3408,7 @@ async fn form_public_follow_up_stop(
     let form = resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_stop(&state, &form, &headers, &payload).await
+    handle_public_follow_up_stop(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_public_follow_up_mine(
@@ -3335,7 +3466,7 @@ async fn form_custom_domain_submit(
     let form = resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    submit_form_core(&state, &form, &headers, &payload, None).await
+    submit_form_core(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_custom_domain_follow_up(
@@ -3351,7 +3482,7 @@ async fn form_custom_domain_follow_up(
     let form = resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_get(&state, &form, &headers, &payload).await
+    handle_public_follow_up_get(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_custom_domain_follow_up_reply(
@@ -3367,7 +3498,7 @@ async fn form_custom_domain_follow_up_reply(
     let form = resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_reply(&state, &form, &headers, &payload).await
+    handle_public_follow_up_reply(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_custom_domain_follow_up_people(
@@ -3383,7 +3514,7 @@ async fn form_custom_domain_follow_up_people(
     let form = resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_add_person(&state, &form, &headers, &payload).await
+    handle_public_follow_up_add_person(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_custom_domain_follow_up_stop(
@@ -3399,7 +3530,7 @@ async fn form_custom_domain_follow_up_stop(
     let form = resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    handle_public_follow_up_stop(&state, &form, &headers, &payload).await
+    handle_public_follow_up_stop(&state, &form, &headers, &payload, FormPage::Own).await
 }
 
 async fn form_custom_domain_follow_up_mine(
@@ -3527,7 +3658,7 @@ async fn dispatch_form_submission_webhook(webhook_url: &str, payload: &Value) {
         return;
     };
     let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(unbracketed) {
+    if is_forbidden_hostname(unbracketed) || is_private_hostname(unbracketed) {
         return;
     }
     let port = parsed.port_or_known_default().unwrap_or(443);
@@ -3573,20 +3704,16 @@ async fn submit_form_core(
     form: &FormRecord,
     headers: &RequestHeaders,
     payload: &Value,
-    status_page_id: Option<&str>,
+    page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
+    let status_page_id = page.status_page_id();
     let settings = state.store.get_form_security_settings(&form.id).await?;
-    let verified_session = if form.require_sign_in {
-        Some(
-            find_signed_in_form_session(state, form, headers, settings)
-                .await?
-                .ok_or_else(|| {
-                    PlatformError::NotAuthenticated(FORM_SIGN_IN_REQUIRED_MESSAGE.to_string())
-                })?,
-        )
-    } else {
-        find_signed_in_form_session(state, form, headers, settings).await?
-    };
+    let visitor = signed_in_form_visitor(state, form, headers, settings, page).await?;
+    if form.require_sign_in && visitor.is_none() {
+        return Err(PlatformError::NotAuthenticated(
+            FORM_SIGN_IN_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
 
     if !payload.is_object() {
         return Err(PlatformError::BadData(
@@ -3610,9 +3737,7 @@ async fn submit_form_core(
         }
     };
 
-    let verified_email = verified_session
-        .as_ref()
-        .and_then(|s| parse_follow_up_email(Some(&s.email)));
+    let verified_email = parse_follow_up_email(visitor.as_deref());
 
     let structured_fields = read_form_fields(&form.fields);
     let has_data_envelope = payload.get("data").is_some();
@@ -4037,6 +4162,7 @@ async fn find_follow_up_reader(
     form: &FormRecord,
     headers: &HeaderMap,
     payload: &Value,
+    page: FormPage<'_>,
 ) -> Result<VerifiedFollowUpReader, PlatformError> {
     let access = read_follow_up_access(payload)?;
     let settings = state.store.get_form_security_settings(&form.id).await?;
@@ -4047,7 +4173,7 @@ async fn find_follow_up_reader(
     }
 
     if form.require_sign_in {
-        let session = find_signed_in_form_session(state, form, headers, settings)
+        let visitor = signed_in_form_visitor(state, form, headers, settings, page)
             .await?
             .ok_or_else(|| {
                 PlatformError::NotAuthenticated(FORM_SIGN_IN_REQUIRED_MESSAGE.to_string())
@@ -4088,14 +4214,14 @@ async fn find_follow_up_reader(
         let matched_follower = detail
             .followers
             .iter()
-            .find(|f| f.email.eq_ignore_ascii_case(&session.email))
+            .find(|f| f.email.eq_ignore_ascii_case(&visitor))
             .cloned();
 
         if let Some(follower) = matched_follower {
             return Ok(VerifiedFollowUpReader {
                 detail,
                 follower: Some(follower),
-                signed_in_as: Some(session.email),
+                signed_in_as: Some(visitor),
                 is_following: true,
             });
         }
@@ -4103,7 +4229,7 @@ async fn find_follow_up_reader(
             return Ok(VerifiedFollowUpReader {
                 detail,
                 follower: None,
-                signed_in_as: Some(session.email),
+                signed_in_as: Some(visitor),
                 is_following: false,
             });
         }
@@ -4187,8 +4313,9 @@ async fn handle_public_follow_up_get(
     form: &FormRecord,
     headers: &HeaderMap,
     payload: &Value,
+    page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let reader = find_follow_up_reader(state, form, headers, payload).await?;
+    let reader = find_follow_up_reader(state, form, headers, payload, page).await?;
     Ok(Json(build_public_follow_up_view(form, &reader)))
 }
 
@@ -4197,8 +4324,9 @@ async fn handle_public_follow_up_reply(
     form: &FormRecord,
     headers: &HeaderMap,
     payload: &Value,
+    page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let mut reader = find_follow_up_reader(state, form, headers, payload).await?;
+    let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
     let raw_message = payload
         .get("answers")
         .and_then(|a| a.get("message"))
@@ -4326,8 +4454,9 @@ async fn handle_public_follow_up_add_person(
     form: &FormRecord,
     headers: &HeaderMap,
     payload: &Value,
+    page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let mut reader = find_follow_up_reader(state, form, headers, payload).await?;
+    let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
     let email = parse_follow_up_email(payload.get("email").and_then(Value::as_str))
         .ok_or_else(|| PlatformError::BadData("Enter a valid email address.".to_string()))?;
     if reader
@@ -4420,8 +4549,9 @@ async fn handle_public_follow_up_stop(
     form: &FormRecord,
     headers: &HeaderMap,
     payload: &Value,
+    page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let mut reader = find_follow_up_reader(state, form, headers, payload).await?;
+    let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
     let Some(follower) = reader.follower else {
         return Err(PlatformError::NotFound(
             FORM_FOLLOW_UP_NOT_AVAILABLE.to_string(),
@@ -4453,13 +4583,33 @@ async fn handle_public_follow_up_mine(
         .ok_or_else(|| {
             PlatformError::NotAuthenticated(FORM_SIGN_IN_REQUIRED_MESSAGE.to_string())
         })?;
-    let all = state.store.list_form_follow_ups(&form.id).await?;
-    let mut items: Vec<(String, Value)> = Vec::new();
-    for detail in all {
+    let mut requests = requests_of_visitor(state, form, settings, &session.email).await?;
+    requests.sort_by(|a, b| b.0.cmp(&a.0));
+    let requests: Vec<Value> = requests
+        .into_iter()
+        .map(|(_, request)| Value::Object(request))
+        .collect();
+    Ok(Json(json!({
+        "signedInAs": session.email,
+        "requests": requests,
+    })))
+}
+
+/// The requests sent through `form` that the visitor signed in with `email` may read
+/// (`FormFollowUp.getMyRequests`), each with when anybody last wrote to it: the ones they
+/// follow, or every one where the form shares them all.
+async fn requests_of_visitor(
+    state: &PlatformDomainState,
+    form: &FormRecord,
+    settings: FormSecuritySettings,
+    email: &str,
+) -> Result<Vec<(String, Map<String, Value>)>, PlatformError> {
+    let mut items = Vec::new();
+    for detail in state.store.list_form_follow_ups(&form.id).await? {
         let is_following = detail
             .followers
             .iter()
-            .any(|f| f.email.eq_ignore_ascii_case(&session.email));
+            .any(|f| f.email.eq_ignore_ascii_case(email));
         if !is_following && !settings.allow_signed_in_visitors_to_see_all_requests {
             continue;
         }
@@ -4470,24 +4620,107 @@ async fn handle_public_follow_up_mine(
             .and_then(|r| r.get("createdAt").and_then(Value::as_str))
             .map(ToString::to_string)
             .unwrap_or_else(|| detail.created_at.to_rfc3339());
-        items.push((
-            last_activity.clone(),
-            json!({
-                "submissionId": detail.submission_id,
-                "recordId": detail.record.record_id,
-                "recordType": detail.record.record_type,
-                "submittedAt": detail.created_at.to_rfc3339(),
-                "lastActivityAt": last_activity,
-                "isFollowing": is_following,
-            }),
-        ));
+        let request = Map::from_iter([
+            ("submissionId".to_string(), json!(detail.submission_id)),
+            ("recordId".to_string(), json!(detail.record.record_id)),
+            ("recordType".to_string(), json!(detail.record.record_type)),
+            (
+                "submittedAt".to_string(),
+                json!(detail.created_at.to_rfc3339()),
+            ),
+            ("lastActivityAt".to_string(), json!(last_activity)),
+            ("isFollowing".to_string(), json!(is_following)),
+        ]);
+        items.push((last_activity, request));
     }
-    items.sort_by(|a, b| b.0.cmp(&a.0));
-    let requests: Vec<Value> = items.into_iter().map(|(_, v)| v).collect();
-    Ok(Json(json!({
-        "signedInAs": session.email,
-        "requests": requests,
-    })))
+    Ok(items)
+}
+
+fn follow_up_record_not_found() -> PlatformError {
+    PlatformError::NotFound("Follow-up record not found.".to_string())
+}
+
+/// What a caller does with the follow-up of a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowUpUse {
+    /// Reads who sent the request, who follows it and what they wrote.
+    Read,
+    /// Replies, or changes who follows it.
+    Change,
+}
+
+/// The follow-up of the incident, alert or scheduled maintenance a form's submission created,
+/// for somebody who may use it so (`FormFollowUp.getForRecord`, `getRecordForChange`): its
+/// record is read with the caller's own permissions, so a record their labels or its privacy
+/// keep from them is not found. Reading takes reading the record's private notes too, and a
+/// change a person who may edit the record.
+async fn staff_follow_up_record(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    record_type: &str,
+    record_id: &str,
+    usage: FollowUpUse,
+) -> Result<FormFollowUpRecord, PlatformError> {
+    let (principal, project_id) = assert_authenticated_project_principal(headers)?;
+    let (record_table, notes_column) =
+        follow_up_target_table_and_column(&canonical_follow_up_type(record_type))
+            .ok_or_else(follow_up_record_not_found)?;
+    let notes_table = format!("{record_table}InternalNote");
+    let may_not_edit = || PlatformError::NotAuthorized(MAY_NOT_EDIT_FOLLOWED_RECORD.to_string());
+    if let Some(pool) = state.store.pg_pool() {
+        let (Some(id), Some(record_model), Some(notes_model)) = (
+            id_of(record_id),
+            find_table(record_table),
+            find_table(&notes_table),
+        ) else {
+            return Err(follow_up_record_not_found());
+        };
+        let props = headers.props()?;
+        let service = dashboard_pg_service(pool, state);
+        let only_id = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        service
+            .find_one_by_id(record_model, id, Some(&only_id), props)
+            .await
+            .map_err(map_db_error)?
+            .ok_or_else(follow_up_record_not_found)?;
+        if usage == FollowUpUse::Read {
+            let of_record = Map::from_iter([(notes_column.to_string(), json!(id.to_string()))]);
+            service
+                .find_by(
+                    notes_model,
+                    of_record,
+                    Some(&only_id),
+                    None,
+                    0,
+                    1,
+                    props,
+                    false,
+                )
+                .await
+                .map_err(map_db_error)?;
+        } else {
+            let may_edit = principal.user_id.is_some()
+                && service
+                    .find_one_updatable_by_id(record_model, id, &only_id, props)
+                    .await
+                    .is_ok_and(|found| found.is_some());
+            if !may_edit {
+                return Err(may_not_edit());
+            }
+        }
+    } else if !principal.may(record_table, DatabaseRequestType::Read) {
+        return Err(follow_up_record_not_found());
+    } else if usage == FollowUpUse::Change
+        && !principal.may(record_table, DatabaseRequestType::Update)
+    {
+        return Err(may_not_edit());
+    }
+    state
+        .store
+        .get_follow_up(record_type, record_id)
+        .await?
+        .filter(|record| record.project_id == project_id)
+        .ok_or_else(follow_up_record_not_found)
 }
 
 async fn staff_follow_up_get(
@@ -4495,13 +4728,14 @@ async fn staff_follow_up_get(
     headers: RequestHeaders,
     Path((record_type, record_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let rec = state
-        .store
-        .get_follow_up(&record_type, &record_id)
-        .await?
-        .filter(|r| r.project_id == project_id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
+    let rec = staff_follow_up_record(
+        &state,
+        &headers,
+        &record_type,
+        &record_id,
+        FollowUpUse::Read,
+    )
+    .await?;
     Ok(Json(json!({ "followUp": rec })))
 }
 
@@ -4526,7 +4760,7 @@ async fn staff_follow_up_reply(
     Path((record_type, record_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_products_on(&form_follow_up_record_products(&record_type))
         .await?;
@@ -4537,12 +4771,14 @@ async fn staff_follow_up_reply(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| PlatformError::BadData("message is required.".to_string()))?;
-    let mut rec = state
-        .store
-        .get_follow_up(&record_type, &record_id)
-        .await?
-        .filter(|r| r.project_id == project_id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
+    let mut rec = staff_follow_up_record(
+        &state,
+        &headers,
+        &record_type,
+        &record_id,
+        FollowUpUse::Change,
+    )
+    .await?;
     rec.replies.push(json!({
         "id": Uuid::new_v4().to_string(),
         "staffUserId": principal.user_id,
@@ -4561,7 +4797,7 @@ async fn staff_follow_up_add_person(
     Path((record_type, record_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_products_on(&form_follow_up_record_products(&record_type))
         .await?;
@@ -4572,12 +4808,14 @@ async fn staff_follow_up_add_person(
         .map(str::trim)
         .filter(|s| s.contains('@'))
         .ok_or_else(|| PlatformError::BadData("Valid email is required.".to_string()))?;
-    let mut rec = state
-        .store
-        .get_follow_up(&record_type, &record_id)
-        .await?
-        .filter(|r| r.project_id == project_id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
+    let mut rec = staff_follow_up_record(
+        &state,
+        &headers,
+        &record_type,
+        &record_id,
+        FollowUpUse::Change,
+    )
+    .await?;
     let follower_id = Uuid::new_v4().to_string();
     let access_token = ou_crypto::generate_password_salt();
     rec.followers.insert(follower_id.clone(), email.to_string());
@@ -4594,66 +4832,22 @@ async fn staff_follow_up_remove_person(
     headers: RequestHeaders,
     Path((record_type, record_id, follower_id)): Path<(String, String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_products_on(&form_follow_up_record_products(&record_type))
         .await?;
     assert_can_write(&principal)?;
-    let mut rec = state
-        .store
-        .get_follow_up(&record_type, &record_id)
-        .await?
-        .filter(|r| r.project_id == project_id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
+    let mut rec = staff_follow_up_record(
+        &state,
+        &headers,
+        &record_type,
+        &record_id,
+        FollowUpUse::Change,
+    )
+    .await?;
     let removed = rec.followers.remove(&follower_id).is_some();
     state.store.upsert_follow_up(rec).await?;
     Ok(Json(
         json!({ "removed": removed, "followerId": follower_id }),
     ))
 }
-
-fn extract_string_array(body: &Value, key: &str) -> Vec<String> {
-    body.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-// ============================================================================
-// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
-// ============================================================================
-
-/// `ScheduledMaintenanceAPI`'s `/generate-note-from-ai/:scheduledMaintenanceId`.
-static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::ScheduledMaintenance),
-        Check::TenantScoped,
-        Check::HoldsAnyOf(
-            &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "EditProjectScheduledMaintenance",
-                "CreateScheduledMaintenanceInternalNote",
-                "CreateScheduledMaintenancePublicNote",
-            ],
-            "You do not have permission to generate notes for this scheduled maintenance.",
-        ),
-    ],
-    "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-);
-
-/// `ScheduledMaintenanceExternalCalendarAPI`'s `/:id/read-now`. The read of
-/// the calendar it then makes with the caller's props is not.
-static EXTERNAL_CALENDAR_READ_NOW: Unserved = Unserved::thrown(
-    &[
-        Check::ProductOn(ProductKey::ScheduledMaintenance),
-        Check::Principal,
-    ],
-    "Reading an external calendar now is not served by this OneUptime server yet.",
-);

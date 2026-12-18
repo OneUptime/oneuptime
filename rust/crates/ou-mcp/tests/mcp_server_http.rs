@@ -6,9 +6,9 @@ use flate2::Compression;
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::UserPermission;
 use ou_mcp::*;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -50,7 +50,7 @@ async fn mint_oauth_token(
         .map_err(|refusal| format!("{refusal:?}"))?;
     let code = state
         .oauth
-        .grant_consent(&req, user_id, project_id, req.scopes.clone(), now)
+        .grant_consent(&req, user_id, project_id, req.scopes.clone(), None, now)
         .await?;
     let tokens = state
         .oauth
@@ -103,7 +103,7 @@ fn build_test_mcp_state(
         project_active: true,
         has_authorize_mcp_permission: true,
         sso_fresh: true,
-        permissions: vec!["ProjectOwner".to_string()],
+        permissions: vec![UserPermission::allow("ProjectOwner")],
     };
     live.upsert(PROJECT, alice.clone());
     live.upsert(CONSENT_PROJECT, alice);
@@ -128,7 +128,7 @@ fn build_test_mcp_state(
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
             key_name: "RO Key".to_string(),
-            permissions: BTreeSet::from(["ProjectMember".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectMember")],
             can_write: false,
             is_master_admin: false,
         },
@@ -138,7 +138,7 @@ fn build_test_mcp_state(
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },

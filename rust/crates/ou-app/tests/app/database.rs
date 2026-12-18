@@ -17,8 +17,8 @@ use ou_billing::{
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{
-    find_table, AccessChange, AccessChangeAnnouncer, DbError, HookRegistryError, InteractionProps,
-    PgHookRegistry,
+    find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
+    InteractionProps, PgHookRegistry,
 };
 use ou_model_hooks::ModelHookDeps;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
@@ -46,12 +46,19 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &ou_domain_incidents::hooks::IncidentsHookDeps::new(false),
     )?;
-    ou_ai::hooks::register_model_hooks(&mut each_crates)?;
+    ou_ai::hooks::register_model_hooks(
+        &mut each_crates,
+        &ou_db_pg::server_products::ServerProductsSource::default(),
+    )?;
     ou_notifications::model_hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::network_parity::register_network_hooks(&mut each_crates)?;
     ou_domain_core::network_rules::register_network_rule_hooks(&mut each_crates)?;
-    ou_domain_core::infra_hooks::register_infra_hooks(&mut each_crates)?;
+    ou_domain_core::infra_hooks::register_infra_hooks(&mut each_crates, None)?;
+    ou_domain_core::probe_work_hooks::register_probe_work_hooks(&mut each_crates, None)?;
+    ou_domain_platform::network_address_names::register_network_address_name_hooks(
+        &mut each_crates,
+    )?;
     each_crates.register_additional(
         "Monitor",
         Arc::new(ou_domain_core::monitors_parity::MonitorLifecycleHooks),
@@ -61,15 +68,26 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
     )?;
+    ou_domain_security::register_model_hooks(
+        &mut each_crates,
+        None,
+        Arc::new(ou_db_pg::NotPortedWorkspaceMessaging),
+    )?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
-    register_telemetry_validation_hooks(&mut each_crates)?;
+    ou_auth::sso_provider_writes::register_sign_in_rule_announcements(
+        &mut each_crates,
+        &AccessChangeRelay::new(),
+    )?;
+    ou_auth::session_audit::register_session_audit_hooks(&mut each_crates)?;
+    register_telemetry_validation_hooks(&mut each_crates, None)?;
     ou_ingest::host_collector::register_model_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
     // The incidents', the on-call policies', the AI models', the chat links',
     // the files', projects' and saved views' and the workflow variables' hooks
     // are Node's too: a person's AI conversations and runs' events are theirs,
     // a chat link is read only as signing in wrote it, and a person's saved
-    // views are theirs but those shared with the project.
+    // views are theirs but those shared with the project. Creating a security playbook run
+    // starts one, as Node's service did: a playbook runs on a case once at a time.
     let tables = app.table_names();
     for table in [
         "IncidentMember",
@@ -80,6 +98,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "AIConversation",
         "AIConversationMessage",
         "AIRunEvent",
+        "ExternalMcpServer",
         "ExternalMcpToolReadOnlyMark",
         "WorkspaceUserAuthToken",
         "File",
@@ -118,9 +137,29 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "NetworkTopologySuppression",
         "NetworkSiteStatusTimeline",
         "VMwareHealthSetting",
+        "VMwareHealthRuleOverride",
+        "VMwareVCenter",
+        "VMwareVCenterConnectionTest",
+        "HostConnectionTest",
+        "HostCredentialProfile",
+        "OpenStackCloud",
+        "OpenStackCloudCheck",
+        "OpenStackCloudConnectionTest",
+        "StorageArrayConnection",
+        "StorageArrayConnectionTest",
+        "XcpNgConnection",
+        "XcpNgConnectionTest",
+        "HostLogSession",
+        "NetworkDeviceDiagnostic",
+        "PacketCapture",
+        "NetworkDeviceLink",
+        "NetworkEndpoint",
+        "NetworkDeviceAutoImportRule",
+        "NetworkAddressName",
         "VideoCallConnection",
         "IncidentVideoCall",
         "AlertVideoCall",
+        "SecurityPlaybookRun",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }
@@ -1147,6 +1186,76 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
         matches!(bad_recording, Err(DbError::BadData(_))),
         "expected BadData for invalid MetricRecordingRule outputMetricName, got {bad_recording:?}"
     );
+
+    // All three kinds of recording rule write into the metric store: none writes a metric of
+    // OneUptime's own, none is emptied, and a name made for one is not another rule's.
+    for (index, table) in [
+        "MetricRecordingRule",
+        "LogRecordingRule",
+        "TraceRecordingRule",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rule_table = find_table(table).ok_or("a recording rule table")?;
+        let definition = json!({
+            "aggregationType": "Count",
+            "sources": [{ "alias": "A", "metricName": "cpu", "aggregationType": "Count" }],
+            "expression": "A",
+        });
+        let row = |fields: Value| {
+            let mut row = fields.as_object().cloned().unwrap_or_default();
+            row.insert("projectId".to_string(), json!(project_id.to_string()));
+            row.insert("name".to_string(), json!("Error rate"));
+            row.insert("definition".to_string(), definition.clone());
+            row
+        };
+        for reserved in [
+            "oneuptime.telemetry.usage.bytes",
+            "OneUptime.Kubernetes.Cost.Total",
+        ] {
+            let refused = svc
+                .create(
+                    rule_table,
+                    row(json!({ "outputMetricName": reserved })),
+                    &props,
+                    Vec::new(),
+                )
+                .await;
+            assert!(
+                matches!(refused, Err(DbError::BadData(_))),
+                "{table} {reserved}: {refused:?}"
+            );
+        }
+        let made = svc
+            .create(rule_table, row(json!({})), &props, Vec::new())
+            .await?
+            .record;
+        let expected = match index {
+            0 => "error_rate".to_string(),
+            other => format!("error_rate_{}", other + 1),
+        };
+        assert_eq!(made["outputMetricName"], json!(expected), "{table}");
+        let id = made["_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or("the rule has an id")?;
+        for cleared in [json!(null), json!("  ")] {
+            let refused = svc
+                .update_one_by_id(
+                    rule_table,
+                    id,
+                    Map::from_iter([("outputMetricName".to_string(), cleared)]),
+                    None,
+                    &props,
+                )
+                .await;
+            assert!(
+                matches!(&refused, Err(DbError::BadData(message)) if message.contains("needs an output metric name")),
+                "{table}: {refused:?}"
+            );
+        }
+    }
 
     let service_table = find_table("Service").ok_or("Service table")?;
     let bad_retention = svc

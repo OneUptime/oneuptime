@@ -86,7 +86,7 @@ Donnez au chart les mots de passe et les clés dont il a besoin sous forme de se
 Chacun de ces paramètres peut aussi venir d'un fichier. Définissez `NAME_FILE` sur le chemin du fichier, comme `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, et OneUptime lit `NAME` dans le fichier, sans les espaces ni les sauts de ligne qui l'entourent :
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` et `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, et les mots de passe de Valkey : `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` et `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, et les mots de passe de Valkey : `VALKEY_PASSWORD` et `VALKEY_SENTINEL_PASSWORD`
 - Les secrets d'e-mail du serveur : `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` et `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` et `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, comme avant

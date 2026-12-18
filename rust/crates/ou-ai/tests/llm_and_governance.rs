@@ -537,7 +537,8 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
             base_url: Some(format!("http://mock-llm.test:{port}/redirect")),
-            model_name: None,
+            // Named: a blank Model Name would ask the server for its list first.
+            model_name: Some("qwen3-32b".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
             azure_api_version: None,
@@ -554,7 +555,8 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
             base_url: Some(format!("http://mock-llm.test:{port}/oversized")),
-            model_name: None,
+            // Named: a blank Model Name would ask the server for its list first.
+            model_name: Some("qwen3-32b".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
             azure_api_version: None,
@@ -572,7 +574,8 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
             base_url: Some(format!("http://mock-llm.test:{port}/error500")),
-            model_name: None,
+            // Named: a blank Model Name would ask the server for its list first.
+            model_name: Some("qwen3-32b".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
             azure_api_version: None,
@@ -1041,7 +1044,7 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
         format_args!("ghp_1234567890{} ", "abcdefghij".repeat(3)),
         "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop ",
         "alice@example.com 8.8.8.8 10.0.0.12 127.0.0.1 ",
-        "SSN 123-45-6789 card 4532-0151-1283-0366 ",
+        "SSN 536-22-8731 card 4532-0151-1283-0366 ",
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== ",
         "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
     );
@@ -1059,6 +1062,9 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
     assert!(red.text.contains("[redacted-private-key]"));
     assert!(red.text.contains("[redacted-ssn]"));
     assert!(red.text.contains("[redacted-card]"));
+    // A placeholder is no Social Security number to Data Security's detectors, so it is kept.
+    let placeholder = ToolResultSerializer::redact("SSN 123-45-6789");
+    assert_eq!(placeholder.text, "SSN 123-45-6789");
 
     let sec_obs = ToolResultSerializer::redact_with_options(
         "alice@example.com 8.8.8.8 password=secret",

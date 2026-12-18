@@ -7,6 +7,9 @@ use ou_auth::HttpProtocol;
 use ou_config::{js, ConfigWarning, EnvSource};
 use std::fmt;
 
+/// Node's `parseIntEnvVar`, which `ou_config` keeps for every reader.
+pub use ou_config::parse_int_env_var;
+
 /// What `config.example.env` and the quickstart ship in both custom domain
 /// CNAME settings (Node's `SHIPPED_CNAME_RECORD_PLACEHOLDER`), a name no
 /// installation answers at.
@@ -15,9 +18,6 @@ pub const SHIPPED_CNAME_RECORD_PLACEHOLDER: &str = "oneuptime.yourcompany.com";
 /// What the server says of its version when `APP_VERSION` is not set
 /// (Node's `AppVersion`).
 pub const UNKNOWN_VERSION: &str = "unknown";
-
-/// JavaScript's `Number.MAX_SAFE_INTEGER`.
-const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// What a server knows of itself that the core routes' settings start from.
 #[derive(Clone)]
@@ -31,6 +31,60 @@ pub struct ServerSettings {
 impl fmt::Debug for ServerSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerSettings").finish_non_exhaustive()
+    }
+}
+
+/// What the core routes alone read of a server's settings, as Node read
+/// them, with Node's warnings: how the codes that verify a person's email,
+/// phone and other notification methods work (`NOTIFICATION_VERIFICATION_*`),
+/// and how many checked monitors the Free plan has
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, which the platform's routes
+/// read through the same [`ou_config::free_plan_active_monitor_limit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreLimits {
+    /// How long a code lasts, in minutes (15, from 1).
+    pub verification_code_expiry_minutes: i64,
+    /// How many wrong codes a method takes before it is locked (5, from 1).
+    pub verification_max_attempts: u32,
+    /// How long before a code can be sent again, in seconds (60, from 1).
+    pub verification_resend_cooldown_seconds: i64,
+    /// How many checked monitors a Free plan project may have (10, from 0).
+    pub free_plan_active_monitor_limit: u64,
+}
+
+impl CoreLimits {
+    /// The limits `env` sets, with a warning in `warnings` for each value
+    /// Node would warn of.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let expiry_minutes = parse_int_env_var(
+            env,
+            "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
+            15,
+            1,
+            warnings,
+        );
+        let max_attempts = parse_int_env_var(
+            env,
+            "NOTIFICATION_VERIFICATION_MAX_ATTEMPTS",
+            5,
+            1,
+            warnings,
+        );
+        let resend_cooldown_seconds = parse_int_env_var(
+            env,
+            "NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS",
+            60,
+            1,
+            warnings,
+        );
+        Self {
+            verification_code_expiry_minutes: whole(expiry_minutes),
+            verification_max_attempts: u32::try_from(max_attempts).unwrap_or(u32::MAX),
+            verification_resend_cooldown_seconds: whole(resend_cooldown_seconds),
+            free_plan_active_monitor_limit: ou_config::free_plan_active_monitor_limit(
+                env, warnings,
+            ),
+        }
     }
 }
 
@@ -53,7 +107,13 @@ impl CoreDomainConfig {
     /// - `BILLING_ENABLED`, exactly `true`, and
     ///   `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` (10, from 0);
     /// - the `NOTIFICATION_VERIFICATION_*` codes' expiry (15 minutes),
-    ///   attempts (5) and resend cooldown (60 seconds).
+    ///   attempts (5) and resend cooldown (60 seconds);
+    /// - the Slack and Microsoft Teams apps' settings (`SLACK_APP_*`,
+    ///   `MICROSOFT_TEAMS_APP_*`, `MICROSOFT_TEAMS_CLOUD`), with
+    ///   `ENCRYPTION_SECRET`, which their health entries are marked with;
+    /// - how the server was installed (`INSTALLED_WITH`, `POD_NAME`,
+    ///   `KUBERNETES_SERVICE_HOST`), whose backup steps the setup
+    ///   checklist's Backups step opens.
     ///
     /// Whether master admins must sign in with two-factor authentication is
     /// no setting: it is read from `GlobalConfig` whenever it is asked, as
@@ -68,9 +128,7 @@ impl CoreDomainConfig {
             cname_record_target_of(env.get("STATUS_PAGE_CNAME_RECORD"), host);
         let form_cname_record = set(env.get("FORM_CNAME_RECORD"))
             .map_or_else(|| status_page_cname_record.clone(), ToString::to_string);
-        let at_least_one = |name: &str, default: u64, warnings: &mut Vec<ConfigWarning>| {
-            parse_int_env_var(env, name, default, 1, warnings)
-        };
+        let limits = CoreLimits::from_env(env, warnings);
         let previous_encryption_secret = env
             .previous_encryption_secret()
             .filter(|previous| *previous != server.encryption_secret);
@@ -83,29 +141,10 @@ impl CoreDomainConfig {
             dashboard_cname_record: cname_record_target_of(env.get("DASHBOARD_CNAME_RECORD"), host),
             status_page_cname_record,
             form_cname_record,
-            verification_code_expiry_minutes: whole(at_least_one(
-                "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
-                15,
-                warnings,
-            )),
-            verification_max_attempts: u32::try_from(at_least_one(
-                "NOTIFICATION_VERIFICATION_MAX_ATTEMPTS",
-                5,
-                warnings,
-            ))
-            .unwrap_or(u32::MAX),
-            verification_resend_cooldown_seconds: whole(at_least_one(
-                "NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS",
-                60,
-                warnings,
-            )),
-            free_plan_active_monitor_limit: parse_int_env_var(
-                env,
-                "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
-                10,
-                0,
-                warnings,
-            ),
+            verification_code_expiry_minutes: limits.verification_code_expiry_minutes,
+            verification_max_attempts: limits.verification_max_attempts,
+            verification_resend_cooldown_seconds: limits.verification_resend_cooldown_seconds,
+            free_plan_active_monitor_limit: limits.free_plan_active_monitor_limit,
             billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, warnings),
             server_version: set(env.get("APP_VERSION"))
                 .unwrap_or(UNKNOWN_VERSION)
@@ -123,6 +162,14 @@ impl CoreDomainConfig {
             update_channel: ou_workers::update_check::ReleaseChannel::from_setting(
                 env.get("UPDATE_CHANNEL"),
             ),
+            slack_app: ou_notifications::workspace_app_health::SlackAppSettings::from_lookup(
+                |name| env.get(name).map(str::to_string),
+            ),
+            microsoft_teams_app:
+                ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::from_lookup(
+                    |name| env.get(name).map(str::to_string),
+                ),
+            install_kind: ou_config::setup::InstallKind::from_env(env),
         }
     }
 }
@@ -198,45 +245,4 @@ fn is_ipv4_address(text: &str) -> bool {
         && groups.iter().all(|group| {
             (1..=3).contains(&group.len()) && group.bytes().all(|b| b.is_ascii_digit())
         })
-}
-
-/// Node's `parseIntEnvVar(name, default, { min })`: plain decimal digits,
-/// with an optional `-` and JavaScript's spaces around them, for a safe
-/// integer from `min` up. Unset or blank is `default`; anything else keeps
-/// `default`, with Node's warning.
-pub fn parse_int_env_var(
-    env: &EnvSource,
-    name: &str,
-    default: u64,
-    min: u64,
-    warnings: &mut Vec<ConfigWarning>,
-) -> u64 {
-    let Some(raw) = env.get(name).filter(|raw| !js::trim(raw).is_empty()) else {
-        return default;
-    };
-    let trimmed = js::trim(raw);
-    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
-    let reason = if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        format!("expected an integer >= {min}")
-    } else {
-        let safe = trimmed
-            .parse::<i64>()
-            .ok()
-            .filter(|value| value.unsigned_abs() <= MAX_SAFE_INTEGER);
-        match safe {
-            None => "integer is out of safe range".to_string(),
-            Some(value) if value < 0 || value.unsigned_abs() < min => {
-                format!("must be at least {min}")
-            }
-            Some(value) => return value.unsigned_abs(),
-        }
-    };
-    ou_config::record_invalid_setting(name);
-    warnings.push(ConfigWarning {
-        key: name.to_string(),
-        message: format!(
-            "Invalid environment variable {name}=\"{raw}\" ({reason}). Falling back to default {default}."
-        ),
-    });
-    default
 }

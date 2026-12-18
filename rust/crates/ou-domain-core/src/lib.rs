@@ -2,13 +2,24 @@
 //! Wave 2 (`#13740` — Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
+pub mod account_emails;
+pub mod app_platforms;
 pub mod billing_projects;
 pub mod cloud_budgets;
+pub mod cloud_cost_groups;
 pub mod cloud_cost_reports;
 pub mod cloud_costs;
+pub mod cloud_host_links;
 pub mod cloud_parity;
+pub mod cloud_reads;
 pub mod cloud_savings;
+pub mod cloud_streams;
+pub mod cloud_tags;
+pub mod custom_domain_certificates;
+pub mod custom_domain_routes;
 pub mod custom_domains;
+pub mod device_management;
+pub mod device_monitors;
 pub mod file_uploads;
 pub mod files_settings;
 pub mod github;
@@ -17,22 +28,41 @@ pub mod hooks;
 pub mod infra_hooks;
 pub mod infra_inventory;
 pub mod infra_jobs;
+pub mod kubernetes_views;
 pub mod live_clients;
+pub mod monitor_status_hooks;
 pub mod monitors_parity;
 pub mod monitors_probes;
+pub mod network_alert_policy_engine;
+pub mod network_controller;
+pub mod network_controller_device_add;
+pub mod network_endpoints;
+pub mod network_import;
 pub mod network_inventory;
+pub mod network_mac_learning;
+pub mod network_manufacturer;
+pub mod network_naming;
 pub mod network_parity;
+pub mod network_rule_matching;
 pub mod network_rules;
+pub mod network_site_assignment;
+pub mod network_site_rollup;
 pub mod not_served;
+pub mod openstack_notices;
 pub mod pg_store;
+pub mod probe_pending_work;
 pub mod probe_valkey;
+pub mod probe_work_hooks;
+pub mod product_feedback;
 pub mod project_defaults;
 pub mod projects;
 pub mod reauthentication;
 pub mod server_config;
 pub mod shown_image_access;
+pub(crate) mod sign_in_clearing;
 pub mod state;
 pub mod telemetry_ingestion_budget;
+pub mod telemetry_ingestion_budget_metrics;
 pub mod telemetry_usage;
 pub mod users;
 pub mod welcome_checklist;
@@ -40,11 +70,11 @@ pub mod welcome_checklist;
 pub use custom_domains::{
     CustomDomainCertificateRow, CustomDomainCertificateStatus, CustomDomainDnsCheckResult,
     CustomDomainVerificationResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
-    LiveDnsChecker, LiveDnsResolver, LiveDomainVerifier,
+    LiveDnsResolver, LiveDomainVerifier,
 };
 pub use github::{
-    ConnectCallbackError, GitHubCommandSurface, GitHubCommandType, GitHubWebhookHandlingResult,
-    LiveGitHubClient, ParsedGitHubCommand, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
+    CodeHostWebhookProvider, CodeWebhookHandler, ConnectCallbackError, GitHubWebhookHandlingResult,
+    LiveGitHubClient, VerifiedCodeHostDelivery, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
 pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;
@@ -58,18 +88,17 @@ pub use server_config::ServerSettings;
 pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, AutoImportRuleRecord,
     ChannelStore, CloudConnectionClient, CloudConnectionRecord, CloudEndpointSuggestion,
-    ControllerProber, CoreDomainConfig, CoreDomainState, CoreStore, CustomDomainKind,
-    CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
-    CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker, DnsVerificationOutcome,
-    DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
+    CommunityEditionFeatures, ControllerProber, CoreDomainConfig, CoreDomainState, CoreStore,
+    CustomDomainKind, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
+    CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsVerificationOutcome, DomainRecord,
+    DomainVerifier, EnterpriseFeatures, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
     GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
-    GitHubPullRequestTrackUpdate, GitHubUserInstallation, GlobalConfigState, GlobalConfigStore,
-    GlobalProbeMove, GlobalRunnerRecord, HostLogSessionRecord, HostRecord,
-    InMemoryAiQueryConverter, InMemoryCloudConnectionClient, InMemoryControllerProber,
-    InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier, InMemoryGitHubClient,
-    InMemoryProbeNotifier, InMemorySslOrderer, LegacyChecklistCounts, MemberOnboardingState,
-    MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord, MonitorStatusRecord,
-    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
+    GitHubUserInstallation, GlobalConfigState, GlobalConfigStore, GlobalProbeMove,
+    GlobalRunnerRecord, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
+    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore,
+    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, LegacyChecklistCounts,
+    MemberOnboardingState, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
+    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
     MonitorTemplateChangeSettings, MonitorTemplateRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
     NetworkSiteRecord, NotificationChannelRecord, NotificationDeletionImpact,
@@ -77,9 +106,9 @@ pub use state::{
     ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
     ProjectStore, ProjectTelemetryLimits, ProjectWelcomeChecklistRow, PushDeviceRecord,
     ResourceAiAgentRecord, SeriesOpenRecord, ServerAlertDestination, ServerEmailLogEntry,
-    SettingsStore, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
-    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator,
-    UserWebAuthnCredential, VerificationChannelKind, WelcomeChecklistMutation,
+    SettingsStore, StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord,
+    TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential,
+    VerificationChannelKind, WelcomeChecklistMutation, HELP_AND_SUPPORT_FEATURE,
 };
 
 use axum::body::Bytes;
@@ -292,11 +321,13 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(projects::routes())
         .merge(users::routes_without_webauthn())
         .merge(files_settings::routes())
+        .merge(custom_domain_routes::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
         .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
         .merge(guided_setup_run::routes())
+        .merge(product_feedback::routes())
         .merge(telemetry_usage::routes())
         .merge(telemetry_ingestion_budget::routes());
     Router::new()
@@ -310,11 +341,13 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(projects::routes())
         .merge(users::routes())
         .merge(files_settings::routes())
+        .merge(custom_domain_routes::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
         .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
         .merge(guided_setup_run::routes())
+        .merge(product_feedback::routes())
         .merge(telemetry_usage::routes())
         .merge(telemetry_ingestion_budget::routes())
 }
@@ -469,12 +502,23 @@ pub(crate) fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, D
 
 /// Requires an interactive authenticated human user (rejects anonymous with 401 and API keys with 422).
 pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<String, DomainError> {
+    assert_authenticated_user_as(props, USER_SESSION_REQUIRED_MESSAGE)
+}
+
+/// [`assert_authenticated_user`], telling a caller that is no person - an API
+/// key - the route's own `not_a_user_message` (Node's
+/// `CommonAPI.assertAuthenticatedUser(props, notAUserMessage)`). No
+/// credentials at all is still the 401 its client refreshes a session on.
+pub(crate) fn assert_authenticated_user_as(
+    props: &InteractionProps,
+    not_a_user_message: &str,
+) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
     props
         .user_id
         .clone()
         .filter(|u| props.user_type != UserType::Api && !u.trim().is_empty())
-        .ok_or_else(|| DomainError::NotAuthorized(USER_SESSION_REQUIRED_MESSAGE.to_string()))
+        .ok_or_else(|| DomainError::NotAuthorized(not_a_user_message.to_string()))
 }
 
 /// Requires a signed-in human member of `project_id` (Node's
@@ -741,8 +785,10 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 }
 
 /// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
-/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`) and
-/// the cost reports' (`cloud_cost_reports`).
+/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`),
+/// the cost reports' (`cloud_cost_reports`), the cost groups' (`cloud_cost_groups`), the
+/// required tags' (`cloud_tags`) and the telemetry ingestion budgets' metrics
+/// (`telemetry_ingestion_budget_metrics`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -751,4 +797,7 @@ pub fn register_executors(
     cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
     cloud_cost_reports::register_executors(registry, deps);
+    cloud_cost_groups::job::register_executors(registry, deps);
+    cloud_tags::register_executors(registry, deps);
+    telemetry_ingestion_budget_metrics::register_executors(registry, deps);
 }

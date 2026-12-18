@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey does not answer
 
-Valkey holds the background job queues and the live updates. While it does not answer, background jobs and live updates stop. When the queues run on a Valkey of their own (`VALKEY_QUEUE_HOST`, or `valkey.queue.enabled` in the Helm values), the finding says **Queue Valkey**, and telemetry ingestion and probe updates stop too. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
+Valkey holds OneUptime's cache, its rate limit counters and its locks, and carries the live updates. While it does not answer, live updates stop, and so does what needs a counter or a lock. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-The last command answers `PONG` when Valkey works. Run `npm start` to start it again. With your own Valkey, check that `VALKEY_HOST` and `VALKEY_QUEUE_HOST` in `config.env` name it, and that the server can reach it.
+The last command answers `PONG` when Valkey works. Run `npm start` to start it again. With your own Valkey, check that `VALKEY_HOST` in `config.env` names it, and that the server can reach it.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-There is a `my-oneuptime-valkey-queue-0` pod only with `valkey.queue.enabled`. `OOMKilled` in `kubectl describe pod`: raise `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` for the queue Valkey), then run `helm upgrade`.
+`OOMKilled` in `kubectl describe pod`: raise `valkey.master.resources.limits.memory`, then run `helm upgrade`.
 :::
 
 ## PostgreSQL health
@@ -172,7 +172,7 @@ See which containers hold connections, in what state, and the queries that have 
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If OneUptime needs more connections, set `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` higher than 20, its default, keeping every container's pool within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`). Then run `npm start`.
+If OneUptime needs more connections, set `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` higher than 50, its default, keeping every container's pool within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`). Then run `npm start`.
 @tab Kubernetes
 See which pods hold connections, in what state, and the queries that have run longest:
 
@@ -406,7 +406,7 @@ Start the replica, or fix its address, then run `helm upgrade`. To stop using it
 
 ### PostgreSQL session settings
 
-OneUptime asks PostgreSQL for `lock_timeout` and `jit=off` when it connects. A connection pooler in front of PostgreSQL, such as your own PgBouncer, dropped them, so a query can wait for a lock without end.
+With `DATABASE_LOCK_TIMEOUT_MS` and `DATABASE_DISABLE_JIT` set, OneUptime asks PostgreSQL for `lock_timeout` and `jit=off` when it connects. A connection pooler in front of PostgreSQL, such as your own PgBouncer, dropped them, so a query can wait for a lock without end.
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ Raise `VALKEY_MAX_MEMORY` in `config.env` (`2gb` when empty), then run `npm star
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Raise `valkey.master.resources.limits.memory` (Valkey's `maxmemory` is a share of it), or set `valkey.maxmemory`. To keep the queues apart from the cache, set `valkey.queue.enabled: true`. Then run `helm upgrade`.
+Raise `valkey.master.resources.limits.memory` (Valkey's `maxmemory` is a share of it), or set `valkey.maxmemory`. Then run `helm upgrade`.
 :::
 
 ### Valkey key evictions
@@ -564,13 +564,9 @@ A full volume: raise `valkey.master.persistence.size`, then run `helm upgrade`.
 
 ### Valkey restarted
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+Valkey restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty. No queued job is lost, as OneUptime's queues are in PostgreSQL. The caches, rate limit counters and locks Valkey held, OneUptime makes again as it goes, so the fix is to find why it restarted.
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
-
-With the queues on a Valkey of their own (`VALKEY_QUEUE_HOST`, or `valkey.queue.enabled` on Kubernetes), each Valkey is checked under its own finding: `valkey-restarted` for the main Valkey, and `valkey-restarted-queue` for the queue Valkey. The main Valkey then holds no queued job, so when it comes back empty its finding says what was lost instead: push notifications whose delivery OneUptime had not checked yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches. OneUptime makes these again as it goes, so its fix is to find why it restarted. The queue Valkey keeps its jobs only with an append-only file of its own, as below.
-
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+Valkey can keep what it holds across a restart, at a cost: it writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
-
-For a queue Valkey of your own (`VALKEY_QUEUE_HOST`), set `appendonly yes` in its configuration instead: `VALKEY_APPEND_ONLY` is for the Valkey Docker Compose runs only.
+To keep what Valkey holds across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-The queue Valkey (`valkey.queue.enabled`) keeps an append-only file unless `valkey.queue.master.persistence.enabled` is `false`: set it to `true` and run `helm upgrade`, deleting its StatefulSet first in the same way (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). For a queue Valkey of your own (`externalValkey.queue`), set `appendonly yes` in its configuration.
+To keep what Valkey holds across a restart, set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse health
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetry refused
 
-OneUptime refuses telemetry it cannot keep up with, and tells senders to retry later. It refuses every project's telemetry while its queue Valkey is using more than `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its memory, and one project's kind of telemetry while more than `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches of it wait. Monitors keep checking either way.
+OneUptime refuses telemetry it cannot keep up with, and tells senders to retry later. It refuses every project's telemetry while Valkey is using more than `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its memory, and one project's kind of telemetry while more than `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches of it wait. Monitors keep checking either way.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-For every project: raise `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` for a queue Valkey of its own), then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `telemetry.projectQueueLimit`. Then run `helm upgrade`.
+For every project: raise `valkey.master.resources.limits.memory`, then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `telemetry.projectQueueLimit`. Then run `helm upgrade`.
 :::
 
 ### Clocks disagree

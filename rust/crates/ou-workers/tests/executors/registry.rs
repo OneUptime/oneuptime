@@ -294,6 +294,10 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         executed,
         CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len() - RUN_BY_A_DOMAIN_CRATE.len()
     );
-    assert_eq!(startup_count, 8);
+    // The catalog's other two start-up jobs are domain crates' (`RUN_BY_A_DOMAIN_CRATE`):
+    // `CoreSSL:EnsurePrimaryHostCertificate` orders `HOST`'s certificate and is
+    // `ou_domain_core`'s, and `TelemetryException:MergeBackExceptionsSplitByFailedLookups`
+    // merges back what a failed lookup split and is `ou_telemetry_jobs`'.
+    assert_eq!(startup_count, 6);
     Ok(())
 }

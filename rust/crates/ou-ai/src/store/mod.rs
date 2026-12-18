@@ -19,10 +19,10 @@ pub use pipelines::{
     AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
     AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
-    CodeFixExceptionDetails, CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
-    ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    PullRequestRecord, RepositoryRunnerDecision, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
+    CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
+    CreateConversationMessageInput, PullRequestRecord, RepositoryRunnerDecision,
+    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
     CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 pub use pipelines_memory::InMemoryAiPipelinesStore;
@@ -307,6 +307,32 @@ pub trait LlmProviderStore: Send + Sync + fmt::Debug {
     /// Every provider marked global, a project's included (`{ isGlobalLlm: true }`): what
     /// Settings → AI lists as the shared providers.
     async fn global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError>;
+
+    /// The project's own provider (`LlmProviderService.getProjectOwnedLlmProvider`): its
+    /// default, else another of its own - the oldest, where the store knows when each was
+    /// added, as [`pg::PgAiStore`] does; else the first of [`Self::project_providers`].
+    async fn project_owned_provider(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<LlmProviderRecord>, DbError> {
+        if let Some(provider) = self.project_default_provider(project_id).await? {
+            return Ok(Some(provider));
+        }
+        Ok(self.project_providers(project_id).await?.into_iter().next())
+    }
+}
+
+/// The provider a coding agent's calls use (`getLlmProviderForMeteredAgentPath`): the
+/// project's own ([`LlmProviderStore::project_owned_provider`]), else a global provider no
+/// project owns.
+pub async fn provider_for_metered_agent_path(
+    store: &dyn LlmProviderStore,
+    project_id: Uuid,
+) -> Result<Option<LlmProviderRecord>, DbError> {
+    match store.project_owned_provider(project_id).await? {
+        Some(provider) => Ok(Some(provider)),
+        None => store.unowned_global_provider().await,
+    }
 }
 
 /// The provider a project's AI uses (`LlmProviderService.getLLMProviderForProject`): its

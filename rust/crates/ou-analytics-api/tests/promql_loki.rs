@@ -1916,3 +1916,143 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
 
     Ok(())
 }
+
+/// A query may hold letters of more than one byte anywhere: it is refused as Prometheus refuses
+/// it, wherever a keyword could stand.
+#[test]
+fn promql_with_other_letters_in_it_is_refused() {
+    for query in [
+        "up €",
+        "up o€",
+        "up an€ up",
+        "up unles€ up",
+        "sum €(up)",
+        "sum b€ (job) (up)",
+        "sum(up) withou€ (job)",
+        "up == boo€ 1",
+        "up * ignorin€ (job) up",
+        "up * on (job) group_lef€ up",
+        "up offse€ 5m",
+        "привет",
+        "é",
+    ] {
+        assert!(parse_promql(query).is_err(), "{query}");
+    }
+    assert!(parse_promql("up{city=\"Zürich\"} > bool 1 or sum by (job) (up)").is_ok());
+}
+
+/// `CompatibleQueryRateLimit`: each project's Prometheus- and Loki-compatible queries are
+/// counted a minute, per API, from the counter every server shares; past the limit a query is
+/// refused 429 with `Retry-After`, in the API's own shape - Prometheus' error envelope,
+/// unavailable for now, or Loki's plain text - before ClickHouse is asked anything. Another
+/// project, and the project's other API, are not refused.
+#[tokio::test]
+async fn a_projects_compatible_queries_are_held_to_a_rate() -> Result<(), Box<dyn std::error::Error>>
+{
+    use ou_analytics_api::compatible_query_limit::{
+        CompatibleQueryRateLimit, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+    };
+    use ou_security::{InMemoryRateLimitStore, ManualClock};
+    use std::sync::Arc;
+
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let clock = Arc::new(ManualClock::new(1_700_000_000_000));
+    let limit = Arc::new(CompatibleQueryRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::with_clock(clock.clone())),
+        3,
+    ));
+    assert_eq!(limit.request_limit_per_minute(), 30);
+    let state = Arc::new((*mock.state()?).clone().with_compatible_query_limit(limit));
+    let router = ou_analytics_api::analytics_router(state);
+    let other_project = [
+        ("tenantid", "33333333-3333-3333-3333-333333333333"),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // Three queries a minute, on any of the API's routes.
+    for path in [
+        "/prometheus/api/v1/labels",
+        "/prometheus/api/v1/status/buildinfo",
+        "/prometheus/api/v1/rules",
+    ] {
+        let (status, body) = send_json(&router, Method::GET, path, &owner_headers(), None).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+    let asked = mock.request_count();
+    for path in [
+        "/prometheus/api/v1/query?query=up",
+        "/prometheus/api/v1/labels",
+    ] {
+        let (status, headers, body) =
+            common::send_json_with_headers(&router, Method::GET, path, &owner_headers(), None)
+                .await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({
+                "status": "error",
+                "errorType": "unavailable",
+                "error": COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+            })
+        );
+        let retry_after: u64 = headers
+            .get("retry-after")
+            .ok_or("no Retry-After")?
+            .to_str()?
+            .parse()?;
+        assert!((1..=60).contains(&retry_after));
+    }
+    // Refused before ClickHouse is asked anything.
+    assert_eq!(mock.request_count(), asked);
+
+    // Another project, and the same project's logs, have their own counts.
+    let (status, _) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/rules",
+        &other_project,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    for _ in 0..3 {
+        let (status, _) = send_json(
+            &router,
+            Method::GET,
+            "/loki/loki/api/v1/status/buildinfo",
+            &owner_headers(),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, headers, body) = common::send_json_with_headers(
+        &router,
+        Method::GET,
+        "/loki/loki/api/v1/labels",
+        &owner_headers(),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body, format!("{COMPATIBLE_QUERY_TOO_MANY_MESSAGE}\n"));
+    assert!(headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/plain")));
+    assert!(headers.contains_key("retry-after"));
+
+    // The next minute is the project's again.
+    clock.advance_ms(60_000);
+    let (status, _) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/rules",
+        &owner_headers(),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}

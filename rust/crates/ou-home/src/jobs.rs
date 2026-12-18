@@ -2,9 +2,18 @@
 
 use crate::assets::IndexNowSender;
 use crate::server::HomeState;
+use ou_runtime::app_metrics::cron::{record_run, Outcome, Runner};
 use ou_runtime::ShutdownSignal;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The jobs' names, as Node's BasicCron ran them and the Monitor OneUptime page counts them
+/// (`oneuptime.cron.run.count`, `cron.runner` `node_cron`).
+pub const UPDATE_BLOG_JOB: &str = "Home:UpdateBlog";
+/// See [`UPDATE_BLOG_JOB`].
+pub const FETCH_GITHUB_STARS_JOB: &str = "Home:FetchGitHubStars";
+/// See [`UPDATE_BLOG_JOB`].
+pub const FETCH_GITHUB_STATS_JOB: &str = "Home:FetchGitHubStats";
 
 /// Default production interval for `Home:UpdateBlog` (`EVERY_THREE_HOURS`).
 pub const PROD_BLOG_SYNC_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
@@ -54,8 +63,25 @@ impl Default for HomeJobsConfig {
     }
 }
 
-/// Executes one `UpdateBlog` cycle (`git pull`, cache clear, feed cache invalidation, IndexNow notice).
+/// Executes one `UpdateBlog` cycle (`git pull`, cache clear, feed cache invalidation, IndexNow
+/// notice), counted as a run of [`UPDATE_BLOG_JOB`]: an error when the pull failed, as Node's
+/// job failed then.
 pub async fn run_blog_sync_once(
+    state: &HomeState,
+    indexnow_sender: Option<&IndexNowSender>,
+) -> Result<usize, String> {
+    let started = Instant::now();
+    let result = sync_blog(state, indexnow_sender).await;
+    let outcome = if result.is_ok() {
+        Outcome::Success
+    } else {
+        Outcome::Error
+    };
+    record_run(UPDATE_BLOG_JOB, Runner::Timer, outcome, started.elapsed());
+    result
+}
+
+async fn sync_blog(
     state: &HomeState,
     indexnow_sender: Option<&IndexNowSender>,
 ) -> Result<usize, String> {
@@ -72,10 +98,25 @@ pub async fn run_blog_sync_once(
 }
 
 /// Executes one `FetchGitHubStars` + `FetchGitHubStats` refresh cycle; a failed refresh is
-/// logged and never stops the other.
+/// logged and never stops the other. Each is counted as a run of its job, a success either
+/// way, as Node's logged its failure and carried on.
 pub async fn run_github_stats_once(state: &HomeState, api_base: &str) {
+    let started = Instant::now();
     let stars = state.github_stats.refresh_stars(api_base).await.map(drop);
+    record_run(
+        FETCH_GITHUB_STARS_JOB,
+        Runner::Timer,
+        Outcome::Success,
+        started.elapsed(),
+    );
+    let started = Instant::now();
     let stats = state.github_stats.refresh_stats(api_base).await;
+    record_run(
+        FETCH_GITHUB_STATS_JOB,
+        Runner::Timer,
+        Outcome::Success,
+        started.elapsed(),
+    );
     for (job, result) in [("FetchGitHubStars", stars), ("FetchGitHubStats", stats)] {
         if let Err(err) = result {
             tracing::debug!("{job}: {err}");
@@ -146,6 +187,7 @@ mod tests {
     use crate::server::HomeServerConfig;
     use crate::test_support::joined;
     use axum::{http::HeaderValue, routing::get, Json, Router};
+    use ou_runtime::app_metrics::cron;
     use ou_runtime::{ShutdownController, StartupGate};
     use serde_json::json;
     use std::process::Command;
@@ -209,9 +251,21 @@ mod tests {
             ctrl.subscribe(),
             ctrl.subscribe(),
         );
-        // The job's first pull runs at once; its fetch is what moves `origin/main`.
+        let runs = |job: &str, outcome: &str| {
+            cron::RUN_COUNT.sum_of(&[
+                ("cron.job", job),
+                ("cron.runner", "node_cron"),
+                ("outcome", outcome),
+            ])
+        };
+        // The job's first pull runs at once; its fetch is what moves `origin/main`. The GitHub
+        // refreshes run at once too, and a shutdown before their first run would leave nothing
+        // of theirs to count: both are waited for.
         for _ in 0..200 {
-            if git(&work, &["rev-parse", "origin/main"])? == remote_head {
+            let refreshed = [FETCH_GITHUB_STARS_JOB, FETCH_GITHUB_STATS_JOB]
+                .iter()
+                .all(|job| runs(job, "success") + runs(job, "error") >= 1.0);
+            if refreshed && git(&work, &["rev-parse", "origin/main"])? == remote_head {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -223,11 +277,20 @@ mod tests {
             joined(handle).await?;
         }
         assert_eq!(git(&work, &["rev-parse", "HEAD"])?, local_head);
+        // Counted as Node counted them: the pull that failed an error, the GitHub refreshes
+        // that could not reach GitHub, which carry on, successes.
+        let failed_pulls = runs(UPDATE_BLOG_JOB, "error");
+        assert!(failed_pulls >= 1.0);
+        for job in [FETCH_GITHUB_STARS_JOB, FETCH_GITHUB_STATS_JOB] {
+            assert!(runs(job, "success") >= 1.0, "{job}");
+            assert_eq!(runs(job, "error"), 0.0, "{job}");
+        }
         let err = run_blog_sync_once(&state, None)
             .await
             .err()
             .ok_or("a diverged pull succeeded")?;
         assert!(err.starts_with("git pull exited"), "{err}");
+        assert_eq!(runs(UPDATE_BLOG_JOB, "error"), failed_pulls + 1.0);
         Ok(())
     }
 

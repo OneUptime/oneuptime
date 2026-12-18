@@ -3,6 +3,12 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
+use ou_db_pg::DbError;
+use ou_runtime::app_metrics::automation::{
+    WORKFLOW_COMPONENT_COUNT, WORKFLOW_COMPONENT_DURATION, WORKFLOW_RUN_COUNT,
+    WORKFLOW_RUN_DURATION,
+};
 use ou_workflow::engine::{
     DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
     RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
@@ -15,8 +21,8 @@ use ou_workflow::{
     ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
     InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, ResumeState,
     WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph,
-    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStore,
-    WorkflowVariable,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceWarning,
+    WorkflowStore, WorkflowVariable,
 };
 use ou_workflow::{
     PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowQueue, WORKFLOW_QUEUE_NAME,
@@ -77,6 +83,7 @@ fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
         started_by_user_id: None,
         caller_run_as: None,
         timeout_ms: None,
+        fail_on_unresolved_references: false,
     }
 }
 
@@ -569,6 +576,77 @@ async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestRe
     Ok(())
 }
 
+/// OneUptime Cloud, where the project has no card on file.
+#[derive(Debug)]
+struct NoCardOnFile;
+
+#[async_trait]
+impl TrialFeatureGate for NoCardOnFile {
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    async fn may_use(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn a_trial_without_a_card_does_not_run_a_workflow_that_calls_out() -> TestResult {
+    let calls_out = workflow(
+        "calls-out",
+        vec![
+            node("t", "manual", json!({})),
+            node("j", "javascript", json!({ "code": "return {};" })),
+        ],
+        vec![edge("t", "out", "j")],
+    );
+    let logs_only = workflow(
+        "logs-only",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "text": "ran" })),
+        ],
+        vec![edge("t", "out", "l")],
+    );
+    let (engine, store) = engine_with(vec![calls_out, logs_only]);
+    let engine = engine.with_trial_gate(Arc::new(NoCardOnFile));
+    let held_back = TrialHeldBackFeature::Workflows.held_back_message();
+
+    // A queued run stops before its first step, and its log says what would let it run.
+    store
+        .save_log(log_record("queued", "calls-out", WorkflowStatus::Scheduled))
+        .await?;
+    let mut run = request("calls-out");
+    run.workflow_log_id = Some("queued".to_string());
+    let log = engine.execute(run).await?;
+    assert_eq!(
+        (log.workflow_status, log.logs.as_str(), steps(&log)),
+        (
+            WorkflowStatus::Error,
+            held_back.as_str(),
+            Vec::<&str>::new()
+        )
+    );
+    assert!(log.completed_at.is_some());
+
+    // Without a log, the run is refused in the same words.
+    let refused = engine
+        .execute(request("calls-out"))
+        .await
+        .map(|log| log.workflow_status)
+        .map_err(|err| err.to_string());
+    assert_eq!(refused, Err(held_back));
+
+    // A workflow whose steps neither run code nor call out runs.
+    let log = engine.execute(request("logs-only")).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "l"])
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_step_two_branches_lead_to_runs_once() -> TestResult {
     // Node queues a step only if it is not waiting in the queue already, so
@@ -983,10 +1061,11 @@ async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
         let log = engine.execute(run).await?;
         logged.push((log.workflow_status, log.logs));
     }
-    // A run of the whole workflow reads them too; the list is not there to read.
+    // A run of the whole workflow reads them too; the list is not there to read, which the
+    // run says before the step runs (`logUnresolvedReferences`).
     let expected = (
         WorkflowStatus::Success,
-        "Using pinned upstream outputs for steps: up.\nValue: \nAda|{{local.components.list.returnValues}}"
+        "Using pinned upstream outputs for steps: up.\nWarning: {{local.components.list.returnValues}} in \"value\" did not resolve to anything and was left as literal text. Check the step id and the return value name.\nValue: \nAda|{{local.components.list.returnValues}}"
             .to_string(),
     );
     assert_eq!(logged, [expected.clone(), expected]);
@@ -1327,6 +1406,55 @@ async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_runs_log_and_resume_state_are_held_to_the_limits_the_settings_give() -> TestResult {
+    let env = ou_config::EnvSource::from_pairs([
+        ("WORKFLOW_MAX_LOG_CHARS", "1024"),
+        ("WORKFLOW_MAX_RESUME_DATA_BYTES", "1024"),
+    ]);
+    let mut warnings = Vec::new();
+    let config = ou_workflow::engine::WorkflowEngineConfig::from_env(&env, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        (config.max_log_chars, config.max_resume_data_bytes),
+        (1024, 1024)
+    );
+
+    let long = "x".repeat(5_000);
+    let (mut engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "value": long })),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let uncapped = engine.execute(request("wf")).await?;
+    assert!(uncapped.logs.len() > 5_000, "512 KiB by default");
+    engine.config = config;
+    let capped = engine.execute(request("wf")).await?;
+    assert!(capped.logs.len() <= 1024, "{}", capped.logs.len());
+    assert!(capped.logs.contains("to fit workflow log size limit"));
+
+    // Below 1024, or not a whole number: Node's defaults, with a warning.
+    let small = ou_config::EnvSource::from_pairs([
+        ("WORKFLOW_MAX_LOG_CHARS", "100"),
+        ("WORKFLOW_MAX_RESUME_DATA_BYTES", "1MB"),
+    ]);
+    let config = ou_workflow::engine::WorkflowEngineConfig::from_env(&small, &mut warnings);
+    assert_eq!(
+        (config.max_log_chars, config.max_resume_data_bytes),
+        (512 * 1024, 1024 * 1024)
+    );
+    assert_eq!(warnings.len(), 2);
+    // Read from a lookup alike.
+    let looked_up = ou_workflow::engine::WorkflowEngineConfig::from_lookup(|key| {
+        (key == "WORKFLOW_MAX_RESUME_DATA_BYTES").then(|| "2048".to_string())
+    });
+    assert_eq!(looked_up.max_resume_data_bytes, 2048);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_in_memory_store_keeps_schedules_and_lists_runs_newest_first() -> TestResult {
     let store = InMemoryWorkflowStore::default();
     store.set_reconciled_schedule("wf", Some("*/5 * * * *".to_string()));
@@ -1439,7 +1567,11 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
             (
                 entry.node_id.as_str(),
                 entry.status.as_str(),
-                entry.warnings.clone(),
+                entry
+                    .warnings
+                    .iter()
+                    .map(|warning| warning.message.clone())
+                    .collect(),
             )
         })
         .collect();
@@ -1451,6 +1583,126 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
             ("s", "Waiting", empty.clone()),
             ("l", "Success", empty),
         ]
+    );
+    Ok(())
+}
+
+/// `RunWorkflow.logUnresolvedReferences`'s warning about `references` in setting `setting`.
+fn did_not_resolve(references: &[&str], setting: &str) -> WorkflowStepTraceWarning {
+    WorkflowStepTraceWarning {
+        message: format!(
+            "{} in \"{setting}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
+            references.join(", ")
+        ),
+        argument_id: Some(setting.to_string()),
+        unresolved_references: references.iter().map(ToString::to_string).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_reference_that_resolves_to_nothing_is_said_out_loud_on_its_step() -> TestResult {
+    let typo = "{{local.componets.t.returnValues.text}}";
+    let unknown_step = "{{local.components.nope.returnValues.text}}";
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({
+                    "value": format!(
+                        "{typo} / {{{{local.components.t.returnValues.text}}}} / {typo} / {unknown_step}"
+                    )
+                }),
+            ),
+            node("after", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "l"), edge("l", "out", "after")],
+    )]);
+    let mut run = request("wf");
+    run.data = json!({ "text": "hello" });
+    let log = engine.execute(run).await?;
+
+    // The run goes on, with the references left as written.
+    assert_eq!(log.workflow_status, WorkflowStatus::Success);
+    assert_eq!(steps(&log), ["t", "l", "after"]);
+    let step = log
+        .step_trace
+        .iter()
+        .find(|entry| entry.node_id == "l")
+        .ok_or("no step l")?;
+    assert_eq!(
+        step.arguments["value"],
+        json!(format!("{typo} / hello / {typo} / {unknown_step}"))
+    );
+    // Each one once, in the order written, on the step and in the log.
+    let warning = did_not_resolve(&[typo, unknown_step], "value");
+    assert_eq!(step.warnings, vec![warning.clone()]);
+    assert!(
+        log.logs.contains(&format!("Warning: {}", warning.message)),
+        "{}",
+        log.logs
+    );
+    // A step whose references all resolved is not warned about.
+    let after = log.step_trace.last().ok_or("no last step")?;
+    assert!(after.warnings.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_asked_to_fail_on_unresolved_references_stops_on_the_first() -> TestResult {
+    let typo = "{{local.components.t.returnValues.txet}}";
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "ok",
+                "log",
+                json!({ "value": "{{local.components.t.returnValues.text}}" }),
+            ),
+            node("l", "log", json!({ "value": typo })),
+            node("after", "log", json!({ "value": "after" })),
+        ],
+        vec![
+            edge("t", "out", "ok"),
+            edge("ok", "out", "l"),
+            edge("l", "out", "after"),
+        ],
+    )]);
+    let mut run = request("wf");
+    run.data = json!({ "text": "hello" });
+    run.fail_on_unresolved_references = true;
+    let log = engine.execute(run).await?;
+
+    // The step fails before it runs, and the run with it: nothing after it runs.
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    assert_eq!(steps(&log), ["t", "ok", "l"]);
+    let warning = did_not_resolve(&[typo], "value");
+    let step = log.step_trace.last().ok_or("no trace")?;
+    assert_eq!(
+        (
+            step.node_id.as_str(),
+            step.status.as_str(),
+            step.error_message.as_deref(),
+            &step.warnings
+        ),
+        (
+            "l",
+            "Error",
+            Some(warning.message.as_str()),
+            &vec![warning.clone()]
+        )
+    );
+    // The log says so: the warning, then why the run stopped; the step never logged.
+    assert!(log.logs.contains(&format!("Warning: {}", warning.message)));
+    assert!(!log.logs.lines().any(|line| line == typo), "{}", log.logs);
+    let warned_at = log.logs.find("Warning: ").ok_or("no warning line")?;
+    assert!(
+        log.logs[warned_at..].contains(&format!("\n{}", warning.message)),
+        "{}",
+        log.logs
     );
     Ok(())
 }
@@ -1625,5 +1877,55 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
         )
     );
     assert!(log.logs.ends_with(&message));
+    Ok(())
+}
+
+/// Each run and each component it ran is counted in OneUptime's own metrics, as Node's
+/// `RunWorkflow` counted them: a run by its outcome and mode, a component by its id and outcome.
+/// The counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn each_run_and_each_component_is_counted_as_node_counted_them() -> TestResult {
+    let trigger = || node("t", "manual", json!({}));
+    let (engine, _store) = engine_with(vec![
+        workflow(
+            "logs",
+            vec![trigger(), node("l", "log", json!({ "text": "ran" }))],
+            vec![edge("t", "out", "l")],
+        ),
+        workflow(
+            "unknown",
+            vec![trigger(), node("x", "no-such-step", json!({}))],
+            vec![edge("t", "out", "x")],
+        ),
+    ]);
+    let ran = engine.execute(request("logs")).await?;
+    assert_eq!(ran.workflow_status, WorkflowStatus::Success);
+    let live = |outcome: &'static str| [("outcome", outcome), ("mode", "live")];
+    assert_eq!(WORKFLOW_RUN_COUNT.sum_of(&live("success")), 1.0);
+    assert_eq!(WORKFLOW_RUN_DURATION.count_of(&live("success")), 1);
+    let component = [("workflow.component.id", "log"), ("outcome", "success")];
+    assert_eq!(WORKFLOW_COMPONENT_COUNT.sum_of(&component), 1.0);
+    assert_eq!(WORKFLOW_COMPONENT_DURATION.count_of(&component), 1);
+
+    // A step the run does not know stops it: an error, and no component run.
+    let stopped = engine.execute(request("unknown")).await?;
+    assert_eq!(stopped.workflow_status, WorkflowStatus::Error);
+    assert_eq!(WORKFLOW_RUN_COUNT.sum_of(&live("error")), 1.0);
+    assert_eq!(
+        WORKFLOW_COMPONENT_COUNT.sum_of(&[
+            ("workflow.component.id", "no-such-step"),
+            ("outcome", "error")
+        ]),
+        0.0
+    );
+
+    // A test run is counted under its mode.
+    let mut test_run = request("logs");
+    test_run.is_test_run = true;
+    engine.execute(test_run).await?;
+    assert_eq!(
+        WORKFLOW_RUN_COUNT.sum_of(&[("outcome", "success"), ("mode", "test_run")]),
+        1.0
+    );
     Ok(())
 }

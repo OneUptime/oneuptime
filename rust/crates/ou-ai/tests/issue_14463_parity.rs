@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ai::*;
 use serde_json::{json, Map, Value};
@@ -148,7 +148,7 @@ async fn post_json(
 }
 
 #[test]
-fn full_113_tool_registry_and_adaptive_autonomy_parity() {
+fn full_113_tool_registry_parity() {
     assert_eq!(ALL_AI_READ_TOOL_NAMES.len(), 66);
     assert_eq!(ALL_AI_WRITE_TOOL_NAMES.len(), 40);
     assert_eq!(RUN_ONLY_AI_TOOL_NAMES.len(), 7);
@@ -168,21 +168,14 @@ fn full_113_tool_registry_and_adaptive_autonomy_parity() {
         );
         assert!(!tool.description.trim().is_empty());
     }
-
-    // Adaptive autonomy policy: <5 settled -> no demote; 2/5 (40% < 60%) -> demote; cooldown -> no demote; 3/5 (60%) -> keep.
-    let now = Utc::now();
-    assert!(!evaluate_adaptive_autonomy_policy(1, 2, None, now).should_demote);
-    assert!(evaluate_adaptive_autonomy_policy(2, 3, None, now).should_demote);
-    assert!(
-        !evaluate_adaptive_autonomy_policy(2, 3, Some(now - ChronoDuration::hours(2)), now)
-            .should_demote
-    );
-    assert!(!evaluate_adaptive_autonomy_policy(3, 2, None, now).should_demote);
 }
 
 #[tokio::test]
 async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_responder() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let now = Utc::now();
 
     let project_id: Uuid = sqlx::query_scalar(
@@ -263,6 +256,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             ai_run_id: None,
             allow_mutations: false,
             allowed_label_ids: Vec::new(),
+            shared_report_of: None,
         },
     );
     let mon_out = ro_exec
@@ -436,8 +430,11 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         "commands": [{
             "sequence": 1,
             "stepType": "Kubectl",
+            "runnerId": Uuid::new_v4().to_string(),
+            "runnerNameSnapshot": "production agent",
             "kubernetesClusterId": cluster_id.to_string(),
             "command": "kubectl rollout restart deployment/checkout -n default",
+            "policyVerdict": "RequiresApproval",
             "tier": "RiskyWrite"
         }]
     });
@@ -503,7 +500,14 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_same, StatusCode::BAD_REQUEST);
 
-    // Distinct 2nd approver approves AND dispatches real Kubectl RunnerJob!
+    // Distinct 2nd approver approves, on a cluster whose AI fixes are on, and the plan waits for a
+    // worker to run it.
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'RequireApproval' WHERE "_id" = $1"#,
+    )
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
     let (st_second, body_second) = post_json(
         &app,
         "/auto-remediation/approve",
@@ -517,35 +521,96 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_second, StatusCode::OK, "{body_second}");
     assert_eq!(body_second["status"], json!("Approved"));
-    assert_eq!(
-        body_second["dispatchedJobIds"].as_array().map(Vec::len),
-        Some(1)
-    );
-
-    // 5. Investigation via Dashboard `{ subjectType, subjectId }` runs AgenticStepRunner + real tool!
-    let (st_inv, inv_body) = post_json(
-        &app,
-        "/ai-investigation/investigate-now",
-        json!({
-            "projectId": project_id.to_string(),
-            "subjectType": "incident",
-            "subjectId": incident_id.to_string()
-        }),
+    let queued: Value = sqlx::query_scalar(
+        r#"SELECT payload FROM "ou_jobs" WHERE queue = 'Worker' AND status = 'queued'"#,
     )
-    .await?;
-    assert_eq!(st_inv, StatusCode::OK, "{inv_body}");
-    assert!(inv_body["runId"].as_str().is_some());
-    assert_eq!(inv_body["ruledOutCauses"].as_array().map(Vec::len), Some(2));
-    let inv_run_id = Uuid::parse_str(inv_body["runId"].as_str().ok_or("runId")?)?;
-    let tool_ev_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'ToolCallCompleted' AND "toolName" = 'query_monitors'"#,
-    )
-    .bind(inv_run_id)
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        tool_ev_count, 1,
+        queued,
+        json!({
+            "jobName": "AutoRemediation:RunApprovedPlan",
+            "data": { "suggestionId": risky_sug_id.to_string() }
+        })
+    );
+
+    // 5. An investigation runs AgenticStepRunner + a real tool, and records what Node's engine
+    // records: each tool call's start and its end with the citation it minted, and the report
+    // posted as the incident's root cause analysis. (The card's "Investigate now" queues it:
+    // `tests/investigation_card.rs`.)
+    let inv_run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId", "startedAt")
+           VALUES (1, $1, 'Investigation', 'Running', $2, NOW()) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    let investigated = run_agentic_investigation(
+        &ou_ai::InvestigationServices {
+            pool: pool.clone(),
+            clickhouse: None,
+            llm: Arc::new(ToolCallingLlm::calling("query_monitors")),
+            provider_config: LLMProviderConfig {
+                llm_type: LlmType::OpenAI,
+                api_key: Some("test-key".to_string()),
+                base_url: None,
+                model_name: Some("gpt-4o-mini".to_string()),
+                is_global_provider: false,
+                request_timeout_in_seconds: None,
+                azure_api_version: None,
+            },
+            project_llm: None,
+            run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+            external_mcp: None,
+            model_service: None,
+        },
+        ou_ai::InvestigationToRun {
+            run_id: inv_run_id,
+            project_id,
+            subject_kind: "incident",
+            subject_id: incident_id,
+            user_id: None,
+            llm_provider_id: None,
+            llm_provider_event: None,
+        },
+    )
+    .await?;
+    assert_eq!(investigated.ruled_out_causes.len(), 2);
+    let tool_events: Vec<(String, Option<String>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "eventType", "citationId", "toolArguments" FROM "AIRunEvent"
+            WHERE "aiRunId" = $1 AND "toolName" = 'query_monitors' ORDER BY "sequence""#,
+    )
+    .bind(inv_run_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        tool_events,
+        vec![
+            ("ToolCallStarted".to_string(), None, Some(json!({}))),
+            (
+                "ToolCallCompleted".to_string(),
+                Some("C1".to_string()),
+                Some(json!({}))
+            ),
+        ],
         "investigation must record real tool execution evidence"
+    );
+    let report: String = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+            WHERE "incidentId" = $1 AND "aiRunId" = $2 AND "incidentFeedEventType" = 'RootCause'"#,
+    )
+    .bind(incident_id)
+    .bind(inv_run_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        report.starts_with("## 🧠 AI — Automated Root Cause Analysis\n\n"),
+        "{report}"
+    );
+    assert!(
+        report.contains("\n- **[C1]** Monitors query — "),
+        "{report}"
     );
 
     // Queued run without an LLM provider configured MUST mark status = 'Error' (never empty 'Completed').
@@ -558,16 +623,15 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .fetch_one(&pool)
     .await?;
     // The run asks the project's provider through `AiService`, which finds none.
-    let err_res = execute_queued_ai_run(
-        &pool,
-        None,
-        ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
-        Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
-        Some(no_prov_run),
-        None,
-        None,
-    )
-    .await;
+    let services = QueuedRunServices {
+        pool: pool.clone(),
+        clickhouse: None,
+        project_llm: ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
+        run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+        external_mcp: None,
+        model_service: None,
+    };
+    let err_res = execute_queued_ai_run(&services, Some(no_prov_run), None, None).await;
     let err_message = err_res.err().ok_or("a run with no provider must fail")?;
     assert!(
         err_message.contains("LLM provider"),

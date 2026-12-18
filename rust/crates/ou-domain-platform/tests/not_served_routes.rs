@@ -20,15 +20,13 @@ use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEn
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::dashboards_integrations::{
     INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ, MATTERMOST_NOT_SERVED,
+    MATTERMOST_UNVERIFIED_PRESS,
 };
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
 use ou_domain_platform::service_map_details::SERVICE_NAMES_READ;
-use ou_domain_platform::workspace_routes::{
-    ASK_TO_CONNECT_NOT_SERVED, ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
-    USER_GROUPS_NOT_SERVED, USER_GROUP_PERMISSION_MESSAGE,
-};
+use ou_domain_platform::workspace_routes::{ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -85,6 +83,15 @@ fn sent(status: StatusCode, message: &str) -> Answer {
 /// here answers a caller Node would let through.
 fn not_served(message: &str) -> Answer {
     thrown(StatusCode::BAD_REQUEST, message)
+}
+
+/// What asking a project's members to connect is refused with while the
+/// project is not connected to the workspace (`WorkspaceAskToConnect.start`).
+fn not_connected(workspace: &str) -> Answer {
+    thrown(
+        StatusCode::BAD_REQUEST,
+        &format!("{workspace} is not connected to this project. Connect it first."),
+    )
 }
 
 /// `UserMiddleware.requireUserAuthentication`'s refusal of no one.
@@ -261,8 +268,10 @@ fn master_admin_session(project_id: &'static str) -> TestResult<Vec<(&'static st
 }
 
 /// `DashboardAPI`, `MattermostAPI`, `VideoCallConnectionAPI`, `TopologyAPI`
-/// and the rule-run route beside it. The Service Map's details and the
-/// receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
+/// and the rule-run route beside it, which a server with no engines to run
+/// rules answers as Node's `RuleRunner` answered a kind of rule it had no
+/// engine for (`tests/rule_run.rs` runs them). The Service Map's details
+/// and the receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
 /// holds them to Node's answers.
 #[tokio::test]
 async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_not_served(
@@ -309,17 +318,19 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             mattermost_refused("You do not have permission to send test notifications in this project."),
             mattermost_refused(NOT_AUTHORIZED_FOR_PROJECT),
         ),
+        // No press or form is one this server signed: each is answered as unverified, and
+        // nothing is done, whoever sends it.
         Route::post("/api/mattermost/interactive").answers(
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
         ),
         Route::post("/api/mattermost/dialog").answers(
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
         ),
         Route::post("/api/video-call-connection/test").answers(
             not_served("Testing a video call connection is not served by this OneUptime server yet."),
@@ -334,12 +345,12 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             not_a_member(),
         ),
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
-            not_served("Running a rule is not served by this OneUptime server yet."),
+            thrown(StatusCode::BAD_REQUEST, "This rule cannot be run."),
             credentials_required(),
             not_authorized(
                 "You do not have permission to edit this rule, which running it requires.",
             ),
-            not_served("Running a rule is not served by this OneUptime server yet."),
+            thrown(StatusCode::BAD_REQUEST, "This rule cannot be run."),
         ),
     ];
     for uri in [
@@ -567,7 +578,7 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
         .await?,
         Answer::Json(
             StatusCode::OK,
-            json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })
+            json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })
         )
     );
     // A master admin reads any project (served with empty topology for a fresh project).
@@ -696,21 +707,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "Running a rule on past events is not served by this OneUptime server yet.",
         ),
         for_members(
-            "/api/detection-rule/late-arrivals",
-            Some("Seeing the events your rules did not check takes a role that can read detection rules."),
-            "Reading the events your rules did not check is not served by this OneUptime server yet.",
-        ),
-        for_members(
-            "/api/detection-rule/uncounted",
-            Some("Seeing what your rules could not count takes a role that can read detection rules."),
-            "Reading what your rules could not count is not served by this OneUptime server yet.",
-        ),
-        for_members(
-            "/api/detection-rule/retention",
-            None,
-            "Reading how long security events are kept is not served by this OneUptime server yet.",
-        ),
-        for_members(
             "/api/security-case/incident-security",
             Some("Reading security cases takes a Security role, or Project Owner or Project Admin."),
             "Reading an incident's security cases is not served by this OneUptime server yet.",
@@ -782,11 +778,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             None,
             "Finding your trusted proxies is not served by this OneUptime server yet.",
         ),
-        for_members(
-            "/api/security-log-lines/check",
-            Some("Checking a log line takes a role that can read security events."),
-            "Checking a log line is not served by this OneUptime server yet.",
-        ),
         for_principals(
             "/api/security-user-erasure-request/progress",
             "Reading how far an erasure has got takes a role that can read Erasure Requests.",
@@ -810,17 +801,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, DATA_PRODUCT_BADGE_NOT_SERVED.to_string()),
         ),
     ];
-    for uri in [
-        "/api/security-event-connection/test".to_string(),
-        "/api/security-event-connection/field-choices".to_string(),
-        format!("/api/security-event-connection/{id}/run"),
-    ] {
-        routes.push(for_members(
-            &uri,
-            Some("Project Owners, Project Admins, and Security Admins can run connection diagnostics."),
-            "Running connection diagnostics is not served by this OneUptime server yet.",
-        ));
-    }
     for uri in [
         "/api/security-case/entity-activity",
         "/api/security-case/connections",
@@ -1244,74 +1224,10 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `ScheduledMaintenanceAPI`'s and `ScheduledMaintenanceExternalCalendarAPI`'s routes.
-#[tokio::test]
-async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
-    let (state, _) = common::platform();
-    let router = common::router(state);
-    let who = callers();
-
-    let routes = vec![
-        Route::post(format!(
-            "/api/scheduled-maintenance/generate-note-from-ai/{}",
-            Uuid::new_v4()
-        ))
-        .answers(
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-            ),
-            sign_in_required(),
-            thrown(
-                StatusCode::BAD_REQUEST,
-                "You do not have permission to generate notes for this scheduled maintenance.",
-            ),
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-            ),
-        ),
-        Route::post(format!(
-            "/api/scheduled-maintenance-external-calendar/{}/read-now",
-            Uuid::new_v4()
-        ))
-        .answers(
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-            credentials_required(),
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-        ),
-    ];
-    assert_routes(&router, &who, &routes).await?;
-
-    let project = leak(who.project.clone());
-    // Whoever may write a note may have one drafted; a master admin too.
-    let note_writer = member_headers(
-        leak(Uuid::new_v4().to_string()),
-        project,
-        "CreateScheduledMaintenancePublicNote",
-    );
-    let generate = format!(
-        "/api/scheduled-maintenance/generate-note-from-ai/{}",
-        Uuid::new_v4()
-    );
-    for headers in [note_writer, master_admin_session(project)?] {
-        assert_eq!(
-            ask(&router, Method::POST, &generate, &headers, None).await?,
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet."
-            )
-        );
-    }
-    Ok(())
-}
-
 /// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
-/// test sends, `WorkspaceAskToConnectAPI`'s ask and `WorkspaceUserGroupAPI`.
+/// test sends and `WorkspaceAskToConnectAPI`'s ask, each served: they refuse
+/// as Node does before anything is read. `WorkspaceUserGroupAPI` is served
+/// (`tests/workspace_user_group_routes.rs`).
 #[tokio::test]
 async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
@@ -1321,19 +1237,16 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
     let not_a_member = || not_authorized(NOT_AUTHORIZED_FOR_PROJECT);
     let test_refused =
         || not_authorized("You do not have permission to send test notifications in this project.");
-    let user_groups = || not_served(USER_GROUPS_NOT_SERVED);
     let unknown_workspace = || thrown(StatusCode::BAD_REQUEST, UNKNOWN_WORKSPACE);
 
-    let mut routes =
-        vec![
+    let routes = vec![
         Route::post(format!(
             "/api/workspace-notification-rule/test/{}",
             Uuid::new_v4()
         ))
+        // Served: a rule that is not the project's is nobody's to test.
         .answers(
-            not_served(
-                "Testing a workspace notification rule is not served by this OneUptime server yet.",
-            ),
+            not_a_member(),
             credentials_required(),
             test_refused(),
             not_a_member(),
@@ -1342,20 +1255,22 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             "/api/workspace-notification-summary/test/{}",
             Uuid::new_v4()
         ))
+        // Served: a summary that is not the project's is nobody's to test.
         .answers(
-            not_served("Testing a workspace summary is not served by this OneUptime server yet."),
+            not_a_member(),
             credentials_required(),
             test_refused(),
             not_a_member(),
         ),
+        // Served: a project with no connection to the workspace is told so.
         Route::post("/api/workspace-ask-to-connect/Slack").answers(
-            not_served(ASK_TO_CONNECT_NOT_SERVED),
+            not_connected("Slack"),
             sign_in_required(),
             not_authorized(ASK_TO_CONNECT_PERMISSION_MESSAGE),
             not_a_member(),
         ),
         Route::post("/api/workspace-ask-to-connect/MicrosoftTeams").answers(
-            not_served(ASK_TO_CONNECT_NOT_SERVED),
+            not_connected("Microsoft Teams"),
             sign_in_required(),
             not_authorized(ASK_TO_CONNECT_PERMISSION_MESSAGE),
             not_a_member(),
@@ -1367,63 +1282,12 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             unknown_workspace(),
             unknown_workspace(),
         ),
-        // The groups of a schedule are read by a member or an API key.
-        Route::get(format!(
-            "/api/workspace-user-group/schedule/{}",
-            Uuid::new_v4()
-        ))
-        .answers(user_groups(), sign_in_required(), user_groups(), user_groups()),
-        Route::get("/api/workspace-user-group/available?workspaceType=Slack").answers(
-            user_groups(),
-            sign_in_required(),
-            not_authorized(USER_GROUP_PERMISSION_MESSAGE),
-            user_groups(),
-        ),
     ];
-    for change in [
-        "/api/workspace-user-group/connect".to_string(),
-        "/api/workspace-user-group/disconnect".to_string(),
-        format!("/api/workspace-user-group/sync/{}", Uuid::new_v4()),
-    ] {
-        routes.push(Route::post(change).answers(
-            user_groups(),
-            sign_in_required(),
-            not_authorized(USER_GROUP_PERMISSION_MESSAGE),
-            user_groups(),
-        ));
-    }
     assert_routes(&router, &who, &routes).await?;
 
-    // A read-only API key may read a schedule's groups, but not change them
-    // or send a test.
-    let read_only = project_api_key_headers(leak(who.project.clone()), true);
-    let read_only_refused = || not_authorized(READ_ONLY_CREDENTIAL);
-    for (method, uri, expected) in [
-        (
-            Method::GET,
-            format!("/api/workspace-user-group/schedule/{}", Uuid::new_v4()),
-            user_groups(),
-        ),
-        (
-            Method::GET,
-            "/api/workspace-user-group/available".to_string(),
-            read_only_refused(),
-        ),
-        (
-            Method::POST,
-            "/api/workspace-user-group/connect".to_string(),
-            read_only_refused(),
-        ),
-    ] {
-        assert_eq!(
-            ask(&router, method.clone(), &uri, &read_only, None).await?,
-            expected,
-            "{method} {uri} asked by a read-only API key"
-        );
-    }
-
     // A member who may create a rule, but not a summary, may test only the
-    // rule; neither on a credential that may not make changes.
+    // rule (one of their project: this one is nobody's); neither on a
+    // credential that may not make changes.
     let rule_editor = member_headers(
         leak(Uuid::new_v4().to_string()),
         leak(who.project.clone()),
@@ -1438,9 +1302,7 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             None
         )
         .await?,
-        not_served(
-            "Testing a workspace notification rule is not served by this OneUptime server yet."
-        )
+        not_a_member()
     );
     assert_eq!(
         ask(
@@ -1472,7 +1334,7 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             None
         )
         .await?,
-        not_served(ASK_TO_CONNECT_NOT_SERVED)
+        not_connected("Slack")
     );
     Ok(())
 }

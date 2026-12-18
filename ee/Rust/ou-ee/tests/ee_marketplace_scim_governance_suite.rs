@@ -34,10 +34,11 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
-    can_file_usage_for_hour, classify_marketplace_license, is_two_factor_required_for_sign_in,
+    classify_marketplace_license, hour_start_of, is_two_factor_required_for_sign_in,
     marketplace_usage_hour, run_self_hosted_usage_job, sign_vercel_webhook_payload,
-    CloudMarketplaceKind, CloudMarketplaceState, SelfHostedMarketplaceConfig,
-    SelfHostedReportOutcome, SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport,
+    CloudMarketplaceKind, CloudMarketplaceState, ObservedHour, SelfHostedMarketplaceConfig,
+    SelfHostedMarketplaceSetup, SelfHostedUsageOutcome, SelfHostedUsageReport,
+    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, StoredSelfHostedBilling,
     AWS_SELF_HOSTED_PRODUCT_CODES, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use ou_ee::scim::{
@@ -75,9 +76,9 @@ impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
         ou_ee::marketplace::ResolvedMarketplacePurchase,
         ou_ee::marketplace::MarketplaceTokenRefusal,
     > {
-        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
-            external_subscription_id: token.to_string(),
-        })
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase::new(
+            token.to_string(),
+        ))
     }
 }
 
@@ -89,8 +90,11 @@ struct RecordingUsageStore {
 
 #[async_trait]
 impl SelfHostedUsageStore for RecordingUsageStore {
-    async fn load(&self) -> Result<SelfHostedUsageState, String> {
-        Ok(self.state.read().clone())
+    async fn load(&self) -> Result<Option<StoredSelfHostedBilling>, String> {
+        Ok(Some(StoredSelfHostedBilling {
+            state: Some(self.state.read().clone()),
+            instance_id: Some("instance-1".to_string()),
+        }))
     }
 
     async fn save(&self, state: &SelfHostedUsageState) -> Result<(), String> {
@@ -98,25 +102,37 @@ impl SelfHostedUsageStore for RecordingUsageStore {
         self.events.write().push("save");
         Ok(())
     }
+
+    async fn count_users(&self) -> Result<u64, String> {
+        Ok(25)
+    }
 }
 
 #[derive(Debug)]
 struct RecordingUsageTransport {
-    outcome: SelfHostedReportOutcome,
+    outcome: SelfHostedUsageOutcome,
     events: Arc<RwLock<Vec<&'static str>>>,
     calls: AtomicUsize,
 }
 
 #[async_trait]
 impl SelfHostedUsageTransport for RecordingUsageTransport {
-    async fn report_usage(
-        &self,
-        _hour: DateTime<Utc>,
-        _user_count: u64,
-    ) -> SelfHostedReportOutcome {
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        CloudMarketplaceKind::GoogleCloud
+    }
+
+    fn max_report_age(&self) -> ChronoDuration {
+        ChronoDuration::hours(23)
+    }
+
+    fn accepts_zero_quantity(&self) -> bool {
+        true
+    }
+
+    async fn report(&self, _report: &SelfHostedUsageReport) -> SelfHostedUsageOutcome {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.events.write().push("http_report");
-        self.outcome
+        self.outcome.clone()
     }
 }
 
@@ -193,21 +209,6 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
     let t = DateTime::parse_from_rfc3339("2026-12-12T10:00:30Z")?.with_timezone(&Utc);
     let h = marketplace_usage_hour(t);
     assert_eq!(h.to_rfc3339(), "2026-12-12T09:00:00+00:00");
-    assert!(!can_file_usage_for_hour(
-        CloudMarketplaceKind::Aws,
-        Some(h),
-        h
-    ));
-    assert!(!can_file_usage_for_hour(
-        CloudMarketplaceKind::Azure,
-        Some(h),
-        h
-    ));
-    assert!(can_file_usage_for_hour(
-        CloudMarketplaceKind::GoogleCloud,
-        Some(h),
-        h
-    ));
 
     // 2. SelfHostedMarketplaceConfig validation (AWS compiled-in product code, Azure /subscriptions/ & DONOTMODIFY, GCP metric, Vercel rejected!)
     assert!(
@@ -304,26 +305,51 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
     // 3. Crash-safe claim-before-send ordering & 72h + 30d MarketplaceLicense classification
     let lock = LocalCacheBackend::new(64);
     let events = Arc::new(RwLock::new(Vec::new()));
+    let now = Utc::now();
     let store = RecordingUsageStore {
-        state: RwLock::new(SelfHostedUsageState::default()),
+        state: RwLock::new(SelfHostedUsageState {
+            observed_hour: Some(ObservedHour {
+                start: hour_start_of(now) - ChronoDuration::hours(1),
+                max_users: 20,
+            }),
+            ..SelfHostedUsageState::empty(CloudMarketplaceKind::GoogleCloud)
+        }),
         events: Arc::clone(&events),
     };
-    let transport = RecordingUsageTransport {
-        outcome: SelfHostedReportOutcome::Accepted,
+    let transport: Arc<dyn SelfHostedUsageTransport> = Arc::new(RecordingUsageTransport {
+        outcome: SelfHostedUsageOutcome::Accepted {
+            report_id: "op-1".to_string(),
+        },
         events: Arc::clone(&events),
         calls: AtomicUsize::new(0),
-    };
-    let now = Utc::now();
-    let changed = run_self_hosted_usage_job(&lock, &store, &transport, 25, now).await?;
-    assert!(changed);
-    // Strict crash-safe order: save (claim) -> http_report -> save (outcome)
-    assert_eq!(*events.read(), vec!["save", "http_report", "save"]);
+    });
+    let reporter = |_: &SelfHostedMarketplaceConfig| Arc::clone(&transport);
+    let setup = SelfHostedMarketplaceSetup::Configured(gcp_cfg);
+    let run = run_self_hosted_usage_job(&setup, false, &reporter, &lock, &store, now).await?;
+    assert!(run.license_changed());
+    assert_eq!(run.reports_sent(), 1);
+    // Strict crash-safe order: save (prepared) -> save (claim) -> http_report -> save (outcome)
+    assert_eq!(*events.read(), vec!["save", "save", "http_report", "save"]);
     // Re-running in the SAME hour MUST NOT double-bill!
-    let changed_again = run_self_hosted_usage_job(&lock, &store, &transport, 30, now).await?;
-    assert!(!changed_again);
-    assert_eq!(transport.calls.load(Ordering::Relaxed), 1);
+    let again = run_self_hosted_usage_job(&setup, false, &reporter, &lock, &store, now).await?;
+    assert!(!again.license_changed());
+    assert_eq!(again.reports_sent(), 0);
+    assert_eq!(
+        *events.read(),
+        vec!["save", "save", "http_report", "save", "save"]
+    );
 
     let st = store.state.read().clone();
+    assert_eq!(
+        st.last_accepted_report
+            .as_ref()
+            .map(|accepted| accepted.quantity),
+        Some(20)
+    );
+    let st = SelfHostedUsageState {
+        verified_at: Some(now),
+        ..st
+    };
     assert_eq!(
         classify_marketplace_license(&st, now).status,
         LicenseStatus::Valid

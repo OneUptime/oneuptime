@@ -4,30 +4,10 @@
 
 use super::TestResult;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_db_pg::{run_schema_migrations, SqlMigration};
 use ou_domain_platform::state::StatusPageRecord;
 use ou_domain_platform::testing::TwinStore;
 use serde_json::{json, Value};
-use sqlx::PgPool;
 use uuid::Uuid;
-
-/// Current incident details read severity history added after the frozen baseline.
-pub async fn apply_incident_history_migration(pool: &PgPool) -> TestResult {
-    run_schema_migrations(
-        pool,
-        &[SqlMigration {
-            timestamp: 1_809_353_779_301,
-            name: "AddIncidentSeverityHistory".to_string(),
-            sql: include_str!(
-                "../../../ou-db-pg/migrations/1809353779301-AddIncidentSeverityHistory.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        }],
-    )
-    .await?;
-    Ok(())
-}
 
 /// A new ID.
 pub fn new_id() -> String {

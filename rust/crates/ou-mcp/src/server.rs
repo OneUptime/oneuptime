@@ -2,12 +2,12 @@
 //! OAuth 2.1 HTTP route handlers, Audit Log emission, Live Closed-Loop SSE events (`/mcp/events`),
 //! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
 
+use crate::always_ask::{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION};
 use crate::authorization::authorization_location;
 use crate::catalog::{
     parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
     McpToolBackend, McpToolDescriptor, McpToolFailure, ToolCallRefusal, ToolExecutionContext,
-    WritePolicy, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION,
-    AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
+    WritePolicy, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
 };
 use crate::closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, parse_mcp_event_filter_query,
@@ -42,7 +42,9 @@ use flate2::read::ZlibDecoder;
 use futures::{stream, StreamExt as _};
 use ou_base_api::AuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{holds_project_wide, UserPermission};
 use ou_http_kit::sign_oneuptime_webhook;
+use ou_runtime::app_metrics::automation;
 use ou_security::{
     is_json_body_content_type, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
     JsonElementTally, RequestBodyLimit, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS,
@@ -54,12 +56,12 @@ use ou_wire::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Supported MCP protocol revisions (oldest-first for highest-common-version negotiation).
@@ -474,8 +476,9 @@ pub struct ApiKeyIdentity {
     pub project_id: Option<String>,
     /// Key display name for audit logs.
     pub key_name: String,
-    /// Effective permissions.
-    pub permissions: BTreeSet<String>,
+    /// What the key was given in its project, each row with its labels, its scope and whether it
+    /// is a block: what a tool may do with the key is what the key may do on the API.
+    pub permissions: Vec<UserPermission>,
     /// True if key permits mutations.
     pub can_write: bool,
     /// True for Master API Key.
@@ -556,6 +559,10 @@ impl std::fmt::Debug for McpCredential {
 impl McpCredential {
     /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw
     /// `oumcp_at_`; an API key, which is the caller's own credential, as it came).
+    ///
+    /// A key this server could not verify is still sent on, and nothing else of it is known: a
+    /// tool that calls a route as the caller is told by the route why it was refused, as Node's
+    /// tools were (an unknown key, a blocked project, a plan without API keys).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
             Self::None => ToolExecutionContext::default(),
@@ -569,7 +576,10 @@ impl McpCredential {
                     is_master_admin: id.is_master_admin,
                     ..ToolExecutionContext::default()
                 },
-                None => ToolExecutionContext::default(),
+                None => ToolExecutionContext {
+                    api_key: Some(raw_key.clone()),
+                    ..ToolExecutionContext::default()
+                },
             },
             Self::OAuth(p) => ToolExecutionContext {
                 project_id: Some(p.project_id.clone()),
@@ -580,7 +590,7 @@ impl McpCredential {
                 delegation_token: Some(p.delegation_token.clone()),
                 mcp_client_id: Some(p.client_id.clone()),
                 mcp_client_name: Some(p.client_name.clone()),
-                permissions: p.permissions.iter().cloned().collect(),
+                permissions: p.permissions.clone(),
                 can_write: p.can_write,
                 is_master_admin: false,
                 api_key: None,
@@ -704,6 +714,9 @@ impl McpAuditStore for InMemoryMcpAuditStore {
     }
 }
 
+/// How many audit entries a server keeps in memory, beside the store that keeps them all.
+const AUDIT_LOG_LIMIT: usize = 1_000;
+
 /// Shared application state for the `ou-mcp` Axum server.
 pub struct McpState {
     /// Compiled `ou-schema-ir`-driven tool, resource, and prompt catalog.
@@ -718,8 +731,8 @@ pub struct McpState {
     pub api_keys: Arc<dyn ApiKeyVerifier>,
     /// Optional persistent audit log store (e.g. `PgMcpAuditStore`).
     pub audit_store: Option<Arc<dyn McpAuditStore>>,
-    /// Emitted audit log entries (in-memory ring/snapshot).
-    audit_log: RwLock<Vec<McpAuditEntry>>,
+    /// The last [`AUDIT_LOG_LIMIT`] audit entries, newest last.
+    audit_log: RwLock<VecDeque<McpAuditEntry>>,
     /// Live closed-loop event broadcaster (Valkey webhook persistence, Pub/Sub fan-out,
     /// DNS-pinned SSRF-guarded signed outbound webhooks, and tenant-scoped SSE streams).
     pub broadcaster: Arc<McpEventBroadcaster>,
@@ -787,7 +800,7 @@ impl McpState {
             backend,
             api_keys,
             audit_store: None,
-            audit_log: RwLock::new(Vec::new()),
+            audit_log: RwLock::new(VecDeque::new()),
             broadcaster: Arc::new(McpEventBroadcaster::new()),
             project_event_guard: None,
             sse_heartbeat_interval: Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS),
@@ -860,9 +873,13 @@ impl McpState {
         self
     }
 
-    /// Appends an audit entry to the in-memory log.
+    /// Appends an audit entry to the in-memory log, which keeps the last ones.
     pub fn record_audit(&self, entry: McpAuditEntry) {
-        self.audit_log.write().push(entry);
+        let mut log = self.audit_log.write();
+        if log.len() >= AUDIT_LOG_LIMIT {
+            log.pop_front();
+        }
+        log.push_back(entry);
     }
 
     /// Persists an audit entry to `audit_store` (if configured) and appends it to the in-memory log.
@@ -877,7 +894,7 @@ impl McpState {
 
     /// Returns a snapshot of recorded audit entries.
     pub fn audit_entries(&self) -> Vec<McpAuditEntry> {
-        self.audit_log.read().clone()
+        self.audit_log.read().iter().cloned().collect()
     }
 
     /// Publishes a closed-loop event through [`McpEventBroadcaster`] to local SSE streams,
@@ -2035,6 +2052,50 @@ async fn call_tool(
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Result<Value, String> {
+    let started = Instant::now();
+    let answered = call_tool_uncounted(state, name, arguments, explicit_toolsets, cred).await;
+    count_tool_call(state, name, &answered, started);
+    answered
+}
+
+/// Counts a tool call in OneUptime's own metrics, as Node's tool handler counted it
+/// (`recordToolMetric`): by the tool's name, `unknown` for a name no tool has, and by outcome:
+/// `success`, `refused` for an error result the agent reads, `error` for a call that failed.
+fn count_tool_call(
+    state: &McpState,
+    name: &str,
+    answered: &Result<Value, String>,
+    started: Instant,
+) {
+    let is_known = !matches!(
+        state
+            .catalog
+            .resolve_callable_tool(name, None, state.write_policy),
+        Err(ToolCallRefusal::Unknown { .. })
+    );
+    let outcome = match answered {
+        Ok(result) if result.get("isError").and_then(Value::as_bool) == Some(true) => "refused",
+        Ok(_) => "success",
+        Err(_) => "error",
+    };
+    automation::record(
+        &automation::MCP_TOOL_CALL_COUNT,
+        &automation::MCP_TOOL_CALL_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[
+            ("mcp.tool.name", if is_known { name } else { "unknown" }),
+            ("outcome", outcome),
+        ],
+    );
+}
+
+async fn call_tool_uncounted(
+    state: &McpState,
+    name: &str,
+    arguments: &Map<String, Value>,
+    explicit_toolsets: Option<&[&str]>,
+    cred: &McpCredential,
+) -> Result<Value, String> {
     let tool = match state.catalog.resolve_callable_tool(
         name,
         explicit_toolsets,
@@ -2121,7 +2182,11 @@ async fn call_tool(
                 // The docs this server could not read are read where OneUptime publishes them.
                 Some(crate::docs_tools::NO_DOCS_SUGGESTION)
             } else {
-                None
+                // What a refusal's status code means (`buildErrorResult`'s
+                // `getSuggestionForStatusCode`, for every `OneUptimeApiError`).
+                failure.status_code.map(|status| {
+                    crate::telemetry_tools::suggestion_for_status(status, ctx.is_oauth)
+                })
             };
             api_error_result(name, &failure, suggestion)
         }
@@ -2182,7 +2247,10 @@ fn resolve_read_tool_call<'a>(
         Err(refusal @ ToolCallRefusal::NotOfferedYet { .. }) => {
             return Err((refusal.message(), NOT_OFFERED_YET_SUGGESTION.to_owned()));
         }
-        Err(_) if crate::workflow_tools::is_workflow_tool(target_name) => {
+        Err(_)
+            if crate::workflow_tools::is_workflow_tool(target_name)
+                || crate::closed_loop_tools::is_closed_loop_tool(target_name) =>
+        {
             return Err(modifies(
                 target_name,
                 format!("Connect with ?toolsets=all (when write tools are enabled on this server) to call '{target_name}' directly."),
@@ -2410,10 +2478,6 @@ fn events_write_policy_refusal(policy: WritePolicy) -> &'static str {
     }
 }
 
-fn has_any_permission(held: &BTreeSet<String>, required: &[&str]) -> bool {
-    required.iter().any(|perm| held.contains(*perm))
-}
-
 struct AuthenticatedEventContext {
     project_id: String,
 }
@@ -2474,8 +2538,7 @@ async fn authenticate_mcp_event_request(
                     ));
                 }
             }
-            let held: BTreeSet<String> = principal.permissions.iter().cloned().collect();
-            if !has_any_permission(&held, required_permissions) {
+            if !holds_project_wide(&principal.permissions, required_permissions) {
                 return Err(no_store_json(
                     StatusCode::FORBIDDEN,
                     json!({
@@ -2544,7 +2607,8 @@ async fn authenticate_mcp_event_request(
                     }),
                 ));
             }
-            if !id.is_master_admin && !has_any_permission(&id.permissions, required_permissions) {
+            // Events are the whole project's, so a key limited to some of its labels reads none.
+            if !id.is_master_admin && !holds_project_wide(&id.permissions, required_permissions) {
                 return Err(no_store_json(
                     StatusCode::FORBIDDEN,
                     json!({
@@ -2606,7 +2670,12 @@ async fn mcp_events_sse_handler(
     State(state): State<Arc<McpState>>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     let auth = match authenticate_mcp_event_request(&state, &headers, false).await {
         Ok(auth) => auth,
         Err(resp) => return resp,
@@ -2752,8 +2821,13 @@ async fn mcp_events_sse_handler(
 async fn mcp_webhook_create(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     body_bytes: Bytes,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     if state.write_policy.read_only {
         return no_store_json(
             StatusCode::FORBIDDEN,
@@ -2848,7 +2922,12 @@ async fn mcp_webhook_list(
     State(state): State<Arc<McpState>>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     let auth = match authenticate_mcp_event_request(&state, &headers, false).await {
         Ok(auth) => auth,
         Err(resp) => return resp,
@@ -2894,7 +2973,12 @@ async fn mcp_webhook_delete(
     State(state): State<Arc<McpState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     if state.write_policy.read_only || !state.write_policy.allow_destructive {
         return no_store_json(
             StatusCode::FORBIDDEN,
@@ -3318,7 +3402,7 @@ mod tests {
             ApiKeyIdentity {
                 project_id: None,
                 key_name: "k".into(),
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
                 can_write: false,
                 is_master_admin: false,
             },

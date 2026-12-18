@@ -27,6 +27,7 @@ use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -77,6 +78,15 @@ pub enum ProbeClientError {
     /// JSON serialization or deserialization error.
     #[error("wire JSON error: {0}")]
     Json(String),
+}
+
+/// What OneUptime made of a batch of SNMP traps (`SnmpTrapBatchAnswer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnmpTrapBatchAnswer {
+    /// It took every trap in it.
+    Taken,
+    /// It has no batch route (it is older than this probe): send them one at a time.
+    NoBatchRoute,
 }
 
 /// Parsed `x-oneuptime-monitors-due-in-ms` scheduling hint.
@@ -534,6 +544,23 @@ impl ProbeApiClient {
 
     /// Forwards a batch of SNMP traps (`POST /probe/snmp-trap/batch`, falling back to `/probe/snmp-trap` on 404/405).
     pub async fn send_snmp_trap_batch(&self, traps: &[SnmpTrap]) -> Result<(), ProbeClientError> {
+        match self.send_snmp_trap_batch_route(traps).await? {
+            SnmpTrapBatchAnswer::Taken => Ok(()),
+            SnmpTrapBatchAnswer::NoBatchRoute => {
+                for trap in traps {
+                    self.send_snmp_trap(trap).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Forwards a batch of SNMP traps to `POST /probe/snmp-trap/batch` alone: a OneUptime older
+    /// than the route answers 404 or 405, which is [`SnmpTrapBatchAnswer::NoBatchRoute`].
+    pub async fn send_snmp_trap_batch_route(
+        &self,
+        traps: &[SnmpTrap],
+    ) -> Result<SnmpTrapBatchAnswer, ProbeClientError> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct BatchBody<'a> {
@@ -547,26 +574,29 @@ impl ProbeApiClient {
             .post_raw("/probe/snmp-trap/batch", &payload, true)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(SnmpTrapBatchAnswer::Taken),
             Err(ProbeClientError::HttpStatus { status, .. })
                 if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED =>
             {
-                for trap in traps {
-                    #[derive(Serialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct SingleBody<'a> {
-                        snmp_trap: &'a SnmpTrap,
-                    }
-                    let single = AuthenticatedPayload {
-                        auth: self.auth_body()?,
-                        payload: SingleBody { snmp_trap: trap },
-                    };
-                    let _ = self.post_raw("/probe/snmp-trap", &single, false).await?;
-                }
-                Ok(())
+                Ok(SnmpTrapBatchAnswer::NoBatchRoute)
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// Forwards one SNMP trap (`POST /probe/snmp-trap`).
+    pub async fn send_snmp_trap(&self, trap: &SnmpTrap) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SingleBody<'a> {
+            snmp_trap: &'a SnmpTrap,
+        }
+        let single = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: SingleBody { snmp_trap: trap },
+        };
+        let _ = self.post_raw("/probe/snmp-trap", &single, false).await?;
+        Ok(())
     }
 
     /// Forwards a batch of syslog messages (`POST /probe/syslog`).
@@ -589,20 +619,25 @@ impl ProbeApiClient {
         Ok(())
     }
 
-    /// Forwards a batch of network flow records (`POST /probe/network-flow`).
+    /// Forwards a batch of network flow records (`POST /probe/network-flow`), with the DNS names
+    /// known for their addresses, each address as the records write it.
     pub async fn send_network_flow_batch(
         &self,
         records: &[NetworkFlowRecord],
+        address_names: &BTreeMap<String, String>,
     ) -> Result<(), ProbeClientError> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
             flow_records: &'a [NetworkFlowRecord],
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            address_names: &'a BTreeMap<String, String>,
         }
         let payload = AuthenticatedPayload {
             auth: self.auth_body()?,
             payload: Body {
                 flow_records: records,
+                address_names,
             },
         };
         let _ = self.post_raw("/probe/network-flow", &payload, true).await?;
@@ -1640,25 +1675,28 @@ mod tests {
             .await?;
 
         client
-            .send_network_flow_batch(&[NetworkFlowRecord {
-                exporter_ip_address: "10.0.0.1".to_string(),
-                source_ip_address: "10.0.0.5".to_string(),
-                destination_ip_address: "10.0.0.6".to_string(),
-                source_port: 0,
-                destination_port: 443,
-                protocol_number: 6,
-                octets: 1500,
-                packets: 10,
-                flow_start_at: Utc::now(),
-                flow_end_at: Utc::now(),
-                input_interface_index: Some(1),
-                output_interface_index: Some(2),
-                tcp_flags: Some(0x18),
-                tos: Some(0),
-                flow_format: Some(NetworkFlowFormat::NetFlowV5),
-                sampling_rate: Some(1),
-                flow_count: Some(1),
-            }])
+            .send_network_flow_batch(
+                &[NetworkFlowRecord {
+                    exporter_ip_address: "10.0.0.1".to_string(),
+                    source_ip_address: "10.0.0.5".to_string(),
+                    destination_ip_address: "10.0.0.6".to_string(),
+                    source_port: 0,
+                    destination_port: 443,
+                    protocol_number: 6,
+                    octets: 1500,
+                    packets: 10,
+                    flow_start_at: Utc::now(),
+                    flow_end_at: Utc::now(),
+                    input_interface_index: Some(1),
+                    output_interface_index: Some(2),
+                    tcp_flags: Some(0x18),
+                    tos: Some(0),
+                    flow_format: Some(NetworkFlowFormat::NetFlowV5),
+                    sampling_rate: Some(1),
+                    flow_count: Some(1),
+                }],
+                &BTreeMap::new(),
+            )
             .await?;
 
         // Cross-origin redirect MUST be refused (never leak probeKey)

@@ -7,6 +7,10 @@
 //! [`redis_semaphore`] holds Node's `Semaphore` locks and permit pools (redis-semaphore's
 //! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
+mod paced_attempts;
+
+pub use paced_attempts::{AttemptPace, PacedAttempt};
+
 use async_trait::async_trait;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
@@ -14,6 +18,7 @@ use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
+use paced_attempts::{millis, read_answer, AttemptsInARow, START_PACED_ATTEMPT_LUA};
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::pki_types::pem::PemObject;
@@ -25,6 +30,7 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+pub mod generations;
 pub mod redis_semaphore;
 pub mod renewable_lock;
 
@@ -74,6 +80,62 @@ pub struct ValkeyTls {
     pub cert: Option<String>,
     /// The client certificate's private key (`*_TLS_KEY`).
     pub key: Option<String>,
+}
+
+/// How long a connection to Valkey may take, and a command on it
+/// (`VALKEY_CONNECT_TIMEOUT_MS` and `VALKEY_COMMAND_TIMEOUT_MS`, or Node's
+/// `REDIS_*` names, the `VALKEY_` one winning, #14400).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValkeyTimeouts {
+    /// The TCP connection and its TLS handshake (default 10 s, as ioredis's
+    /// `connectTimeout` and fred's own).
+    pub connect: Duration,
+    /// A command on the command client, never on the subscriber: none when
+    /// unset or 0, as before (Node's default was 10 s).
+    pub command: Option<Duration>,
+}
+
+impl Default for ValkeyTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_millis(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
+            command: None,
+        }
+    }
+}
+
+/// How long a connection to Valkey may take when nothing says (ms).
+pub const DEFAULT_VALKEY_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+impl ValkeyTimeouts {
+    /// The timeouts `env` sets: the connect timeout a whole number of 1 or
+    /// more, the command timeout of 0 or more; else the default, with a
+    /// warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let connect = env.parse_int(
+            &cache_setting_name(env, "CONNECT_TIMEOUT_MS"),
+            i64::try_from(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            warnings,
+        );
+        let command = env.parse_int(
+            &cache_setting_name(env, "COMMAND_TIMEOUT_MS"),
+            0,
+            Some(0),
+            None,
+            warnings,
+        );
+        Self {
+            connect: Duration::from_millis(
+                u64::try_from(connect).unwrap_or(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
+            ),
+            command: u64::try_from(command)
+                .ok()
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
+        }
+    }
 }
 
 /// Default Valkey/Redis Sentinel TCP port (`DEFAULT_REDIS_SENTINEL_PORT`).
@@ -441,6 +503,36 @@ pub trait AtomicCacheBackend: Send + Sync {
     async fn increment_with_expiry(&self, key: &str, ttl: Duration) -> Result<u64, CacheError> {
         self.increment_by_with_expiry(key, 1, ttl).await
     }
+    /// Atomically increments the integer counter at `key` by 1 while it is below
+    /// `limit` (Node's `GlobalCache.incrementIfBelow`): the count it holds now, or
+    /// `None` when it was at `limit` already, which adds nothing. Its expiry is
+    /// set to `ttl` on the first increment only, so the window never moves.
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let _ = (key, limit, ttl);
+        Err(CacheError::Backend(
+            "atomic increment_if_below is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Counts one more attempt under `key` at `now_ms` (milliseconds since the epoch), unless
+    /// the wait the attempts before it began is still running: whether it may go on
+    /// ([`PacedAttempt`]). [`CacheBackend::delete`] forgets them all.
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let _ = (key, now_ms, pace);
+        Err(CacheError::Backend(
+            "paced attempts are not supported by this backend".to_string(),
+        ))
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -651,6 +743,94 @@ impl AtomicCacheBackend for LocalCacheBackend {
         })?;
         Ok(u64::try_from(parsed).unwrap_or(0))
     }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let not_an_integer =
+            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| async move {
+                let live = held.filter(|held| now < held.value().expires_at);
+                let current = match &live {
+                    Some(held) => held
+                        .value()
+                        .value
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| not_an_integer())?,
+                    None => 0,
+                };
+                if current >= limit {
+                    return Ok::<_, CacheError>(Op::Nop);
+                }
+                let count = current.checked_add(1).ok_or_else(not_an_integer)?;
+                // The window starts with the first increment and never moves after it.
+                let expires_at = match &live {
+                    Some(held) if count != 1 => held.value().expires_at,
+                    _ => now + ttl,
+                };
+                Ok(Op::Put(TimedEntry {
+                    value: count.to_string(),
+                    expires_at,
+                }))
+            })
+            .await?;
+        match updated {
+            CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
+                let count = entry
+                    .into_value()
+                    .value
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                Ok(Some(u64::try_from(count).unwrap_or(0)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let now = Instant::now();
+        let mut decided = None;
+        self.cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| {
+                let held = held.filter(|held| now < held.value().expires_at);
+                let counted = match &held {
+                    None => Ok(AttemptsInARow::default()),
+                    Some(held) => {
+                        AttemptsInARow::from_value(&held.value().value).ok_or_else(|| {
+                            CacheError::Backend("the attempts in a row cannot be read".to_string())
+                        })
+                    }
+                };
+                std::future::ready(counted.map(|counted| {
+                    let (after, attempt) = counted.attempt(now_ms, pace);
+                    decided = Some(attempt);
+                    match attempt {
+                        PacedAttempt::Waiting { .. } => Op::Nop,
+                        PacedAttempt::Allowed { .. } => Op::Put(TimedEntry {
+                            value: after.to_value(),
+                            expires_at: now + pace.forgotten_after,
+                        }),
+                    }
+                }))
+            })
+            .await?;
+        decided.ok_or_else(|| CacheError::Backend("the attempt was not counted".to_string()))
+    }
 }
 
 #[async_trait]
@@ -776,6 +956,11 @@ const TAKE_LUA: &str =
 pub const INCREMENT_WITH_EXPIRY_LUA: &str =
     "local count = redis.call('INCRBY', KEYS[1], ARGV[1]); if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[2]); end; return count";
 
+/// Node's `GlobalCache.incrementIfBelow` script, byte for byte: `-1` when
+/// `KEYS[1]` holds `ARGV[1]` or more already, otherwise the count after an
+/// `INCR`, the key's expiry set to `ARGV[2]` seconds on the first one.
+pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') if current >= tonumber(ARGV[1]) then return -1 end local count = redis.call('INCR', KEYS[1]) if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
+
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
 pub struct ValkeyCacheBackend {
@@ -810,10 +995,26 @@ impl ValkeyCacheBackend {
     /// when a CA or client certificate holds no PEM certificate, or a key no PEM private
     /// key.
     pub async fn connect_with_tls(url: &str, tls: &ValkeyTls) -> Result<Self, CacheError> {
+        Self::connect_with(url, tls, ValkeyTimeouts::default()).await
+    }
+
+    /// Connects as [`connect_with_tls`](Self::connect_with_tls) does, each
+    /// connection taking at most `timeouts.connect`, and each command of the
+    /// command client `timeouts.command`; the subscriber's wait for messages
+    /// is never cut short.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect_with_tls`](Self::connect_with_tls).
+    pub async fn connect_with(
+        url: &str,
+        tls: &ValkeyTls,
+        timeouts: ValkeyTimeouts,
+    ) -> Result<Self, CacheError> {
         let config = valkey_config(url, tls)?;
-        let client = Builder::from_config(config.clone()).build()?;
+        let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
         client.init().await?;
-        let subscriber = Builder::from_config(config).build()?;
+        let subscriber = client_builder(config, timeouts.connect, None).build()?;
         subscriber.init().await?;
         Ok(Self { client, subscriber })
     }
@@ -878,9 +1079,84 @@ impl ValkeyCacheBackend {
         Ok(u64::try_from(removed).unwrap_or(0))
     }
 
+    /// Adds `by` to `field` of the hash at `key`, and the hash to expire
+    /// `ttl` after (`HINCRBY` then `EXPIRE`, at once): the field's count now.
+    pub async fn hash_increment_with_expiry(
+        &self,
+        key: &str,
+        field: &str,
+        by: i64,
+        ttl: Duration,
+    ) -> Result<i64, CacheError> {
+        Ok(self
+            .client
+            .eval(
+                HINCRBY_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![
+                    field.to_string(),
+                    by.to_string(),
+                    ttl.as_secs().max(1).to_string(),
+                ],
+            )
+            .await?)
+    }
+
+    /// Pushes `value` to the front of the list at `key`, keeps its first
+    /// `keep` items, and the list to expire `ttl` after (`LPUSH`, `LTRIM`
+    /// and `EXPIRE`, at once).
+    pub async fn list_push_front_kept(
+        &self,
+        key: &str,
+        value: &str,
+        keep: usize,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                LPUSH_TRIM_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![
+                    value.to_string(),
+                    keep.saturating_sub(1).to_string(),
+                    ttl.as_secs().max(1).to_string(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The items of the list at `key` from `start` to `stop`, both kept, as
+    /// `LRANGE` counts them; none when no list is there.
+    pub async fn list_range(
+        &self,
+        key: &str,
+        start: i64,
+        stop: i64,
+    ) -> Result<Vec<String>, CacheError> {
+        Ok(self
+            .client
+            .eval(
+                LRANGE_LUA,
+                vec![key.to_string()],
+                vec![start.to_string(), stop.to_string()],
+            )
+            .await?)
+    }
+
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
+        self.info_of(vec!["server".to_string()]).await
+    }
+
+    /// The server's `INFO`, its default sections, as it answers it.
+    pub async fn info(&self) -> Result<String, CacheError> {
+        self.info_of(Vec::new()).await
+    }
+
+    async fn info_of(&self, sections: Vec<String>) -> Result<String, CacheError> {
         Ok(self
             .client
             .custom(
@@ -889,9 +1165,25 @@ impl ValkeyCacheBackend {
                     fred::types::ClusterHash::Random,
                     false,
                 ),
-                vec!["server"],
+                sections,
             )
             .await?)
+    }
+
+    /// The server's clock, in milliseconds since the epoch (`TIME`).
+    pub async fn server_time_ms(&self) -> Result<i64, CacheError> {
+        let (seconds, microseconds): (i64, i64) = self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "TIME",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                Vec::<String>::new(),
+            )
+            .await?;
+        Ok(seconds * 1000 + microseconds / 1000)
     }
 }
 
@@ -903,8 +1195,34 @@ const HSET_EXPIRE_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1";
 
+/// `HINCRBY KEYS[1] ARGV[1] ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
+const HINCRBY_EXPIRE_LUA: &str = "local count = redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return count";
+
+/// `LPUSH KEYS[1] ARGV[1]`, `LTRIM KEYS[1] 0 ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
+const LPUSH_TRIM_EXPIRE_LUA: &str = "redis.call('LPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], 0, ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1";
+
+/// `LRANGE KEYS[1] ARGV[1] ARGV[2]`.
+const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])";
+
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
+
+/// A builder of a client of `config` whose connections take at most
+/// `connect`, and its commands `command` (none: no limit).
+fn client_builder(config: Config, connect: Duration, command: Option<Duration>) -> Builder {
+    let mut builder = Builder::from_config(config);
+    builder
+        .with_connection_config(|connection| connection.connection_timeout = connect)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = command.unwrap_or(Duration::ZERO);
+        });
+    builder
+}
 
 /// The client configuration for `url`. fred gives a TLS URL a connector made with
 /// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
@@ -1182,6 +1500,44 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
             .await?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
+        let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
+        let count: i64 = self
+            .client
+            .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
+            .await?;
+        Ok(u64::try_from(count).ok())
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let seconds = pace.forgotten_after.as_secs().max(1);
+        let args = vec![
+            now_ms,
+            i64::from(pace.before_waiting),
+            millis(pace.first_wait),
+            millis(pace.longest_wait),
+            i64::try_from(seconds).unwrap_or(i64::MAX),
+        ];
+        let answer: Vec<i64> = self
+            .client
+            .eval(START_PACED_ATTEMPT_LUA, vec![key], args)
+            .await?;
+        read_answer(&answer)
+            .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
     }
 }
 

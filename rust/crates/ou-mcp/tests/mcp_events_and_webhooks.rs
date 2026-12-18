@@ -1,7 +1,6 @@
 //! Comprehensive unit, live Valkey, and HTTP integration tests for Node-parity
 //! `McpClosedLoopEvent`, `McpEventBroadcaster`, and `McpEventsRouteHandler` (`#13949`).
 
-use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -16,6 +15,7 @@ use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_db_pg::{PermissionScope, UserPermission};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_mcp::*;
 use parking_lot::Mutex;
@@ -679,7 +679,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         ApiKeyIdentity {
             project_id: Some("proj-a".to_string()),
             key_name: "Owner A".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
@@ -689,17 +689,56 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         ApiKeyIdentity {
             project_id: Some("proj-a".to_string()),
             key_name: "Billing Only".to_string(),
-            permissions: BTreeSet::from(["ReadBilling".to_string()]),
+            permissions: vec![UserPermission::allow("ReadBilling")],
             can_write: true,
             is_master_admin: false,
         },
     );
+    // Events and webhooks are the whole project's: a grant for some labels, one for owned
+    // records and one a block takes part of away reach neither.
+    let read = "ReadCodeRepository";
+    let write = "EditCodeRepository";
+    for (key, permissions) in [
+        (
+            "labelled-a",
+            vec![
+                UserPermission::allow(read).with_labels(["payments"]),
+                UserPermission::allow(write).with_labels(["payments"]),
+            ],
+        ),
+        (
+            "owned-a",
+            vec![
+                UserPermission::allow(read).with_scope(PermissionScope::Owned),
+                UserPermission::allow(write).with_scope(PermissionScope::Owned),
+            ],
+        ),
+        (
+            "partly-blocked-a",
+            vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::block(read).with_labels(["payments"]),
+                UserPermission::block(write).with_labels(["payments"]),
+            ],
+        ),
+    ] {
+        api_keys.insert(
+            key,
+            ApiKeyIdentity {
+                project_id: Some("proj-a".to_string()),
+                key_name: key.to_string(),
+                permissions,
+                can_write: true,
+                is_master_admin: false,
+            },
+        );
+    }
     api_keys.insert(
         "blocked-key",
         ApiKeyIdentity {
             project_id: Some("proj-blocked".to_string()),
             key_name: "Blocked".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
@@ -709,7 +748,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         ApiKeyIdentity {
             project_id: Some("proj-cutoff".to_string()),
             key_name: "Cutoff".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
@@ -787,6 +826,39 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         )
         .await?;
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    for key in ["labelled-a", "owned-a", "partly-blocked-a"] {
+        for (method, path, body, message) in [
+            (
+                Method::GET,
+                "/mcp/events",
+                "",
+                "This API key does not have permission to read MCP events in this project.",
+            ),
+            (
+                Method::POST,
+                "/mcp/webhooks",
+                r#"{"url":"https://hooks.example.com/a"}"#,
+                "This API key does not have permission to manage MCP event webhooks in this project.",
+            ),
+        ] {
+            let refused = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("x-api-key", key)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))?,
+                )
+                .await?;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{key} {path}");
+            let refused: Value =
+                serde_json::from_slice(&refused.into_body().collect().await?.to_bytes())?;
+            assert_eq!(refused["error_description"], message, "{key} {path}");
+        }
+    }
 
     // 2. Cross-tenant projectId query or body is rejected with 403 forbidden.
     let xtenant_get = app
@@ -951,4 +1023,21 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
     assert_eq!(over_cap.status(), StatusCode::BAD_REQUEST);
 
     Ok(())
+}
+
+/// What an event says may be in any language, right after a word that starts a token too.
+#[test]
+fn text_in_any_language_is_kept_by_the_redaction() {
+    for text in [
+        "oumcp_€€€€€€€€€€€€",
+        "oumcp_aé bcdefghijklmnopqrstuvwxyz",
+        "oumcp_привет, это не токен",
+        "Служба недоступна: sk-привет, AKIAпривет, ghp_привет, eyJпривет",
+    ] {
+        assert_eq!(scrub_secrets_from_text(text), text);
+    }
+    assert!(
+        !scrub_secrets_from_text("токен oumcp_at_abcdefghijklmnopqrstuvwxyz, проверьте")
+            .contains("abcdefghijklmnop")
+    );
 }

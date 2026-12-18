@@ -81,8 +81,7 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   "PROBE_HELM_VALUES_PATH",
   // Passed via `LOG_LEVEL: ${APP_LOG_LEVEL:-${LOG_LEVEL:-}}`.
   "APP_LOG_LEVEL",
-  // Legacy Node.js heap/telemetry/profiling toggles & TestServer/ClamAV/E2E-only vars.
-  "APP_NODE_MAX_HEAP_MB",
+  // Legacy Node.js telemetry/profiling toggles & TestServer/ClamAV/E2E-only vars.
   "DISABLE_TELEMETRY_FOR_APP",
   "ENABLE_PROFILING_FOR_APP",
   "OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY",
@@ -94,6 +93,9 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   "E2E_TEST_REGISTERED_USER_PASSWORD",
   "E2E_TEST_STATUS_PAGE_URL",
   "E2E_TESTS_FAILED_WEBHOOK_URL",
+  // Git's own, read by the Runner's git: the Runner adds its credential entries after
+  // those it was started with.
+  "GIT_CONFIG_COUNT",
   // Rust-only internal/debug overrides, runner keys, and ingress-only settings.
   "RUST_LOG",
   "ONEUPTIME_FILES_ROOT",
@@ -110,7 +112,6 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   "GOOGLE_CLOUD_MARKETPLACE_ACCESS_TOKEN",
   "GOOGLE_CLOUD_MARKETPLACE_JWKS_URL",
   "GOOGLE_CLOUD_MARKETPLACE_PUSH_AUDIENCE",
-  "TZDIR",
   "WHATSAPP_META_APP_SECRET",
   "WHATSAPP_META_WEBHOOK_VERIFY_TOKEN",
   "ACME_EMAIL",

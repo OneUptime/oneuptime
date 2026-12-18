@@ -9,12 +9,13 @@
 //! reads every caller's global permissions, and so is let through under any parent. Run on the
 //! in-memory executor, which weighs the conditions the SQL does.
 
+use ou_db_pg::named_records::named_relations;
 use ou_db_pg::{
-    find_table, narrows_records, parent_access_rule, record_privacy, DatabaseRequestType, DbError,
-    DeleteBy, InMemoryPgExecutor, InteractionProps, OwnedThrough, OwnerTableRegistry,
-    PermissionScope, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine, UpdateBy,
-    UserPermission, UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS, OWNED_THROUGH,
-    SCOPE_EXEMPT_PERMISSIONS,
+    find_table, narrows_records, operational_wildcard_for, parent_access_rule, record_privacy,
+    DatabaseRequestType, DbError, DeleteBy, InMemoryPgExecutor, InteractionProps, OwnedThrough,
+    OwnerTableRegistry, PermissionScope, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine,
+    UpdateBy, UserPermission, UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS,
+    OWNED_THROUGH, SCOPE_EXEMPT_PERMISSIONS,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -327,6 +328,54 @@ impl Case {
         data
     }
 
+    /// Whether the caller reads `parent`, the record a row is read through, or - of a model read
+    /// through none - the one it takes its owners from, as a write naming it weighs it.
+    async fn reads_parent(&self, parent: &str) -> Result<bool, DbError> {
+        let parents = match parent_access_rule(self.table) {
+            Some(rule) => match find_table(&rule.parent_table) {
+                Some(parents) => parents,
+                None => return Ok(true),
+            },
+            // A model read through no other names its parent as a write names any record: one
+            // its caller may read - unless they hold no read of the parents at all, which holds
+            // them to the project alone (Node's `RelationListPermission`).
+            None => {
+                let key = Some(self.model.key);
+                let Some(named) = named_relations(self.table)
+                    .iter()
+                    .find(|relation| relation.id_column == key)
+                else {
+                    return Ok(true);
+                };
+                let read = DatabaseRequestType::Read;
+                let held = RbacEngine::held_permissions_for(&self.props, Some(PROJECT));
+                let readers = RbacEngine::table_permissions(named.listed, read);
+                if !held.is_granted_any(readers, operational_wildcard_for(named.listed, read)) {
+                    return Ok(true);
+                }
+                named.listed
+            }
+        };
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(parent));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let found = self
+            .service
+            .find_by(
+                parents,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &self.props,
+                false,
+            )
+            .await?;
+        Ok(!found.rows.is_empty())
+    }
+
     /// A create of a row under `parent`.
     async fn create_under(&self, parent: &str) -> Result<(), DbError> {
         let data = self.naming(parent);
@@ -388,11 +437,23 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
                 case.create_under(OTHER_PARENT).await?;
                 created_by_every_caller.push(name);
             } else {
-                let message = refusal(name, case.create_under(OTHER_PARENT).await)?;
-                assert!(
-                    message.ends_with(" you or your teams own."),
-                    "{name}: {message}"
-                );
+                let refused = case.create_under(OTHER_PARENT).await;
+                if case.reads_parent(OTHER_PARENT).await? {
+                    let message = refusal(name, refused)?;
+                    assert!(
+                        message.ends_with(" you or your teams own."),
+                        "{name}: {message}"
+                    );
+                } else {
+                    // A parent the caller may not read - one they read only as owned, and nobody
+                    // of theirs owns - is refused as one that does not exist, before the
+                    // create's own scope is asked (Node's `CreatePermission.checkParentIds`).
+                    assert!(
+                        matches!(&refused, Err(DbError::BadData(message))
+                            if message.contains("references records that are not in this project")),
+                        "{name}: {refused:?}"
+                    );
+                }
                 if case.is_ownable {
                     case.create_under(OWNED_PARENT).await?;
                 } else {
@@ -411,10 +472,16 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
                 Err(error) => error.to_string(),
                 Ok(count) => return Err(format!("{name}: moved {count}").into()),
             };
-            assert!(
-                message.contains("only to keep them under the"),
-                "{name}: {message}"
-            );
+            // A parent named as a write names any record, which the caller may not read, is
+            // refused as one that does not exist before the update's own scope is asked.
+            let is_named_unread = parent_access_rule(case.table).is_none()
+                && !case.reads_parent(OTHER_PARENT).await?;
+            let refusal = if is_named_unread {
+                "references records that are not in this project"
+            } else {
+                "only to keep them under the"
+            };
+            assert!(message.contains(refusal), "{name}: {message}");
             assert_eq!(case.move_to(OWNED_PARENT).await?, 1, "{name}");
             moved.push(name);
         }

@@ -150,6 +150,7 @@ describe("the Profiler's AI section", () => {
 
     expect(find!.title).toBe("Find slow code");
     expect(find!.description).toContain("Changes no code.");
+    // The server's scan looks for slow code once an hour.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.title).toBe("Fix slow code with pull requests");
@@ -493,6 +494,7 @@ describe("Traces' AI section", () => {
     expect(find!.title).toBe("Find slow and failing operations");
     expect(find!.description).toContain("missing tracing");
     expect(find!.description).toContain("Changes no code.");
+    // The server's scan looks through traces once an hour.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticTraceRemediation");
@@ -683,6 +685,7 @@ describe("Exceptions' AI section", () => {
     expect(find!.title).toBe("Find new and rising exceptions");
     expect(find!.description).toContain("no stack trace");
     expect(find!.description).toContain("Changes no code.");
+    // New and rising exceptions and missing stack traces are all looked for.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticExceptionRemediation");
@@ -968,7 +971,10 @@ describe("Logs' AI section", () => {
     expect(find!.description).toContain("unlogged failures");
     expect(find!.description).toContain("noisy lines");
     expect(find!.description).toContain("Changes no code.");
-    expect(find!.note).toBeUndefined();
+    // The server's scan does not look through logs yet (#14466).
+    expect(find!.note).toBe(
+      "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
+    );
 
     expect(fix!.column).toBe("enableAutomaticLogRemediation");
     expect(fix!.title).toBe(
@@ -1092,7 +1098,10 @@ describe("Metrics' AI section", () => {
     expect(find!.description).toBe(
       "Every hour OneUptime looks for metrics to improve and metrics that are missing, and files them in Insights. Changes no code.",
     );
-    expect(find!.note).toBeUndefined();
+    // The server's scan does not look through metrics yet (#14466).
+    expect(find!.note).toBe(
+      "This server does not look for metrics to improve or missing metrics yet.",
+    );
 
     expect(improve!.column).toBe("enableAutomaticMetricRemediation");
     expect(improve!.title).toBe(

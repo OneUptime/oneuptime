@@ -449,11 +449,30 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::OK
     );
+    // A subscription is confirmed only with the code its email carries, as Node's
+    // `confirmSubscription` asked.
     assert_eq!(
         send(
             &router,
             Method::GET,
             &format!("/api/status-page/confirm-subscription/{sub_id}"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    let code = store
+        .get_subscriber_full(&made_id)
+        .await?
+        .and_then(|full| full.subscription_confirmation_token)
+        .ok_or("the new subscriber's confirmation code")?;
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/confirm-subscription/{made_id}?verification-token={code}"),
             &[],
             None
         )
@@ -530,19 +549,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/status-page-announcement/reach",
-            &auth,
-            &json!({ "statusPageIds": [page_id] })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-
     // Embedded forms on Status Page
     assert_eq!(
         send(
@@ -1372,8 +1378,9 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::BAD_REQUEST
     );
-    // `form_id` has `require_sign_in: true`, so missing access is 400 and
-    // unauthenticated access is 401 ("Sign in to open this form.").
+    // `form_id` has `require_sign_in: true`: a request of nobody signed in to the page is
+    // answered 401 ("Sign in to open this form.") before anything it sends is read, with or
+    // without its access.
     for route in ["", "/reply", "/people", "/stop"] {
         let path = format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up{route}");
         let unnamed = send_json(
@@ -1384,7 +1391,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
             &json!({ "recordId": "missing" }),
         )
         .await?;
-        assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(unnamed.status, StatusCode::UNAUTHORIZED, "{path}");
         let unsigned = send_json(
             &router,
             Method::POST,
@@ -1735,9 +1742,6 @@ fn private_page(
 /// with no master password (its private users' sign-in is not held here).
 async fn a_private_status_page_is_read_only_with_its_master_password() -> TestResult {
     let (state, store) = common::twin_platform();
-    if let Some(pool) = store.pool() {
-        common::contents::apply_incident_history_migration(pool).await?;
-    }
     let project_id = Uuid::new_v4().to_string();
     let guarded = Uuid::new_v4().to_string();
     let unguarded = Uuid::new_v4().to_string();
@@ -2247,25 +2251,41 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
     assert_eq!(unknown.json()?["message"], "Status Page not found");
 
+    // The page is private: its forms are read by those who may read it, here with its master
+    // password.
+    let reader_cookie = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/master-password/{page_id}"),
+        &[],
+        &json!({ "password": "correct-horse" }),
+    )
+    .await?
+    .header("set-cookie")
+    .and_then(|cookie| cookie.split(';').next())
+    .map(ToString::to_string)
+    .ok_or("no master password cookie")?;
+    let reader = [("cookie", reader_cookie.as_str())];
+
     // A page lists only its forms that are on; one that is off, gone or not
     // on the page is not available.
     let listed = send(
         &router,
         Method::GET,
         &format!("/api/status-page/forms/{page_id}"),
-        &[],
+        &reader,
         None,
     )
     .await?
     .json()?;
     assert_eq!(listed["forms"].as_array().map(Vec::len), Some(1));
-    assert_eq!(listed["forms"][0]["id"], on_page.as_str());
+    assert_eq!(listed["forms"][0]["formId"], on_page.as_str());
     for form_id in [turned_off.as_str(), gone.as_str(), "not-on-the-page"] {
         let refused = send(
             &router,
             Method::GET,
             &format!("/api/status-page/forms/{page_id}/{form_id}"),
-            &[],
+            &reader,
             None,
         )
         .await?;
@@ -2277,7 +2297,7 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
         &router,
         Method::POST,
         &format!("/api/status-page/forms/{page_id}/{on_page}/submit"),
-        &[],
+        &reader,
         &json!({}),
     )
     .await?;
@@ -2881,31 +2901,6 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
     Ok(())
 }
 
-/// The scheduled maintenance reach counts answer a member. (The routes
-/// not served yet are refused in `tests/not_served_routes.rs`.)
-async fn the_scheduled_maintenance_reach_routes_answer_a_member() -> TestResult {
-    let (state, _) = common::twin_platform();
-    let project_id = Uuid::new_v4().to_string();
-    let router = common::router(Arc::clone(&state));
-    let auth = user_headers("maintenance-owner", &project_id);
-    for uri in [
-        "/api/scheduled-maintenance/reach",
-        "/api/scheduled-maintenance/public-note-reach",
-        "/api/scheduled-maintenance-template/reach",
-    ] {
-        let answered = send_json(
-            &router,
-            Method::POST,
-            uri,
-            &auth,
-            &json!({ "statusPageIds": [] }),
-        )
-        .await?;
-        assert_eq!(answered.status, StatusCode::OK, "{uri}");
-    }
-    Ok(())
-}
-
 /// A signed-in private status page user presenting `user-token-{pageId}` can
 /// read private status page routes (including when a master password is also
 /// configured), while unseeded/revoked, expired, or wrong-purpose session
@@ -2961,7 +2956,7 @@ async fn a_private_status_page_accepts_signed_in_private_user_session_cookie() -
     assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
 
     // Seed active session -> 200 OK even without master password cookie!
-    store.seed_status_page_private_session(&page_id, &session_id, &user_id);
+    store.seed_status_page_private_session(&page_id, &session_id, &user_id, "reader@acme.test");
     let ok = send(
         &router,
         Method::GET,
@@ -3224,6 +3219,5 @@ ou_domain_platform::twin_tests!(
     attachments_are_served_as_node_serves_them,
     a_private_status_page_is_read_only_with_its_master_password,
     a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it,
-    the_scheduled_maintenance_reach_routes_answer_a_member,
     a_forms_allowlist_reads_the_address_the_proxy_wrote,
 );

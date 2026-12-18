@@ -491,13 +491,14 @@ pub const HAND_PICKED_OWNERS: &[HandPickedOwners] = &[HandPickedOwners {
 
 /// The tables whose hooks [`register_owner_feed_hooks`] registers.
 pub fn owner_hook_tables() -> Vec<&'static str> {
+    let monitors = crate::monitor_owner_feeds::MONITOR_OWNER_TABLES;
     let owned = OWNED_RESOURCES
         .iter()
         .flat_map(|resource| OwnerKind::ALL.map(|kind| resource.owner_table(kind)));
     let hand_picked = HAND_PICKED_OWNERS
         .iter()
         .flat_map(|resource| OwnerKind::ALL.map(|kind| resource.owner_table(kind)));
-    owned.chain(hand_picked).collect()
+    owned.chain(hand_picked).chain(monitors).collect()
 }
 
 /// Registers the hooks of the owner tables of [`OWNED_RESOURCES`] and [`HAND_PICKED_OWNERS`],
@@ -529,23 +530,44 @@ pub fn register_owner_feed_hooks(
             )?;
         }
     }
-    Ok(())
+    crate::monitor_owner_feeds::register_monitor_owner_hooks(registry, deps)
 }
 
 /// The id `row` holds under `column`; empty when it holds none.
-fn id_of(row: &PgRow, column: &str) -> String {
+pub(crate) fn id_of(row: &PgRow, column: &str) -> String {
     row.get(column).and_then(read_id).unwrap_or_default()
 }
 
 /// Who made a write: its user (`props.userId`), else none.
-fn actor_of(props: &InteractionProps) -> Option<String> {
+pub(crate) fn actor_of(props: &InteractionProps) -> Option<String> {
     props.user_id.clone().filter(|user_id| !user_id.is_empty())
 }
 
 /// The owner rows a delete removes, read before it (`findRowsAndHoldDeleteToThem`).
 #[derive(Debug)]
-struct OwnersToRemove {
-    rows: Vec<PgRow>,
+pub(crate) struct OwnersToRemove {
+    /// The rows: their id, resource, project and owner.
+    pub(crate) rows: Vec<PgRow>,
+}
+
+/// `onBeforeDelete` of an owner table: the rows the delete removes - their resource (under
+/// `record_column`), project and owner of `kind` - read before it, and the delete held to them
+/// (`findRowsAndHoldDeleteToThem`), carried to `onDeleteSuccess`, by when they are gone.
+pub(crate) async fn owners_to_remove(
+    ctx: HookContext<'_>,
+    mut delete_by: DeleteBy,
+    record_column: &str,
+    kind: OwnerKind,
+) -> Result<OnDelete, DbError> {
+    let select = columns(&["_id", record_column, "projectId", kind.column()]);
+    let rows = ctx
+        .service
+        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+        .await?;
+    Ok(OnDelete::with_carry_forward(
+        delete_by,
+        CarryForward::new(OwnersToRemove { rows }),
+    ))
 }
 
 /// The hooks of one owner table of an [`OwnedResource`].
@@ -701,22 +723,9 @@ impl ModelHooks for OwnerFeedHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
+        delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let select = columns(&[
-            "_id",
-            self.resource.record_column,
-            "projectId",
-            self.kind.column(),
-        ]);
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-            .await?;
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(OwnersToRemove { rows }),
-        ))
+        owners_to_remove(ctx, delete_by, self.resource.record_column, self.kind).await
     }
 
     async fn on_delete_success(
@@ -846,6 +855,63 @@ pub async fn forget_automatic_assignments(
     if let Err(error) = outcome {
         tracing::warn!(
             "{resource_table}: could not forget the automatic {kind} of {record_id}: {error}"
+        );
+    }
+}
+
+/// `<Resource>Service.recordAutomaticAssignments`: a rule added `ids` as the `kind`
+/// (`labelIds`, `ownerUserIds`, `ownerTeamIds`) of the `resource_table` row `record_id` on its
+/// own, so they do not count as somebody investing in it, which would keep a discovered
+/// database or queue from being archived: they are added to its `automaticAssignments`, each
+/// once. One statement, as Node's; it never fails the write it annotates - what goes wrong is
+/// logged.
+pub async fn record_automatic_assignments(
+    service: &PgService,
+    resource_table: &'static str,
+    record_id: &str,
+    kind: &'static str,
+    ids: &[String],
+) {
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let ids = assignment_ids(&ids);
+    if ids.is_empty() {
+        return;
+    }
+    let outcome = match (service.primary_pool(), Uuid::parse_str(record_id.trim())) {
+        (None, _) => Err("the server has no database pool for it".to_string()),
+        (Some(_), Err(error)) => Err(error.to_string()),
+        (Some(pool), Ok(record_id)) => {
+            let statement = format!(
+                r#"UPDATE "{resource_table}"
+                   SET "automaticAssignments" =
+                     (CASE WHEN jsonb_typeof("automaticAssignments") = 'object'
+                       THEN "automaticAssignments" ELSE '{{}}'::jsonb END)
+                     || jsonb_build_object(
+                       $2::text,
+                       (
+                         SELECT COALESCE(jsonb_agg(DISTINCT assigned.id), '[]'::jsonb)
+                         FROM jsonb_array_elements_text(
+                           (CASE WHEN jsonb_typeof("automaticAssignments" -> $2::text) = 'array'
+                             THEN "automaticAssignments" -> $2::text ELSE '[]'::jsonb END)
+                           || to_jsonb($3::text[])
+                         ) AS assigned(id)
+                       )
+                     )
+                   WHERE "_id" = $1"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .bind(record_id)
+                .bind(kind)
+                .bind(&ids)
+                .execute(pool)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+    };
+    if let Err(error) = outcome {
+        tracing::warn!(
+            "{resource_table}: could not record the automatic {kind} of {record_id}: {error}"
         );
     }
 }
@@ -990,7 +1056,7 @@ mod tests {
         let tables = owner_hook_tables();
         let unique: BTreeSet<&str> = tables.iter().copied().collect();
         assert_eq!(unique.len(), tables.len());
-        assert_eq!(tables.len(), 34);
+        assert_eq!(tables.len(), 36);
         let mut registry = PgHookRegistry::new();
         register_owner_feed_hooks(&mut registry, &ModelHookDeps::default())?;
         assert_eq!(

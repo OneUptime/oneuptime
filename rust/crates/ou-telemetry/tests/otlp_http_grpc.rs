@@ -13,6 +13,7 @@ use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{IngestBuffer, LocalDiskWal, WalConfig};
+use ou_runtime::app_metrics::telemetry_ingest::REJECTED_COUNT;
 use ou_telemetry::auth::{
     BudgetLimits, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -36,6 +37,10 @@ use ou_telemetry::otlp_grpc::{
     GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
     GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
     GRPC_STATUS_UNIMPLEMENTED,
+};
+use ou_telemetry::otlp_grpc::{
+    grpc_max_concurrent_streams, spawn_otlp_grpc_server_with_streams,
+    DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
 };
 use ou_telemetry::otlp_http::{
     build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
@@ -1369,6 +1374,7 @@ async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestRe
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     let sec_stats = h
         .service
@@ -1517,6 +1523,7 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     let sec_stats = h
         .service
@@ -1609,6 +1616,78 @@ async fn otlp_http_reads_trailers_refuses_a_failed_upload_and_answers_a_broken_w
     let json: serde_json::Value =
         serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
     assert_eq!(json["error"], "telemetry-storage-unavailable");
+    Ok(())
+}
+
+/// The `SETTINGS_MAX_CONCURRENT_STREAMS` the OTLP/gRPC server at `addr` sends
+/// a client that opens an HTTP/2 connection, read off the wire.
+async fn advertised_max_concurrent_streams(
+    addr: SocketAddr,
+) -> Result<Option<u32>, Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = TcpStream::connect(addr).await?;
+    // The client preface, and an empty SETTINGS frame.
+    stream
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await?;
+    stream.write_all(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0]).await?;
+    loop {
+        let mut header = [0_u8; 9];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read_exact(&mut header),
+        )
+        .await??;
+        let length =
+            usize::from(header[0]) << 16 | usize::from(header[1]) << 8 | usize::from(header[2]);
+        let mut payload = vec![0_u8; length];
+        stream.read_exact(&mut payload).await?;
+        // The server's own SETTINGS: type 0x4 without the ACK flag.
+        if header[3] != 0x4 || header[4] & 0x1 != 0 {
+            continue;
+        }
+        let (entries, _) = payload.as_chunks::<6>();
+        return Ok(entries.iter().find_map(|entry| {
+            let id = u16::from_be_bytes([entry[0], entry[1]]);
+            (id == 0x3).then(|| u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]))
+        }));
+    }
+}
+
+#[tokio::test]
+async fn otlp_grpc_takes_as_many_streams_at_once_as_grpc_max_concurrent_streams_says() -> TestResult
+{
+    let h = TestHarness::new()?;
+    // Unset: Node's 256.
+    let mut warnings = Vec::new();
+    let unset = grpc_max_concurrent_streams(&ou_config::EnvSource::new(), &mut warnings);
+    assert_eq!(unset, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS);
+    let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    assert_eq!(
+        advertised_max_concurrent_streams(grpc.local_addr).await?,
+        Some(256)
+    );
+    grpc.shutdown().await;
+
+    let env = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "100")]);
+    let streams = grpc_max_concurrent_streams(&env, &mut warnings);
+    assert_eq!(streams, 100);
+    let grpc = spawn_otlp_grpc_server_with_streams(
+        "127.0.0.1:0".parse()?,
+        Arc::clone(&h.service),
+        streams,
+    )
+    .await?;
+    assert_eq!(
+        advertised_max_concurrent_streams(grpc.local_addr).await?,
+        Some(100)
+    );
+    grpc.shutdown().await;
+
+    // Not a whole number of 1 or more: a warning, and the default.
+    let zero = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "0")]);
+    assert_eq!(grpc_max_concurrent_streams(&zero, &mut warnings), 256);
+    assert_eq!(warnings.len(), 1);
     Ok(())
 }
 
@@ -2070,5 +2149,355 @@ async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_
     }
     assert!(found_ceph_row, "Ceph metric row not found in WAL");
 
+    Ok(())
+}
+
+/// A Hash rule leaves its token in the record and keeps nothing of what it hid: no address and
+/// no user is written beside the token (Security Events' vaults, which nothing here reads), and
+/// the clear values reach no table at all.
+#[tokio::test]
+async fn a_hash_rule_keeps_nothing_of_what_it_hid() -> TestResult {
+    let h = TestHarness::new()?;
+    let hash_rule = |id: &str, pattern_type: ScrubPatternType, keys: Vec<String>| ScrubRule {
+        id: id.into(),
+        name: id.into(),
+        pattern_type,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Hash,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: keys,
+        sort_order: 1,
+    };
+    h.scrub_store.set_log_rules(
+        "proj-1",
+        vec![
+            hash_rule("ip", ScrubPatternType::IpAddress, vec![]),
+            hash_rule("user", ScrubPatternType::NamedKeys, vec!["user.id".into()]),
+        ],
+    );
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+    let body = encode_logs_protobuf(&OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    time_unix_nano: 1_700_000_000_000_000_000,
+                    observed_time_unix_nano: 0,
+                    severity_number: 9,
+                    severity_text: "INFO".into(),
+                    body: Some(AnyValue::String("sign-in from 203.0.113.7".into())),
+                    attributes: vec![KeyValue {
+                        key: "user.id".into(),
+                        value: AnyValue::String("ada.lovelace".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: String::new(),
+                    span_id: String::new(),
+                    event_name: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    });
+    let resp = build_otlp_http_router(Arc::clone(&h.service))
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(body))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    h.wal.flush_all_to_wal().await?;
+
+    let pending = h.wal.wal().read_pending().await?;
+    let log = pending
+        .iter()
+        .find(|r| r.table == "LogItemV3")
+        .map(|r| String::from_utf8_lossy(&r.payload).to_string())
+        .ok_or("no log row")?;
+    assert!(log.contains("sign-in from [HASHED:"), "{log}");
+    assert!(pending.iter().any(|r| r.table == "ScrubRuleValueCountV1"));
+    for record in &pending {
+        assert!(
+            !record.table.starts_with("Security"),
+            "{} written",
+            record.table
+        );
+        let payload = String::from_utf8_lossy(&record.payload);
+        assert!(
+            !payload.contains("203.0.113.7"),
+            "{}: {payload}",
+            record.table
+        );
+        assert!(
+            !payload.contains("ada.lovelace"),
+            "{}: {payload}",
+            record.table
+        );
+    }
+    Ok(())
+}
+
+/// Each OTLP request is counted in the telemetry ingestion metrics under its signal and its own
+/// surface, as Node counted it: over HTTP under the route's surface (`otel-logs`), over gRPC under
+/// `grpc`, with the size of the payload as it came. One refused for its key is rejected; over
+/// HTTP, one answered while ingestion is switched off is not counted, and over gRPC it is
+/// accepted, as Node answered both. The counters are this process's, and nextest runs each test
+/// in a process of its own.
+#[tokio::test]
+async fn each_otlp_request_is_counted_under_its_signal_and_surface() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{BYTES, REQUEST_COUNT};
+    let counted = |signal: &str, surface: &str, outcome: &str| {
+        REQUEST_COUNT.sum_of(&[
+            ("telemetry.signal", signal),
+            ("telemetry.surface", surface),
+            ("outcome", outcome),
+        ])
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let logs = sample_logs_pb();
+    let send_logs = |token: Option<&'static str>, body: Vec<u8>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf");
+            if let Some(token) = token {
+                request = request.header(HEADER_ONEUPTIME_TOKEN, token);
+            }
+            let response = app.oneshot(request.body(Body::from(body))?).await?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(response.status())
+        }
+    };
+
+    assert_eq!(
+        send_logs(Some("srv-token"), logs.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(counted("logs", "otel-logs", "accepted"), 1.0);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "logs"),
+            ("telemetry.surface", "otel-logs")
+        ]),
+        logs.len() as f64
+    );
+    // No key: refused before the body is read.
+    assert_eq!(
+        send_logs(None, logs.clone()).await?,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(counted("logs", "otel-logs", "rejected"), 1.0);
+    // The key check of `/otlp/v1/validate` takes nothing in.
+    let validate = Request::builder()
+        .method(Method::GET)
+        .uri("/otlp/v1/validate")
+        .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+        .body(Body::empty())?;
+    app.clone().oneshot(validate).await?;
+    // Switched off: answered, and not counted.
+    h.switch.set_disabled(true);
+    assert_eq!(
+        send_logs(Some("srv-token"), logs.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(counted("logs", "otel-logs", "accepted"), 1.0);
+    assert_eq!(counted("logs", "otel-logs", "rejected"), 1.0);
+
+    // Over gRPC, switched off: accepted, as Node answered it.
+    let handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = handle.local_addr;
+    let traces = sample_traces_pb();
+    let frame = encode_grpc_frame(&traces, false);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(counted("traces", "grpc", "accepted"), 1.0);
+    h.switch.set_disabled(false);
+    // Taken, with its message's size.
+    let (_, _, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+    assert_eq!(counted("traces", "grpc", "accepted"), 2.0);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "traces"),
+            ("telemetry.surface", "grpc")
+        ]),
+        traces.len() as f64
+    );
+    // No key: rejected.
+    send_h2_grpc(addr, GRPC_PATH_TRACES, &[], frame).await?;
+    assert_eq!(counted("traces", "grpc", "rejected"), 1.0);
+    handle.shutdown().await;
+    Ok(())
+}
+
+/// What becomes of an OTLP batch is counted as Node's workers counted it: its size once decoded,
+/// by signal; the records kept (`telemetry.ingest.records`); and each record a project's drop
+/// filter discarded, by the project, the filter and its action. The counters are this process's,
+/// and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn an_otlp_batch_is_counted_decoded_kept_and_dropped_by_its_filter() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{
+        DECODED_BYTES, DECODED_SIZE, DROPPED_COUNT, RECORDS,
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let logs = sample_logs_pb();
+    let send = || {
+        let app = app.clone();
+        let logs = logs.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(logs))?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(app.oneshot(request).await?.status())
+        }
+    };
+    // A filter that drops the batch's one log line.
+    h.pipeline_cfg.set_config(
+        "proj-1",
+        ProjectPipelineConfig {
+            log_drop_filters: vec![ou_telemetry::pipelines::DropFilterRule {
+                id: "drop-errors".into(),
+                name: "drop errors".into(),
+                filter_query: "severityText = 'Error'".into(),
+                action: ou_telemetry::pipelines::DropFilterAction::Drop,
+                sample_percentage: None,
+                sort_order: 1,
+            }],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+    assert_eq!(send().await?, StatusCode::OK);
+    assert_eq!(
+        DROPPED_COUNT.sum_of(&[
+            ("telemetry.signal", "logs"),
+            ("oneuptime.drop_filter.action", "drop"),
+            ("oneuptime.project.id", "proj-1"),
+            ("oneuptime.drop_filter.id", "drop-errors"),
+        ]),
+        1.0
+    );
+    assert_eq!(RECORDS.sum_of(&[("telemetry.signal", "logs")]), 0.0);
+    // Without it, the line is kept.
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+    assert_eq!(send().await?, StatusCode::OK);
+    assert_eq!(RECORDS.sum_of(&[("telemetry.signal", "logs")]), 1.0);
+    // Both were decoded.
+    let decoded = [("telemetry.signal", "logs")];
+    assert_eq!(DECODED_BYTES.sum_of(&decoded), 2.0 * logs.len() as f64);
+    assert_eq!(DECODED_SIZE.count_of(&decoded), 2);
+    Ok(())
+}
+
+/// Each OTLP request refused is counted in `telemetry.ingest.rejected.count` as Node counted
+/// it: over HTTP, its key's refusal under every signal, a body over OTLP's size under its own,
+/// and a request answered while ingestion is switched off; over gRPC, also under the export's
+/// signal, in the gRPC server's own words. The counters are this process's, and nextest runs
+/// each test in a process of its own.
+#[tokio::test]
+async fn each_refused_otlp_request_is_counted_by_its_reason() -> TestResult {
+    let rejected = |signal: &str, surface: &str, reason: &str| {
+        REJECTED_COUNT.sum_of(&[
+            ("telemetry.signal", signal),
+            ("telemetry.surface", surface),
+            ("reason", reason),
+        ])
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let send_logs = |token: Option<&'static str>, length: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf");
+            if let Some(token) = token {
+                request = request.header(HEADER_ONEUPTIME_TOKEN, token);
+            }
+            if let Some(length) = length {
+                request = request.header("content-length", length);
+            }
+            let response = app
+                .oneshot(request.body(Body::from(sample_logs_pb()))?)
+                .await?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(response.status())
+        }
+    };
+
+    assert_eq!(send_logs(None, None).await?, StatusCode::UNAUTHORIZED);
+    assert_eq!(rejected("all", "otel-logs", "missing"), 1.0);
+    assert_eq!(
+        send_logs(Some("srv-token"), Some("999999999999")).await?,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(rejected("logs", "otlp", "payload_too_large"), 1.0);
+    assert_eq!(send_logs(Some("srv-token"), None).await?, StatusCode::OK);
+    h.switch.set_disabled(true);
+    assert_eq!(send_logs(Some("srv-token"), None).await?, StatusCode::OK);
+    assert_eq!(rejected("all", "http", "disabled"), 1.0);
+
+    let handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = handle.local_addr;
+    let frame = encode_grpc_frame(&sample_traces_pb(), false);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(rejected("traces", "grpc", "disabled"), 1.0);
+    h.switch.set_disabled(false);
+    send_h2_grpc(addr, GRPC_PATH_TRACES, &[], frame.clone()).await?;
+    assert_eq!(rejected("traces", "grpc", "invalid_key"), 1.0);
+    assert_eq!(rejected("all", "grpc", "missing"), 1.0);
+    // A project's traces shed: refused, and counted under the traces' own surface.
+    h.shedder.shed_project("proj-1", BudgetSignal::Traces, 5);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame,
+    )
+    .await?;
+    assert_eq!(rejected("traces", "grpc", "queue_shed"), 1.0);
+    assert_eq!(rejected("all", "otel-traces", "queue-backlogged"), 1.0);
+    handle.shutdown().await;
     Ok(())
 }

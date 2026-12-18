@@ -6,9 +6,8 @@
 //! costs could not be read keeps the figures it had, and its summary says why. A refused
 //! credential fails the read; any other failure is a warning, tried again within the hour.
 //!
-//! The clouds read here are AWS (Cost Explorer) and Google Cloud (the billing export to
-//! BigQuery). Azure's Cost Management is not read by this server yet: each subscription's
-//! summary says so, and keeps the figures it had.
+//! The clouds read here are AWS (Cost Explorer), Azure (Cost Management, a subscription at a
+//! time at the pace its tenant allows) and Google Cloud (the billing export to BigQuery).
 
 use super::accounts::{keep_accounts, load_account_rows, load_tagged_resources, Finder};
 use super::accounts::{AccountRow, TaggedResource};
@@ -18,8 +17,9 @@ use super::records::{
 };
 use super::summary::{iso, summarize};
 use super::writer::{self, WriteTarget};
-use super::{aws, gcp};
+use super::{aws, azure, gcp};
 use crate::cloud_budgets::costs::{is_usd, CostBasis};
+use crate::cloud_savings::bill;
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -39,9 +39,6 @@ pub const CLOUD_COST_ACCOUNT_MEMORY_DAYS: i64 = 45;
 pub const CLOUD_COSTS_READ_VERSION: i64 = 4;
 /// The reading before costs were kept in US dollars too.
 pub const CLOUD_COSTS_READ_VERSION_BEFORE_USD: i64 = 3;
-
-/// What an Azure subscription's summary says while this server does not read its costs.
-pub const AZURE_COSTS_NOT_READ: &str = "This OneUptime server does not read Azure subscriptions' costs from Cost Management yet (#14468): the figures shown are the last ones read.";
 
 /// What a read without ClickHouse says: there is nowhere to keep the costs.
 pub const NO_CLICKHOUSE: &str =
@@ -545,29 +542,6 @@ pub fn reached_accounts(
     accounts
 }
 
-/// Azure's subscriptions: their summaries say their costs are not read here, and keep the
-/// figures they had. Written only when they said something else.
-async fn mark_azure_not_read(lane: &CostLane<'_>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
-    let rows = load_account_rows(&lane.deps.pool, lane.settings.project_id, "azure").await?;
-    for account in lane.accounts {
-        let Some(row) = rows.get(&account.trim().to_lowercase()) else {
-            continue;
-        };
-        let previous = valid_summary(row.cost_summary.as_ref());
-        let said = previous.is_some_and(|summary| {
-            summary.get("state") == Some(&json!(CostState::Failed.as_str()))
-                && summary.get("message") == Some(&json!(AZURE_COSTS_NOT_READ))
-        });
-        if said {
-            continue;
-        }
-        let outcome = AccountOutcome::new(account, CostState::Failed, Some(AZURE_COSTS_NOT_READ));
-        let summary = unread_summary(previous, &outcome, now, ChronoDuration::zero());
-        write_summary(&lane.deps.pool, row.id, summary).await?;
-    }
-    Ok(())
-}
-
 async fn write_summary(
     pool: &sqlx::PgPool,
     cloud_account_id: Uuid,
@@ -581,19 +555,59 @@ async fn write_summary(
     Ok(())
 }
 
+/// What one read of costs asks its connector for.
+#[derive(Debug, Clone, Copy)]
+struct Asked<'a> {
+    /// The days asked for.
+    window: Window,
+    /// The accounts the last read put off, when only they are read.
+    pending: Option<&'a [String]>,
+    /// The resources OneUptime holds, with their tags and Regions.
+    linked: &'a [TaggedResource],
+}
+
 /// The connector of the connection's cloud: its read of costs.
 async fn read_with_connector(
     lane: &CostLane<'_>,
     state: &mut Map<String, Value>,
-    window: Window,
+    asked: Asked<'_>,
     now: DateTime<Utc>,
 ) -> Result<CostsRead, ReadError> {
     let budget = ReadBudget::new(CLOUD_COSTS_MAX_REQUESTS, CLOUD_COSTS_MAX_DURATION);
     match lane.settings.provider.as_str() {
-        "aws" => aws::read_costs(lane.clouds, lane.settings, state, window, now, &budget)
+        "aws" => aws::read_costs(
+            lane.clouds,
+            lane.settings,
+            state,
+            asked.window,
+            asked.linked,
+            now,
+            &budget,
+        )
+        .await
+        .map_err(ReadError::Cloud),
+        "azure" => {
+            let ask = azure::CostAsk {
+                window: asked.window,
+                first_read_window: cost_window(now.date_naive(), true),
+                pending: asked.pending,
+                known: asked.linked,
+            };
+            azure::read_costs(lane.clouds, lane.settings, state, ask, now, &budget)
+                .await
+                .map_err(ReadError::Cloud)
+        }
+        _ => {
+            gcp::read_costs(
+                lane.clouds,
+                lane.settings,
+                state,
+                asked.window,
+                now,
+                &budget,
+            )
             .await
-            .map_err(ReadError::Cloud),
-        _ => gcp::read_costs(lane.clouds, lane.settings, state, window, now, &budget).await,
+        }
     }
 }
 
@@ -717,16 +731,7 @@ pub async fn run_costs(
     now: DateTime<Utc>,
 ) -> Result<LaneOutcome, CloudError> {
     let provider = lane.settings.provider.clone();
-    if provider == "azure" {
-        if let Err(error) = mark_azure_not_read(lane, now).await {
-            tracing::error!(
-                "Cloud connection {}: its subscriptions' cost summaries could not be written: {error}",
-                lane.settings.connection_id
-            );
-        }
-        return Ok(LaneOutcome::default());
-    }
-    if !matches!(provider.as_str(), "aws" | "gcp") || !is_costs_due(state, now) {
+    if !matches!(provider.as_str(), "aws" | "azure" | "gcp") || !is_costs_due(state, now) {
         return Ok(LaneOutcome::default());
     }
     let Some(clickhouse) = lane.deps.clickhouse.as_ref() else {
@@ -758,7 +763,14 @@ pub async fn run_costs(
             Ok(linked) => linked,
             Err(error) => return Ok(could_not_read(state, error.to_string())),
         };
-    let read = match read_with_connector(lane, state, window, now).await {
+    // Every account's, or only the ones the last read put off.
+    let pending = (!is_whole_read).then(|| pending_accounts(state));
+    let asked = Asked {
+        window,
+        pending: pending.as_deref(),
+        linked: &linked,
+    };
+    let read = match read_with_connector(lane, state, asked, now).await {
         Ok(read) => read,
         Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
             return Err(error)
@@ -818,6 +830,8 @@ pub async fn run_costs(
             );
         }
     }
+    // The changes made for savings, read against the bill now read.
+    bill::measure_project(&lane.deps.pool, clickhouse, project_id, now).await;
     Ok(outcome)
 }
 
@@ -896,6 +910,9 @@ mod tests {
         let tagged = TaggedResource {
             provider_resource_id: "/Subscriptions/S/VM".to_string(),
             tags: BTreeMap::from([("team".to_string(), "web".to_string())]),
+            region: String::new(),
+            account_id: String::new(),
+            is_live: true,
         };
         let records = vec![
             CostRecord {

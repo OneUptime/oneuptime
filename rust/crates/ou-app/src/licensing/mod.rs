@@ -11,6 +11,8 @@
 //! logged and never reaches the caller.
 
 mod edition_gate;
+mod features;
+pub mod health;
 mod marketplace;
 mod release;
 mod response;
@@ -24,8 +26,10 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 
 pub use edition_gate::{
-    AppEditionWriteGate, LicensingRelay, COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE,
+    license_entitles, AppEditionWriteGate, LicensingRelay, COMMUNITY_EDITION_MESSAGE,
+    LICENSE_REQUIRED_MESSAGE,
 };
+pub use features::{is_feature_active, server_features, LicensedFeatures};
 pub use marketplace::EnterpriseMarketplaceBillingState;
 pub use release::{is_update_available, ReleaseChannel};
 pub use response::{

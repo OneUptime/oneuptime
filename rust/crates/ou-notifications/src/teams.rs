@@ -8,6 +8,8 @@
 use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceMention;
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{
     is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
@@ -21,10 +23,17 @@ use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
+
+use crate::workspace_app_health::{
+    entra_not_answered, read_entra_token_answer, MicrosoftTeamsIncomingOutcome,
+    MicrosoftTeamsSignInOutcome, WorkspaceAppProblem,
+};
+use crate::workspace_app_outcomes;
+use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
 /// Clock skew tolerance for Azure Bot Service JWT validation (`±300s`).
 pub const BOT_JWT_CLOCK_TOLERANCE_SECS: i64 = 300;
@@ -259,6 +268,16 @@ impl MicrosoftTeamsCloud {
         }
     }
 
+    /// The Bot Framework of the other Azure cloud than this one's: Azure
+    /// Government's for the public cloud (and GCC, which is in it), the
+    /// public cloud's for Azure Government (`BotFrameworkIncomingTokens.getCloud`).
+    pub const fn other_bot_framework_cloud(self) -> Self {
+        match self {
+            Self::Commercial | Self::Gcc => Self::GccHigh,
+            Self::GccHigh | Self::DoD => Self::Commercial,
+        }
+    }
+
     /// Returns `true` when `host` is a Microsoft Graph host in any supported cloud.
     pub fn is_graph_host(host: &str) -> bool {
         let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -411,10 +430,16 @@ pub struct BotFrameworkTokenVerifier {
     /// Minimum interval between JWKS fetches for a `kid` the cached keys lack
     /// (default [`JWKS_UNKNOWN_KID_REFRESH_COOLDOWN`]).
     pub unknown_kid_refresh_cooldown: Duration,
+    /// The OpenID metadata of the other Azure cloud's Bot Framework, whose
+    /// keys say a token it signed for this app ID was refused because
+    /// `MICROSOFT_TEAMS_CLOUD` names the wrong cloud (#13057; overridable for
+    /// mock tests).
+    pub other_cloud_openid_metadata_url: String,
     client: Client,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     last_unknown_refresh: Arc<Mutex<Option<Instant>>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    other_cloud: Arc<OnceLock<BotFrameworkTokenVerifier>>,
 }
 
 impl BotFrameworkTokenVerifier {
@@ -437,11 +462,31 @@ impl BotFrameworkTokenVerifier {
             enforce_trusted_service_url: true,
             jwks_cache_ttl: JWKS_CACHE_TTL,
             unknown_kid_refresh_cooldown: JWKS_UNKNOWN_KID_REFRESH_COOLDOWN,
+            other_cloud_openid_metadata_url: cloud
+                .other_bot_framework_cloud()
+                .hosts()
+                .bot_openid_metadata_url
+                .to_owned(),
             client,
             cache: Arc::new(Mutex::new(None)),
             last_unknown_refresh: Arc::new(Mutex::new(None)),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            other_cloud: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// The other Azure cloud's Bot Framework, with its own keys, made once.
+    fn other_cloud(&self) -> &BotFrameworkTokenVerifier {
+        self.other_cloud.get_or_init(|| {
+            let mut other = BotFrameworkTokenVerifier::new(
+                self.cloud.other_bot_framework_cloud(),
+                self.expected_app_id.clone(),
+                Some(self.other_cloud_openid_metadata_url.clone()),
+            );
+            other.jwks_cache_ttl = self.jwks_cache_ttl;
+            other.unknown_kid_refresh_cooldown = self.unknown_kid_refresh_cooldown;
+            other
+        })
     }
 
     async fn fetch_jwks_keys(&self) -> Result<HashMap<String, BotJwkKey>, TeamsError> {
@@ -590,6 +635,14 @@ impl BotFrameworkTokenVerifier {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| TeamsError::InvalidBotToken("missing Bearer token".to_owned()))?;
 
+        let claims = self.signed_claims(token).await?;
+        self.check_claims(&claims, now_secs)
+    }
+
+    /// The claims of a token signed RS256 by one of the keys this cloud's Bot
+    /// Framework publishes, endorsed for Teams when its endorsements are said:
+    /// its signature only, none of its claims checked.
+    async fn signed_claims(&self, token: &str) -> Result<Value, TeamsError> {
         let mut parts = token.split('.');
         let (Some(hdr_b64), Some(pay_b64), Some(sig_b64), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -642,9 +695,14 @@ impl BotFrameworkTokenVerifier {
         let pay_bytes = URL_SAFE_NO_PAD
             .decode(pay_b64)
             .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload base64".to_owned()))?;
-        let claims: Value = serde_json::from_slice(&pay_bytes)
-            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload JSON".to_owned()))?;
+        serde_json::from_slice(&pay_bytes)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload JSON".to_owned()))
+    }
 
+    /// A signed token's claims, checked as the Bot Framework SDK checks them:
+    /// this cloud's issuer, the app ID as its audience, not expired nor not
+    /// yet valid with five minutes of clock skew, and a Teams service URL.
+    fn check_claims(&self, claims: &Value, now_secs: i64) -> Result<VerifiedBotClaims, TeamsError> {
         let expected_iss = self.cloud.hosts().bot_token_issuer;
         let iss = claims.get("iss").and_then(Value::as_str).unwrap_or("");
         if iss != expected_iss {
@@ -695,6 +753,124 @@ impl BotFrameworkTokenVerifier {
             service_url,
         })
     }
+
+    /// Why the bot refused a token, when the Bot Framework signed it and it
+    /// says something of the bot's settings (#13057,
+    /// `BotFrameworkIncomingTokens.readRefusal`): signed RS256 with a key the
+    /// issuing cloud's Bot Framework publishes, endorsed for Teams, by its
+    /// issuer, not expired nor not yet valid with five minutes of clock skew,
+    /// for an app ID and a Teams service URL, and
+    ///
+    /// - issued by this cloud's Bot Framework for another app ID than
+    ///   `MICROSOFT_TEAMS_APP_CLIENT_ID`: the Azure Bot's Microsoft App ID is
+    ///   another ([`WorkspaceAppProblem::BotAppIdMismatch`], with the app ID
+    ///   the token is for - no secret);
+    /// - or issued by the other cloud's for this app ID: `MICROSOFT_TEAMS_CLOUD`
+    ///   names the wrong cloud ([`WorkspaceAppProblem::BotCloudMismatch`],
+    ///   with the token's issuer).
+    ///
+    /// Anything else - no token, a token nobody signed, an expired one, one
+    /// for another app from the other cloud - is none: anyone can post to the
+    /// route. Nothing of the token is kept but the app ID it is for, or its
+    /// issuer.
+    pub async fn read_refusal(
+        &self,
+        auth_header: &str,
+        activity_channel_id: &str,
+        now_secs: i64,
+    ) -> Option<MicrosoftTeamsIncomingOutcome> {
+        let client_id = self.expected_app_id.trim();
+        if client_id.is_empty() || activity_channel_id != "msteams" {
+            return None;
+        }
+        // "Bearer <token>", as the SDK reads it.
+        let mut parts = auth_header.split(' ');
+        let (Some("Bearer"), Some(token), None) = (parts.next(), parts.next(), parts.next()) else {
+            return None;
+        };
+        if token.is_empty() {
+            return None;
+        }
+        let issuer = unverified_claims(token)?
+            .get("iss")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let own_issuer = self.cloud.hosts().bot_token_issuer;
+        let other = self.other_cloud();
+        let other_issuer = other.cloud.hosts().bot_token_issuer;
+        let issuing = if issuer == own_issuer {
+            self
+        } else if issuer == other_issuer {
+            other
+        } else {
+            return None;
+        };
+        let claims = issuing.signed_claims(token).await.ok()?;
+        if claims.get("iss").and_then(Value::as_str) != Some(issuing.cloud.hosts().bot_token_issuer)
+        {
+            return None;
+        }
+        let exp = claims.get("exp").and_then(Value::as_i64)?;
+        if now_secs >= exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
+            return None;
+        }
+        if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
+            if now_secs + BOT_JWT_CLOCK_TOLERANCE_SECS < nbf {
+                return None;
+            }
+        }
+        let audience = claims
+            .get("aud")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let service_url = claims
+            .get("serviceurl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !is_entra_app_id(audience) || !MicrosoftTeamsServiceUrl::is_trusted(service_url) {
+            return None;
+        }
+        if std::ptr::eq(issuing, self) {
+            // The SDK compares the app ID exactly.
+            return (audience != client_id).then(|| MicrosoftTeamsIncomingOutcome::Refused {
+                problem: WorkspaceAppProblem::BotAppIdMismatch,
+                refusal: audience.to_owned(),
+            });
+        }
+        // Another app in the other cloud is no bot of this server's.
+        audience
+            .eq_ignore_ascii_case(client_id)
+            .then(|| MicrosoftTeamsIncomingOutcome::Refused {
+                problem: WorkspaceAppProblem::BotCloudMismatch,
+                refusal: other_issuer.to_owned(),
+            })
+    }
+}
+
+/// A token's claims, read without its signature: only to tell which cloud's
+/// Bot Framework says it issued it.
+fn unverified_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// An app ID, as Microsoft Entra ID writes one: a GUID (`APP_ID`).
+fn is_entra_app_id(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8usize, 4, 4, 4, 12])
+            .all(|(group, length)| {
+                group.len() == length && group.chars().all(|ch| ch.is_ascii_hexdigit())
+            })
 }
 
 // ============================================================================
@@ -1502,18 +1678,45 @@ struct ProactiveCard<'a> {
     title: &'a str,
     markdown: &'a str,
     buttons: &'a [TeamsCardButton],
+    /// Who the Markdown mentions, as it writes them (`<at>Ana</at>`).
+    mentions: &'a [WorkspaceMention],
 }
 
 impl ProactiveCard<'_> {
     fn card(&self, budget: usize, include_images: bool) -> Value {
-        build_adaptive_card_v15(
+        let mut card = build_adaptive_card_v15(
             self.title,
             self.markdown,
             self.buttons,
             budget,
             include_images,
-        )
+        );
+        let entities = mention_entities(self.markdown, self.mentions);
+        if !entities.is_empty() {
+            card["msteams"] = json!({ "entities": entities });
+        }
+        card
     }
+}
+
+/// The entities Teams reads a card's mentions by
+/// (`WorkspaceMentions.getMicrosoftTeamsEntities`): one for each of `mentions` `markdown`
+/// writes, once.
+fn mention_entities(markdown: &str, mentions: &[WorkspaceMention]) -> Vec<Value> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut entities = Vec::new();
+    for mention in mentions {
+        if seen.contains(&mention.text.as_str()) || !markdown.contains(&mention.text) {
+            continue;
+        }
+        seen.push(&mention.text);
+        entities.push(json!({
+            "type": "mention",
+            "text": mention.text,
+            "mentioned": { "id": mention.workspace_user_id, "name": mention.name },
+        }));
+    }
+    entities
 }
 
 /// Whether an Adaptive Card's body shows an `Image` element.
@@ -1523,6 +1726,77 @@ fn card_has_image(card: &Value) -> bool {
         .is_some_and(|body| body.iter().any(|element| element["type"] == "Image"))
 }
 
+/// The text of a Teams message body, which is HTML: every tag and comment taken out, and an
+/// unclosed one to the end (`removeHtmlMarkup`). A typed `<` stays the `&lt;` it was sent as.
+fn text_of_html(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        text.push_str(&rest[..open]);
+        let markup = &rest[open..];
+        let end = if markup.starts_with("<!--") {
+            markup.find("-->").map(|end| end + 3)
+        } else {
+            let mut quote = None;
+            let mut is_value_next = false;
+            markup.char_indices().find_map(|(index, c)| {
+                match quote {
+                    Some(open) if c == open => quote = None,
+                    Some(_) => {}
+                    None if c == '>' => return Some(index + 1),
+                    None if is_value_next && matches!(c, '"' | '\'') => {
+                        quote = Some(c);
+                        is_value_next = false;
+                    }
+                    None if c == '=' => is_value_next = true,
+                    None if !c.is_whitespace() => is_value_next = false,
+                    None => {}
+                }
+                None
+            })
+        };
+        rest = end.map_or("", |end| &markup[end..]);
+    }
+    text.push_str(rest);
+    text.trim().to_owned()
+}
+
+/// What people and apps wrote on one page of a channel's messages, since `oldest`.
+fn teams_channel_messages(page: &Value, oldest: Option<DateTime<Utc>>) -> Vec<ChannelMessage> {
+    let mut messages = Vec::new();
+    for message in page
+        .get("value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let at = |pointer: &str| -> Option<String> {
+            message
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let text = text_of_html(&at("/body/content").unwrap_or_default());
+        // "systemEventMessage": someone joined, a tab was added.
+        if at("/messageType").as_deref() != Some("message") || text.is_empty() {
+            continue;
+        }
+        let timestamp = at("/createdDateTime")
+            .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+            .map_or_else(Utc::now, |at| at.with_timezone(&Utc));
+        if oldest.is_some_and(|oldest| timestamp < oldest) {
+            continue;
+        }
+        messages.push(ChannelMessage {
+            text,
+            user_id: at("/from/user/id"),
+            username: at("/from/user/displayName"),
+            timestamp,
+        });
+    }
+    messages
+}
+
 /// Microsoft Teams Bot Framework, Graph token exchange, and Incoming Webhook client.
 #[derive(Debug, Clone)]
 pub struct MicrosoftTeamsClient {
@@ -1530,6 +1804,10 @@ pub struct MicrosoftTeamsClient {
     pub cloud: MicrosoftTeamsCloud,
     /// Optional Entra ID sign-in origin override for local mock tests.
     pub sign_in_origin_override: Option<String>,
+    /// Optional Microsoft Graph origin override for local mock tests: where the
+    /// Graph calls that read it ([`Self::graph_origin`]) go. A token is still
+    /// asked for the cloud's own Graph.
+    pub graph_origin_override: Option<String>,
     /// When `true` (default in production), enforces strict `serviceUrl` & webhook host allowlists.
     pub enforce_microsoft_hosts: bool,
     /// Maximum retries on HTTP 429 (`Retry-After`), 408/425/5xx, or transient transport errors.
@@ -1554,6 +1832,7 @@ impl MicrosoftTeamsClient {
         Self {
             cloud,
             sign_in_origin_override: None,
+            graph_origin_override: None,
             enforce_microsoft_hosts,
             retry_max_attempts: DEFAULT_TEAMS_RETRY_MAX_ATTEMPTS,
             retry_base_delay: DEFAULT_TEAMS_RETRY_BASE_DELAY,
@@ -1562,6 +1841,32 @@ impl MicrosoftTeamsClient {
             token_cache: Arc::new(Mutex::new(HashMap::new())),
             token_refresh_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// The Microsoft Graph origin calls go to: the cloud's, unless a test
+    /// overrides it.
+    pub fn graph_origin(&self) -> &str {
+        self.graph_origin_override
+            .as_deref()
+            .unwrap_or(self.cloud.hosts().graph_origin)
+            .trim_end_matches('/')
+    }
+
+    /// The Entra ID sign-in origin token requests go to: the cloud's, unless
+    /// a test overrides it.
+    pub fn sign_in_origin(&self) -> &str {
+        self.sign_in_origin_override
+            .as_deref()
+            .unwrap_or(self.cloud.hosts().sign_in_origin)
+            .trim_end_matches('/')
+    }
+
+    /// Where a proactive send or a roster read goes for a team: the stored
+    /// `serviceUrl` (any URL when host enforcement is off, for local mocks),
+    /// else the cloud's default. With enforcement on, a stored URL that is not
+    /// a Teams host is refused.
+    pub fn service_url_of(&self, stored_url: Option<&str>) -> Result<String, TeamsError> {
+        self.resolve_service_url(stored_url)
     }
 
     fn cached_valid_token(&self, cache_key: &str) -> Option<String> {
@@ -1581,13 +1886,25 @@ impl MicrosoftTeamsClient {
         )
     }
 
+    /// A token for `scope` with these credentials: one kept from an earlier
+    /// request while it is valid, else asked of Entra ID. With `tells_sign_in`,
+    /// how a request that was made went is told to OneUptime Health
+    /// (`WorkspaceAppOutcomes.microsoftTeamsSignedIn` and `SignInFailed`,
+    /// #12944): a token Entra gave, or what it refused it with. A token kept
+    /// from an earlier request says nothing, and is not told.
     async fn exchange_oauth_token(
         &self,
         tenant_id: &str,
         client_id: &str,
         client_secret: &str,
         scope: &str,
+        tells_sign_in: bool,
     ) -> Result<String, TeamsError> {
+        let tell = |outcome: MicrosoftTeamsSignInOutcome| {
+            if tells_sign_in {
+                let _ = workspace_app_outcomes::microsoft_teams_sign_in(outcome);
+            }
+        };
         let cache_key = format!("{tenant_id}:{client_id}:{scope}");
         if let Some(token) = self.cached_valid_token(&cache_key) {
             return Ok(token);
@@ -1661,7 +1978,12 @@ impl MicrosoftTeamsClient {
                         }
                         continue;
                     }
-                    return Err(TeamsError::TokenExchange(err.to_string()));
+                    let message = err.to_string();
+                    let detail = err.without_url().to_string();
+                    tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                        entra_not_answered(&detail),
+                    ));
+                    return Err(TeamsError::TokenExchange(message));
                 }
             }
         };
@@ -1669,7 +1991,11 @@ impl MicrosoftTeamsClient {
         if !status.is_success() {
             // A refusal is its status and Entra ID's reason, when the body
             // carries one (a proxy's HTML error page does not).
-            let body: Value = resp.json().await.unwrap_or_default();
+            let text = resp.text().await.unwrap_or_default();
+            tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                read_entra_token_answer(status.as_u16(), status.canonical_reason(), &text),
+            ));
+            let body: Value = serde_json::from_str(&text).unwrap_or_default();
             return Err(TeamsError::TokenExchange(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
@@ -1679,16 +2005,29 @@ impl MicrosoftTeamsClient {
                     .unwrap_or("token request rejected")
             )));
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
-        let token = body
+        let body: Value = match resp.json().await {
+            Ok(body) => body,
+            Err(e) => {
+                tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                    entra_not_answered("Microsoft Entra ID answered without a token."),
+                ));
+                return Err(TeamsError::TokenExchange(format!(
+                    "invalid token JSON: {e}"
+                )));
+            }
+        };
+        let Some(token) = body
             .get("access_token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| TeamsError::TokenExchange("missing access_token".to_owned()))?
-            .to_owned();
+            .map(str::to_owned)
+        else {
+            tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                entra_not_answered("Microsoft Entra ID answered without a token."),
+            ));
+            return Err(TeamsError::TokenExchange("missing access_token".to_owned()));
+        };
+        tell(MicrosoftTeamsSignInOutcome::SignedIn);
         let expires_in = body
             .get("expires_in")
             .and_then(Value::as_u64)
@@ -1715,6 +2054,7 @@ impl MicrosoftTeamsClient {
             client_id,
             client_secret,
             self.cloud.hosts().bot_oauth_scope,
+            true,
         )
         .await
     }
@@ -1727,7 +2067,87 @@ impl MicrosoftTeamsClient {
         client_secret: &str,
     ) -> Result<String, TeamsError> {
         let scope = format!("{}/.default", self.cloud.hosts().graph_origin);
-        self.exchange_oauth_token(tenant_id, client_id, client_secret, &scope)
+        self.exchange_oauth_token(tenant_id, client_id, client_secret, &scope, false)
+            .await
+    }
+
+    /// Posts an Adaptive Card built elsewhere as the bot's message in a channel or a chat, with
+    /// `summary` as what its notification says (`sendAdaptiveCardToChannel`): its activity.
+    /// `service_url` is one [`Self::service_url_of`] resolved.
+    pub async fn send_card(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        card: &Value,
+        summary: Option<&str>,
+    ) -> Result<String, TeamsError> {
+        self.post_activity_once(service_url, conversation_id, bot_token, card, summary)
+            .await
+    }
+
+    /// Deletes an activity the bot posted. One that is not there any more - somebody deleted
+    /// it - is deleted.
+    pub async fn delete_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+    ) -> Result<(), TeamsError> {
+        let url = format!(
+            "{}/v3/conversations/{}/activities/{}",
+            service_url.trim_end_matches('/'),
+            conversation_id.trim(),
+            activity_id.trim()
+        );
+        let response = self
+            .client
+            .delete(&url)
+            .bearer_auth(bot_token)
+            .send()
+            .await
+            .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let message = response.text().await.unwrap_or_default();
+        let answer: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+        let code = answer
+            .pointer("/error/code")
+            .or_else(|| answer.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if matches!(
+            code.as_deref(),
+            Some("NotFound" | "ActivityNotFoundInConversation")
+        ) {
+            return Ok(());
+        }
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code,
+            message,
+        })
+    }
+
+    /// Says something in a channel's thread or a chat as the bot, in Markdown
+    /// (`sendTextReplyToChannelThread`): its activity. A thread's `conversation_id` is
+    /// `<channel>;messageid=<its first message>`.
+    pub async fn send_text(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        markdown: &str,
+    ) -> Result<String, TeamsError> {
+        let activity = json!({
+            "type": "message",
+            "text": markdown,
+            "textFormat": "markdown"
+        });
+        self.post_activity(service_url, conversation_id, bot_token, &activity)
             .await
     }
 
@@ -1737,26 +2157,42 @@ impl MicrosoftTeamsClient {
         conversation_id: &str,
         bot_token: &str,
         card: &Value,
+        summary: Option<&str>,
     ) -> Result<String, TeamsError> {
-        let url = format!(
-            "{}/v3/conversations/{}/activities",
-            service_url.trim_end_matches('/'),
-            conversation_id.trim()
-        );
-        let activity = json!({
+        let mut activity = json!({
             "type": "message",
             "attachments": [{
                 "contentType": "application/vnd.microsoft.card.adaptive",
                 "content": card
             }]
         });
+        if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
+            activity["summary"] = json!(summary);
+        }
+        self.post_activity(service_url, conversation_id, bot_token, &activity)
+            .await
+    }
+
+    /// Posts an activity as the bot, asked again while Microsoft Teams is busy.
+    async fn post_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        activity: &Value,
+    ) -> Result<String, TeamsError> {
+        let url = format!(
+            "{}/v3/conversations/{}/activities",
+            service_url.trim_end_matches('/'),
+            conversation_id.trim()
+        );
         let mut attempt = 0usize;
         let resp = loop {
             match self
                 .client
                 .post(&url)
                 .bearer_auth(bot_token)
-                .json(&activity)
+                .json(activity)
                 .send()
                 .await
             {
@@ -1871,6 +2307,7 @@ impl MicrosoftTeamsClient {
             send.conversation_id,
             send.bot_token,
             card,
+            None,
         )
         .await
     }
@@ -1890,6 +2327,28 @@ impl MicrosoftTeamsClient {
         markdown: &str,
         buttons: &[TeamsCardButton],
     ) -> Result<TeamsActivityResult, TeamsError> {
+        self.send_proactive_card_mentioning(
+            service_url,
+            conversation_id,
+            bot_token,
+            (title, markdown),
+            buttons,
+            &[],
+        )
+        .await
+    }
+
+    /// [`Self::send_proactive_card`] of a `(title, Markdown)` that mentions people: Teams
+    /// notifies each of `mentions` the Markdown writes.
+    pub async fn send_proactive_card_mentioning(
+        &self,
+        service_url: Option<&str>,
+        conversation_id: &str,
+        bot_token: &str,
+        (title, markdown): (&str, &str),
+        buttons: &[TeamsCardButton],
+        mentions: &[WorkspaceMention],
+    ) -> Result<TeamsActivityResult, TeamsError> {
         let send = ProactiveCard {
             service_url: self.resolve_service_url(service_url)?,
             conversation_id,
@@ -1897,6 +2356,7 @@ impl MicrosoftTeamsClient {
             title,
             markdown,
             buttons,
+            mentions,
         };
         let [first_budget, smaller_budgets @ ..] = MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES;
         let mut include_images = true;
@@ -1976,6 +2436,59 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// Draws a card again as `card`, built elsewhere, with `summary` as what its notification says
+    /// (`MicrosoftTeamsUtil.updateMessage`). `service_url` is one [`Self::service_url_of`]
+    /// resolved.
+    pub async fn update_card(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+        card: &Value,
+        summary: Option<&str>,
+    ) -> Result<(), TeamsError> {
+        let mut activity = json!({
+            "type": "message",
+            "id": activity_id,
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card
+            }]
+        });
+        if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
+            activity["summary"] = json!(summary);
+        }
+        let response = self
+            .client
+            .put(format!(
+                "{}/v3/conversations/{}/activities/{}",
+                service_url.trim_end_matches('/'),
+                conversation_id.trim(),
+                activity_id.trim()
+            ))
+            .bearer_auth(bot_token)
+            .json(&activity)
+            .send()
+            .await
+            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let message = response.text().await.unwrap_or_default();
+        let answer: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: answer
+                .pointer("/error/code")
+                .or_else(|| answer.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message,
+        })
+    }
+
     /// Updates an existing Bot Framework Adaptive Card activity in place
     /// (`PUT {serviceUrl}/v3/conversations/{conversationId}/activities/{activityId}`).
     #[allow(clippy::too_many_arguments)]
@@ -1990,12 +2503,6 @@ impl MicrosoftTeamsClient {
         buttons: &[TeamsCardButton],
     ) -> Result<String, TeamsError> {
         let resolved = self.resolve_service_url(service_url)?;
-        let url = format!(
-            "{}/v3/conversations/{}/activities/{}",
-            resolved.trim_end_matches('/'),
-            conversation_id.trim(),
-            activity_id.trim()
-        );
         let card = build_adaptive_card_v15(
             title,
             markdown,
@@ -2003,42 +2510,16 @@ impl MicrosoftTeamsClient {
             MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES[0],
             true,
         );
-        let activity = json!({
-            "type": "message",
-            "id": activity_id,
-            "attachments": [{
-                "contentType": "application/vnd.microsoft.card.adaptive",
-                "content": card
-            }]
-        });
-        let resp = self
-            .client
-            .put(&url)
-            .bearer_auth(bot_token)
-            .json(&activity)
-            .send()
-            .await
-            .map_err(|e| TeamsError::Transport(e.to_string()))?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status.is_success() {
-            return Ok(parsed
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or(activity_id)
-                .to_owned());
-        }
-        let err_code = parsed
-            .pointer("/error/code")
-            .or_else(|| parsed.get("code"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        Err(TeamsError::Api {
-            status_code: status.as_u16(),
-            code: err_code,
-            message: text,
-        })
+        self.update_card(
+            &resolved,
+            conversation_id,
+            activity_id,
+            bot_token,
+            &card,
+            None,
+        )
+        .await?;
+        Ok(activity_id.to_owned())
     }
 
     /// Creates a standard channel in a Microsoft Teams team via Microsoft Graph.
@@ -2123,6 +2604,67 @@ impl MicrosoftTeamsClient {
                 })
                 .unwrap_or_default();
             return Ok(items);
+        }
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: parsed
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message: text,
+        })
+    }
+
+    /// What was said in a channel since `oldest`, oldest first: its latest `limit` messages at
+    /// most (`MicrosoftTeamsUtil.getChannelMessages`). A page that fails keeps what was read
+    /// before it.
+    pub async fn channel_messages(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        channel_id: &str,
+        limit: usize,
+        oldest: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelMessage>, TeamsError> {
+        let mut url = format!(
+            "{}/v1.0/teams/{}/channels/{}/messages?$top={}",
+            self.cloud.hosts().graph_origin.trim_end_matches('/'),
+            team_id.trim(),
+            channel_id.trim(),
+            limit.clamp(1, 50)
+        );
+        let mut messages: Vec<ChannelMessage> = Vec::new();
+        for _ in 0..MAX_CHANNEL_HISTORY_PAGES {
+            let page = match self.graph_get(graph_token, &url).await {
+                Ok(page) => page,
+                Err(_) if !messages.is_empty() => break,
+                Err(error) => return Err(error),
+            };
+            messages.extend(teams_channel_messages(&page, oldest));
+            let next = page.get("@odata.nextLink").and_then(Value::as_str);
+            match next.map(|next| validate_graph_next_link(next, self.cloud)) {
+                Some(Ok(next)) if messages.len() < limit => url = next.to_string(),
+                _ => break,
+            }
+        }
+        messages.sort_by_key(|message| message.timestamp);
+        let surplus = messages.len().saturating_sub(limit);
+        Ok(messages.split_off(surplus))
+    }
+
+    async fn graph_get(&self, graph_token: &str, url: &str) -> Result<Value, TeamsError> {
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(graph_token)
+            .send()
+            .await
+            .map_err(|error| TeamsError::Transport(error.to_string()))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(parsed);
         }
         Err(TeamsError::Api {
             status_code: status.as_u16(),
@@ -2228,6 +2770,39 @@ impl MicrosoftTeamsClient {
                 message: text,
             });
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod channel_message_tests {
+    use super::*;
+
+    #[test]
+    fn a_channels_messages_are_read_as_text() -> Result<(), Box<dyn std::error::Error>> {
+        let page = json!({ "value": [
+            { "messageType": "message", "createdDateTime": "2026-03-05T05:20:00Z",
+              "from": { "user": { "id": "u1", "displayName": "Priya" } },
+              "body": { "content": "<div title=\"a > b\">Pool at <b>100%</b><!-- <x> --></div> &lt;3" } },
+            { "messageType": "systemEventMessage", "createdDateTime": "2026-03-05T05:21:00Z",
+              "body": { "content": "<systemEventMessage/>" } },
+            { "messageType": "message", "createdDateTime": "2026-03-05T05:22:00Z", "body": { "content": "<p></p>" } },
+            { "messageType": "message", "createdDateTime": "2026-03-04T05:20:00Z", "body": { "content": "Before it" } },
+            { "messageType": "message", "createdDateTime": "2026-03-05T05:23:00Z",
+              "from": { "application": { "displayName": "OneUptime" } }, "body": { "content": "cut <script" } },
+        ] });
+        let oldest = DateTime::parse_from_rfc3339("2026-03-05T00:00:00Z")?.with_timezone(&Utc);
+        let read: Vec<(String, Option<String>)> = teams_channel_messages(&page, Some(oldest))
+            .into_iter()
+            .map(|message| (message.text, message.username))
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("Pool at 100% &lt;3".to_owned(), Some("Priya".to_owned())),
+                ("cut".to_owned(), None),
+            ]
+        );
         Ok(())
     }
 }

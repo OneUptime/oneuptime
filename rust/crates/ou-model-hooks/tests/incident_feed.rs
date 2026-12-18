@@ -26,11 +26,11 @@ const RUN: &str = "a5000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
 async fn severity_history_migration_preserves_existing_incidents_and_is_repeatable() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
     let service = seeded(&pool).await?;
     for _ in 0..2 {
         for statement in
-            include_str!("../../ou-db-pg/migrations/1809353779301-AddIncidentSeverityHistory.sql")
+            include_str!("../../ou-db-pg/migrations/1809354500301-AddIncidentSeverityHistory.sql")
                 .split(';')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())

@@ -15,11 +15,13 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::PgJobEnqueuer;
 use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
-use ou_ingest::probe_work::PgProbeWorkStore;
+use ou_ingest::probe_scheduling::ProbeSchedulingLimiter;
+use ou_ingest::probe_work::{self, PgProbeWorkStore};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
-use ou_security::ClientIpResolver;
+use ou_security::{CacheRateLimitStore, ClientIpResolver, WrongComponentKeyLimit};
+use ou_telemetry::PgValkeyBudgetGate;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
@@ -59,8 +61,15 @@ impl IngestBuffer for ClickHouseInserts {
 /// The probes' routes on `datastores`, through `database`'s shared service,
 /// set up from `env` as Node's are: `REGISTER_PROBE_KEY` for global probes,
 /// `INBOUND_EMAIL_DOMAIN` and `INBOUND_EMAIL_WEBHOOK_SECRET` for the inbound
-/// email webhook, and `TRUSTED_PROXY_HOPS` for whom a wrong key is counted.
-pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) -> Router {
+/// email webhook, and `TRUSTED_PROXY_HOPS` for whom a wrong key is counted. The different
+/// wrong probe and registration keys each client sends are counted in Valkey, which every
+/// server shares, digested under a key derived from `signing_key` (`WrongComponentKeyLimit`).
+pub fn router(
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+    signing_key: &str,
+) -> Router {
     let config = database.config();
     let (secret, previous) = (config.encryption_secret, config.previous_encryption_secret);
     let postgres = datastores.postgres.clone();
@@ -81,9 +90,26 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
         pending_hints,
     );
     let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
-    let replica_name = env
-        .get_non_empty("HOSTNAME")
-        .unwrap_or_else(|| "oneuptime-app".to_string());
+    // The same counters the telemetry ingest's gate keeps, in Valkey.
+    let budget_gate = PgValkeyBudgetGate::new(
+        postgres.clone(),
+        datastores
+            .cache
+            .as_ref()
+            .map(|valkey| valkey.client().clone()),
+    );
+    // Each App replica writes its probe scheduling view under its own name, its host and
+    // process as Node's (`${os.hostname()}:${process.pid}`), so no two replicas share one.
+    let replica_name = format!(
+        "{}:{}",
+        env.get_non_empty("HOSTNAME")
+            .unwrap_or_else(|| "oneuptime-app".to_string()),
+        std::process::id()
+    );
+    // The probes' requests run in lanes sized from the pool they hold connections of, unless
+    // PROBE_SCHEDULING_MAX_CONCURRENT_* set them (`ConnectionShares.ts`, #14723). What is
+    // wrong with those settings was said once, as the pool was made.
+    let shares = datastores.connection_shares(env);
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
@@ -92,8 +118,24 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_heartbeat_stores(heartbeat_stores)
     .with_work_store(work_store)
     .with_clickhouse(datastores.clickhouse.clone())
+    .with_budget_gate(Arc::new(budget_gate))
     .with_billing_enabled(crate::billing_enabled(env))
-    .with_scheduling_metrics(ProbeSchedulingMetrics::new(replica_name));
+    .with_scheduling_metrics(
+        ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
+    )
+    .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(&shares))
+    .with_pending_count_cache(datastores.cache_backend())
+    .with_wrong_component_keys(Arc::new(WrongComponentKeyLimit::new(
+        Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
+        signing_key,
+    )));
+    // The most network devices one fetch hands a probe (#14400).
+    let mut warnings = Vec::new();
+    let fetch_limit = probe_work::network_device_poll_fetch_limit(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    state = state.with_network_device_poll_fetch_limit(fetch_limit);
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
     let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");

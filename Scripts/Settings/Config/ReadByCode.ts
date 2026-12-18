@@ -35,6 +35,11 @@ import path from "path";
  *     "REDIS_{suffix}" with "SENTINELS" (ou-cache). A literal names a
  *     setting far more often than it is anything else, so a name the code
  *     only mentions counts as read: the list errs towards saying nothing.
+ *     The server of the Enterprise Edition is one of them, and its own code
+ *     (ee/Rust) is not in every checkout: core is built and tested without
+ *     ee/. So the settings that code reads are written down too
+ *     (ReadByEnterprise.txt, here), and a checkout without it reads them
+ *     there.
  *   - nginx in the ingress image: the names its templates and scripts in
  *     packages/Nginx hold, outside their comments.
  *   - Docker Compose: a name a compose file uses itself (an image's tag,
@@ -56,6 +61,18 @@ export const SERVICE_BINARIES: ReadonlyArray<string> = [
   "rust/bins/oneuptime-ingress",
   "ee/Rust/oneuptime-enterprise",
 ];
+
+// The Enterprise Edition's own code, from the repository's root.
+export const ENTERPRISE_CODE: string = "ee/Rust";
+
+/*
+ * Each setting that code reads, a name a line, as npm run generate-settings
+ * writes it where ee/ is there. Without ee/ (Common Test removes it), the
+ * settings only the Enterprise Edition reads would look like ones nothing
+ * reads, and the files made there would say so.
+ */
+export const ENTERPRISE_READS_FILE: string =
+  "Scripts/Settings/Config/ReadByEnterprise.txt";
 
 /*
  * Crates the services' binaries depend on that read no setting of the
@@ -1242,6 +1259,8 @@ export const composeReadsOf: (texts: ReadonlyArray<string>) => ComposeReads = (
 export interface CodeReads {
   // Each name the Rust services' code reads, with the files (from the root) that name it.
   rust: Map<string, Set<string>>;
+  // Those of them the Enterprise Edition's own code reads.
+  enterprise: Set<string>;
   // The names nginx in the ingress image reads.
   nginx: Set<string>;
   compose: ComposeReads;
@@ -1278,12 +1297,33 @@ export const codeReadsOf: (root: string) => CodeReads = (
   root: string,
 ): CodeReads => {
   const rust: Map<string, Set<string>> = new Map();
+  const enterprise: Set<string> = new Set();
+
+  const addRead: (name: string, file: string) => void = (
+    name: string,
+    file: string,
+  ): void => {
+    const files: Set<string> = rust.get(name) || new Set();
+    files.add(file);
+    rust.set(name, files);
+  };
 
   for (const file of serviceRustFilesOf(root)) {
     for (const name of namesInStrings(file.strings)) {
-      const files: Set<string> = rust.get(name) || new Set();
-      files.add(file.file);
-      rust.set(name, files);
+      addRead(name, file.file);
+
+      if (file.file.startsWith(`${ENTERPRISE_CODE}/`)) {
+        enterprise.add(name);
+      }
+    }
+  }
+
+  if (!fs.existsSync(path.join(root, ENTERPRISE_CODE))) {
+    for (const name of namesInConfigText(
+      readIfThere(path.join(root, ENTERPRISE_READS_FILE)) || "",
+    )) {
+      addRead(name, ENTERPRISE_READS_FILE);
+      enterprise.add(name);
     }
   }
 
@@ -1342,6 +1382,7 @@ export const codeReadsOf: (root: string) => CodeReads = (
 
   return {
     rust: rust,
+    enterprise: enterprise,
     nginx: nginx,
     compose: compose,
     programs: programs,

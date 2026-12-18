@@ -1,0 +1,244 @@
+//! A project's connection to Slack, Microsoft Teams, Mattermost or Matrix, read with its
+//! token decrypted (Node's `WorkspaceProjectAuthTokenService.getProjectAuth`).
+
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use serde_json::{json, Map, Value};
+
+use crate::workspace_user_groups::teams::TeamsConnection;
+
+/// A project's connection to a workspace: the newest.
+#[derive(Clone, PartialEq)]
+pub struct ProjectAuth {
+    /// The workspace's own id of the project's connection (a Slack team or
+    /// Enterprise organization, a Microsoft Entra tenant).
+    pub workspace_project_id: String,
+    /// The connection's token, decrypted.
+    pub auth_token: String,
+    /// When the token runs out, when it says (Microsoft Teams' Graph token).
+    pub auth_token_expires_at: Option<DateTime<Utc>>,
+    /// The connection's `miscData`.
+    pub misc_data: Value,
+}
+
+/// The token is not printed.
+impl fmt::Debug for ProjectAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProjectAuth")
+            .field("workspace_project_id", &self.workspace_project_id)
+            .field("auth_token_expires_at", &self.auth_token_expires_at)
+            .field("misc_data", &self.misc_data)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProjectAuth {
+    /// The connection, as the Microsoft Teams tags read it.
+    pub fn teams_connection(&self, project_id: &str) -> TeamsConnection {
+        TeamsConnection {
+            project_id: project_id.to_string(),
+            tenant_id: self.workspace_project_id.clone(),
+            auth_token: self.auth_token.clone(),
+            auth_token_expires_at: self.auth_token_expires_at,
+            misc_data: self.misc_data.clone(),
+        }
+    }
+
+    /// The Mattermost server's address, its bot's token and the default team.
+    pub fn mattermost_credentials(&self) -> Option<(String, String, Option<String>)> {
+        mattermost_credentials(&self.auth_token, &self.misc_data)
+    }
+
+    /// The Matrix homeserver's address and its bot's token.
+    pub fn matrix_credentials(&self) -> Option<(String, String)> {
+        matrix_credentials(&self.auth_token, &self.misc_data)
+    }
+
+    /// What the connection says under `key` (`botUserId`, `webClientUrl`): what its token says,
+    /// for a Mattermost or Matrix token that is JSON naming its server beside the bot's own token,
+    /// else what its `miscData` does; none for nothing or only blanks.
+    pub fn connection_value(&self, key: &str) -> Option<String> {
+        let token = serde_json::from_str::<Value>(&self.auth_token).ok();
+        credential(token.as_ref(), &self.misc_data, key)
+    }
+
+    /// Whether the rooms OneUptime opens on this Matrix homeserver are public: only when the
+    /// connection says so (`defaultRoomVisibility`).
+    pub fn opens_public_matrix_rooms(&self) -> bool {
+        let token = serde_json::from_str::<Value>(&self.auth_token).ok();
+        credential(token.as_ref(), &self.misc_data, "defaultRoomVisibility").as_deref()
+            == Some("public")
+    }
+}
+
+/// The project's connection to `workspace_type`, its token decrypted by `service` - the
+/// newest; none when there is none.
+pub async fn read_project_auth(
+    service: &PgService,
+    project_id: &str,
+    workspace_type: &str,
+) -> Result<Option<ProjectAuth>, DbError> {
+    let Some(table) = find_table("WorkspaceProjectAuthToken") else {
+        return Ok(None);
+    };
+    let mut query = Map::new();
+    query.insert("projectId".into(), json!(project_id));
+    query.insert("workspaceType".into(), json!(workspace_type));
+    let select: Map<String, Value> = [
+        "_id",
+        "authToken",
+        "authTokenExpiresAt",
+        "workspaceProjectId",
+        "miscData",
+        "workspaceType",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), Value::Bool(true)))
+    .collect();
+    let mut sort = Map::new();
+    sort.insert("createdAt".into(), json!("DESC"));
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            Some(&sort),
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(found.rows.into_iter().next().map(|row| {
+        let text = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        ProjectAuth {
+            workspace_project_id: text("workspaceProjectId"),
+            auth_token: text("authToken"),
+            auth_token_expires_at: read_date(row.get("authTokenExpiresAt")),
+            misc_data: row.get("miscData").cloned().unwrap_or(Value::Null),
+        }
+    }))
+}
+
+/// A date column as a row read through the service gives it: an ISO text,
+/// or a wire date (`{"_type": "DateTime", "value": ...}`).
+fn read_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let text = match value? {
+        Value::String(text) => text.as_str(),
+        Value::Object(wire) => wire.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// What a connection's token says under `key`, else what its `miscData` does: Mattermost's
+/// and Matrix's tokens are JSON that names their server beside the bot's own token.
+fn credential(token: Option<&Value>, misc_data: &Value, key: &str) -> Option<String> {
+    token
+        .and_then(|token| token.get(key))
+        .or_else(|| misc_data.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The bot's token: the `accessToken` of a token that is JSON, else the token itself.
+fn bot_token(token: Option<&Value>, auth_token: &str) -> Option<String> {
+    let bot = token
+        .and_then(|token| token.get("accessToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| auth_token.trim());
+    (!bot.is_empty()).then(|| bot.to_owned())
+}
+
+/// A Mattermost server's address, its bot's token and the connection's default team.
+pub(crate) fn mattermost_credentials(
+    auth_token: &str,
+    misc_data: &Value,
+) -> Option<(String, String, Option<String>)> {
+    let token = serde_json::from_str::<Value>(auth_token).ok();
+    let server = credential(token.as_ref(), misc_data, "serverUrl")?;
+    let server = server.trim_end_matches('/');
+    if server.is_empty() {
+        return None;
+    }
+    Some((
+        server.to_owned(),
+        bot_token(token.as_ref(), auth_token)?,
+        credential(token.as_ref(), misc_data, "teamId"),
+    ))
+}
+
+/// A Matrix homeserver's address and its bot's token.
+pub(crate) fn matrix_credentials(auth_token: &str, misc_data: &Value) -> Option<(String, String)> {
+    let token = serde_json::from_str::<Value>(auth_token).ok();
+    let server = credential(token.as_ref(), misc_data, "homeserverUrl")
+        .or_else(|| credential(None, misc_data, "serverUrl"))?;
+    let server = server.trim_end_matches('/');
+    if server.is_empty() {
+        return None;
+    }
+    Some((server.to_owned(), bot_token(token.as_ref(), auth_token)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_read_as_the_service_gives_them() {
+        let at = read_date(Some(&json!("2026-10-14T10:00:00.000Z")));
+        assert_eq!(at.map(|at| at.timestamp()), Some(1_791_972_000));
+        let wire = read_date(Some(
+            &json!({ "_type": "DateTime", "value": "2026-10-14T10:00:00Z" }),
+        ));
+        assert_eq!(wire, at);
+        assert_eq!(read_date(Some(&json!(5))), None);
+        assert_eq!(read_date(None), None);
+    }
+
+    #[test]
+    fn a_servers_address_and_bot_are_read_from_the_token_or_beside_it() {
+        let token = r#"{"serverUrl":"https://chat.acme.test/","accessToken":"bot","teamId":"t1"}"#;
+        assert_eq!(
+            mattermost_credentials(token, &Value::Null),
+            Some((
+                "https://chat.acme.test".to_string(),
+                "bot".to_string(),
+                Some("t1".to_string())
+            ))
+        );
+        assert_eq!(
+            mattermost_credentials("bot", &json!({ "serverUrl": "https://chat.acme.test" })),
+            Some((
+                "https://chat.acme.test".to_string(),
+                "bot".to_string(),
+                None
+            ))
+        );
+        assert_eq!(mattermost_credentials("bot", &Value::Null), None);
+        assert_eq!(
+            matrix_credentials(
+                "syt",
+                &json!({ "homeserverUrl": "https://matrix.acme.test" })
+            ),
+            Some(("https://matrix.acme.test".to_string(), "syt".to_string()))
+        );
+        assert_eq!(
+            matrix_credentials("", &json!({ "homeserverUrl": "x" })),
+            None
+        );
+    }
+}

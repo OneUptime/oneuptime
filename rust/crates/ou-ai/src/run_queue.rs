@@ -8,13 +8,59 @@
 //!   is reached.
 //!
 //! A run that may not start yet stays `Queued`. The queue's poller sends it again, and expires
-//! what never fits.
+//! what never fits ([`process_queued_runs`]). One whose server went silent is queued again or
+//! ended ([`settle_stale_runs`]). Once an incident's or alert's investigation is over, whatever
+//! came of it, the rules that fix it go on ([`hand_off_settled_investigation`]).
 
+use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use serde_json::json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::fix_rules::{
+    evaluate_rules_for_alert, evaluate_rules_for_incident, RuleEvaluationOutcome,
+};
+use crate::remediation::enqueue_ou_job;
+use crate::run_attempts::{record_attempt_end, MAX_ATTEMPTS};
 use crate::service::ProjectLlm;
+use crate::usage::AutonomousBudgetStatus;
+
+/// The code a record keeps when its investigation was not queued because the lane's daily
+/// autonomous token budget was used up (`daily_budget_exhausted`).
+pub const DAILY_BUDGET_EXHAUSTED: &str = "daily_budget_exhausted";
+
+/// The code a record keeps when that budget could not be read (`budget_check_failed`):
+/// nothing is queued that might go over it.
+pub const BUDGET_CHECK_FAILED: &str = "budget_check_failed";
+
+/// The code a record keeps when the project had reached one of its own daily AI limits
+/// (`project_daily_limit_reached`). After midnight UTC, the limit catch-up queues the record
+/// if it is still open.
+pub const PROJECT_DAILY_LIMIT_REACHED: &str = "project_daily_limit_reached";
+
+/// The code of a project that has no LLM provider its AI could use (`provider_missing`).
+pub const PROVIDER_MISSING: &str = "provider_missing";
+
+/// The code of a project without the AI credits OneUptime's provider takes
+/// (`insufficient_ai_balance`).
+pub const INSUFFICIENT_AI_BALANCE: &str = "insufficient_ai_balance";
+
+/// Node's words for a budget that could not be read, as the record keeps them.
+pub const BUDGET_CHECK_FAILED_REASON: &str = "The system could not check the daily AI token limit, so it did not queue an investigation that might go over it.";
+
+/// Why automatic AI work about a record is not queued at all (an
+/// `InvestigationNotStartedCode` of Node's `InvestigationQueue.enqueue`). The record keeps it
+/// as its `aiInvestigationDecision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueingSkip {
+    /// The code, such as [`PROJECT_DAILY_LIMIT_REACHED`].
+    pub code: &'static str,
+    /// What the server says about it.
+    pub reason: String,
+    /// The lane's daily token limit, when it is what was reached.
+    pub budget: Option<AutonomousBudgetStatus>,
+}
 
 /// The fewest investigations a cap lets a lane run at once
 /// (`MIN_AI_MAX_CONCURRENT_INVESTIGATIONS`). Pausing has its own switches, so a cap of 0 reads
@@ -131,40 +177,18 @@ impl QueuedAiRun {
     /// The products the run works on (`getProductsOfAIRun`): a switched-off product's data
     /// does not change, not even by OneUptime AI.
     pub fn products(&self) -> Vec<ProductKey> {
-        let mut products: Vec<ProductKey> = match self.run_type.as_str() {
-            // A conversation with OneUptime AI: Ask AI's, or the investigation box's.
-            "Chat" => vec![ProductKey::AIChat],
-            // A pull request in one of Code's repositories.
-            "CodeFix" => vec![ProductKey::Code],
-            // The runbook that fits, picked from Runbooks'.
-            "RemediationPlan" => vec![ProductKey::Runbooks],
-            _ => Vec::new(),
-        };
-        let mut add = |product: ProductKey, when: bool| {
-            if when && !products.contains(&product) {
-                products.push(product);
-            }
-        };
-        add(ProductKey::Incidents, self.incident_id.is_some());
-        add(
-            ProductKey::Alerts,
-            self.alert_id.is_some() || self.follow_up_for_alert_id.is_some(),
-        );
-        add(
-            ProductKey::Exceptions,
-            self.telemetry_exception_id.is_some(),
-        );
-        add(ProductKey::AIInsights, self.insight_id.is_some());
-        add(ProductKey::SecurityEvents, self.security_case_id.is_some());
-        add(
-            ProductKey::DataSecurity,
-            self.data_security_issue_id.is_some(),
-        );
-        add(
-            ProductKey::Code,
-            self.code_task_id.is_some() || self.code_repository_id.is_some(),
-        );
-        products
+        crate::hooks::ai_run::products_of_ai_run(&self.run_type, |column| match column {
+            "triggeredByIncidentId" => self.incident_id.is_some(),
+            "triggeredByAlertId" => self.alert_id.is_some(),
+            "followUpForAlertId" => self.follow_up_for_alert_id.is_some(),
+            "triggeredByTelemetryExceptionId" => self.telemetry_exception_id.is_some(),
+            "triggeredByAiInsightId" => self.insight_id.is_some(),
+            "triggeredBySecurityCaseId" => self.security_case_id.is_some(),
+            "triggeredByDataSecurityIssueId" => self.data_security_issue_id.is_some(),
+            "codeTaskId" => self.code_task_id.is_some(),
+            "codeRepositoryId" => self.code_repository_id.is_some(),
+            _ => false,
+        })
     }
 
     /// The run's lane.
@@ -186,6 +210,305 @@ impl QueuedAiRun {
                 self.run_type.as_str(),
                 "RemediationPlan" | "RemediationExecution"
             )
+    }
+}
+
+/// How long a queued run is of use, in minutes (`QUEUE_TTL_MINUTES`): an analysis later than
+/// that comes too late.
+pub const QUEUE_TTL_MINUTES: i64 = 30;
+/// How long a running run may go without saying it is alive, in minutes
+/// (`RUN_HEARTBEAT_TIMEOUT_MINUTES`): longer than its longest silent step, one model call.
+pub const HEARTBEAT_TIMEOUT_MINUTES: i64 = 12;
+/// How many runs the poller reads at once, and how many times a minute (`POLLER_BATCH_SIZE`,
+/// `POLLER_BATCHES_PER_TICK`).
+const POLLER_BATCH_SIZE: i64 = 10;
+const POLLER_BATCHES_PER_TICK: usize = 5;
+/// How many expired or silent runs one pass settles.
+const SETTLE_BATCH_SIZE: i64 = 100;
+/// The kinds of run the queue holds, expires and sends to the workers (`QUEUED_RUN_TYPES`).
+const QUEUED_RUN_TYPES: [&str; 4] = [
+    "Investigation",
+    "RemediationPlan",
+    "RemediationExecution",
+    "SecurityCaseResponse",
+];
+
+/// Sends a queued run to the workers (`sendToWorkers`): one whose job is still waiting is not
+/// sent twice, and a run is claimed by one worker however often it is sent.
+pub(crate) async fn send_to_workers(
+    pool: &PgPool,
+    run_id: Uuid,
+    project_id: Uuid,
+    run_type: &str,
+) -> Result<(), String> {
+    enqueue_ou_job(
+        pool,
+        "AIInvestigation",
+        &format!("ai-investigation:{run_id}"),
+        json!({
+            "jobName": "RunAIInvestigation",
+            "runId": run_id.to_string(),
+            "aiRunId": run_id.to_string(),
+            "projectId": project_id.to_string(),
+            "runType": run_type,
+        }),
+    )
+    .await
+}
+
+/// Lets the rules that fix an incident or an alert go on once the investigation `run_id` of it
+/// is over, however it ended (`handOffSettledInvestigationToRemediation`). They did not wait
+/// for a follow-up check, nor for an investigation a rule made wait: those ran when the record
+/// was created. What the rules decided, when they were asked.
+pub async fn hand_off_settled_investigation(
+    pool: &PgPool,
+    run_id: Uuid,
+) -> Option<RuleEvaluationOutcome> {
+    let run = async {
+        let row = sqlx::query(
+            r#"SELECT "projectId", "triggeredByIncidentId", "triggeredByAlertId" FROM "AIRun"
+                WHERE "_id" = $1 AND "runType" = 'Investigation' AND "deletedAt" IS NULL
+                  AND "followUpForAlertId" IS NULL AND COALESCE("ruleWaitMinutes", 0) <= 0"#,
+        )
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await?;
+        row.map(|row| {
+            Ok::<_, sqlx::Error>((
+                row.try_get::<Uuid, _>("projectId")?,
+                row.try_get::<Option<Uuid>, _>("triggeredByIncidentId")?,
+                row.try_get::<Option<Uuid>, _>("triggeredByAlertId")?,
+            ))
+        })
+        .transpose()
+    };
+    let asked = match run.await {
+        Ok(Some((project_id, Some(incident), _))) => {
+            evaluate_rules_for_incident(pool, project_id, incident).await
+        }
+        Ok(Some((project_id, None, Some(alert)))) => {
+            evaluate_rules_for_alert(pool, project_id, alert).await
+        }
+        Ok(_) => return None,
+        Err(error) => Err(error.to_string()),
+    };
+    asked
+        .map_err(|error| {
+            tracing::error!(%run_id, "AI: could not ask the rules that fix what was investigated: {error}");
+        })
+        .ok()
+}
+
+/// Expires the runs queued past their use, and sends every run that is due to the workers again
+/// (`processQueuedRuns`): one whose job was lost, one a cap or a budget held back, a later
+/// attempt. How many were expired or sent.
+pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
+    let failed = |error: sqlx::Error| format!("could not read the queued AI runs: {error}");
+    let now = Utc::now();
+    // A run that went back to the queue counts its time there from then.
+    let expired: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "AIRun"
+              SET "status" = 'Cancelled', "codeFixRecommendation" = 'NotRecommended',
+                  "completedAt" = now(), "updatedAt" = now(), "version" = "version" + 1,
+                  "errorMessage" = $3
+            WHERE "_id" IN (
+                      SELECT "_id" FROM "AIRun"
+                       WHERE "status" = 'Queued' AND "runType" = ANY($1)
+                         AND "createdAt" < $2 AND ("retryAt" IS NULL OR "retryAt" < $2)
+                         AND "deletedAt" IS NULL
+                       ORDER BY "createdAt" ASC, "_id" ASC LIMIT $4)
+              AND "status" = 'Queued'
+        RETURNING "_id""#,
+    )
+    .bind(&QUEUED_RUN_TYPES[..])
+    .bind(now - Duration::minutes(QUEUE_TTL_MINUTES))
+    .bind(format!("Expired in the investigation queue after {QUEUE_TTL_MINUTES} minutes — a first-pass analysis this late would no longer be useful. The project may have been at a concurrency cap or daily token limit it set."))
+    .bind(SETTLE_BATCH_SIZE)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    for run_id in &expired {
+        hand_off_settled_investigation(pool, *run_id).await;
+    }
+
+    // The oldest runs first, then the oldest of the projects no batch has reached yet: one
+    // project's backlog never hides another's runs.
+    let mut sent = 0;
+    let mut projects_reached: Vec<Uuid> = Vec::new();
+    for _ in 0..POLLER_BATCHES_PER_TICK {
+        let due = sqlx::query(
+            r#"SELECT "_id", "projectId", "runType" FROM "AIRun"
+                WHERE "status" = 'Queued' AND "runType" = ANY($1) AND "deletedAt" IS NULL
+                  AND ("retryAt" IS NULL OR "retryAt" <= $2) AND "projectId" <> ALL($3)
+                ORDER BY "createdAt" ASC, "_id" ASC LIMIT $4"#,
+        )
+        .bind(&QUEUED_RUN_TYPES[..])
+        .bind(now)
+        .bind(&projects_reached)
+        .bind(POLLER_BATCH_SIZE)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let is_last = due.len() < usize::try_from(POLLER_BATCH_SIZE).unwrap_or(usize::MAX);
+        for row in due {
+            let run_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let run_type: String = row.try_get("runType").map_err(failed)?;
+            match send_to_workers(pool, run_id, project_id, &run_type).await {
+                Ok(()) => sent += 1,
+                Err(error) => {
+                    tracing::error!(%run_id, "AI: could not send a queued run to the workers: {error}");
+                }
+            }
+            projects_reached.push(project_id);
+        }
+        if is_last {
+            break;
+        }
+    }
+    Ok(sent + u64::try_from(expired.len()).unwrap_or(0))
+}
+
+/// Settles the runs whose server went silent (`AIChat:TimeoutStuckRuns`, without code fixes,
+/// whose Runner is settled on its own): queued work is tried again while it has attempts left,
+/// and ends otherwise; an answer being written ends, saying why. How many were settled.
+pub async fn settle_stale_runs(pool: &PgPool) -> Result<u64, String> {
+    let failed = |error: sqlx::Error| format!("could not settle the silent AI runs: {error}");
+    let silent = sqlx::query(
+        r#"SELECT "_id", "projectId", "runType", "lastHeartbeatAt",
+                  COALESCE("attemptCount", 0) AS "attemptCount",
+                  COALESCE("handedBackCount", 0) AS "handedBackCount"
+             FROM "AIRun"
+            WHERE "status" = 'Running' AND "runType" <> 'CodeFix' AND "deletedAt" IS NULL
+              AND COALESCE("lastHeartbeatAt", "startedAt", "createdAt") < $1
+            ORDER BY "_id" LIMIT $2"#,
+    )
+    .bind(Utc::now() - Duration::minutes(HEARTBEAT_TIMEOUT_MINUTES))
+    .bind(SETTLE_BATCH_SIZE)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    let mut settled = 0;
+    for row in silent {
+        let run = SilentRun {
+            id: row.try_get("_id").map_err(failed)?,
+            project_id: row.try_get("projectId").map_err(failed)?,
+            last_heartbeat_at: row.try_get("lastHeartbeatAt").map_err(failed)?,
+            attempt_count: row.try_get("attemptCount").map_err(failed)?,
+            handed_back_count: row.try_get("handedBackCount").map_err(failed)?,
+        };
+        let run_type: Option<String> = row.try_get("runType").map_err(failed)?;
+        let is_queued_work =
+            run_type.is_some_and(|run_type| QUEUED_RUN_TYPES.contains(&run_type.as_str()));
+        let is_settled = if is_queued_work {
+            run.requeue_or_mark_stale(pool).await
+        } else {
+            run.end_answer(pool).await
+        };
+        if is_settled.map_err(failed)? {
+            settled += 1;
+        }
+    }
+    Ok(settled)
+}
+
+/// A running run nothing was heard of for too long, as it was read.
+struct SilentRun {
+    id: Uuid,
+    project_id: Uuid,
+    last_heartbeat_at: Option<DateTime<Utc>>,
+    attempt_count: i32,
+    handed_back_count: i32,
+}
+
+impl SilentRun {
+    /// Moves the run on, only while it is the attempt that was read and still silent.
+    async fn move_to(
+        &self,
+        pool: &PgPool,
+        status: &str,
+        message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let moved = sqlx::query(
+            r#"UPDATE "AIRun"
+                  SET "status" = $4, "errorMessage" = $5, "codeFixRecommendation" = 'NotRecommended',
+                      "retryAt" = CASE WHEN $4 = 'Queued' THEN now() ELSE "retryAt" END,
+                      "completedAt" = CASE WHEN $4 = 'Queued' THEN NULL ELSE now() END,
+                      "updatedAt" = now(), "version" = "version" + 1
+                WHERE "_id" = $1 AND "status" = 'Running' AND COALESCE("attemptCount", 0) = $2
+                  AND "lastHeartbeatAt" IS NOT DISTINCT FROM $3"#,
+        )
+        .bind(self.id)
+        .bind(self.attempt_count)
+        .bind(self.last_heartbeat_at)
+        .bind(status)
+        .bind(message)
+        .execute(pool)
+        .await?;
+        Ok(moved.rows_affected() > 0)
+    }
+
+    /// `requeueOrMarkStale`. Work that changes things outside OneUptime is tried again too: it
+    /// writes down each change before it makes it, and settles what it finds made.
+    async fn requeue_or_mark_stale(&self, pool: &PgPool) -> Result<bool, sqlx::Error> {
+        let attempt = self.attempt_count.saturating_sub(self.handed_back_count);
+        if attempt < MAX_ATTEMPTS {
+            let message = format!(
+                "Attempt {} stopped reporting progress (the server processing it may have restarted) and the run was requeued.",
+                self.attempt_count
+            );
+            if self.move_to(pool, "Queued", &message).await? {
+                // The silent attempt cannot say so itself: its steps end here.
+                record_attempt_end(
+                    pool,
+                    self.project_id,
+                    self.id,
+                    "AttemptEnded",
+                    json!({
+                        "outcome": "Stalled", "failureKind": "ServerStopped",
+                        "attempt": attempt, "maxAttempts": MAX_ATTEMPTS,
+                    }),
+                )
+                .await;
+                return Ok(true);
+            }
+        }
+        const STALE: &str = "The run stopped reporting progress and was marked as stale after exhausting its retry attempts. The server processing it may have restarted.";
+        if !self.move_to(pool, "Stale", STALE).await? {
+            return Ok(false);
+        }
+        let attempts = attempt.max(1);
+        record_attempt_end(
+            pool,
+            self.project_id,
+            self.id,
+            "RunFailed",
+            json!({
+                "outcome": "GaveUp", "failureKind": "ServerStopped",
+                "attempt": attempts, "maxAttempts": attempts,
+            }),
+        )
+        .await;
+        hand_off_settled_investigation(pool, self.id).await;
+        Ok(true)
+    }
+
+    /// Ends an answer nobody writes any more, and the message it was written in.
+    async fn end_answer(&self, pool: &PgPool) -> Result<bool, sqlx::Error> {
+        const STALE: &str = "The run stopped reporting progress and was marked as stale. The server processing it may have restarted.";
+        if !self.move_to(pool, "Stale", STALE).await? {
+            return Ok(false);
+        }
+        sqlx::query(
+            r#"UPDATE "AIConversationMessage"
+                  SET "status" = 'Error', "updatedAt" = now(), "version" = "version" + 1,
+                      "errorMessage" = 'This response was interrupted because the server processing it restarted. Please ask again.'
+                WHERE "aiRunId" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.id)
+        .execute(pool)
+        .await?;
+        Ok(true)
     }
 }
 

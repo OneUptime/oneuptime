@@ -497,3 +497,58 @@ fn iana_timezone_and_dst_evaluation_matches_working_hours_on_zone_clock() -> Tes
     }
     Ok(())
 }
+
+/// British Columbia is on UTC-7 all year from 2026-11-01 (tzdata 2026b; #9999, #14528): 09:00 to
+/// 17:00 in Vancouver, set in summer, is 16:00 to 00:00 UTC in December too, from the server's
+/// own tz database whatever zoneinfo the host has (#14739). Los Angeles is back on UTC-8.
+#[test]
+fn working_hours_in_british_columbia_keep_utc_minus_7_in_winter() -> TestResult {
+    // 09:00 to 17:00 PDT, as set on 2026-07-06.
+    let hours = RestrictionTimes::from_written_json(
+        &daily(
+            json!({ "_type": "DateTime", "value": "2026-07-06T16:00:00.000Z" }),
+            json!({ "_type": "DateTime", "value": "2026-07-07T00:00:00.000Z" }),
+        ),
+        None,
+    )?;
+    for zone in ["America/Vancouver", "Canada/Pacific"] {
+        let within = |instant: &str| -> Result<bool, Box<dyn std::error::Error>> {
+            Ok(hours.is_within_in_timezone(at(instant)?, Some(zone))?)
+        };
+        assert!(!within("2026-12-01T15:59:59Z")?, "{zone}");
+        assert!(within("2026-12-01T16:00:00Z")?, "{zone}");
+        assert!(within("2026-12-01T23:59:59Z")?, "{zone}");
+        assert!(!within("2026-12-02T00:00:00Z")?, "{zone}");
+        assert_eq!(
+            utc_offset_seconds(zone, at("2026-12-01T12:00:00Z")?),
+            Some(-7 * 3600),
+            "{zone}"
+        );
+    }
+    let los_angeles = Some("America/Los_Angeles");
+    assert!(!hours.is_within_in_timezone(at("2026-12-01T16:30:00Z")?, los_angeles)?);
+    assert!(hours.is_within_in_timezone(at("2026-12-01T17:00:00Z")?, los_angeles)?);
+    assert!(hours.is_within_in_timezone(at("2026-12-02T00:30:00Z")?, los_angeles)?);
+    Ok(())
+}
+
+/// Every zone of the server's tz database is one here, as the host has it or not, and a name
+/// is read as written ("Z" for UTC aside).
+#[test]
+fn every_zone_of_the_servers_tz_database_is_known_whatever_the_host_has() {
+    for zone in ou_tz::TZ_VARIANTS.iter() {
+        assert!(is_known_iana_timezone(zone.name()), "{zone}");
+    }
+    for known in ["Z", " UTC ", "America/Coyhaique", "Canada/Pacific"] {
+        assert!(is_known_iana_timezone(known), "{known:?}");
+    }
+    for unknown in [
+        "Factory",
+        "america/new_york",
+        "posix/UTC",
+        "right/UTC",
+        "localtime",
+    ] {
+        assert!(!is_known_iana_timezone(unknown), "{unknown:?}");
+    }
+}

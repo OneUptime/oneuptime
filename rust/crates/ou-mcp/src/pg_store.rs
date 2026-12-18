@@ -18,34 +18,43 @@
 //! - [`PgProjectEventAccessGuard`]: implements [`ProjectEventAccessGuard`] for `/mcp/events` and
 //!   `/mcp/webhooks` over the live `"Project"` row (`ProjectService.isProjectBlocked`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
+use chrono::{DateTime, Utc};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_analytics_api::AnalyticsApiState;
+use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission, UserType,
+    UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::ai_outcomes::McpAiOutcomes;
+use crate::always_ask::{
+    asks_in_every_mode_refusal, compared_columns, do_critical_issues_page, find_always_ask_changes,
+    AlwaysAskCondition, AlwaysAskWriteFound,
+};
 use crate::api_client::McpApiClient;
 use crate::catalog::{
-    check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
-    extract_owners_on_create, extract_update_data, not_run_message, BackendReadError, McpCatalog,
+    execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
+    extract_update_data, extract_written, not_run_message, BackendReadError, McpCatalog,
     McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
     ToolExecutionContext, AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
+use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{
     ClientAuthMethod, LiveAccessChecker, LiveUserAccess, McpOAuthScope, McpOAuthStore,
     McpOAuthTokenType, OAuthGrantRecord, RegisteredOAuthClient, StoredOAuthToken,
-    REFRESH_TOKEN_TTL_SECS,
 };
 use crate::public_status_page_tools::run_public_status_page_tool;
 use crate::server::{
@@ -53,6 +62,7 @@ use crate::server::{
 };
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::telemetry_tools::run_telemetry_tool;
+use crate::toolbox::Toolbox;
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -107,7 +117,12 @@ pub struct PgMcpBackend {
     service: Arc<PgService>,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
     api_client: Option<Arc<dyn McpApiClient>>,
+    dashboard_base_url: Option<String>,
+    server_products: Option<ServerProducts>,
+    analytics: Option<Arc<AnalyticsApiState>>,
     docs_reader: Option<Arc<dyn McpDocsReader>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
+    ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -115,7 +130,12 @@ impl fmt::Debug for PgMcpBackend {
         f.debug_struct("PgMcpBackend")
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_api_client", &self.api_client.is_some())
+            .field("dashboard_base_url", &self.dashboard_base_url)
+            .field("has_server_products", &self.server_products.is_some())
+            .field("has_analytics", &self.analytics.is_some())
             .field("has_docs_reader", &self.docs_reader.is_some())
+            .field("has_code_tasks", &self.code_tasks.is_some())
+            .field("has_ai_outcomes", &self.ai_outcomes.is_some())
             .finish()
     }
 }
@@ -127,7 +147,12 @@ impl PgMcpBackend {
             service,
             auth_resolver: None,
             api_client: None,
+            dashboard_base_url: None,
+            server_products: None,
+            analytics: None,
             docs_reader: None,
+            code_tasks: None,
+            ai_outcomes: None,
         }
     }
 
@@ -142,7 +167,12 @@ impl PgMcpBackend {
             service,
             auth_resolver: Some(auth_resolver),
             api_client: None,
+            dashboard_base_url: None,
+            server_products: None,
+            analytics: None,
             docs_reader: None,
+            code_tasks: None,
+            ai_outcomes: None,
         }
     }
 
@@ -152,6 +182,70 @@ impl PgMcpBackend {
     pub fn with_api_client(mut self, api_client: Arc<dyn McpApiClient>) -> Self {
         self.api_client = Some(api_client);
         self
+    }
+
+    /// The dashboard's address (`DashboardClientUrl`, such as `https://oneuptime.com/dashboard`),
+    /// which a tool links what it recorded to.
+    #[must_use]
+    pub fn with_dashboard_base_url(mut self, dashboard_base_url: impl Into<String>) -> Self {
+        self.dashboard_base_url = Some(dashboard_base_url.into());
+        self
+    }
+
+    /// The products this server switches off (Admin Dashboard > Settings > Products): a tool of
+    /// one that is off is refused. Without them, every product is on.
+    #[must_use]
+    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = Some(server_products);
+        self
+    }
+
+    /// Reads what no route answers of the telemetry, such as what is normal for a metric at an
+    /// hour of the week, in `analytics`, held to the caller as its routes hold them.
+    #[must_use]
+    pub fn with_analytics(mut self, analytics: Arc<AnalyticsApiState>) -> Self {
+        self.analytics = Some(analytics);
+        self
+    }
+
+    /// The Code product, as its own routes run it: what `start_code_task` asks AI in a
+    /// repository with, held to what asking in Code is held to.
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// AI Results, as its own routes read it: what `get_ai_outcomes` reads, as its caller.
+    #[must_use]
+    pub fn with_ai_outcomes(mut self, ai_outcomes: Arc<dyn McpAiOutcomes>) -> Self {
+        self.ai_outcomes = Some(ai_outcomes);
+        self
+    }
+
+    /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
+    fn toolbox(&self) -> Toolbox<'_> {
+        Toolbox {
+            service: &self.service,
+            auth: self.auth_resolver.as_deref(),
+            api: self.api_client.as_deref(),
+            analytics: self.analytics.as_deref(),
+            products: self.server_products.as_ref(),
+            dashboard_base_url: self.dashboard_base_url.as_deref(),
+        }
+    }
+
+    /// The closed-loop tools, run as the caller on this backend's service and routes.
+    fn closed_loop_tools(&self) -> ClosedLoopTools<'_> {
+        ClosedLoopTools {
+            service: &self.service,
+            auth: self.auth_resolver.as_deref(),
+            api: self.api_client.as_deref(),
+            dashboard_base_url: self.dashboard_base_url.as_deref(),
+            products: self.server_products.as_ref(),
+            code_tasks: self.code_tasks.as_deref(),
+            ai_outcomes: self.ai_outcomes.as_deref(),
+        }
     }
 
     /// The docs `search_docs` and `read_docs` read: this server's own (the app hands it the
@@ -226,16 +320,11 @@ impl PgMcpBackend {
                     props.is_subscription_unpaid = project.is_subscription_unpaid;
                 }
             } else {
-                let perms: Vec<UserPermission> = ctx
-                    .permissions
-                    .iter()
-                    .map(|p| UserPermission::allow(p.clone()))
-                    .collect();
                 let mut tenant_map = HashMap::new();
                 tenant_map.insert(
                     project_id.clone(),
                     UserTenantAccessPermission {
-                        permissions: perms,
+                        permissions: ctx.permissions.clone(),
                         is_sso_sign_in_awaited: false,
                     },
                 );
@@ -266,15 +355,12 @@ impl PgMcpBackend {
                 .map(|s| (*s).to_owned())
                 .collect(),
         });
-        let perms: Vec<UserPermission> = ctx
-            .permissions
-            .iter()
-            .map(|p| UserPermission::allow(p.clone()))
-            .collect();
+        // The key's own rows, as on the API: a grant limited to labels reaches the records that
+        // carry them, and a block takes away what it names.
         props.user_tenant_access_permission.insert(
             project_id.clone(),
             UserTenantAccessPermission {
-                permissions: perms,
+                permissions: ctx.permissions.clone(),
                 is_sso_sign_in_awaited: false,
             },
         );
@@ -318,19 +404,141 @@ impl PgMcpBackend {
     }
 }
 
-/// The Always-Ask Data Security writes guard, held before any tool of a table runs.
-fn guard_always_ask_writes(
-    tool: &McpToolDescriptor,
-    arguments: &Map<String, Value>,
-) -> Result<(), String> {
-    if let Some(ref table_name) = tool.table_name {
-        let written = match tool.operation {
-            McpOperation::Create => extract_create_data(table_name, arguments),
-            _ => extract_update_data(arguments),
+/// What OneUptime asks a person before in every mode, held before a tool writes a record
+/// (`AlwaysAskWrites.ts`).
+impl PgMcpBackend {
+    /// `refuseWriteThatAsksAPerson`: refuses a write that makes such a change, with why and the
+    /// page where the person makes it. A write that could make none reads nothing.
+    async fn refuse_write_that_asks_a_person(
+        &self,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<(), String> {
+        let Some(table_name) = tool.table_name.as_deref() else {
+            return Ok(());
         };
-        check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
+        let operation = tool.operation;
+        let written = extract_written(table_name, operation, arguments);
+        let mut changes = find_always_ask_changes(table_name, operation, &written, None);
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let props = self.build_interaction_props(tool, ctx).await?;
+        let record_id = arguments
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let compared = compared_columns(table_name);
+        // Judged again by what the record holds now. One the caller may not read, or that could
+        // not be read, stays judged as before: refused, never changed unseen.
+        if operation != McpOperation::Create && !compared.is_empty() {
+            let stored = self.read_as(&props, table_name, record_id, &compared).await;
+            changes = find_always_ask_changes(table_name, operation, &written, stored.as_ref());
+        }
+        for found in changes {
+            let is_asked = match found.change.only_when {
+                None | Some(AlwaysAskCondition::SomethingReadsWhatItHides) => true,
+                Some(AlwaysAskCondition::CriticalIssuesPage) => {
+                    self.do_critical_issues_page(&props).await
+                }
+            };
+            if !is_asked {
+                continue;
+            }
+            let page = self
+                .always_ask_page(&props, found, &written, record_id)
+                .await;
+            return Err(asks_in_every_mode_refusal(
+                found.change,
+                &tool.name,
+                page.as_deref(),
+            ));
+        }
+        Ok(())
     }
-    Ok(())
+
+    /// `columns` of a record, read as the caller; `None` when they may not read it.
+    async fn read_as(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+        id: Option<Uuid>,
+        columns: &[&str],
+    ) -> Option<Map<String, Value>> {
+        let table = find_table(table_name)?;
+        let select: Map<String, Value> = std::iter::once("_id")
+            .chain(columns.iter().copied())
+            .map(|column| (column.to_owned(), Value::Bool(true)))
+            .collect();
+        self.service
+            .find_one_by_id(table, id?, Some(&select), props)
+            .await
+            .ok()
+            .flatten()
+            .filter(|row| row.contains_key("_id"))
+    }
+
+    /// Whether the project's Data Security pages someone for a Critical issue, read as the
+    /// caller: it does where that cannot be read, and a project without the setting pages nobody.
+    async fn do_critical_issues_page(&self, props: &InteractionProps) -> bool {
+        let Some(table) = find_table("DataSecuritySetting") else {
+            return true;
+        };
+        let select = select_map(&[
+            "raiseAlertsForCriticalIssues".to_owned(),
+            "declareIncidentsForCriticalIssues".to_owned(),
+        ]);
+        let found = self
+            .service
+            .find_by(table, Map::new(), select.as_ref(), None, 0, 1, props, false)
+            .await;
+        match found {
+            Ok(found) => found.rows.first().is_some_and(do_critical_issues_page),
+            Err(_) => true,
+        }
+    }
+
+    /// The address of the page where the person makes the change (`readPageUrl`); `None` where
+    /// the dashboard's, or the record the page is of, is not known.
+    async fn always_ask_page(
+        &self,
+        props: &InteractionProps,
+        found: AlwaysAskWriteFound,
+        written: &Map<String, Value>,
+        record_id: Option<Uuid>,
+    ) -> Option<String> {
+        let dashboard = self.dashboard_base_url.as_deref()?.trim_end_matches('/');
+        let project = props.normalized_tenant_id()?;
+        let table_name = found.record.table_name;
+        let store = if !found.record.page.is_of_a_store() {
+            None
+        } else if table_name == "DataStore" {
+            record_id.map(|id| id.to_string())
+        } else {
+            let names_its_store = find_table(table_name)
+                .is_some_and(|table| table.columns().iter().any(|c| c.name == "dataStoreId"));
+            let columns: &[&str] = if names_its_store {
+                &["dataStoreId"]
+            } else {
+                &[]
+            };
+            let record = self.read_as(props, table_name, record_id, columns).await;
+            let named = [record.as_ref(), Some(written)]
+                .into_iter()
+                .flatten()
+                .filter_map(|columns| ou_db_pg::relation_id::read(columns.get("dataStoreId")?))
+                .find_map(|id| Uuid::parse_str(&id).ok())
+                .map(|id| id.to_string());
+            named
+        };
+        let record = record_id.map(|id| id.to_string());
+        let path = found
+            .record
+            .page
+            .path(record.as_deref(), store.as_deref())?;
+        Some(format!("{dashboard}/{project}/{path}"))
+    }
 }
 
 #[async_trait]
@@ -342,7 +550,8 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String> {
-        guard_always_ask_writes(tool, arguments)?;
+        self.refuse_write_that_asks_a_person(tool, arguments, ctx)
+            .await?;
 
         // Built-in discovery & helper tools
         match tool.name.as_str() {
@@ -475,6 +684,16 @@ impl McpToolBackend for PgMcpBackend {
             {
                 return result;
             }
+        }
+
+        // A deployment or another change, recorded through the change events' route as the
+        // caller (ClosedLoopTools, #14465).
+        if let Some(result) = self
+            .closed_loop_tools()
+            .run(&tool.name, ctx, arguments)
+            .await
+        {
+            return result.map_err(|failure| failure.message);
         }
 
         // The project's Setup Health findings, from their route, as the caller (WorkflowTools'
@@ -714,10 +933,21 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
+        // A closed-loop tool's refusal keeps the status code Node gave it (`OneUptimeApiError`).
+        if let Some(result) = self
+            .closed_loop_tools()
+            .run(&tool.name, ctx, arguments)
+            .await
+        {
+            return result;
+        }
+        // So does a refusal of one of OneUptime AI's tools.
+        if let Some(result) = self.toolbox().run(&tool.name, ctx, arguments).await {
+            return result;
+        }
         // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
         // answer that route gave, as Node's `OneUptimeApiError` did.
         if tool.is_analytics {
-            guard_always_ask_writes(tool, arguments)?;
             if let Some(result) =
                 run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
             {
@@ -769,7 +999,7 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
             ResolvedApiKey::Master { .. } => Some(ApiKeyIdentity {
                 project_id: None,
                 key_name: MASTER_API_KEY_AUDIT_NAME.to_owned(),
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
                 can_write: true,
                 is_master_admin: true,
             }),
@@ -785,24 +1015,10 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
                 if project.is_blocked {
                     return None;
                 }
-                let blocked_wide: HashSet<&str> = permissions
-                    .permissions
-                    .iter()
-                    .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-                    .map(|p| p.permission.as_str())
-                    .collect();
-                let allowed: BTreeSet<String> = permissions
-                    .permissions
-                    .iter()
-                    .filter(|p| {
-                        !p.is_block_permission && !blocked_wide.contains(p.permission.as_str())
-                    })
-                    .map(|p| p.permission.clone())
-                    .collect();
                 Some(ApiKeyIdentity {
                     project_id: Some(project_id),
                     key_name: api_key_name,
-                    permissions: allowed,
+                    permissions: permissions.permissions,
                     can_write: !is_read_only,
                     is_master_admin: false,
                 })
@@ -888,6 +1104,7 @@ impl LiveAccessChecker for PgLiveAccessChecker {
         &self,
         user_id: &str,
         project_id: &str,
+        sso: Option<&SsoEvidence>,
     ) -> Result<Option<LiveUserAccess>, String> {
         let Ok(user_uuid) = Uuid::parse_str(user_id.trim()) else {
             return Ok(None);
@@ -918,79 +1135,62 @@ impl LiveAccessChecker for PgLiveAccessChecker {
         // 2. Live uncached Project lookup
         let project_row: Option<(bool, bool)> = sqlx::query_as(
             r#"
-            SELECT "isBlocked", "requireSsoForLogin"
-            FROM "Project"
-            WHERE _id = $1
-              AND "deletedAt" IS NULL
+            SELECT p."isBlocked",
+                EXISTS (
+                    SELECT 1 FROM "TeamMember" m
+                    WHERE m."projectId" = p._id
+                      AND m."userId" = $2
+                      AND m."hasAcceptedInvitation" = true
+                      AND m."deletedAt" IS NULL
+                )
+            FROM "Project" p
+            WHERE p._id = $1
+              AND p."deletedAt" IS NULL
             "#,
         )
         .bind(project_uuid)
+        .bind(user_uuid)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| format!("failed to query Project: {e}"))?;
 
-        let Some((project_blocked, require_sso)) = project_row else {
+        let Some((project_blocked, has_membership)) = project_row else {
             return Ok(None);
         };
         let project_active = !project_blocked;
 
-        // 3. Project membership + permissions via AuthResolver
-        let tenant_perms = self
-            .resolver
-            .get_user_tenant_permissions(&user_uuid.to_string(), &project_uuid.to_string())
-            .await
-            .map_err(|e| format!("failed to load tenant permissions: {e}"))?;
+        // 3. What they hold there. Membership is read above, from the database, as well: a
+        // permission set kept from while they were a member never stands in for one that has
+        // gone (`ProjectMembership.isMember`).
+        let tenant_perms = if has_membership {
+            self.resolver
+                .get_user_tenant_permissions(&user_uuid.to_string(), &project_uuid.to_string())
+                .await
+                .map_err(|e| format!("failed to load tenant permissions: {e}"))?
+        } else {
+            None
+        };
 
         let (is_project_member, has_authorize_mcp_permission, permissions) = match tenant_perms {
             None => (false, false, Vec::new()),
             Some(tp) => {
                 // Every project member may authorize MCP clients UNLESS one of their teams
-                // holds a block row on `AuthorizeMcpClient`.
-                let mcp_blocked = tp.permissions.iter().any(|p| {
-                    p.is_block_permission
-                        && p.permission == "AuthorizeMcpClient"
-                        && p.label_ids.is_empty()
-                });
-                let wide_blocks: HashSet<&str> = tp
+                // holds a block row on `AuthorizeMcpClient`: labels on it count for nothing, as
+                // a grant has none for them to select.
+                let mcp_blocked = tp
                     .permissions
                     .iter()
-                    .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-                    .map(|p| p.permission.as_str())
-                    .collect();
-                let mut perm_set = BTreeSet::new();
-                for p in &tp.permissions {
-                    if !p.is_block_permission && !wide_blocks.contains(p.permission.as_str()) {
-                        perm_set.insert(p.permission.clone());
-                    }
-                }
-                (true, !mcp_blocked, perm_set.into_iter().collect())
+                    .any(|row| row.is_block_row() && row.permission == "AuthorizeMcpClient");
+                (true, !mcp_blocked, tp.permissions)
             }
         };
 
-        // 4. SSO freshness check when the project requires SSO login
-        let sso_fresh = if !require_sso {
-            true
-        } else {
-            let (has_fresh_sso,): (bool,) = sqlx::query_as(
-                r#"
-                SELECT EXISTS(
-                    SELECT 1
-                    FROM "McpOAuthGrant"
-                    WHERE "userId" = $1
-                      AND "projectId" = $2
-                      AND "deletedAt" IS NULL
-                      AND "ssoExpiresAt" IS NOT NULL
-                      AND "ssoExpiresAt" > NOW()
-                )
-                "#,
-            )
-            .bind(user_uuid)
-            .bind(project_uuid)
-            .fetch_one(&self.pool)
+        // 4. The SSO sign-in, where the project or the server asks for one
+        let sso_fresh = self
+            .resolver
+            .is_sso_satisfied_by(&user_uuid.to_string(), &project_uuid.to_string(), sso)
             .await
-            .map_err(|e| format!("failed to check SSO freshness: {e}"))?;
-            has_fresh_sso
-        };
+            .map_err(|e| format!("failed to check the SSO sign-in: {e}"))?;
 
         Ok(Some(LiveUserAccess {
             user_id: user_uuid.to_string(),
@@ -1179,12 +1379,14 @@ impl McpOAuthStore for PgMcpOAuthStore {
         }))
     }
 
+    /// The grant is pending until its client collects the tokens, so it lapses with the code
+    /// (`createPendingGrant`); collecting them, and every refresh, moves its end on.
     async fn create_grant_with_code(
         &self,
         grant: &OAuthGrantRecord,
         code_hash: &str,
         code: &StoredOAuthToken,
-        now: DateTime<Utc>,
+        _now: DateTime<Utc>,
     ) -> Result<(), String> {
         let grant_uuid = Uuid::parse_str(&grant.grant_id)
             .map_err(|_| format!("invalid grant UUID '{}'", grant.grant_id))?;
@@ -1192,7 +1394,7 @@ impl McpOAuthStore for PgMcpOAuthStore {
             .map_err(|_| format!("invalid project UUID '{}'", grant.project_id))?;
         let user_uuid = Uuid::parse_str(&grant.user_id)
             .map_err(|_| format!("invalid user UUID '{}'", grant.user_id))?;
-        let grant_expires_at = now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS);
+        let sso = grant.sso.as_ref();
         let scope_str = McpOAuthScope::format_list(&grant.scopes);
         let grant_name = truncate_chars(&grant.client_name, MAX_OAUTH_NAME_LEN);
         let client_id = truncate_chars(&grant.client_id, 500);
@@ -1216,9 +1418,11 @@ impl McpOAuthStore for PgMcpOAuthStore {
                 scope,
                 resource,
                 "expiresAt",
-                "lastUsedAt"
+                "ssoProviderType",
+                "ssoProviderId",
+                "ssoExpiresAt"
             )
-            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
         )
         .bind(grant_uuid)
@@ -1228,8 +1432,10 @@ impl McpOAuthStore for PgMcpOAuthStore {
         .bind(client_id)
         .bind(scope_str)
         .bind(resource)
-        .bind(grant_expires_at)
-        .bind(now)
+        .bind(code.expires_at)
+        .bind(sso.map(|sso| sso.provider_type.as_str()))
+        .bind(sso.and_then(|sso| Uuid::parse_str(sso.provider_id.as_deref()?).ok()))
+        .bind(sso.map(|sso| sso.expires_at))
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("failed to insert McpOAuthGrant: {e}"))?;
@@ -1273,35 +1479,25 @@ impl McpOAuthStore for PgMcpOAuthStore {
         token_hash: &str,
         token_type: McpOAuthTokenType,
     ) -> Result<Option<(StoredOAuthToken, OAuthGrantRecord)>, String> {
-        #[allow(clippy::type_complexity)]
-        let row: Option<(
-            String,
-            Uuid,
-            Option<String>,
-            Option<String>,
-            DateTime<Utc>,
-            Option<DateTime<Utc>>,
-            String,
-            String,
-            Uuid,
-            Uuid,
-            String,
-            String,
-        )> = sqlx::query_as(
+        let row = sqlx::query(
             r#"
             SELECT
                 t."tokenType",
-                t."mcpOAuthGrantId",
                 t."redirectUri",
                 t."codeChallenge",
                 t."expiresAt",
                 t."consumedAt",
+                g._id,
                 g."clientId",
                 g.name,
                 g."userId",
                 g."projectId",
                 g.scope,
-                g.resource
+                g.resource,
+                g."ssoProviderType",
+                g."ssoProviderId",
+                g."ssoExpiresAt",
+                g."createdAt"
             FROM "McpOAuthToken" t
             INNER JOIN "McpOAuthGrant" g
                 ON g._id = t."mcpOAuthGrantId"
@@ -1317,50 +1513,26 @@ impl McpOAuthStore for PgMcpOAuthStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| format!("failed to query McpOAuthToken: {e}"))?;
-
-        let Some((
-            raw_type,
-            grant_uuid,
-            redirect_uri,
-            code_challenge,
-            expires_at,
-            consumed_at,
-            client_id,
-            client_name,
-            user_uuid,
-            project_uuid,
-            scope_str,
-            resource,
-        )) = row
-        else {
+        let Some(row) = row else {
             return Ok(None);
         };
-
-        let parsed_type = McpOAuthTokenType::parse_db_str(&raw_type).unwrap_or(token_type);
-        let (scopes, _) = McpOAuthScope::parse_list(&scope_str);
-        let grant_id = grant_uuid.to_string();
-
-        Ok(Some((
-            StoredOAuthToken {
-                token_type: parsed_type,
-                grant_id: grant_id.clone(),
-                redirect_uri,
-                code_challenge,
-                expires_at,
-                consumed_at,
+        let read = || -> Result<(StoredOAuthToken, OAuthGrantRecord), sqlx::Error> {
+            let grant = read_grant(&row)?;
+            let raw_type: String = row.try_get("tokenType")?;
+            let token = StoredOAuthToken {
+                token_type: McpOAuthTokenType::parse_db_str(&raw_type).unwrap_or(token_type),
+                grant_id: grant.grant_id.clone(),
+                redirect_uri: row.try_get("redirectUri")?,
+                code_challenge: row.try_get("codeChallenge")?,
+                expires_at: row.try_get("expiresAt")?,
+                consumed_at: row.try_get("consumedAt")?,
                 revoked: false,
-            },
-            OAuthGrantRecord {
-                grant_id,
-                client_id,
-                client_name,
-                user_id: user_uuid.to_string(),
-                project_id: project_uuid.to_string(),
-                scopes,
-                resource,
-                revoked: false,
-            },
-        )))
+            };
+            Ok((token, grant))
+        };
+        read()
+            .map(Some)
+            .map_err(|e| format!("failed to read McpOAuthToken: {e}"))
     }
 
     async fn consume_auth_code(
@@ -1425,9 +1597,10 @@ impl McpOAuthStore for PgMcpOAuthStore {
             .await
             .map_err(|e| format!("failed to begin issue_token_pair transaction: {e}"))?;
 
-        let grant_row: Option<(String, String, Uuid, Uuid, String, String)> = sqlx::query_as(
+        let grant_row = sqlx::query(
             r#"
-            SELECT "clientId", name, "userId", "projectId", scope, resource
+            SELECT _id, "clientId", name, "userId", "projectId", scope, resource,
+                "ssoProviderType", "ssoProviderId", "ssoExpiresAt", "createdAt"
             FROM "McpOAuthGrant"
             WHERE _id = $1
               AND "deletedAt" IS NULL
@@ -1439,14 +1612,14 @@ impl McpOAuthStore for PgMcpOAuthStore {
         .await
         .map_err(|e| format!("failed to lock McpOAuthGrant: {e}"))?;
 
-        let Some((client_id, client_name, user_uuid, project_uuid, scope_str, resource)) =
-            grant_row
-        else {
+        let Some(grant_row) = grant_row else {
             tx.rollback()
                 .await
                 .map_err(|e| format!("failed to rollback transaction: {e}"))?;
             return Ok(None);
         };
+        let grant =
+            read_grant(&grant_row).map_err(|e| format!("failed to read McpOAuthGrant: {e}"))?;
 
         sqlx::query(
             r#"
@@ -1530,17 +1703,7 @@ impl McpOAuthStore for PgMcpOAuthStore {
             .await
             .map_err(|e| format!("failed to commit issue_token_pair transaction: {e}"))?;
 
-        let (scopes, _) = McpOAuthScope::parse_list(&scope_str);
-        Ok(Some(OAuthGrantRecord {
-            grant_id: grant_uuid.to_string(),
-            client_id,
-            client_name,
-            user_id: user_uuid.to_string(),
-            project_id: project_uuid.to_string(),
-            scopes,
-            resource,
-            revoked: false,
-        }))
+        Ok(Some(grant))
     }
 
     async fn revoke_grant_family(&self, grant_id: &str, now: DateTime<Utc>) -> Result<(), String> {
@@ -1587,6 +1750,65 @@ impl McpOAuthStore for PgMcpOAuthStore {
 
         Ok(())
     }
+
+    async fn revoke_earlier_grants(
+        &self,
+        grant: &OAuthGrantRecord,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let earlier: Vec<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT _id
+            FROM "McpOAuthGrant"
+            WHERE "userId" = $1::uuid
+              AND "projectId" = $2::uuid
+              AND "clientId" = $3
+              AND _id <> $4::uuid
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(&grant.user_id)
+        .bind(&grant.project_id)
+        .bind(&grant.client_id)
+        .bind(&grant.grant_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("failed to query earlier McpOAuthGrant rows: {e}"))?;
+        for grant_id in earlier {
+            self.revoke_grant_family(&grant_id.to_string(), now).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The grant a row of `"McpOAuthGrant"` holds. An SSO sign-in whose provider or end is not
+/// written down is none (`McpOAuthGrantAccess.getSsoEvidence`); the grant's own creation is when
+/// it was copied.
+fn read_grant(row: &PgRow) -> Result<OAuthGrantRecord, sqlx::Error> {
+    let provider_type: Option<String> = row.try_get("ssoProviderType")?;
+    let provider_id: Option<Uuid> = row.try_get("ssoProviderId")?;
+    let sso_expires_at: Option<DateTime<Utc>> = row.try_get("ssoExpiresAt")?;
+    let captured_at: Option<DateTime<Utc>> = row.try_get("createdAt")?;
+    let scope: String = row.try_get("scope")?;
+    Ok(OAuthGrantRecord {
+        grant_id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        client_id: row.try_get("clientId")?,
+        client_name: row.try_get("name")?,
+        user_id: row.try_get::<Uuid, _>("userId")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        scopes: McpOAuthScope::parse_list(&scope).0,
+        resource: row.try_get("resource")?,
+        sso: provider_type
+            .filter(|kind| !kind.is_empty())
+            .zip(sso_expires_at)
+            .map(|(provider_type, expires_at)| SsoEvidence {
+                provider_type,
+                provider_id: provider_id.map(|id| id.to_string()),
+                expires_at,
+                captured_at,
+            }),
+        revoked: false,
+    })
 }
 
 // ============================================================================

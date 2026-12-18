@@ -27,6 +27,9 @@ use ou_domain_core::cloud_savings::actions::{
 use ou_domain_core::cloud_savings::api::ROUTE_REFUSED_MESSAGE;
 use ou_domain_core::cloud_savings::aws::{external_id_for_project, AwsKeys};
 use ou_domain_core::cloud_savings::clouds::{AwsIdentity, Clouds};
+use ou_domain_core::cloud_savings::code_fix::{
+    SavingsCodeTasks, NOT_DECLARED_IN_CODE, NO_REPOSITORY_FOUND,
+};
 use ou_domain_core::network_inventory::OPERATE_CLOUD_REFUSED_MESSAGE;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::state::InMemoryCoreStore;
@@ -61,7 +64,6 @@ const INSTANCE: &str = "i-0aaaaaaaaaaaaaaa1";
 const SNAPSHOT: &str = "snap-0bbbbbbbbbbbbbbb1";
 /// A Wednesday, in the schedule's working hours.
 const NOW: &str = "2026-12-16T12:00:00Z";
-const ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
 
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
@@ -1447,15 +1449,82 @@ async fn a_persons_failed_start_of_a_schedules_stop_is_emailed_to_the_owners() -
 }
 
 // ---------------------------------------------------------------------------------------
-// What this server does not do: said, never pretended
+// Fix in code: a pull request instead (#14929)
 // ---------------------------------------------------------------------------------------
 
-/// A pull request for a resource declared in code is refused honestly: OneUptime AI's Code
-/// tasks are not ported. Node's own refusals come first.
+/// A task started in Code: who asked, where, and what.
+#[derive(Debug, Clone, PartialEq)]
+struct Started {
+    user: Option<String>,
+    project: Uuid,
+    repository: Uuid,
+    message: String,
+}
+
+/// OneUptime AI's Code tasks, as a saving's pull request asks them: the repository it says
+/// declares a resource, the declared code and resource it was asked about, and the tasks it
+/// started.
+#[derive(Debug, Default)]
+struct FakeCodeTasks {
+    declaring: Option<(Uuid, String)>,
+    asked: Mutex<Vec<(String, Option<String>, String)>>,
+    started: Mutex<Vec<Started>>,
+}
+
+#[async_trait::async_trait]
+impl SavingsCodeTasks for FakeCodeTasks {
+    async fn declaring_repository(
+        &self,
+        _project_id: Uuid,
+        declared: &ou_code_host::declared_code::DeclaredCode,
+        resource_name: &str,
+        _tags: &serde_json::Map<String, Value>,
+    ) -> Result<Option<(Uuid, String)>, ou_domain_core::DomainError> {
+        self.asked.lock().push((
+            declared.kind.as_str().to_string(),
+            declared.stack_name.clone(),
+            resource_name.to_string(),
+        ));
+        Ok(self.declaring.clone())
+    }
+
+    async fn start(
+        &self,
+        props: &ou_db_pg::InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), ou_domain_core::DomainError> {
+        self.started.lock().push(Started {
+            user: props.user_id.clone(),
+            project: project_id,
+            repository: repository_id,
+            message: message.to_string(),
+        });
+        Ok((RUN, "acme/infra".to_string()))
+    }
+}
+
+/// The repository OneUptime finds declares the resource.
+const INFRA: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
+/// The run a pull request's task is.
+const RUN: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
+
+/// A saving on a resource declared in code offers the repository that declares it, and Fix in
+/// code starts a task in Code there, as the person, asking for the saving's change in Node's
+/// words; a repository the person picks wins.
 #[tokio::test]
-async fn a_pull_request_is_refused_honestly() -> TestResult {
+async fn a_pull_request_starts_a_task_in_code_where_the_resource_is_declared() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let w = world(pool).await?;
+    let code = Arc::new(FakeCodeTasks {
+        declaring: Some((INFRA, "acme/infra".to_string())),
+        ..FakeCodeTasks::default()
+    });
+    let wired = Arc::clone(&code);
+    let w = world_with(pool, move |state| {
+        state.cloud_savings_code_tasks = Some(wired as Arc<dyn SavingsCodeTasks>);
+    })
+    .await?;
     let declared = w
         .instance(
             "tf-api",
@@ -1470,16 +1539,98 @@ async fn a_pull_request_is_refused_honestly() -> TestResult {
     let (_, offer) = w
         .post(&w.member, "/api/cloud-savings/offer", body.clone())
         .await?;
-    assert_eq!(offer["declaredInCode"], json!({ "managedAs": "Terraform" }));
+    assert_eq!(
+        offer["declaredInCode"],
+        json!({
+            "managedAs": "Terraform",
+            "codeRepositoryId": INFRA.to_string(),
+            "codeRepositoryName": "acme/infra",
+        })
+    );
+    assert_eq!(
+        code.asked.lock().first().cloned(),
+        Some(("terraform".to_string(), None, "tf-api".to_string()))
+    );
 
+    let (status, answer) = w
+        .post(&w.member, "/api/cloud-savings/fix-in-code", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({ "aiRunId": RUN.to_string(), "codeRepositoryName": "acme/infra" })
+    );
+    assert_eq!(
+        code.started.lock().clone(),
+        vec![Started {
+            user: Some(w.member.id.to_string()),
+            project: w.project_id,
+            repository: INFRA,
+            message: format!(
+                "Make this cloud cost saving in the infrastructure code that declares the resource (Terraform), so the next deploy keeps it: Stop the instance tf-api ({INSTANCE}) where the code allows it (an instance count of 0, a desired state of stopped), or remove it if nothing needs it.\n\nIt saves about 10.00\u{a0}USD a month. Change only what this needs, and leave the resource's name and everything else as it is."
+            ),
+        }]
+    );
+
+    // The repository the person picks, over the one OneUptime found; anything else is no pick.
+    let picked = Uuid::new_v4();
+    for (pick, repository) in [
+        (json!(picked.to_string()), picked),
+        (json!("acme/infra"), INFRA),
+        (json!(7), INFRA),
+    ] {
+        let (status, _) = w
+            .post(
+                &w.member,
+                "/api/cloud-savings/fix-in-code",
+                json!({ "cloudCostRecommendationId": saving.to_string(), "codeRepositoryId": pick }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            code.started.lock().last().map(|started| started.repository),
+            Some(repository),
+            "{pick}"
+        );
+    }
+    // OneUptime changes nothing in the cloud for it.
+    assert_eq!(w.changes().await?, 0);
+    Ok(())
+}
+
+/// Node's refusals come first: a resource nothing says is declared in code, one no repository
+/// is found for and none is picked, someone who may not ask, and a saving named wrong. A server
+/// built without OneUptime AI's Code tasks says it does not open one.
+#[tokio::test]
+async fn a_pull_request_is_refused_where_node_refused_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let code = Arc::new(FakeCodeTasks::default());
+    let wired = Arc::clone(&code);
+    let w = world_with(pool, move |state| {
+        state.cloud_savings_code_tasks = Some(wired as Arc<dyn SavingsCodeTasks>);
+    })
+    .await?;
+    let declared = w
+        .instance(
+            "tf-api",
+            INSTANCE,
+            json!({"env": "dev", "terraform": "true"}),
+        )
+        .await?;
+    let saving = w
+        .saving(Some(declared), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+    // Nothing points to a repository: the offer names none, and a pull request needs one picked.
+    let (_, offer) = w
+        .post(&w.member, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(offer["declaredInCode"], json!({ "managedAs": "Terraform" }));
     let (status, refused) = w
         .post(&w.member, "/api/cloud-savings/fix-in-code", body.clone())
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        message_of(&refused),
-        format!("{PULL_REQUEST_NOT_SERVED_MESSAGE} Make the change in the code that declares the resource; {ISSUE} tracks it.")
-    );
+    assert_eq!(message_of(&refused), NO_REPOSITORY_FOUND);
 
     let plain = w
         .instance("plain-api", "i-0aaaaaaaaaaaaaaa2", json!({"env": "dev"}))
@@ -1503,12 +1654,9 @@ async fn a_pull_request_is_refused_honestly() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        message_of(&refused),
-        "Nothing says this resource is declared in code, so there is no code to change. Apply it in the cloud instead."
-    );
+    assert_eq!(message_of(&refused), NOT_DECLARED_IN_CODE);
     let (status, refused) = w
-        .post(&w.viewer, "/api/cloud-savings/fix-in-code", body)
+        .post(&w.viewer, "/api/cloud-savings/fix-in-code", body.clone())
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&refused), ROUTE_REFUSED_MESSAGE);
@@ -1521,7 +1669,31 @@ async fn a_pull_request_is_refused_honestly() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(message_of(&refused), "Name the saving as its id.");
+    assert!(code.started.lock().is_empty());
     assert_eq!(w.changes().await?, 0);
+    drop(w);
+
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let declared = w
+        .instance(
+            "tf-api",
+            INSTANCE,
+            json!({"env": "dev", "terraform": "true"}),
+        )
+        .await?;
+    let saving = w
+        .saving(Some(declared), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let (status, refused) = w
+        .post(
+            &w.member,
+            "/api/cloud-savings/fix-in-code",
+            json!({ "cloudCostRecommendationId": saving.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&refused), PULL_REQUEST_NOT_SERVED_MESSAGE);
     Ok(())
 }
 

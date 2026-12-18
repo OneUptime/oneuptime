@@ -12,11 +12,13 @@
 
 use crate::caller::RequestHeaders;
 use crate::state::{
-    PlatformDomainState, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
     StatusPageSubscriberRecord, SubscriberNotificationKind, SubscriberNotificationMessage,
     SubscriberNotifier, TeamUnsubscribeNotice,
 };
-use crate::status_pages_forms::{is_uuid, resolve_readable_status_page};
+use crate::status_pages_forms::{
+    is_uuid, resolve_readable_status_page, signed_in_status_page_reader,
+};
 use crate::PlatformError;
 use async_trait::async_trait;
 use axum::extract::{Path, Query, State};
@@ -27,13 +29,15 @@ use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use http::Method;
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
+use ou_config::{ConfigWarning, EnvSource};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{
     AuditEvent, PgService, PgServiceConfig, RealtimeEvent, SqlxPgExecutor, WorkflowTriggerEvent,
 };
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier, SsrfPolicy};
+use ou_http_kit::ssrf::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
+};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
@@ -52,6 +56,7 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
     GatewayPayloadInput, TwilioClient,
 };
+use ou_security::subscriber_messages::{phone_line, webhook_address};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -83,12 +88,96 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "hi", "fa", "ar",
 ];
 
-/// Client IP rate-limit window (15 minutes) and maximum subscriber messages per IP.
-const SUBSCRIBER_CLIENT_WINDOW_SECS: u64 = 15 * 60;
-const SUBSCRIBER_CLIENT_MAX_REQUESTS: u64 = 60;
-/// Per-contact rate-limit window (1 hour) and maximum subscriber messages per contact.
-const SUBSCRIBER_CONTACT_WINDOW_SECS: u64 = 60 * 60;
-const SUBSCRIBER_CONTACT_MAX_REQUESTS: u64 = 10;
+/// `Number.MAX_SAFE_INTEGER`: the largest limit Node reads.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+/// How many sign-ups and manage links one client address and one contact
+/// may ask for (Node's `PublicMessageRateLimit`, `#14400`): each kind
+/// counted on its own, per client in `client_window_secs` and per contact in
+/// `contact_window_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubscriberMessageLimits {
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` (a quarter of an hour).
+    pub client_window_secs: u64,
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` (an hour).
+    pub contact_window_secs: u64,
+    /// Sign-ups (`POST /status-page/subscribe`): per client
+    /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP`, 60) and per
+    /// contact (`..._SIGN_UPS_PER_CONTACT`, 10).
+    pub sign_ups: (u64, u64),
+    /// Manage links (`POST /status-page/manage-subscription`): per client
+    /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP`, 30) and
+    /// per contact (`..._MANAGE_LINKS_PER_CONTACT`, 5): a person who lost the
+    /// link asks once or twice.
+    pub manage_links: (u64, u64),
+}
+
+impl Default for SubscriberMessageLimits {
+    fn default() -> Self {
+        Self {
+            client_window_secs: 15 * 60,
+            contact_window_secs: 60 * 60,
+            sign_ups: (60, 10),
+            manage_links: (30, 5),
+        }
+    }
+}
+
+impl SubscriberMessageLimits {
+    /// The limits `env` sets, each a whole number of 1 or more, else its
+    /// default with a warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let defaults = Self::default();
+        let mut read = |name: &str, default: u64| {
+            let key = format!("PUBLIC_MESSAGE_RATE_LIMIT_{name}");
+            let fallback = i64::try_from(default).unwrap_or(MAX_SAFE_INTEGER);
+            let value = env.parse_int(&key, fallback, Some(1), Some(MAX_SAFE_INTEGER), warnings);
+            u64::try_from(value).unwrap_or(default)
+        };
+        Self {
+            client_window_secs: read("WINDOW_SECONDS", defaults.client_window_secs),
+            contact_window_secs: read("PER_CONTACT_WINDOW_SECONDS", defaults.contact_window_secs),
+            sign_ups: (
+                read("STATUS_PAGE_SIGN_UPS_PER_IP", defaults.sign_ups.0),
+                read("STATUS_PAGE_SIGN_UPS_PER_CONTACT", defaults.sign_ups.1),
+            ),
+            manage_links: (
+                read("STATUS_PAGE_MANAGE_LINKS_PER_IP", defaults.manage_links.0),
+                read(
+                    "STATUS_PAGE_MANAGE_LINKS_PER_CONTACT",
+                    defaults.manage_links.1,
+                ),
+            ),
+        }
+    }
+
+    /// What a kind may be asked for: per client, per contact.
+    fn of(&self, kind: SubscriberMessageKind) -> (u64, u64) {
+        match kind {
+            SubscriberMessageKind::SignUp => self.sign_ups,
+            SubscriberMessageKind::ManageLink => self.manage_links,
+        }
+    }
+}
+
+/// What a subscriber endpoint sends, as its counts know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriberMessageKind {
+    /// A sign-up's confirmation.
+    SignUp,
+    /// The links to manage a subscription.
+    ManageLink,
+}
+
+impl SubscriberMessageKind {
+    /// Its name in the keys of its counts.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignUp => "status-page-sign-up",
+            Self::ManageLink => "status-page-manage-subscription",
+        }
+    }
+}
 
 /// Error messages matching legacy Node `StatusPageSubscriberService.ts`.
 pub const ONE_CONTACT_PER_SIGN_UP_MESSAGE: &str = "Please subscribe with one contact at a time.";
@@ -99,8 +188,11 @@ pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
 pub const CONFIRMATION_NOT_FOUND_MESSAGE: &str =
     "Subscriber not found or confirmation token is invalid";
 pub const EMAIL_ONLY_PRIVATE_USERS_MESSAGE: &str =
-    "Only private users with an email address can subscribe to this status page.";
-pub const NOT_PRIVATE_USER_MESSAGE: &str = "Only private users of this status page can subscribe.";
+    "This status page only takes email subscriptions.";
+pub const NOT_SIGNED_IN_READER_MESSAGE: &str = "Sign in to this status page to subscribe to it.";
+/// `SubscriberRestrictionMessages.notOwnEmail`.
+pub const NOT_OWN_EMAIL_MESSAGE: &str =
+    "Subscribe with the email address you sign in to this status page with.";
 pub const ARCHIVED_PAGE_NO_SUBSCRIBERS_MESSAGE: &str =
     "This status page is archived and cannot accept new subscribers.";
 pub const BLOCKED_PROJECT_NO_SUBSCRIBERS_MESSAGE: &str =
@@ -123,6 +215,18 @@ pub struct LiveSubscriberNotifier {
     mail_service: Option<Arc<MailService>>,
     twilio_client: Option<TwilioClient>,
     sms_gateway_client: Option<CallAndSmsGatewayClient>,
+}
+
+/// Counts a subscriber's SMS - a confirmation, a welcome, a link to manage the subscription -
+/// for OneUptime Health > Delivery, as Node's `SmsService` counted every SMS: on the server's
+/// own settings, for the page's project; sent, or failed with its provider's code when it said
+/// one.
+fn count_subscriber_sms(project_id: &str, went_out: bool, failure_reason: Option<String>) {
+    let mut dispatch =
+        ou_delivery_ledger::DeliveryDispatch::start(ou_delivery_ledger::DeliveryChannel::Sms)
+            .for_project(Some(project_id));
+    dispatch.set_failure_reason(failure_reason);
+    dispatch.end_as_sent(went_out);
 }
 
 impl LiveSubscriberNotifier {
@@ -257,6 +361,13 @@ impl LiveSubscriberNotifier {
                 status_callback_url: None,
             });
             let outcome = gateway.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+            count_subscriber_sms(
+                &message.project_id,
+                outcome.delivered,
+                outcome
+                    .status_code
+                    .and_then(ou_delivery_ledger::reason::of_http_status),
+            );
             if !outcome.delivered {
                 tracing::warn!(
                     subscriber_id = %message.subscriber_id,
@@ -267,14 +378,26 @@ impl LiveSubscriberNotifier {
             return;
         }
         if let Some(ref twilio) = self.twilio_client {
-            if let Err(err) = twilio.send_sms(&message.destination, &text, None).await {
+            let sent = twilio.send_sms(&message.destination, &text, None).await;
+            count_subscriber_sms(
+                &message.project_id,
+                sent.is_ok(),
+                sent.as_ref()
+                    .err()
+                    .and_then(ou_notifications::voice_sms::telephony_failure_reason),
+            );
+            if let Err(err) = sent {
                 tracing::warn!(
                     error = %err,
                     subscriber_id = %message.subscriber_id,
                     "Status page subscriber SMS delivery failed"
                 );
             }
+            return;
         }
+        // Nothing to send it with: failed, as Node's `SmsService` threw when the server had
+        // no Twilio account or gateway.
+        count_subscriber_sms(&message.project_id, false, None);
     }
 
     async fn send_webhook_message(&self, message: &SubscriberNotificationMessage) {
@@ -288,7 +411,7 @@ impl LiveSubscriberNotifier {
             return;
         };
         let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-        if is_forbidden_hostname(host_unbracketed) {
+        if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
             return;
         }
         let port = parsed.port_or_known_default().unwrap_or(443);
@@ -669,7 +792,7 @@ async fn validate_public_subscriber_webhook(raw: &str) -> Result<(), PlatformErr
         ));
     };
     let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) {
+    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
         return Err(PlatformError::BadData(
             "Webhook URL is not allowed.".to_string(),
         ));
@@ -752,31 +875,35 @@ impl SubscriberContact {
         }
     }
 
+    /// Whether `existing` is subscribed with this contact, however either is written.
     fn matches_existing(&self, existing: &StatusPageSubscriberFull) -> bool {
+        let is_same_url = |stored: Option<&str>, url: &str| {
+            stored.is_some_and(|stored| webhook_address(stored) == webhook_address(url))
+        };
         match self {
             Self::Email(e) => existing
                 .record
                 .subscriber_email
                 .as_deref()
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case(e)),
-            Self::Phone(p) => existing
-                .subscriber_phone
-                .as_deref()
-                .is_some_and(|v| v.trim() == p),
-            Self::Slack { url, .. } => existing
-                .slack_incoming_webhook_url
-                .as_deref()
-                .is_some_and(|v| v.trim() == url),
-            Self::Teams { url, .. } => existing
-                .microsoft_teams_incoming_webhook_url
-                .as_deref()
-                .is_some_and(|v| v.trim() == url),
-            Self::Webhook(w) => existing
-                .subscriber_webhook
-                .as_deref()
-                .is_some_and(|v| v.trim() == w),
+            Self::Phone(p) => is_same_phone(existing.subscriber_phone.as_deref(), p),
+            Self::Slack { url, .. } => {
+                is_same_url(existing.slack_incoming_webhook_url.as_deref(), url)
+            }
+            Self::Teams { url, .. } => is_same_url(
+                existing.microsoft_teams_incoming_webhook_url.as_deref(),
+                url,
+            ),
+            Self::Webhook(w) => is_same_url(existing.subscriber_webhook.as_deref(), w),
         }
     }
+}
+
+/// Whether `stored` is the phone `number` is, however either is written
+/// (`SubscriberContactKey.isSamePhone`).
+fn is_same_phone(stored: Option<&str>, number: &str) -> bool {
+    let line = phone_line(number);
+    !line.is_empty() && stored.is_some_and(|stored| phone_line(stored) == line)
 }
 
 fn describe_subscriber_contact(
@@ -798,8 +925,9 @@ fn describe_subscriber_contact(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let display = if mask_phone && phone.len() > 4 {
-            format!("****{}", &phone[phone.len() - 4..])
+        let hidden = phone.chars().count().saturating_sub(4);
+        let display = if mask_phone && hidden > 0 {
+            format!("****{}", phone.chars().skip(hidden).collect::<String>())
         } else {
             phone.to_string()
         };
@@ -1072,14 +1200,18 @@ fn resolve_status_page_logo_url(
     }
 }
 
-/// Enforces `PublicMessageRateLimit` style per-IP (15m) and per-contact (1h)
-/// rate limits on subscriber endpoints using `state.rate_limit_store`.
+/// Enforces `PublicMessageRateLimit` style per-IP and per-contact rate
+/// limits on subscriber endpoints using `state.rate_limit_store`, as
+/// `state.config.subscriber_message_limits` sets them for `kind`.
 async fn enforce_subscriber_rate_limit(
     state: &PlatformDomainState,
-    kind: &str,
+    kind: SubscriberMessageKind,
     client_ip: Option<&str>,
     contact_canonical: &str,
 ) -> Result<(), PlatformError> {
+    let limits = state.config.subscriber_message_limits;
+    let (per_client, per_contact) = limits.of(kind);
+    let kind = kind.as_str();
     let ip_segment = client_ip
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1087,13 +1219,13 @@ async fn enforce_subscriber_rate_limit(
     let client_key = format!("public-msg:{kind}:client:{ip_segment}");
     if let Ok(count) = state
         .rate_limit_store
-        .increment_by(&client_key, 1, SUBSCRIBER_CLIENT_WINDOW_SECS)
+        .increment_by(&client_key, 1, limits.client_window_secs)
         .await
     {
-        if count > SUBSCRIBER_CLIENT_MAX_REQUESTS {
+        if count > per_client {
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests. Please try again later.".to_string(),
-                retry_after_secs: SUBSCRIBER_CLIENT_WINDOW_SECS,
+                retry_after_secs: limits.client_window_secs,
             });
         }
     }
@@ -1103,14 +1235,14 @@ async fn enforce_subscriber_rate_limit(
     let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
     if let Ok(count) = state
         .rate_limit_store
-        .increment_by(&contact_key, 1, SUBSCRIBER_CONTACT_WINDOW_SECS)
+        .increment_by(&contact_key, 1, limits.contact_window_secs)
         .await
     {
-        if count > SUBSCRIBER_CONTACT_MAX_REQUESTS {
+        if count > per_contact {
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests for this contact. Please try again later."
                     .to_string(),
-                retry_after_secs: SUBSCRIBER_CONTACT_WINDOW_SECS,
+                retry_after_secs: limits.contact_window_secs,
             });
         }
     }
@@ -1149,6 +1281,28 @@ fn is_email_at_allowed_domain(email: &str, allowed_domains: &[String]) -> bool {
 // ============================================================================
 // HTTP Handlers
 // ============================================================================
+
+/// A sign-up on a page that takes only its private users (`assertSignUpIsSignedInReader`): by
+/// email, and with the address the reader is signed in to the page with, which comes from
+/// their private user and not from anything the request says. Nobody else learns who the
+/// page's private users are.
+async fn assert_sign_up_is_the_readers(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+    contact: &SubscriberContact,
+) -> Result<(), PlatformError> {
+    let refused = |message: &str| Err(PlatformError::BadData(message.to_string()));
+    let SubscriberContact::Email(address) = contact else {
+        return refused(EMAIL_ONLY_PRIVATE_USERS_MESSAGE);
+    };
+    match signed_in_status_page_reader(state, headers, status_page_id).await? {
+        Some(reader) if reader.trim().is_empty() => refused(NOT_SIGNED_IN_READER_MESSAGE),
+        Some(reader) if reader.trim().to_lowercase() == address.trim().to_lowercase() => Ok(()),
+        Some(_) => refused(NOT_OWN_EMAIL_MESSAGE),
+        None => refused(NOT_SIGNED_IN_READER_MESSAGE),
+    }
+}
 
 /// `POST /status-page/subscribe/{statusPageId}`: full `StatusPageSubscriberService`
 /// `onBeforeCreate` + `onCreateSuccess` parity.
@@ -1245,6 +1399,9 @@ pub(crate) async fn subscribe(
         .into_iter()
         .next()
         .ok_or_else(|| PlatformError::BadData("Subscriber contact is required.".to_string()))?;
+    if policy.limit_subscribers_to_private_users {
+        assert_sign_up_is_the_readers(&state, &headers, &page.id, &contact).await?;
+    }
 
     // Channel enablement & contact format / SSRF checks.
     match &contact {
@@ -1292,34 +1449,31 @@ pub(crate) async fn subscribe(
                 ));
             }
         }
-        SubscriberContact::Webhook(url) => {
+        SubscriberContact::Webhook(_) => {
             if !policy.enable_webhook_subscribers {
                 return Err(PlatformError::BadData(
                     "Webhook subscribers are not enabled for this status page.".to_string(),
                 ));
             }
-            validate_public_subscriber_webhook(url).await?;
         }
     }
 
-    // `assertSubscriberAllowedOnPage`: private-user restriction & allowed email domains.
-    if policy.limit_subscribers_to_private_users {
-        match &contact {
-            SubscriberContact::Email(addr) => {
-                if !state
-                    .store
-                    .is_status_page_private_user_email(&page.id, addr)
-                    .await?
-                {
-                    return Err(PlatformError::BadData(NOT_PRIVATE_USER_MESSAGE.to_string()));
-                }
-            }
-            _ => {
-                return Err(PlatformError::BadData(
-                    EMAIL_ONLY_PRIVATE_USERS_MESSAGE.to_string(),
-                ));
-            }
-        }
+    create_from_sign_up(&state, &headers, page, policy, contact, language, body).await
+}
+
+/// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
+/// sent.
+async fn create_from_sign_up(
+    state: &Arc<PlatformDomainState>,
+    headers: &RequestHeaders,
+    page: StatusPageRecord,
+    policy: StatusPageSubscriberPolicy,
+    contact: SubscriberContact,
+    language: Option<String>,
+    body: &Value,
+) -> Result<Json<Value>, PlatformError> {
+    if let SubscriberContact::Webhook(url) = &contact {
+        validate_public_subscriber_webhook(url).await?;
     }
     if let SubscriberContact::Email(ref addr) = contact {
         if !policy.allowed_subscriber_email_domains.is_empty()
@@ -1401,8 +1555,8 @@ pub(crate) async fn subscribe(
     // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
     let contact_key = format!("{}:{}", contact.channel(), contact.destination());
     enforce_subscriber_rate_limit(
-        &state,
-        "status-page-sign-up",
+        state,
+        SubscriberMessageKind::SignUp,
         headers.client_ip(),
         &contact_key,
     )
@@ -1474,8 +1628,8 @@ pub(crate) async fn subscribe(
         let _ = state.store.soft_delete_subscriber(&old_id).await;
     }
 
-    let base_url = resolve_status_page_base_url(&state, &policy, &page.id);
-    let logo_url = resolve_status_page_logo_url(&state, &policy);
+    let base_url = resolve_status_page_base_url(state, &policy, &page.id);
+    let logo_url = resolve_status_page_logo_url(state, &policy);
     let unsubscribe_url = build_unsubscribe_url(&base_url, &subscriber_id, &unsubscribe_token);
     if requires_confirmation {
         let confirm_url = build_confirm_url(&base_url, &subscriber_id, &confirmation_token);
@@ -1528,7 +1682,7 @@ pub(crate) async fn subscribe(
     fields.insert("isUnsubscribed".to_string(), json!(false));
     fields.insert("channel".to_string(), json!(contact.channel()));
     emit_subscriber_hooks(
-        &state,
+        state,
         SubscriberHookEvent {
             operation: "Create",
             workflow_trigger: "on-create",
@@ -1619,7 +1773,7 @@ pub(crate) async fn manage_subscription(
         .unwrap_or_default();
     enforce_subscriber_rate_limit(
         &state,
-        "status-page-manage-subscription",
+        SubscriberMessageKind::ManageLink,
         headers.client_ip(),
         &contact_for_limit,
     )
@@ -1636,9 +1790,7 @@ pub(crate) async fn manage_subscription(
                     .as_deref()
                     .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
             } else if let Some(ref p) = phone {
-                sub.subscriber_phone
-                    .as_deref()
-                    .is_some_and(|v| v.trim() == p)
+                is_same_phone(sub.subscriber_phone.as_deref(), p)
             } else if let Some(ref s) = slack_ws {
                 sub.slack_workspace_name
                     .as_deref()
@@ -1721,20 +1873,20 @@ pub(crate) async fn confirm_subscription(
         .await?
         .ok_or_else(|| PlatformError::NotFound(CONFIRMATION_NOT_FOUND_MESSAGE.to_string()))?;
 
-    if let Some(ref stored_code) = sub.subscription_confirmation_token {
-        let presented = query.verification_token.as_deref().unwrap_or_default();
-        if !unsubscribe_token_matches(Some(stored_code.as_str()), presented) {
-            return Err(PlatformError::NotFound(
-                CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
-            ));
-        }
-        if !sub.record.is_confirmed {
-            if let Some(created_at) = sub.created_at {
-                if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
-                    return Err(PlatformError::BadData(
-                        CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
-                    ));
-                }
+    // Only with the code its email carries: a subscription that keeps none is confirmed by
+    // nobody who knows its ID.
+    let presented = query.verification_token.as_deref().unwrap_or_default();
+    if !unsubscribe_token_matches(sub.subscription_confirmation_token.as_deref(), presented) {
+        return Err(PlatformError::NotFound(
+            CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    if !sub.record.is_confirmed {
+        if let Some(created_at) = sub.created_at {
+            if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
+                return Err(PlatformError::BadData(
+                    CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
+                ));
             }
         }
     }
@@ -2146,7 +2298,11 @@ mod tests {
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
     };
     use async_trait::async_trait;
+    use ou_cache::{CacheBackend, ValkeyCacheBackend};
     use ou_db_pg::{DbError, PgRow};
+    use ou_delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS,
+    };
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_log::EmailLogRow;
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -2156,6 +2312,7 @@ mod tests {
     use ou_notifications::email_store::EmailStore;
     use ou_notifications::email_templates::EmailRenderSettings;
     use ou_notifications::notification_records::NotificationRecords;
+    use ou_notifications::voice_sms::TwilioClient;
     use parking_lot::Mutex;
     use serde_json::{json, Map};
     use std::sync::Arc;
@@ -2378,5 +2535,107 @@ mod tests {
             .body
             .contains("https://status.acme.test/unsubscribe/1"));
         assert!(sent[2].body.contains("https://status.acme.test/manage/2"));
+    }
+
+    /// A Twilio stand-in on `127.0.0.1` that answers every request with `status` and `body`.
+    async fn fake_twilio(
+        status: u16,
+        body: &'static str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let status = axum::http::StatusCode::from_u16(status)?;
+        let answer = move || async move {
+            let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
+            (status, json, body)
+        };
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, axum::Router::new().fallback(answer)).await;
+        });
+        Ok(base)
+    }
+
+    /// A subscriber's SMS is counted for OneUptime Health > Delivery as Node's `SmsService`
+    /// counted it (#14868): on the server's own settings, for the page's project; sent,
+    /// failed with Twilio's code, or failed with none to send it with. Keys of this test's
+    /// own in the Valkey every test shares, taken out after.
+    #[tokio::test]
+    async fn a_subscriber_s_sms_is_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+            return Ok(());
+        };
+        let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+        let prefix = format!("ou-domain-platform-test:{}:", uuid::Uuid::new_v4());
+        let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+        ou_delivery_ledger::install(ledger.clone());
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let taking = fake_twilio(201, r#"{"sid":"SM1","status":"queued"}"#).await?;
+        let refusing =
+            fake_twilio(400, r#"{"code":21610,"message":"Unsubscribed recipient"}"#).await?;
+        for base in [Some(taking), Some(refusing), None] {
+            let notifier = LiveSubscriberNotifier {
+                mail_service: None,
+                twilio_client: base
+                    .map(|base| TwilioClient::new("AC1", "token", "+15550001111", Some(base))),
+                sms_gateway_client: None,
+            };
+            notifier
+                .send_subscriber_message(SubscriberNotificationMessage {
+                    kind: SubscriberNotificationKind::Confirmation,
+                    project_id: project_id.clone(),
+                    status_page_id: "sp-1".to_string(),
+                    subscriber_id: "sub-1".to_string(),
+                    page_title: "Acme Cloud Status".to_string(),
+                    channel: "sms".to_string(),
+                    destination: "+14155550100".to_string(),
+                    action_url: "https://status.acme.test/confirm/1".to_string(),
+                    unsubscribe_url: "https://status.acme.test/unsubscribe/1".to_string(),
+                    language: None,
+                    status_page_url: "https://status.acme.test".to_string(),
+                    logo_url: None,
+                    is_public_status_page: true,
+                    smtp_config_id: None,
+                    footer_text: None,
+                })
+                .await;
+        }
+
+        // Counted without being waited for.
+        let mut read = LedgerRead::default();
+        for _ in 0..50 {
+            read = ledger.read(chrono::Utc::now()).await?;
+            if read.hours.iter().map(|count| count.count).sum::<u64>() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let hour = chrono::Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        for hour in [hour - HOUR_MS, hour] {
+            valkey.delete(&ledger.minutes_key(hour)).await?;
+            valkey.delete(&ledger.hours_key(hour)).await?;
+        }
+        for config in DeliveryConfig::ALL {
+            let key = ledger.failed_projects_key(DeliveryChannel::Sms, config);
+            valkey.delete(&key).await?;
+        }
+        let mut fields: Vec<(String, u64)> = read
+            .hours
+            .iter()
+            .map(|count| (count.key.to_field(), count.count))
+            .collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            vec![
+                ("sms|server|0|failed|".to_string(), 1),
+                ("sms|server|0|failed|twilio:21610".to_string(), 1),
+                ("sms|server|0|sent|".to_string(), 1),
+            ]
+        );
+        let failed = read.projects.iter().find(|projects| {
+            projects.channel == DeliveryChannel::Sms && projects.config == DeliveryConfig::Server
+        });
+        assert_eq!(failed.map(|projects| projects.last_day), Some(1));
+        Ok(())
     }
 }

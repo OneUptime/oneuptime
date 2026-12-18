@@ -6,7 +6,10 @@ use super::catalog::definition;
 use super::http::{CatalogTransport, RealPacer};
 use super::runs::{execute_run, run_id_of, sweep, ExecuteDeps, ExecuteOutcome, RunSettings};
 use super::types::ToolImportSource;
-use crate::state::subscription_plans_from_env;
+use crate::state::{
+    blocks_private_addresses_from_env, free_plan_active_monitor_limit_from_env,
+    subscription_plans_from_env,
+};
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -20,6 +23,11 @@ pub fn run_settings(deps: &ExecutorDeps) -> RunSettings {
         previous_encryption_secret: deps.env.previous_encryption_secret(),
         billing_enabled: deps.billing_enabled,
         subscription_plans: subscription_plans_from_env(&deps.env),
+        free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(&deps.env),
+        blocks_private_addresses: blocks_private_addresses_from_env(
+            &deps.env,
+            deps.billing_enabled,
+        ),
     }
 }
 
@@ -43,6 +51,7 @@ pub fn execute_deps(deps: &ExecutorDeps) -> ExecuteDeps {
         service: Arc::clone(&deps.service),
         settings: run_settings(deps),
         transport: Arc::new(CatalogTransport::new(catalog_hosts())),
+        guards_given_addresses: true,
         pacer: Arc::new(RealPacer),
     }
 }

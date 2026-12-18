@@ -118,6 +118,49 @@ pub async fn post_internal_with_cluster_key(
     }
 }
 
+/// A client of one internal OneUptime service that takes the cluster key, for
+/// a caller that posts to it all the time (the telemetry writers,
+/// `TELEMETRY_WRITER_URL`): one pool of connections, every request with the
+/// URI-encoded key, redirects refused, and never through an outbound proxy,
+/// which does not reach the install's own services.
+#[derive(Clone)]
+pub struct InternalServiceClient {
+    client: reqwest::Client,
+    encoded_key: String,
+}
+
+impl std::fmt::Debug for InternalServiceClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InternalServiceClient")
+            .finish_non_exhaustive()
+    }
+}
+
+impl InternalServiceClient {
+    /// A client that presents `cluster_key`, refused when it is blank or
+    /// shipped, and waits `timeout` for each answer.
+    pub fn new(cluster_key: &str, timeout: Duration) -> Result<Self, ClusterKeyError> {
+        let encoded_key = encode_cluster_key_header_value(cluster_key)?;
+        let client = trusting_process_roots(reqwest::Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(timeout)
+            .build()
+            .map_err(map_transport)?;
+        Ok(Self {
+            client,
+            encoded_key,
+        })
+    }
+
+    /// A `POST` to `endpoint`, with the key.
+    pub fn post(&self, endpoint: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(endpoint)
+            .header(CLUSTER_KEY_HEADER, &self.encoded_key)
+    }
+}
+
 /// Sends a single JSON `POST` with the URI-encoded cluster key to an internal
 /// OneUptime service endpoint, refusing redirects (`Policy::none()`) and
 /// shipped or blank keys, and hands back its answer whatever its status, for

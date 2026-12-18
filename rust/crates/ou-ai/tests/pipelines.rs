@@ -9,7 +9,6 @@ use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_ai::*;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -88,105 +87,7 @@ async fn post(
 async fn each_route_refuses_what_it_lacks() -> TestResult {
     let (app, _) = app();
     let bad = StatusCode::BAD_REQUEST;
-    let missing = StatusCode::NOT_FOUND;
     let cases = [
-        (
-            "/ai-chat/send-message",
-            json!({}),
-            bad,
-            "projectId is required",
-        ),
-        (
-            "/ai-chat/send-message",
-            json!({"projectId": " "}),
-            bad,
-            "projectId is required",
-        ),
-        (
-            "/ai-chat/send-message",
-            json!({"projectId": "p1"}),
-            bad,
-            "message is required",
-        ),
-        (
-            "/ai-chat/respond-to-approval",
-            json!({}),
-            bad,
-            "approvalId is required",
-        ),
-        (
-            "/ai-chat/respond-to-approval",
-            json!({"approvalId": "a"}),
-            bad,
-            "decision is required",
-        ),
-        ("/ai-chat/cancel-run", json!({}), bad, "runId is required"),
-        (
-            "/ai-chat/message-feedback",
-            json!({}),
-            bad,
-            "messageId is required",
-        ),
-        (
-            "/ai-chat/rename-conversation",
-            json!({}),
-            bad,
-            "conversationId is required",
-        ),
-        (
-            "/ai-chat/rename-conversation",
-            json!({"conversationId": "c"}),
-            bad,
-            "title is required",
-        ),
-        (
-            "/ai-investigation/investigate-now",
-            json!({"projectId": "p1"}),
-            bad,
-            "incidentId or alertId is required",
-        ),
-        (
-            "/ai-investigation/incident",
-            json!({}),
-            bad,
-            "incidentId is required",
-        ),
-        (
-            "/ai-investigation/alert",
-            json!({}),
-            bad,
-            "alertId is required",
-        ),
-        (
-            "/ai-investigation/evidence",
-            json!({}),
-            bad,
-            "investigationId is required",
-        ),
-        (
-            "/ai-investigation/evidence",
-            json!({"investigationId": "nope"}),
-            missing,
-            "investigation 'nope' not found",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({}),
-            bad,
-            "investigationId is required",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({"investigationId": "nope"}),
-            bad,
-            "verdict is required",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({"investigationId": "nope", "verdict": "right"}),
-            missing,
-            "investigation 'nope' not found",
-        ),
         (
             "/ai-first-responder/page-now",
             json!({}),
@@ -226,8 +127,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         (
             "/api/ai-agent-task/update-task-status",
             json!({"taskId": "t", "status": "done"}),
-            missing,
-            "task 't' not found",
+            bad,
+            "Invalid status. Must be one of: InProgress, Completed, NoFixFound, Error",
+        ),
+        (
+            "/api/ai-agent-task/update-task-status",
+            json!({"taskId": "t", "status": "Completed"}),
+            bad,
+            "Task not found",
         ),
         (
             "/api/ai-agent-data/record-pull-request",
@@ -239,7 +146,19 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "/api/ai-agent-data/record-pull-request",
             json!({"taskId": "t"}),
             bad,
+            "codeRepositoryId is required",
+        ),
+        (
+            "/api/ai-agent-data/record-pull-request",
+            json!({"taskId": "t", "codeRepositoryId": "r"}),
+            bad,
             "pullRequestUrl is required",
+        ),
+        (
+            "/api/ai-agent-data/record-pull-request",
+            json!({"taskId": "t", "codeRepositoryId": "r", "pullRequestUrl": "https://x/pr/1"}),
+            bad,
+            "title is required",
         ),
         (
             "/api/ai-agent-data/run-telemetry-tool",
@@ -265,29 +184,25 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             bad,
             "LLM Provider not found, or you do not have access to it.",
         ),
+        // The Dashboard's Test connection names a saved MCP server
+        // (`ExternalMcpServerTestApi`): a URL in the body is never connected to.
         (
             "/external-mcp-server/test",
             json!({}),
             bad,
-            "projectId is required",
+            "externalMcpServerId is required",
         ),
         (
             "/external-mcp-server/test",
-            json!({"projectId": "p1"}),
+            json!({"externalMcpServerId": "not-an-id"}),
             bad,
-            "url is required",
+            "MCP server not found, or you do not have access to it.",
         ),
         (
-            "/external-mcp-server/discover",
-            json!({}),
+            "/external-mcp-server/test",
+            json!({"externalMcpServerId": uuid::Uuid::new_v4().to_string(), "url": "http://169.254.169.254/latest"}),
             bad,
-            "projectId is required",
-        ),
-        (
-            "/external-mcp-server/discover",
-            json!({"projectId": "p1"}),
-            bad,
-            "url is required",
+            "MCP server not found, or you do not have access to it.",
         ),
     ];
     for (uri, body, status, message) in cases {
@@ -299,16 +214,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         );
     }
 
-    let (status, reply) = post(
+    // Node has no route that discovers a server described in the body.
+    let (status, _) = post(
         &app,
         "/external-mcp-server/discover",
         json!({"projectId": "p1", "url": "http://169.254.169.254/latest"}),
     )
     .await?;
-    assert_eq!(status, bad);
-    assert!(reply["message"]
-        .as_str()
-        .is_some_and(|m| m.starts_with("External MCP server URL blocked: ")));
+    assert_eq!(status, StatusCode::NOT_FOUND);
     // The Dashboard's Test names a saved provider; the server tests the one it holds.
     let (status, reply) = post(
         &app,
@@ -368,19 +281,33 @@ async fn the_provider_test_asks_the_saved_provider() -> TestResult {
     Ok(())
 }
 
+/// Ask AI tells its callers apart before it reads anything: a server that cannot refuses
+/// everyone, in Node's words, rather than answer as no one in particular.
+#[tokio::test]
+async fn ask_ai_refuses_everyone_when_the_server_cannot_tell_callers_apart() -> TestResult {
+    let (app, _) = app();
+    for uri in [
+        "/ai-chat/send-message",
+        "/ai-chat/respond-to-approval",
+        "/ai-chat/cancel-run",
+        "/ai-chat/message-feedback",
+        "/ai-chat/message-test-page",
+        "/ai-chat/rename-conversation",
+    ] {
+        let (status, reply) = post(&app, uri, json!({"content": "hello"})).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {reply}");
+        assert_eq!(
+            reply["error"].as_str(),
+            Some(ou_ai::api::AUTHENTICATION_REQUIRED_MESSAGE),
+            "{uri}: {reply}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn records_that_do_not_exist_are_left_alone() -> TestResult {
     let (app, _) = app();
-    let (status, reply) = post(
-        &app,
-        "/ai-chat/rename-conversation",
-        json!({"conversationId": "c", "title": "New"}),
-    )
-    .await?;
-    assert_eq!(
-        (status, reply["title"].as_str()),
-        (StatusCode::OK, Some("New"))
-    );
     for uri in [
         "/security-case/none/ai-response/take-over",
         "/security-case/none/ai-response/page-now",
@@ -389,13 +316,21 @@ async fn records_that_do_not_exist_are_left_alone() -> TestResult {
         let (status, _) = post(&app, uri, json!({})).await?;
         assert_eq!(status, StatusCode::OK, "{uri}");
     }
+    // A pull request is recorded only on a run that is there: none is made up for one that
+    // is not (Node's `record-pull-request`).
     let (status, reply) = post(
         &app,
         "/api/ai-agent-data/record-pull-request",
-        json!({"taskId": "t", "pullRequestUrl": "https://x/pr/1"}),
+        json!({
+            "taskId": "t",
+            "codeRepositoryId": "r",
+            "pullRequestUrl": "https://x/pr/1",
+            "title": "Fix",
+        }),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["message"], json!("Task not found"));
     Ok(())
 }
 
@@ -413,7 +348,15 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
 
     let mut sug = AutoRemediationSuggestionRecord::new("sug-p1", "p1", "Suggested");
     sug.suggestion_type = "CommandPlan".to_string();
-    sug.command_plan = Some(json!({"commands": [{"sequence": 1, "command": "kubectl get pods"}]}));
+    sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl rollout restart deployment/api -n shop",
+        "policyVerdict": "RequiresApproval"
+    }]}));
     state
         .pipeline_store
         .create_remediation_suggestion(sug)
@@ -422,7 +365,7 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     let (status, _) = post(
         &app,
         "/auto-remediation/dry-run",
-        json!({"projectId": "p1", "suggestionId": "sug-p1", "command": "kubectl get pods", "annotations": {"n": 1}}),
+        json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
@@ -433,17 +376,31 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    // A command that never runs is refused, whoever approves its plan.
+    let mut sug = AutoRemediationSuggestionRecord::new("sug-p2", "p1", "Suggested");
+    sug.suggestion_type = "CommandPlan".to_string();
+    sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl exec deployment/api -n shop -- sh",
+        "policyVerdict": "RequiresApproval"
+    }]}));
+    state
+        .pipeline_store
+        .create_remediation_suggestion(sug)
+        .await?;
     let (status, reply) = post(
         &app,
-        "/auto-remediation/dry-run",
-        json!({"projectId": "p1", "command": "kubectl drain node-1"}),
+        "/auto-remediation/approve",
+        json!({"projectId": "p1", "suggestionId": "sug-p2"}),
     )
     .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        reply["message"],
-        "command blocked by CommandPolicy: contains 'kubectl drain'"
-    );
+    let why = reply["message"].as_str().ok_or("a reason")?;
+    assert!(why.starts_with("Command 1 cannot run: "), "{why}");
 
     // A pull request is opened only for a run, on its repository's host: an ask that names
     // neither is refused, and no pull request is made up or recorded for it.
@@ -492,24 +449,11 @@ fn the_domain_helpers_decide_as_they_say() {
         ConfidenceLevel::Low
     );
     assert_eq!(InvestigationTldr::summarize("  "), None);
-    let grade = InvestigationGrader::grade("", "rolled back the deploy");
-    assert_eq!((grade.score, grade.matched_root_cause), (0, false));
-    assert_eq!(
-        grade.notes,
-        "Insufficient text to grade investigation accuracy."
-    );
 
     let handoff = RemediationHandoff::default();
     assert!(!handoff.try_settle(RemediationHandoffState::PendingRca, None));
     assert_eq!(handoff.snapshot().0, RemediationHandoffState::PendingRca);
 
-    for key in [
-        "kustomize.toolkit.fluxcd.io/name",
-        "Helm.Toolkit.FluxCD.io/name",
-    ] {
-        let annotations = HashMap::from([(key.to_string(), "x".to_string())]);
-        assert!(GitOpsInspector::is_gitops_managed(&annotations), "{key}");
-    }
     let cap = OpenPullRequestCap::new(1);
     cap.release("never-reserved");
     assert!(cap.try_reserve("never-reserved"));

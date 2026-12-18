@@ -12,6 +12,7 @@ import {
   getSettingRestart,
   isSecretSetting,
 } from "../../../packages/Common/Types/Configuration/Setting";
+import { ENTERPRISE_READS_FILE } from "./ReadByCode";
 
 /*
  * WHAT `npm run generate-settings` WRITES FROM THE LIST OF SETTINGS (#12879).
@@ -31,6 +32,7 @@ export const SETTING_FILES: {
   chartNames: string;
   chartNotRead: string;
   read: string;
+  readByEnterprise: string;
   notRead: string;
   reference: string;
 } = {
@@ -40,6 +42,7 @@ export const SETTING_FILES: {
   chartNames: "HelmChart/Public/oneuptime/files/setting-names.txt",
   chartNotRead: "HelmChart/Public/oneuptime/files/settings-not-read.txt",
   read: "rust/crates/ou-config/src/settings_read.txt",
+  readByEnterprise: ENTERPRISE_READS_FILE,
   notRead: "rust/crates/ou-config/src/settings_not_read.txt",
   reference:
     "packages/App/FeatureSet/Docs/Content/en/self-hosted/settings-reference.md",
@@ -506,6 +509,24 @@ export const renderSettingsRead: (names: ReadonlyArray<string>) => string = (
     [
       `# Every setting OneUptime's Rust services read, made by ${GENERATE_SETTINGS_COMMAND}`,
       "# from their code (Scripts/Settings/Config/ReadByCode.ts): never edit it.",
+      ...Array.from(new Set(names)).sort(),
+    ].join("\n") + "\n"
+  );
+};
+
+/*
+ * Scripts/Settings/Config/ReadByEnterprise.txt: every setting the Enterprise
+ * Edition's own code reads (ReadByCode.ts), a name a line, for a checkout
+ * without ee/ to make every other file the same from.
+ */
+export const renderReadByEnterprise: (
+  names: ReadonlyArray<string>,
+) => string = (names: ReadonlyArray<string>): string => {
+  return (
+    [
+      "# Every setting the Enterprise Edition's own code (ee/Rust) reads, made by",
+      `# ${GENERATE_SETTINGS_COMMAND} from that code: never edit it.`,
+      "# A checkout without ee/ reads them here (Scripts/Settings/Config/ReadByCode.ts).",
       ...Array.from(new Set(names)).sort(),
     ].join("\n") + "\n"
   );

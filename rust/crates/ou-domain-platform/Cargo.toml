@@ -24,29 +24,41 @@ hmac.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 md-5.workspace = true
+ou-ai = { version = "18.8.0", path = "../ou-ai" }
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
+ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-data-classifier = { version = "18.8.0", path = "../ou-data-classifier" }
+ou-database-agent.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true
+ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
+ou-message-queues.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-security-connectors.workspace = true
+ou-security-rules.workspace = true
+ou-telemetry.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-tz.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
+percent-encoding.workspace = true
 rand.workspace = true
+regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -64,9 +76,17 @@ uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+# The Bot Framework tokens the chat approval tests sign.
+aws-lc-rs.workspace = true
 ou-cache.workspace = true
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
+ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

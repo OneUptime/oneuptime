@@ -4,7 +4,9 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
-use crate::status_page_subscribers::LiveSubscriberNotifier;
+use crate::rule_run::RuleRuns;
+use crate::security_connections::SecurityConnections;
+use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
     evaluate_entity_all_time, evaluate_entity_all_time_connections, evaluate_entity_connections,
@@ -24,6 +26,7 @@ use ou_db_pg::server_products::{
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
     SERVER_PRODUCTS_ENV_VAR,
 };
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError,
     ModelEventEmitters, PgService, PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter,
@@ -31,12 +34,15 @@ use ou_db_pg::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
     PublicDashboardRateLimitConfig, RateLimitStore,
 };
 use ou_wire::ExceptionCode;
+use ou_workers::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSecrets};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -208,6 +214,15 @@ pub struct PlatformConfig {
     pub subscription_plans: Vec<SubscriptionPlan>,
     /// hCaptcha verifier (`CAPTCHA_ENABLED` + `CAPTCHA_SECRET_KEY`).
     pub captcha: CaptchaVerifier,
+    /// How many sign-ups and manage links a client and a contact may ask
+    /// for (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_*`).
+    pub subscriber_message_limits: SubscriberMessageLimits,
+    /// How many checked monitors a project on the Free plan may have
+    /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, 10).
+    pub free_plan_active_monitor_limit: u64,
+    /// Whether an address a project member names may not be on a private
+    /// network ([`blocks_private_addresses_from_env`]).
+    pub blocks_private_addresses: bool,
 }
 
 impl Default for PlatformConfig {
@@ -235,6 +250,9 @@ impl Default for PlatformConfig {
             clickhouse: None,
             subscription_plans: Vec::new(),
             captcha: CaptchaVerifier::new(false, None),
+            subscriber_message_limits: SubscriberMessageLimits::default(),
+            free_plan_active_monitor_limit: 10,
+            blocks_private_addresses: true,
         }
     }
 }
@@ -281,6 +299,7 @@ impl PlatformConfig {
         env: &EnvSource,
         warnings: &mut Vec<ConfigWarning>,
     ) -> Self {
+        let is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
         Self {
             http_protocol: server.http_protocol,
             host: server.host,
@@ -288,7 +307,7 @@ impl PlatformConfig {
             token_signing_key: server.token_signing_key,
             issues_free_custom_domain_certificates: server.issues_free_custom_domain_certificates,
             previous_encryption_secret: env.previous_encryption_secret(),
-            is_billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, warnings),
+            is_billing_enabled,
             disable_on_call_calendar_feed: AtomicBool::new(env.parse_switch(
                 "DISABLE_ON_CALL_CALENDAR_FEED",
                 false,
@@ -301,6 +320,9 @@ impl PlatformConfig {
             )),
             subscription_plans: subscription_plans_from_env(env),
             captcha: CaptchaVerifier::from_env(env),
+            subscriber_message_limits: SubscriberMessageLimits::from_env(env, warnings),
+            free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(env),
+            blocks_private_addresses: blocks_private_addresses_from_env(env, is_billing_enabled),
             ..Self::default()
         }
     }
@@ -341,6 +363,30 @@ impl PlatformConfig {
     pub fn is_calendar_feed_disabled(&self) -> bool {
         self.disable_on_call_calendar_feed.load(Ordering::SeqCst)
     }
+}
+
+/// How many checked monitors a project on the Free plan may have
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), read as the core routes
+/// read it ([`ou_config::free_plan_active_monitor_limit`]): an integer from
+/// 0, and 10 when it is not set or is not one. The server warns of a value
+/// that is not one once, when it starts.
+pub fn free_plan_active_monitor_limit_from_env(env: &EnvSource) -> u64 {
+    ou_config::free_plan_active_monitor_limit(env, &mut Vec::new())
+}
+
+/// Whether an address a project member names may not be on a private
+/// network (`DataSourceEgressGuard.shouldBlockPrivateAddresses`): on OneUptime
+/// Cloud (`billing_enabled`), and wherever `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`
+/// says so. A self-hosted install may otherwise reach its own network. The
+/// live data sources warn of a value that is not a switch when they start.
+pub fn blocks_private_addresses_from_env(env: &EnvSource, billing_enabled: bool) -> bool {
+    billing_enabled
+        || env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut Vec::new(),
+        )
 }
 
 /// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
@@ -698,6 +744,13 @@ pub struct StatusPageRecord {
     /// Whether the owning project is blocked.
     #[serde(default)]
     pub is_project_blocked: bool,
+    /// The addresses and ranges that may read it, public or not (`ipWhitelist`); none
+    /// lets every address in.
+    #[serde(default)]
+    pub ip_allowlist: Vec<String>,
+    /// Whether its readers sign in with single sign-on only (`requireSsoForLogin`).
+    #[serde(default)]
+    pub require_sso_for_login: bool,
     /// Whether search engine indexing is enabled.
     pub is_search_engine_indexing_enabled: bool,
     /// Its master password, when one is turned on and set
@@ -1829,6 +1882,12 @@ pub struct DashboardRecord {
     /// Whether private-user sign-in is required on the public link (`Dashboard.requireSignIn`).
     #[serde(default)]
     pub require_sign_in: bool,
+    /// Whether its private users sign in with single sign-on only (`requireSsoForLogin`).
+    #[serde(default)]
+    pub require_sso_for_login: bool,
+    /// Whether the owning project is blocked: its public link then answers no one.
+    #[serde(default)]
+    pub is_project_blocked: bool,
     /// Owned favicon `File._id`.
     #[serde(default)]
     pub favicon_file_id: Option<String>,
@@ -1866,6 +1925,8 @@ impl Default for DashboardRecord {
             master_password: None,
             ip_whitelist: Vec::new(),
             require_sign_in: false,
+            require_sso_for_login: false,
+            is_project_blocked: false,
             favicon_file_id: None,
             logo_file_id: None,
             dark_theme_logo_file_id: None,
@@ -2060,194 +2121,6 @@ pub struct ShortLinkRecord {
     pub created_at: DateTime<Utc>,
 }
 
-/// All 11 supported external ToolImport sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ToolImportSource {
-    /// Atlassian Opsgenie.
-    OpsGenie,
-    /// PagerDuty.
-    PagerDuty,
-    /// incident.io.
-    IncidentIo,
-    /// Splunk On-Call (VictorOps).
-    SplunkOnCall,
-    /// Grafana OnCall.
-    GrafanaOnCall,
-    /// UptimeRobot.
-    UptimeRobot,
-    /// Atlassian Statuspage.
-    AtlassianStatuspage,
-    /// Better Stack.
-    BetterStack,
-    /// Pingdom.
-    Pingdom,
-    /// StatusCake.
-    StatusCake,
-    /// Uptime Kuma (file upload).
-    UptimeKuma,
-}
-
-impl ToolImportSource {
-    /// Parses exact source name.
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "OpsGenie" => Some(Self::OpsGenie),
-            "PagerDuty" => Some(Self::PagerDuty),
-            "IncidentIo" => Some(Self::IncidentIo),
-            "SplunkOnCall" => Some(Self::SplunkOnCall),
-            "GrafanaOnCall" => Some(Self::GrafanaOnCall),
-            "UptimeRobot" => Some(Self::UptimeRobot),
-            "AtlassianStatuspage" => Some(Self::AtlassianStatuspage),
-            "BetterStack" => Some(Self::BetterStack),
-            "Pingdom" => Some(Self::Pingdom),
-            "StatusCake" => Some(Self::StatusCake),
-            "UptimeKuma" => Some(Self::UptimeKuma),
-            _ => None,
-        }
-    }
-
-    /// Returns `true` if this source is file-upload based (`UptimeKuma`).
-    pub const fn is_upload_source(self) -> bool {
-        matches!(self, Self::UptimeKuma)
-    }
-
-    /// Display title matching Node's `ToolImportCatalog`.
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::OpsGenie => "Opsgenie",
-            Self::PagerDuty => "PagerDuty",
-            Self::IncidentIo => "incident.io",
-            Self::SplunkOnCall => "Splunk On-Call",
-            Self::GrafanaOnCall => "Grafana OnCall",
-            Self::UptimeRobot => "UptimeRobot",
-            Self::AtlassianStatuspage => "Atlassian Statuspage",
-            Self::BetterStack => "Better Stack",
-            Self::Pingdom => "Pingdom",
-            Self::StatusCake => "StatusCake",
-            Self::UptimeKuma => "Uptime Kuma",
-        }
-    }
-
-    /// Returns `true` when this source requires `apiKeyId` (`SplunkOnCall`).
-    pub const fn requires_api_key_id(self) -> bool {
-        matches!(self, Self::SplunkOnCall)
-    }
-
-    /// Returns `true` when this source requires `apiUrl` (`GrafanaOnCall`).
-    pub const fn requires_api_url(self) -> bool {
-        matches!(self, Self::GrafanaOnCall)
-    }
-
-    /// Resource kinds this source can import.
-    pub const fn resource_kinds(self) -> &'static [&'static str] {
-        match self {
-            Self::OpsGenie
-            | Self::PagerDuty
-            | Self::IncidentIo
-            | Self::SplunkOnCall
-            | Self::GrafanaOnCall => &["team", "onCallPolicy", "onCallSchedule", "escalationRule"],
-            Self::UptimeRobot
-            | Self::BetterStack
-            | Self::Pingdom
-            | Self::StatusCake
-            | Self::UptimeKuma => &["monitor", "statusPage"],
-            Self::AtlassianStatuspage => {
-                &["statusPage", "statusPageResource", "statusPageSubscriber"]
-            }
-        }
-    }
-}
-
-/// Lifecycle state machine of a ToolImport run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToolImportRunStatus {
-    /// Actively reading from external tool API / file.
-    Reading,
-    /// Preview ready; awaiting creator to start or cancel.
-    ReadyToReview,
-    /// Actively importing selected resources into OneUptime.
-    Importing,
-    /// Import finished successfully.
-    Completed,
-    /// Read or import failed.
-    Failed,
-    /// Cancelled by creator.
-    Cancelled,
-    /// Preview expired before starting.
-    Expired,
-}
-
-impl ToolImportRunStatus {
-    /// Returns `true` when the run is actively executing (`Reading` or `Importing`).
-    pub const fn is_active(self) -> bool {
-        matches!(self, Self::Reading | Self::Importing)
-    }
-}
-
-/// Progress snapshot on a ToolImport run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportProgress {
-    /// Items processed so far.
-    pub done: u64,
-    /// Total items planned.
-    pub total: u64,
-    /// Optional active resource kind.
-    pub kind: Option<String>,
-}
-
-/// Outcome summary counts on a completed ToolImport report.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportOutcomeCounts {
-    /// Created items.
-    pub created: u64,
-    /// Skipped items.
-    pub skipped: u64,
-    /// Failed items.
-    pub failed: u64,
-}
-
-/// Stored ToolImport run row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportRunRecord {
-    /// Run UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Creator user UUID.
-    pub created_by_user_id: String,
-    /// Creator display name.
-    pub created_by_user_name: Option<String>,
-    /// External tool source.
-    pub source: ToolImportSource,
-    /// Optional region (e.g., `"US"`, `"EU"`).
-    pub region: Option<String>,
-    /// Write-only API key: held transiently only during `Reading`, ALWAYS purged (`None`)
-    /// once read finishes and NEVER serialized into API responses.
-    #[serde(skip_serializing)]
-    pub transient_api_key: Option<String>,
-    /// Current state.
-    pub status: ToolImportRunStatus,
-    /// Optional detected account name.
-    pub account_name: Option<String>,
-    /// Progress indicator.
-    pub progress: Option<ToolImportProgress>,
-    /// Preview plan (present while `ReadyToReview`, cleared on cancel/complete).
-    pub preview: Option<Value>,
-    /// Final import report.
-    pub report: Option<Value>,
-    /// Final outcome counts.
-    pub counts: Option<ToolImportOutcomeCounts>,
-    /// Error message when `Failed`.
-    pub error: Option<String>,
-    /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
-    /// Completion timestamp.
-    pub completed_at: Option<DateTime<Utc>>,
-}
-
 // ============================================================================
 // Provider & Storage Traits
 // ============================================================================
@@ -2286,8 +2159,11 @@ pub struct DataSourceQueryRequest<'a> {
     pub end_date: DateTime<Utc>,
     /// Optional positive step in seconds.
     pub step_in_seconds: Option<u64>,
-    /// Optional validated narrowing service IDs (`<= 100`).
+    /// Only these services of the built-in project metrics: those the caller may read, of
+    /// those the request names (`None` reads every service).
     pub service_ids: Option<&'a [String]>,
+    /// The services of the built-in project metrics the caller is blocked from.
+    pub excluded_service_ids: Option<&'a [String]>,
     /// Optional validated narrowing series labels (`<= 100`).
     pub series_labels: Option<&'a Map<String, Value>>,
 }
@@ -2342,18 +2218,6 @@ pub trait HealthProbe: Send + Sync + fmt::Debug {
     async fn check_global_cache(&self) -> Result<(), String>;
     /// ClickHouse analytics probe (`/status/analytics-database`).
     async fn check_analytics_database(&self) -> Result<(), String>;
-}
-
-/// Preview payload produced by reading an external tool or uploaded export file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportReadOutput {
-    /// Account / organization name detected in external tool.
-    pub account_name: String,
-    /// Selectable items preview.
-    pub preview: Value,
-    /// Total items discovered.
-    pub total_items: u64,
 }
 
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
@@ -2535,25 +2399,17 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         }))
     }
 
-    /// Returns whether `email` is a registered private user on `status_page_id`.
-    async fn is_status_page_private_user_email(
-        &self,
-        _status_page_id: &str,
-        _email: &str,
-    ) -> StoreResult<bool> {
-        Ok(false)
-    }
-
-    /// Returns whether `(session_id, private_user_id)` is an active, non-revoked,
-    /// non-expired private user session on `status_page_id` matching Node's
-    /// `StatusPageService.findSignedInSession`.
-    async fn has_active_status_page_private_session(
+    /// The address of the private user signed in to `status_page_id` with `session_id`,
+    /// while that sign-in counts (`StatusPageService.findSignedInSession`): the session
+    /// neither ended nor expired, its user still the page's, and within the page's Require
+    /// SSO to Sign In and Sign Readers Out After.
+    async fn signed_in_status_page_reader(
         &self,
         _status_page_id: &str,
         _session_id: &str,
         _private_user_id: &str,
-    ) -> StoreResult<bool> {
-        Ok(false)
+    ) -> StoreResult<Option<String>> {
+        Ok(None)
     }
 
     /// Returns whether every ID in `resource_ids` is a live resource of `status_page_id`.
@@ -2744,22 +2600,6 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Deletes a short link by `short_id`.
     async fn delete_short_link(&self, short_id: &str) -> StoreResult<()>;
 
-    // -- ToolImport ---------------------------------------------------------
-    /// Lists latest ToolImport runs for a project (newest first, capped at `limit`).
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>>;
-    /// Gets a ToolImport run by project & ID.
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>>;
-    /// Upserts a ToolImport run.
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()>;
-
     // -- Topology (`/api/telemetry/topology/*`) -----------------------------
     /// Computes the Service Map payload (`POST /telemetry/topology/service-map`).
     async fn topology_service_map(
@@ -2935,8 +2775,7 @@ pub struct InMemoryPlatformStore {
     subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
     subscribers_full: RwLock<HashMap<String, StatusPageSubscriberFull>>,
     subscriber_policies: RwLock<HashMap<String, StatusPageSubscriberPolicy>>,
-    status_page_private_users: RwLock<HashMap<String, HashSet<String>>>,
-    status_page_private_sessions: RwLock<HashSet<(String, String, String)>>,
+    status_page_private_sessions: RwLock<HashMap<(String, String, String), String>>,
     status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
@@ -2955,7 +2794,6 @@ pub struct InMemoryPlatformStore {
     calendar_feeds: RwLock<HashMap<String, CalendarFeedRecord>>,
     calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
     short_links: RwLock<HashMap<String, ShortLinkRecord>>,
-    tool_import_runs: RwLock<HashMap<(String, String), ToolImportRunRecord>>,
     inventory_items: RwLock<Vec<TopologyInventoryItemRecord>>,
     inventory_relationships: RwLock<Vec<TopologyInventoryRelationshipRecord>>,
 }
@@ -3064,28 +2902,23 @@ impl InMemoryPlatformStore {
             .insert(sub.record.id.clone(), sub);
     }
 
-    /// Seeds an allowed private user email on a status page in memory.
-    pub fn seed_status_page_private_user(&self, status_page_id: &str, email: &str) {
-        self.status_page_private_users
-            .write()
-            .entry(status_page_id.to_string())
-            .or_default()
-            .insert(email.trim().to_ascii_lowercase());
-    }
-
     /// Seeds an active private user session `(status_page_id, session_id, private_user_id)`
-    /// on a status page in memory.
+    /// on a status page in memory, of a reader who signs in with `email`.
     pub fn seed_status_page_private_session(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
+        email: &str,
     ) {
-        self.status_page_private_sessions.write().insert((
-            status_page_id.to_string(),
-            session_id.to_string(),
-            private_user_id.to_string(),
-        ));
+        self.status_page_private_sessions.write().insert(
+            (
+                status_page_id.to_string(),
+                session_id.to_string(),
+                private_user_id.to_string(),
+            ),
+            email.to_string(),
+        );
     }
 
     /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
@@ -3567,30 +3400,21 @@ impl PlatformStore for InMemoryPlatformStore {
         }))
     }
 
-    async fn is_status_page_private_user_email(
-        &self,
-        status_page_id: &str,
-        email: &str,
-    ) -> StoreResult<bool> {
-        let lower = email.trim().to_ascii_lowercase();
-        Ok(self
-            .status_page_private_users
-            .read()
-            .get(status_page_id)
-            .is_some_and(|set| set.contains(&lower)))
-    }
-
-    async fn has_active_status_page_private_session(
+    async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
-    ) -> StoreResult<bool> {
-        Ok(self.status_page_private_sessions.read().contains(&(
-            status_page_id.to_string(),
-            session_id.to_string(),
-            private_user_id.to_string(),
-        )))
+    ) -> StoreResult<Option<String>> {
+        Ok(self
+            .status_page_private_sessions
+            .read()
+            .get(&(
+                status_page_id.to_string(),
+                session_id.to_string(),
+                private_user_id.to_string(),
+            ))
+            .cloned())
     }
 
     async fn find_status_page_owner_emails(
@@ -4031,42 +3855,6 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(())
     }
 
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        let mut runs: Vec<ToolImportRunRecord> = self
-            .tool_import_runs
-            .read()
-            .values()
-            .filter(|r| r.project_id == project_id)
-            .cloned()
-            .collect();
-        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        runs.truncate(limit);
-        Ok(runs)
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>> {
-        Ok(self
-            .tool_import_runs
-            .read()
-            .get(&(project_id.to_string(), run_id.to_string()))
-            .cloned())
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
-        self.tool_import_runs
-            .write()
-            .insert((record.project_id.clone(), record.id.clone()), record);
-        Ok(())
-    }
-
     async fn topology_service_map(
         &self,
         project_id: &str,
@@ -4461,18 +4249,47 @@ pub struct PlatformDomainState {
     /// (`workspace-ask-to-connect-run-*`), and whether a server is asking
     /// (`workspace-ask-to-connect-lock-*`). Valkey on a server.
     pub workspace_cache: Arc<dyn CacheBackend>,
+    /// The same cache as [`Self::workspace_cache`], for the changes that
+    /// happen in one step: taking and giving back the lock of an ask of a
+    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`).
+    pub workspace_lock_cache: Arc<dyn AtomicCacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
     /// hooks, as Node's services do - writes with. `None` where no server
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
+    pub rule_runs: Option<Arc<dyn RuleRuns>>,
+    /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
+    /// Settings), as the scheduled reads do; `None` without a PostgreSQL database.
+    pub external_calendar_reader: Option<ExternalCalendarReader>,
+    /// What runs and tests the project's connections to security products; `None` where no server
+    /// composed it, whose routes then refuse.
+    pub security_connections: Option<Arc<SecurityConnections>>,
+    /// Where a decided playbook step's approval messages are drawn again, in Slack and Microsoft
+    /// Teams; `None` where no server composed it, whose copies then stay as they were.
+    pub workspace_messaging: Option<Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
+    /// tags) in step, for the schedule page's card: the server's, with its
+    /// Microsoft Teams app and its locks in Valkey; where none is set, one
+    /// made from the store's database for each request.
+    pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
+    /// What posts a test as a project's bot ("Send Test Now"). The server sets its own, with
+    /// the tables' hooks and the Microsoft Teams app; where none is set, one made from the
+    /// store's database for each request.
+    pub workspace_bot_posts: Option<WorkspaceBotPosts>,
+    /// What a trial without a card is held back from
+    /// (`ou_db_pg::trial_features`): testing or querying a data source, and
+    /// the Data Observability actions that change what is watched. Nothing
+    /// where no server composed it.
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4510,6 +4327,7 @@ impl PlatformDomainState {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
         let receiving_coverage = store.pg_pool().cloned().map(ReceivingCoverage::new);
+        let workspace_cache = Arc::new(LocalCacheBackend::new(4096));
         Self {
             config,
             store,
@@ -4538,10 +4356,18 @@ impl PlatformDomainState {
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             oauth_states_in_valkey: false,
-            workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
+            workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
+            workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            rule_runs: None,
+            external_calendar_reader: None,
+            security_connections: None,
+            workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
+            workspace_user_groups: None,
+            workspace_bot_posts: None,
+            trial_gate: Arc::new(NothingHeldBack),
         }
     }
 
@@ -4582,6 +4408,14 @@ impl PlatformDomainState {
             &host,
         ));
         let mail_service = notifier.mail_service();
+        let external_calendar_reader = store.pg_pool().map(|pool| {
+            let secrets = LinkSecrets {
+                current: config.encryption_secret.clone(),
+                previous: config.previous_encryption_secret.clone(),
+            };
+            let access = LinkAccess::from_env(env, is_billing_enabled);
+            ExternalCalendarReader::new(pool.clone(), secrets, access)
+        });
         let mut state = Self::with_components(
             config,
             store.clone(),
@@ -4592,6 +4426,7 @@ impl PlatformDomainState {
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);
         state.mail_service = mail_service;
+        state.external_calendar_reader = external_calendar_reader;
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
@@ -4644,8 +4479,12 @@ impl PlatformDomainState {
 
     /// Keeps what the workspace routes keep in Node's `GlobalCache` in
     /// `cache` (Valkey on a server, so every replica reads the same).
-    pub fn with_workspace_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
-        self.workspace_cache = cache;
+    pub fn with_workspace_cache<C>(mut self, cache: Arc<C>) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
+        self.workspace_cache = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        self.workspace_lock_cache = cache;
         self
     }
 
@@ -4654,6 +4493,47 @@ impl PlatformDomainState {
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
         self
+    }
+
+    /// Holds a trial without a card back as `gate` says
+    /// (`ou_db_pg::trial_features`).
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
+    }
+
+    /// Runs rules over the records there are already through `runs`.
+    pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
+        self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Reads calendars now through `reader` (a test's, whose server is on this machine).
+    pub fn with_external_calendar_reader(mut self, reader: ExternalCalendarReader) -> Self {
+        self.external_calendar_reader = Some(reader);
+        self
+    }
+
+    /// Runs and tests the project's connections to security products through `connections`.
+    pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
+        self.security_connections = Some(Arc::new(connections));
+        self
+    }
+
+    /// Draws a decided playbook step's approval messages again through `messaging`.
+    pub fn with_workspace_messaging(
+        mut self,
+        messaging: Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>,
+    ) -> Self {
+        self.workspace_messaging = Some(messaging);
+        self
+    }
+
+    /// Where a decided playbook step's approval messages are drawn again, if anywhere.
+    pub fn workspace_messaging(
+        &self,
+    ) -> Option<&Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>> {
+        self.workspace_messaging.as_ref()
     }
 
     /// Reads when OneUptime was not receiving data through `coverage` (a
@@ -4713,6 +4593,18 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Keeps the on-call user groups in step through `engine`.
+    pub fn with_workspace_user_groups(mut self, engine: Arc<WorkspaceUserGroupSync>) -> Self {
+        self.workspace_user_groups = Some(engine);
+        self
+    }
+
+    /// Posts tests as projects' bots through `posts`.
+    pub fn with_workspace_bot_posts(mut self, posts: WorkspaceBotPosts) -> Self {
+        self.workspace_bot_posts = Some(posts);
         self
     }
 

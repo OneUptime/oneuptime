@@ -3,7 +3,11 @@
 //! (`#13756`, `#13767`).
 
 pub mod acme;
+pub mod acme_order_error;
+#[cfg(feature = "testing")]
+pub mod acme_testing;
 pub mod api_reference;
+pub mod dns01;
 pub mod docs;
 pub mod feeds;
 pub mod ingress;
@@ -45,6 +49,9 @@ use ingress::{
     StatusPageMicroCache, HEADER_X_FORWARDED_PROTO, HEADER_X_REQUEST_ID,
 };
 use ou_config::EnvSource;
+use ou_security::{
+    InMemoryRateLimitStore, OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig,
+};
 use spa::{
     DefaultProductBrandingProvider, InMemoryFrontendResolver, InstallScriptHost, SpaHostConfig,
     SpaHostState,
@@ -222,6 +229,15 @@ impl fmt::Debug for FrontendHostState {
     }
 }
 
+/// The maintenance calendars' limits, counted in this process alone: what a server counts in a
+/// store of its replicas' is set on [`spa::SpaHostState::calendar_limits`].
+pub fn in_process_calendar_limits() -> OnCallCalendarFeedRateLimit {
+    OnCallCalendarFeedRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        OnCallCalendarFeedRateLimitConfig::default(),
+    )
+}
+
 impl FrontendHostState {
     /// Creates a ready-to-serve `FrontendHostState` with sensible defaults for `config`.
     pub fn new(config: IngressConfig) -> Result<Self, TlsError> {
@@ -238,6 +254,7 @@ impl FrontendHostState {
             branding: Arc::new(DefaultProductBrandingProvider),
             resolver: Arc::new(InMemoryFrontendResolver::default()),
             rss_limiter: Arc::new(EdgeRateLimiter::default()),
+            calendar_limits: in_process_calendar_limits(),
         });
         let docs = Arc::new(DocsEngine::new(
             origin.clone(),

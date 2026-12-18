@@ -7,21 +7,26 @@
 //!
 //! Registered over the stubs in `ou-workers/src/executors/{domain_sweeps,domain_jobs}.rs`:
 //! - `DetectionRules:EvaluateDetectionRules` & `EvaluateRealTime` (`#14474` Finding 1)
-//! - `SecurityEvents:PollSecurityEventConnections`, `RunSecurityEventConnection`,
-//!   `ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`, `ForwardSecurityEvents` (`#14474` Finding 3)
+//! - `SecurityEvents:PollSecurityEventConnections`, `RunSecurityEventConnection`
+//!   (`crate::security_connections`)
+//! - `SecurityEvents:ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`,
+//!   `ForwardSecurityEvents` (`#14474` Finding 3)
 //! - `ThreatIntel:PollThreatIntelFeeds`, `MatchThreatIntelIndicators` (`#14474` Finding 4)
-//! - `SecurityHunts:RunScheduledHunts`, `SendNotification` (`#14474` Finding 5)
+//! - `SecurityHunts:RunScheduledHunts` (`crate::security_hunts::scheduler`)
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
-//! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`,
-//!   `CheckResponseSteps`, `CheckResponseStepsNow`, `FollowLinkedPullRequests`,
-//!   `SendAiWeeklyDigest`, `SendNotification`, `CloseSourceAlerts` (`#14475` Findings 5, 6, 7)
-//! - `SecurityBlocklist:CheckFeedsAreRead`, `PurgeFeedFetches` (`#14475` Finding 7)
+//! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
+//!   (`security_case_targets`), `CheckResponseSteps`, `CheckResponseStepsNow`,
+//!   `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
+//!   `CloseSourceAlerts` (`#14475` Findings 5, 6, 7); `FollowLinkedPullRequests` is
+//!   [`crate::security_case_pull_request_follower`]'s
+//! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
+//!   (`#14475` Finding 7)
 
 use crate::live_data_source::resolve_and_validate_url;
+use crate::security_connections::SecurityConnections;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
-use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::{
@@ -32,23 +37,20 @@ use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security::entity_risk::{
     add_risk_observation, compute_entity_risk, entity_risk_key, parse_risk_contributions,
-    risk_points_for_severity, EntityRiskObservation,
+    EntityRiskObservation,
 };
-use ou_security::event_normalizer::{
-    extract_security_events_from_body, normalize_security_event, NormalizedSecurityEvent,
-};
-use ou_security::sigma::{matches_sigma_event, parse_sigma_yaml, SigmaWatchlistValues};
 use ou_security::watchlist::{
-    ip_in_cidr, is_ip_entity_type, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
+    ip_in_cidr, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
     OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
 };
+use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -56,645 +58,14 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
+pub use crate::detection_rule_evaluator::real_time::evaluate_real_time;
 pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
 
-/// Evaluates real-time enabled detection rules against an incoming event payload.
-pub async fn evaluate_realtime_detection(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    event: &NormalizedSecurityEvent,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rules = sqlx::query(
-        r#"SELECT "_id", "name", "sigmaRuleYaml", "riskScore"
-           FROM "DetectionRule"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND COALESCE("isEnabled", false) = true
-             AND COALESCE("isRealTime", false) = true"#,
-    )
-    .bind(project_id)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch real-time detection rules: {err}"))?;
-
-    if rules.is_empty() {
-        return Ok(0);
-    }
-    let watchlists = load_project_watchlists_map(&deps.pool, project_id).await?;
-    let mut fired = 0u64;
-
-    for r in rules {
-        let rule_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let rule_name: String = r.try_get("name").unwrap_or_default();
-        let yaml: String = r.try_get("sigmaRuleYaml").unwrap_or_default();
-        let risk_override: Option<i64> = r
-            .try_get::<Option<i32>, _>("riskScore")
-            .unwrap_or(None)
-            .map(i64::from);
-
-        let Ok(parsed) = parse_sigma_yaml(&yaml) else {
-            continue;
-        };
-        if !matches_sigma_event(&parsed, event, &watchlists) {
-            continue;
-        }
-        let ev_json = event.to_clickhouse_json();
-        let entities = extract_entities_from_ch_event(&ev_json);
-        let grouping_key = format!("rt-rule:{rule_id}");
-        let case_id = ensure_security_case_for_detection(
-            &deps.pool,
-            project_id,
-            &rule_name,
-            &event.message,
-            &event.severity_name,
-            "Detection Rule",
-            &grouping_key,
-            &entities,
-            &event.mitre_tactics,
-            &event.mitre_techniques,
-            now,
-        )
-        .await?;
-        let fp = sha256_hex(&format!("rt:{rule_id}:{}", event.event_uid));
-        insert_or_update_security_detection(
-            &deps.pool,
-            project_id,
-            case_id,
-            &rule_name,
-            &event.message,
-            &event.severity_name,
-            "Detection Rule",
-            &fp,
-            &rule_name,
-            Some(rule_id),
-            None,
-            None,
-            None,
-            &entities,
-            &event.mitre_tactics,
-            &event.mitre_techniques,
-            1,
-            Some(event.event_uid.as_str()),
-            &[ev_json],
-            now,
-        )
-        .await?;
-        let pts = risk_override.unwrap_or_else(|| risk_points_for_severity(&event.severity_name));
-        if pts > 0 {
-            let obs = EntityRiskObservation {
-                source_key: format!("rule:{rule_id}"),
-                source: "Detection Rule".to_string(),
-                source_name: rule_name.clone(),
-                severity: event.severity_name.clone(),
-                points: pts,
-                seen_at_ms: now.timestamp_millis(),
-                mitre_tactics: event.mitre_tactics.clone(),
-                mitre_techniques: event.mitre_techniques.clone(),
-                detection_rule_id: Some(rule_id.to_string()),
-                threat_intel_feed_id: None,
-                security_event_connection_id: None,
-                firing_key: Some(fp),
-            };
-            let _ =
-                record_entity_risk_for_entities(&deps.pool, project_id, &entities, &obs, now).await;
-        }
-        fired += 1;
-    }
-    Ok(fired)
-}
-
-pub(crate) async fn load_project_watchlists_map(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<BTreeMap<String, SigmaWatchlistValues>, String> {
-    let wls = sqlx::query(
-        r#"SELECT "_id", "name", "entityType"
-           FROM "SecurityWatchlist"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to load SecurityWatchlists: {err}"))?;
-
-    let mut out = BTreeMap::new();
-    for wl in wls {
-        let wl_id: Uuid = wl.try_get("_id").map_err(|e| e.to_string())?;
-        let name: String = wl.try_get("name").unwrap_or_default();
-        let entity_type: String = wl.try_get("entityType").unwrap_or_default();
-        let slug = slugify(&name);
-        let items: Vec<String> = sqlx::query_scalar(
-            r#"SELECT "value" FROM "SecurityWatchlistItem"
-               WHERE "securityWatchlistId" = $1 AND "deletedAt" IS NULL
-                 AND ("expiresAt" IS NULL OR "expiresAt" > NOW())"#,
-        )
-        .bind(wl_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let mut vals = SigmaWatchlistValues::default();
-        for item in items {
-            let trimmed = item.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if is_ip_entity_type(&entity_type) && parse_cidr(trimmed).is_some() {
-                vals.ranges.push(trimmed.to_string());
-            } else if trimmed.contains('*') {
-                vals.patterns.push(trimmed.to_ascii_lowercase());
-            } else {
-                vals.exact_values.push(trimmed.to_ascii_lowercase());
-            }
-        }
-        out.insert(slug, vals.clone());
-        out.insert(wl_id.to_string(), vals);
-    }
-    Ok(out)
-}
-
 // ============================================================================
-// 2. Connected Security Products, Log/Telemetry Scans & SIEM Forwarding (#14474 Finding 3)
+// 2. Connected security products (`crate::security_connections`), the log and telemetry scans
+// (`crate::security_log_scan`, `crate::security_telemetry_scan`) and SIEM forwarding
+// (`crate::security_event_forward`) (#14474 Finding 3)
 // ============================================================================
-
-/// Polls all due enabled `"SecurityEventConnection"` rows, writes real
-/// `"SecurityEventConnectionRun"` rows, normalizes pulled events into ClickHouse
-/// `SecurityEventItemV1`, and NEVER fabricates `lastSuccessfulPollAt` on error.
-pub async fn poll_due_security_event_connections(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId"
-           FROM "SecurityEventConnection"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isEnabled", false) = true
-             AND (
-               "lastPolledAt" IS NULL
-               OR "lastPolledAt" + (GREATEST(COALESCE("pollIntervalInMinutes", 5), 1) || ' minutes')::interval <= NOW()
-             )
-           ORDER BY "lastPolledAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 25"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due SecurityEventConnections: {err}"))?;
-
-    let mut polled = 0u64;
-    for r in rows {
-        let conn_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ =
-            run_single_security_event_connection(deps, project_id, conn_id, ssrf_policy).await?;
-        polled += 1;
-    }
-    Ok(polled)
-}
-
-/// Runs a live poll for one `"SecurityEventConnection"`.
-pub async fn run_single_security_event_connection(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    conn_id: Uuid,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let row_opt = sqlx::query(
-        r#"SELECT "_id", "name", "provider", "config", "secrets", "cursor", "lastSuccessfulPollAt"
-           FROM "SecurityEventConnection"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(conn_id)
-    .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to load SecurityEventConnection {conn_id}: {err}"))?;
-
-    let Some(row) = row_opt else {
-        return Ok(0);
-    };
-
-    let now = Utc::now();
-    let provider: String = row.try_get("provider").unwrap_or_default();
-    let run_id = Uuid::new_v4();
-    let _ = sqlx::query(
-        r#"INSERT INTO "SecurityEventConnectionRun" (
-               "_id", "projectId", "securityEventConnectionId", "type", "status",
-               "startedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, 'Poll', 'Running', $4, 1, 'System', $4, $4)"#,
-    )
-    .bind(run_id)
-    .bind(project_id)
-    .bind(conn_id)
-    .bind(now)
-    .execute(&deps.pool)
-    .await;
-
-    let merged_cfg = merge_connection_config_and_secrets(deps, &row);
-    let poll_res = fetch_events_from_connection(
-        deps,
-        project_id,
-        conn_id,
-        &provider,
-        &merged_cfg,
-        ssrf_policy,
-    )
-    .await;
-
-    match poll_res {
-        Ok(ingested_count) => {
-            let summary_json = json!({
-                "ingestedEvents": ingested_count,
-                "provider": provider,
-            });
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnectionRun"
-                   SET "status" = 'Succeeded', "completedAt" = NOW(), "result" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(run_id)
-            .bind(&summary_json)
-            .execute(&deps.pool)
-            .await;
-
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnection"
-                   SET "lastPolledAt" = $2,
-                       "lastSuccessfulPollAt" = $2,
-                       "lastEventIngestedAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastEventIngestedAt" END,
-                       "lastPollResult" = $4,
-                       "lastError" = NULL,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(conn_id)
-            .bind(now)
-            .bind(ingested_count as i64)
-            .bind(&summary_json)
-            .execute(&deps.pool)
-            .await;
-            Ok(ingested_count)
-        }
-        Err(err) => {
-            // NEVER fabricate lastSuccessfulPollAt or {"status":"Completed"}!
-            let short_err: String = err.chars().take(1000).collect();
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnectionRun"
-                   SET "status" = 'Failed', "completedAt" = NOW(), "error" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(run_id)
-            .bind(&short_err)
-            .execute(&deps.pool)
-            .await;
-
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnection"
-                   SET "lastPolledAt" = $2,
-                       "lastError" = $3,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(conn_id)
-            .bind(now)
-            .bind(&short_err)
-            .execute(&deps.pool)
-            .await;
-            Ok(0)
-        }
-    }
-}
-
-async fn fetch_events_from_connection(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    conn_id: Uuid,
-    provider: &str,
-    cfg: &Value,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot ingest polled security events.".to_string());
-    };
-    let p_lower = provider.to_ascii_lowercase();
-    let (url, auth_header) = if p_lower.contains("okta") {
-        let domain = cfg
-            .get("apiBaseUrl")
-            .or_else(|| cfg.get("domain"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Okta connection missing `domain` / `apiBaseUrl`.".to_string())?;
-        let token = cfg
-            .get("apiToken")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Okta connection missing `apiToken`.".to_string())?;
-        let base = if domain.starts_with("http://") || domain.starts_with("https://") {
-            domain.trim_end_matches('/').to_string()
-        } else {
-            format!("https://{}", domain.trim_end_matches('/'))
-        };
-        (
-            format!("{base}/api/v1/logs?limit=100"),
-            Some(format!("SSWS {token}")),
-        )
-    } else if let Some(pull_url) = cfg
-        .get("apiBaseUrl")
-        .or_else(|| cfg.get("endpointUrl"))
-        .or_else(|| cfg.get("pollUrl"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        let auth = cfg
-            .get("apiToken")
-            .or_else(|| cfg.get("apiKey"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(|t| format!("Bearer {t}"));
-        (pull_url.to_string(), auth)
-    } else {
-        return Err(format!(
-            "SecurityEventConnection provider `{provider}` requires live API credentials/endpoint URL to poll."
-        ));
-    };
-
-    let body = http_get_text(ssrf_policy, &url, auth_header.as_deref()).await?;
-    let parsed_json: Value = serde_json::from_str(&body)
-        .map_err(|err| format!("Connector `{provider}` returned invalid JSON: {err}"))?;
-    let raw_events = extract_security_events_from_body(&parsed_json)
-        .map_err(|err| format!("Connector `{provider}` returned no parseable events: {err}"))?;
-
-    let now_ms = Utc::now().timestamp_millis();
-    let mut ndjson = String::new();
-    let proj_str = project_id.to_string();
-    let entity_id = conn_id.to_string();
-    for raw in &raw_events {
-        let norm = normalize_security_event(&proj_str, &entity_id, raw, None, 90, Some(now_ms));
-        ndjson.push_str(&norm.to_clickhouse_json().to_string());
-        ndjson.push('\n');
-    }
-    if !ndjson.is_empty() {
-        ch.insert_json_each_row_bytes("SecurityEventItemV1", ndjson.as_bytes())
-            .await
-            .map_err(|err| format!("ClickHouse insert failed for polled events: {err}"))?;
-    }
-    Ok(raw_events.len() as u64)
-}
-
-/// Scans ClickHouse `SpanItemV3` for enabled `"SecurityTelemetrySource"` rows.
-pub async fn scan_telemetry_for_security_events(deps: &ExecutorDeps) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err(
-            "ClickHouse is unavailable; cannot scan telemetry for security events.".to_string(),
-        );
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "lastScannedAt"
-           FROM "SecurityTelemetrySource"
-           WHERE "deletedAt" IS NULL AND COALESCE("isEnabled", false) = true
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch SecurityTelemetrySource rows: {err}"))?;
-
-    let now = Utc::now();
-    let mut total_emitted = 0u64;
-    for r in rows {
-        let src_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let since = r
-            .try_get::<Option<DateTime<Utc>>, _>("lastScannedAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::minutes(15));
-
-        let mut stmt = Statement::from_sql(
-            "SELECT _id, startTime, name, statusCode, statusMessage, traceId, spanId, sessionId, attributes \
-             FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND startTime > ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
-        stmt.push_sql(" AND startTime <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        stmt.push_sql(
-            " AND (attributes['http.response.status_code'] IN ('401', '403') \
-             OR attributes['http.status_code'] IN ('401', '403')) LIMIT 200",
-        );
-
-        match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(spans) => {
-                let mut ndjson = String::new();
-                let proj_str = project_id.to_string();
-                let src_str = src_id.to_string();
-                let now_ms = now.timestamp_millis();
-                for sp in &spans {
-                    let span_name = sp
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("HTTP request");
-                    let payload = json!({
-                        "message": format!("Unauthorized/forbidden request on {span_name}"),
-                        "severity": "Medium",
-                        "status": "Failure",
-                        "traceId": sp.get("traceId").and_then(Value::as_str).unwrap_or(""),
-                        "spanId": sp.get("spanId").and_then(Value::as_str).unwrap_or(""),
-                        "sessionId": sp.get("sessionId").and_then(Value::as_str).unwrap_or(""),
-                        "vendor": "OneUptime",
-                        "product": "Telemetry Scanner",
-                    });
-                    let norm = normalize_security_event(
-                        &proj_str,
-                        &src_str,
-                        &payload,
-                        None,
-                        90,
-                        Some(now_ms),
-                    );
-                    ndjson.push_str(&norm.to_clickhouse_json().to_string());
-                    ndjson.push('\n');
-                }
-                if !ndjson.is_empty() {
-                    ch.insert_json_each_row_bytes("SecurityEventItemV1", ndjson.as_bytes())
-                        .await
-                        .map_err(|err| {
-                            format!("Failed inserting scanned telemetry events: {err}")
-                        })?;
-                }
-                let found = spans.len() as u64;
-                total_emitted += found;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityTelemetrySource"
-                       SET "lastScannedAt" = $2,
-                           "lastEventFoundAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastEventFoundAt" END,
-                           "lastScanResult" = $4,
-                           "lastError" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(src_id)
-                .bind(now)
-                .bind(found as i64)
-                .bind(json!({ "eventsEmitted": found }))
-                .execute(&deps.pool)
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityTelemetrySource" SET "lastError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(src_id)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(total_emitted)
-}
-
-/// Forwards new `SecurityEventItemV1` rows to enabled `"SecurityEventDestination"`
-/// SIEM endpoints via SSRF-safe HTTP POST; advances `lastSentAt` ONLY on 2xx.
-pub async fn forward_security_events_to_destinations(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot forward security events.".to_string());
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "provider", "config", "secrets", "lastSentAt"
-           FROM "SecurityEventDestination"
-           WHERE "deletedAt" IS NULL AND COALESCE("isEnabled", false) = true
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch SecurityEventDestination rows: {err}"))?;
-
-    let now = Utc::now();
-    let mut total_forwarded = 0u64;
-    for r in rows {
-        let dest_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let since = r
-            .try_get::<Option<DateTime<Utc>>, _>("lastSentAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::minutes(15));
-        let cfg = merge_connection_config_and_secrets(deps, &r);
-        let endpoint = cfg
-            .get("url")
-            .or_else(|| cfg.get("endpointUrl"))
-            .or_else(|| cfg.get("hecUrl"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        let Some(url) = endpoint else {
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventDestination"
-                   SET "lastAttemptAt" = $2, "lastError" = 'Destination missing endpoint URL.', "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(dest_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await;
-            continue;
-        };
-
-        let mut stmt = Statement::from_sql(
-            "SELECT eventUid, time, severityName, statusName, message, vendorName, productName, \
-             principalUser, principalHost, principalIp, targetUser, targetHost, targetIp \
-             FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND time > ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        stmt.push_sql(" ORDER BY time ASC LIMIT 250");
-
-        let events = match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(ev) => ev,
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityEventDestination"
-                       SET "lastAttemptAt" = $2, "lastError" = $3, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(dest_id)
-                .bind(now)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-                continue;
-            }
-        };
-
-        if events.is_empty() {
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventDestination"
-                   SET "lastAttemptAt" = $2, "lastSentAt" = $2, "lastError" = NULL, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(dest_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await;
-            continue;
-        }
-
-        let auth = cfg
-            .get("apiToken")
-            .or_else(|| cfg.get("hecToken"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(|t| format!("Bearer {t}"));
-        let payload = json!({ "events": events });
-        match http_post_json(ssrf_policy, url, auth.as_deref(), &payload).await {
-            Ok(()) => {
-                let sent = events.len() as u64;
-                total_forwarded += sent;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityEventDestination"
-                       SET "lastAttemptAt" = $2,
-                           "lastSentAt" = $2,
-                           "lastSendResult" = $3,
-                           "lastError" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(dest_id)
-                .bind(now)
-                .bind(json!({ "eventsSent": sent }))
-                .execute(&deps.pool)
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityEventDestination"
-                       SET "lastAttemptAt" = $2, "lastError" = $3, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(dest_id)
-                .bind(now)
-                .bind(err.chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(total_forwarded)
-}
 
 // ============================================================================
 // 3. Threat Intelligence Polling & Indicator Matching (#14474 Finding 4)
@@ -1213,171 +584,21 @@ fn find_matching_threat_indicator(
 }
 
 // ============================================================================
-// 4. Scheduled Security Hunts (#14474 Finding 5)
+// 4. Scheduled Security Hunts: `crate::security_hunts::scheduler`
 // ============================================================================
 
-/// Executes all due scheduled `"SecurityHunt"` rows against ClickHouse
-/// `SecurityEventItemV1`, writes `"SecurityHuntRun"` rows, and advances
-/// `searchedUpToAt` / `nextRunAt` ONLY on success.
-pub async fn run_scheduled_security_hunts(
-    deps: &ExecutorDeps,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot run scheduled security hunts.".to_string());
-    };
-    let hunts = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "searchQuery", "schedule", "searchedUpToAt"
-           FROM "SecurityHunt"
-           WHERE "deletedAt" IS NULL
-             AND "schedule" IS NOT NULL
-             AND "schedule" != 'Off'
-             AND "nextRunAt" IS NOT NULL
-             AND "nextRunAt" <= $1
-           ORDER BY "nextRunAt" ASC
-           LIMIT 50"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due SecurityHunts: {err}"))?;
+// ============================================================================
+// 5. Security Watchlists URL Import & Expiry (#14474 Finding 6)
+// ============================================================================
 
-    let mut ran = 0u64;
-    for h in hunts {
-        let hunt_id: Uuid = h.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = h.try_get("projectId").map_err(|e| e.to_string())?;
-        let query_text: String = h
-            .try_get::<Option<String>, _>("searchQuery")
-            .unwrap_or(None)
-            .unwrap_or_default();
-        let schedule: String = h
-            .try_get("schedule")
-            .unwrap_or_else(|_| "Daily".to_string());
-        let window_start = h
-            .try_get::<Option<DateTime<Utc>>, _>("searchedUpToAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::hours(24));
-
-        let mut stmt = Statement::from_sql("SELECT toUInt64(count()) AS cnt FROM ");
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND time > ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(window_start),
-        );
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        let q_trim = query_text.trim();
-        if !q_trim.is_empty() {
-            let pat = format!("%{q_trim}%");
-            stmt.push_sql(" AND (message ILIKE ");
-            stmt.push_param(ChParamType::String, pat.clone());
-            stmt.push_sql(" OR principalUser ILIKE ");
-            stmt.push_param(ChParamType::String, pat.clone());
-            stmt.push_sql(" OR principalIp ILIKE ");
-            stmt.push_param(ChParamType::String, pat.clone());
-            stmt.push_sql(" OR processCommandLine ILIKE ");
-            stmt.push_param(ChParamType::String, pat);
-            stmt.push_sql(")");
-        }
-
-        let next_run = next_hunt_run_at(&schedule, now);
-        match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(rows) => {
-                let count = rows
-                    .first()
-                    .and_then(|r| r.get("cnt"))
-                    .and_then(|v| {
-                        v.as_u64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                    })
-                    .unwrap_or(0);
-                let _ = sqlx::query(
-                    r#"INSERT INTO "SecurityHuntRun" (
-                           "_id", "projectId", "securityHuntId", "windowStartAt", "windowEndAt",
-                           "eventCount", "version", "createdByActorType", "createdAt", "updatedAt"
-                       )
-                       VALUES ($1, $2, $3, $4, $5, $6, 1, 'System', $5, $5)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(hunt_id)
-                .bind(window_start)
-                .bind(now)
-                .bind(count as i32)
-                .execute(&deps.pool)
-                .await;
-
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityHunt"
-                       SET "lastRunAt" = $2,
-                           "searchedUpToAt" = $2,
-                           "lastRunEventCount" = $3,
-                           "lastRunError" = NULL,
-                           "lastFoundAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastFoundAt" END,
-                           "lastFoundSinceAt" = CASE WHEN $3 > 0 THEN $4 ELSE "lastFoundSinceAt" END,
-                           "lastFoundEventCount" = CASE WHEN $3 > 0 THEN $3 ELSE "lastFoundEventCount" END,
-                           "nextRunAt" = $5,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(hunt_id)
-                .bind(now)
-                .bind(count as i32)
-                .bind(window_start)
-                .bind(next_run)
-                .execute(&deps.pool)
-                .await;
-                ran += 1;
-            }
-            Err(err) => {
-                let err_str: String = err.to_string().chars().take(1000).collect();
-                let _ = sqlx::query(
-                    r#"INSERT INTO "SecurityHuntRun" (
-                           "_id", "projectId", "securityHuntId", "windowStartAt", "windowEndAt",
-                           "eventCount", "error", "version", "createdByActorType", "createdAt", "updatedAt"
-                       )
-                       VALUES ($1, $2, $3, $4, $5, 0, $6, 1, 'System', $5, $5)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(hunt_id)
-                .bind(window_start)
-                .bind(now)
-                .bind(&err_str)
-                .execute(&deps.pool)
-                .await;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityHunt"
-                       SET "lastRunError" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(hunt_id)
-                .bind(&err_str)
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(ran)
-}
-
-fn next_hunt_run_at(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+/// When a URL-sourced watchlist imported at `now` on `schedule` is read again.
+fn next_import_at(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
     match schedule.trim().to_ascii_lowercase().as_str() {
         "hourly" | "every hour" => now + Duration::hours(1),
         "weekly" | "every week" => now + Duration::days(7),
         _ => now + Duration::days(1),
     }
 }
-
-// ============================================================================
-// 5. Security Watchlists URL Import & Expiry (#14474 Finding 6)
-// ============================================================================
 
 /// Fetches remote URLs for due `"SecurityWatchlist"` rows, upserts parsed items,
 /// updates `valueCount`, and writes `lastImportError` on failure.
@@ -1410,7 +631,7 @@ pub async fn read_watchlists_from_urls(
             .try_get::<Option<String>, _>("importSchedule")
             .unwrap_or(None)
             .unwrap_or_else(|| "Daily".to_string());
-        let next_import = next_hunt_run_at(&schedule, now);
+        let next_import = next_import_at(&schedule, now);
 
         match http_get_text(ssrf_policy, &import_url, None).await {
             Ok(body) => {
@@ -1812,172 +1033,6 @@ pub async fn review_expired_ai_holds(pool: &PgPool, now: DateTime<Utc>) -> Resul
     Ok(rows.len() as u64)
 }
 
-/// Checks SecurityCase acknowledge and containment SLA targets:
-/// 1. First clears any falsely stamped `acknowledgeMissedAt` / `containMissedAt`
-///    on cases that were already acknowledged / contained before the deadline.
-/// 2. Marks last-fifth (last 20%) warnings BEFORE due time (`acknowledgeWarnedAt` / `containWarnedAt`).
-/// 3. Marks missed SLAs ONLY when `acknowledgedAt IS NULL AND closedAt IS NULL`
-///    (or `containedAt IS NULL AND closedAt IS NULL`).
-pub async fn check_security_case_response_targets(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    // Cleanup any falsely stamped misses on already-acknowledged / contained cases
-    let _ = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeMissedAt" = NULL, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "acknowledgeMissedAt" IS NOT NULL
-             AND "acknowledgedAt" IS NOT NULL
-             AND ("acknowledgeDueAt" IS NULL OR "acknowledgedAt" <= "acknowledgeDueAt")"#,
-    )
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "containMissedAt" = NULL, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "containMissedAt" IS NOT NULL
-             AND "containedAt" IS NOT NULL
-             AND ("containDueAt" IS NULL OR "containedAt" <= "containDueAt")"#,
-    )
-    .execute(pool)
-    .await;
-
-    let mut events = 0u64;
-
-    // 1. Acknowledge misses (ONLY when NOT acknowledged AND NOT closed)
-    let ack_missed = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeMissedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "acknowledgedAt" IS NULL
-             AND "acknowledgeDueAt" IS NOT NULL
-             AND "acknowledgeDueAt" <= $1
-             AND "acknowledgeMissedAt" IS NULL
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to mark acknowledge SLA misses: {err}"))?;
-    for r in &ack_missed {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Acknowledge response target was missed.",
-            "ResponseTargetMissed",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    // 2. Contain misses (ONLY when NOT contained AND NOT closed)
-    let cont_missed = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "containMissedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "containedAt" IS NULL
-             AND "containDueAt" IS NOT NULL
-             AND "containDueAt" <= $1
-             AND "containMissedAt" IS NULL
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to mark contain SLA misses: {err}"))?;
-    for r in &cont_missed {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Containment response target was missed.",
-            "ResponseTargetMissed",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    // 3. Last-fifth (last 20%) warnings before acknowledgeDueAt / containDueAt
-    let ack_warned = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeWarnedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "acknowledgedAt" IS NULL
-             AND "acknowledgeWarnedAt" IS NULL
-             AND "acknowledgeMissedAt" IS NULL
-             AND "acknowledgeDueAt" IS NOT NULL
-             AND "acknowledgeDueAt" > $1
-             AND EXTRACT(EPOCH FROM ("acknowledgeDueAt" - $1))
-                 <= 0.2 * GREATEST(EXTRACT(EPOCH FROM ("acknowledgeDueAt" - COALESCE("firstDetectedAt", "createdAt"))), 1)
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    for r in &ack_warned {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Approaching acknowledge response target (less than 20% of window remaining).",
-            "ResponseTargetWarning",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    let cont_warned = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "containWarnedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "containedAt" IS NULL
-             AND "containWarnedAt" IS NULL
-             AND "containMissedAt" IS NULL
-             AND "containDueAt" IS NOT NULL
-             AND "containDueAt" > $1
-             AND EXTRACT(EPOCH FROM ("containDueAt" - $1))
-                 <= 0.2 * GREATEST(EXTRACT(EPOCH FROM ("containDueAt" - COALESCE("firstDetectedAt", "createdAt"))), 1)
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    for r in &cont_warned {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Approaching containment response target (less than 20% of window remaining).",
-            "ResponseTargetWarning",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    Ok(events)
-}
-
 /// Deterministic security notification recipient resolver (`who_can_read_security_cases`),
 /// replacing `LIMIT 25` random `TeamMember` queries (`#14475` Finding 7).
 ///
@@ -2020,70 +1075,6 @@ pub async fn who_can_read_security_cases(
         }
     }
     Ok(out)
-}
-
-/// Checks active firewall blocklist feeds using `usualFetchIntervalInSeconds`
-/// (falling back to firewall default interval), flagging feeds whose firewall
-/// stopped polling (`lastFetchedAt < now - max(usual * 3, 900s)`) (`#14475` Finding 7).
-pub async fn check_blocklist_feeds_are_read(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "firewall", "lastFetchedAt",
-                  "usualFetchIntervalInSeconds", "stoppedReadingToldAt"
-           FROM "SecurityBlocklistFeed"
-           WHERE "deletedAt" IS NULL
-             AND "revokedAt" IS NULL
-             AND "lastFetchedAt" IS NOT NULL
-             AND "stoppedReadingToldAt" IS NULL"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to query SecurityBlocklistFeeds: {err}"))?;
-
-    let mut flagged = 0u64;
-    for r in rows {
-        let feed_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let firewall: Option<String> = r.try_get("firewall").unwrap_or(None);
-        let last_fetched: DateTime<Utc> = r.try_get("lastFetchedAt").map_err(|e| e.to_string())?;
-        let usual_secs = r
-            .try_get::<Option<i32>, _>("usualFetchIntervalInSeconds")
-            .unwrap_or(None)
-            .map(i64::from)
-            .filter(|s| *s > 0)
-            .unwrap_or_else(|| default_firewall_poll_interval_secs(firewall.as_deref()));
-
-        // Alert once 3x the usual interval (at least 15 minutes) has elapsed without a fetch
-        let stale_after_secs = (usual_secs.saturating_mul(3)).max(900);
-        if now.signed_duration_since(last_fetched).num_seconds() >= stale_after_secs {
-            sqlx::query(
-                r#"UPDATE "SecurityBlocklistFeed"
-                   SET "stoppedReadingToldAt" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(feed_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|err| format!("Failed to mark feed stale: {err}"))?;
-            // Resolve deterministic recipients (available for email dispatch)
-            let _ = who_can_read_security_cases(pool, project_id).await;
-            flagged += 1;
-        }
-    }
-    Ok(flagged)
-}
-
-fn default_firewall_poll_interval_secs(firewall: Option<&str>) -> i64 {
-    match firewall.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "palo alto" | "paloalto" | "pan-os" => 300,
-        "fortigate" | "fortinet" => 300,
-        "checkpoint" | "check point" => 600,
-        "opnsense" | "pfsense" => 900,
-        _ => 3600,
-    }
 }
 
 /// Deletes expired `"SecurityBlocklistFeedFetch"` rows (older than 30 days)
@@ -2417,31 +1408,7 @@ fn extract_entities_from_ch_event(ev: &Value) -> Vec<Value> {
     out
 }
 
-fn merge_connection_config_and_secrets(deps: &ExecutorDeps, row: &sqlx::postgres::PgRow) -> Value {
-    let mut map = Map::new();
-    if let Ok(Some(Value::Object(cfg))) = row.try_get::<Option<Value>, _>("config") {
-        for (k, v) in cfg {
-            map.insert(k, v);
-        }
-    }
-    if let Ok(Some(raw_sec)) = row.try_get::<Option<String>, _>("secrets") {
-        let prev_secret = deps.env.previous_encryption_secret();
-        let dec = decrypt_with_rotation(
-            &raw_sec,
-            deps.service.encryption_secret(),
-            prev_secret.as_deref(),
-        )
-        .unwrap_or(raw_sec);
-        if let Ok(Value::Object(sec)) = serde_json::from_str::<Value>(&dec) {
-            for (k, v) in sec {
-                map.insert(k, v);
-            }
-        }
-    }
-    Value::Object(map)
-}
-
-async fn http_get_text(
+pub(crate) async fn http_get_text(
     policy: &SsrfPolicy,
     url: &str,
     auth_header: Option<&str>,
@@ -2474,67 +1441,11 @@ async fn http_get_text(
     Ok(String::from_utf8_lossy(&resp.body).into_owned())
 }
 
-async fn http_post_json(
-    policy: &SsrfPolicy,
-    url: &str,
-    auth_header: Option<&str>,
-    body: &Value,
-) -> Result<(), String> {
-    let (_parsed, ips) = resolve_and_validate_url(url, policy)
-        .await
-        .map_err(|err| format!("Blocked or invalid URL `{url}`: {err}"))?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if let Some(auth) = auth_header {
-        if let Ok(hv) = HeaderValue::from_str(auth) {
-            headers.insert(header::AUTHORIZATION, hv);
-        }
-    }
-    let retry = RetryConfig {
-        max_attempts: 2,
-        request_timeout: StdDuration::from_secs(15),
-        ..RetryConfig::default()
-    };
-    let resp = send_pinned_request_direct(
-        policy,
-        &retry,
-        Method::POST,
-        url,
-        ips,
-        headers,
-        Some(Bytes::from(body.to_string())),
-    )
-    .await
-    .map_err(|err| format!("HTTP POST `{url}` failed: {err}"))?;
-    if !resp.status.is_success() {
-        return Err(format!("HTTP {} posting to `{url}`", resp.status.as_u16()));
-    }
-    Ok(())
-}
-
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
-fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
-fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
+pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private = deps.env.parse_switch(
         "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
@@ -2611,66 +1522,66 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "DetectionRules:EvaluateRealTime" => {
-                let Some(project_id) = payload_uuid(ctx, "projectId") else {
-                    return Ok(JobExecutionResult {
-                        records_processed: 0,
-                        summary: "No projectId supplied for real-time evaluation".to_string(),
-                    });
-                };
-                let ev = normalize_security_event(
-                    &project_id.to_string(),
-                    "",
-                    &ctx.payload,
-                    None,
-                    90,
-                    Some(now.timestamp_millis()),
-                );
-                let fired = evaluate_realtime_detection(&self.deps, project_id, &ev, now)
+                let job = serde_json::from_value(ctx.payload.clone()).map_err(|error| {
+                    HandlerError::Failed(format!("The events to judge could not be read: {error}"))
+                })?;
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis);
+                let s = evaluate_real_time(&self.deps, &job, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: fired,
-                    summary: format!("Evaluated real-time detection rules ({fired} matched)"),
+                    records_processed: s.detections_created,
+                    summary: format!(
+                        "Judged {} events with {} real-time rules ({} failed): {} groups matched, {} alerts, {} incidents, {} findings, {} cases",
+                        job.events.len(),
+                        s.rules_checked,
+                        s.rules_failed,
+                        s.detections_created,
+                        s.alerts_created,
+                        s.incidents_created,
+                        s.findings_written,
+                        s.cases_opened
+                    ),
                 })
             }
             "SecurityEvents:PollSecurityEventConnections" => {
-                let n = poll_due_security_event_connections(&self.deps, &policy)
+                let tick = SecurityConnections::new(self.deps.clone())
+                    .enqueue_due_connections()
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Polled {n} due security event connections"),
+                    records_processed: tick.queued,
+                    summary: format!(
+                        "Queued {} polls of security event connections ({} still running, {} could not be queued, {} given up on)",
+                        tick.queued, tick.busy, tick.failed, tick.expired
+                    ),
                 })
             }
             "SecurityEvents:RunSecurityEventConnection" => {
-                let conn_id = payload_uuid(ctx, "securityEventConnectionId")
-                    .or_else(|| payload_uuid(ctx, "connectionId"))
-                    .ok_or_else(|| {
-                        HandlerError::Failed(
-                            "SecurityEvents:RunSecurityEventConnection requires `securityEventConnectionId`."
-                                .to_string(),
-                        )
-                    })?;
-                let project_id = match payload_uuid(ctx, "projectId") {
-                    Some(pid) => pid,
-                    None => sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "projectId" FROM "SecurityEventConnection" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                let run_id = payload_uuid(ctx, "runId").ok_or_else(|| {
+                    HandlerError::Failed(
+                        "A valid security event connection operation ID is required.".to_string(),
                     )
-                    .bind(conn_id)
-                    .fetch_optional(&self.deps.pool)
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
-                    .ok_or_else(|| {
-                        HandlerError::Failed(format!("SecurityEventConnection {conn_id} not found."))
-                    })?,
-                };
-                let ingested =
-                    run_single_security_event_connection(&self.deps, project_id, conn_id, &policy)
-                        .await
-                        .map_err(HandlerError::Failed)?;
+                })?;
+                let connections = SecurityConnections::new(self.deps.clone());
+                if let Err(error) = connections.execute_run(run_id).await {
+                    // What a run meets is written on it; this is what kept it from being read or
+                    // locked. With no try left, its row says so, or it would look queued until it
+                    // is given up on.
+                    if ctx.is_last_attempt() {
+                        let why = short_error_text(&error);
+                        if let Err(error) = connections.mark_run_failed(run_id, &why).await {
+                            tracing::error!(%run_id, error = %error, "RunSecurityEventConnection: the job's failure could not be written on its run");
+                        }
+                    }
+                    return Err(HandlerError::Failed(error));
+                }
                 Ok(JobExecutionResult {
-                    records_processed: ingested,
-                    summary: format!("Polled connection {conn_id}: ingested {ingested} events"),
+                    records_processed: 1,
+                    summary: format!("Carried out the security event connection run {run_id}"),
                 })
             }
             "SecurityEvents:ScanLogsForSecurityEvents" => {
@@ -2693,21 +1604,47 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEvents:ScanTelemetryForSecurityEvents" => {
-                let n = scan_telemetry_for_security_events(&self.deps)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // As the log scan: the next goes on from where this one got to.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let s = crate::security_telemetry_scan::scan_telemetry_for_security_events(
+                    &self.deps, budget,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Scanned telemetry and emitted {n} security events"),
+                    records_processed: s.events_found,
+                    summary: format!(
+                        "Scanned {} telemetry sources ({} failed): read {} records, stored {} security events",
+                        s.sources_scanned, s.sources_failed, s.records_read, s.events_found
+                    ),
                 })
             }
             "SecurityEvents:ForwardSecurityEvents" => {
-                let n = forward_security_events_to_destinations(&self.deps, &policy)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                // As the scans: the next run goes on from where this one got to.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let s = crate::security_event_forward::forward_security_events(
+                    &self.deps,
+                    &crate::security_event_forward::send::LiveDestinationTransport {
+                        policy: policy.clone(),
+                    },
+                    budget,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Forwarded {n} security events to SIEM destinations"),
+                    records_processed: s.sent,
+                    summary: format!(
+                        "Sent {} security events to {} destinations ({} stopped early): {} refused for good",
+                        s.sent, s.destinations, s.failed, s.rejected
+                    ),
                 })
             }
             "ThreatIntel:PollThreatIntelFeeds" => {
@@ -2729,26 +1666,22 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityHunts:RunScheduledHunts" => {
-                let n = run_scheduled_security_hunts(&self.deps, now)
+                // Hunts are started while a minute of the job's time is left; a hunt left over
+                // is still due next minute.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let pass = crate::security_hunts::scheduler::run_due_hunts(&self.deps, now, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Executed {n} scheduled security hunts"),
-                })
-            }
-            "SecurityHunts:SendNotification" => {
-                let recipients = if let Some(pid) = payload_uuid(ctx, "projectId") {
-                    who_can_read_security_cases(&self.deps.pool, pid)
-                        .await
-                        .map_err(HandlerError::Failed)?
-                        .len() as u64
-                } else {
-                    0
-                };
-                Ok(JobExecutionResult {
-                    records_processed: recipients,
-                    summary: format!("Resolved {recipients} hunt notification recipient(s)"),
+                    records_processed: pass.ran,
+                    summary: format!(
+                        "Ran {} scheduled hunts in {} projects: {} found events, {} could not run, {} were left for the next minute",
+                        pass.ran, pass.projects, pass.found, pass.failed, pass.left
+                    ),
                 })
             }
             "SecurityWatchlists:ReadListsFromUrls" => {
@@ -2806,12 +1739,19 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:CheckResponseTargets" => {
-                let n = check_security_case_response_targets(&self.deps.pool, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let checked = crate::security_case_targets::check_due_cases(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Checked security case SLA targets ({n} warning/miss events)"),
+                    records_processed: checked.checked,
+                    summary: format!(
+                        "Checked the response targets of {} security case(s): {} about to be missed or missed",
+                        checked.checked, checked.alerts
+                    ),
                 })
             }
             "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
@@ -2827,15 +1767,16 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityCases:FollowLinkedPullRequests" => {
-                // Never stamp fake followedAt without checking real PR status!
+            "SecurityCases:SendNotification" => {
+                let run = crate::security_case_notifications::run_job(&self.deps, &ctx.payload)
+                    .await
+                    .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: 0,
-                    summary: "No GitHub PR client configured; linked PR statuses left unmutated"
-                        .to_string(),
+                    records_processed: u64::try_from(run.notified.len()).unwrap_or(u64::MAX),
+                    summary: run.summary,
                 })
             }
-            "SecurityCases:SendNotification" | "SecurityCases:SendAiWeeklyDigest" => {
+            "SecurityCases:SendAiWeeklyDigest" => {
                 let recipients = if let Some(pid) = payload_uuid(ctx, "projectId") {
                     who_can_read_security_cases(&self.deps.pool, pid)
                         .await
@@ -2852,18 +1793,33 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityCases:CloseSourceAlerts" => Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: "Checked closed security cases for source alert closure".to_string(),
-            }),
-            "SecurityBlocklist:CheckFeedsAreRead" => {
-                let n = check_blocklist_feeds_are_read(&self.deps.pool, now)
+            "SecurityCases:CloseSourceAlerts" => {
+                // A closed case's alerts, closed where they came from (`SecurityCaseSourceAlerts`).
+                let summary = SecurityConnections::new(self.deps.clone())
+                    .close_source_alerts(&ctx.payload, ctx.is_last_attempt())
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
+                    records_processed: 1,
+                    summary,
+                })
+            }
+            "SecurityBlocklist:CheckFeedsAreRead" => {
+                let mail = self.deps.effective_mail_service();
+                let checked = crate::security_blocklist_feed_health::check_feeds(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    &mail,
+                    &ou_model_hooks::DashboardUrl::from_env(&self.deps.env),
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: checked.checked,
                     summary: format!(
-                        "Checked firewall blocklist feeds ({n} stale feed(s) flagged)"
+                        "Checked {} blocklist feed(s): the owners of {} told their firewall stopped reading it",
+                        checked.checked, checked.told
                     ),
                 })
             }

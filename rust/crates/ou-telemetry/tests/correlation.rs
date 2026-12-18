@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use ou_telemetry::correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
     key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    resolve_cloud_monitored_resource, CloudMonitoredResources, CloudMonitoringSource,
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 use ou_telemetry::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
@@ -231,7 +230,7 @@ fn database_call_entity_keys_spans_and_metrics() -> TestResult {
             ("db.system", "redis"),
             ("net.peer.name", "redis.cache.svc.cluster.local"),
             ("server.port", "6380"),
-            ("k8s.cluster.name", "prod-k8s"),
+            ("resource.k8s.cluster.name", "prod-k8s"),
         ]),
     );
     assert!(db.append_to_metric(&mut metric));
@@ -276,26 +275,132 @@ fn database_call_entity_keys_spans_and_metrics() -> TestResult {
     Ok(())
 }
 
+/// What Node's resolver (`resolveDatabaseCallTarget`) made of each call, with the resource
+/// that sent it: the key is that of the database's one endpoint, however its callers write
+/// its address.
+#[test]
+fn a_call_is_keyed_by_the_database_node_s_resolver_finds() {
+    let mut db = DatabaseCallEntityKeys::new("proj-1");
+    let in_the_shop_namespace = [
+        ("resource.k8s.namespace.name", "Shop"),
+        ("resource.k8s.cluster.name", " Prod-EU "),
+        ("resource.k8s.pod.name", "web-0"),
+    ];
+
+    // A Kubernetes service's short name is its full name in the caller's namespace and
+    // cluster.
+    let mut short = in_the_shop_namespace.to_vec();
+    short.extend([
+        ("db.system", "postgresql"),
+        ("net.peer.name", "pg"),
+        ("net.peer.port", "5432"),
+    ]);
+    let full_name = key_for_database_endpoint(
+        "proj-1",
+        "pg.shop.svc.cluster.local",
+        Some(5432),
+        Some("prod-eu"),
+    );
+    assert_eq!(db.resolve_key(&attrs(&short)), Some(full_name.clone()));
+    let mut written_out = in_the_shop_namespace.to_vec();
+    written_out.extend([
+        ("db.system.name", "postgresql"),
+        ("server.address", "pg.shop.svc.cluster.local"),
+    ]);
+    assert_eq!(db.resolve_key(&attrs(&written_out)), Some(full_name));
+
+    // The same short name from another namespace is another database.
+    let mut elsewhere = short.clone();
+    elsewhere[0] = ("resource.k8s.namespace.name", "billing");
+    assert_eq!(
+        db.resolve_key(&attrs(&elsewhere)),
+        Some(key_for_database_endpoint(
+            "proj-1",
+            "pg.billing.svc.cluster.local",
+            Some(5432),
+            Some("prod-eu")
+        ))
+    );
+
+    // A SQL Server named instance is its own server, with no port.
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("db.system", "mssql"),
+            ("server.address", "sql.example.com"),
+            ("db.mssql.instance_name", "INST"),
+        ])),
+        Some(key_for_database_endpoint(
+            "proj-1",
+            "sql.example.com\\inst",
+            None,
+            None
+        ))
+    );
+
+    // An empty server.address gives way to the peer's address; a private address is the
+    // caller's cluster's.
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("resource.k8s.cluster.name", "prod-eu"),
+            ("db.system", "postgresql"),
+            ("server.address", ""),
+            ("network.peer.address", "10.0.0.5"),
+            ("network.peer.port", "40123"),
+        ])),
+        Some(key_for_database_endpoint(
+            "proj-1",
+            "10.0.0.5",
+            Some(40123),
+            Some("prod-eu")
+        ))
+    );
+
+    // A client's localhost is its own machine, which says no database, whoever calls.
+    for caller in [
+        vec![],
+        vec![
+            ("resource.os.type", "linux"),
+            ("resource.host.name", "web-1"),
+        ],
+    ] {
+        let mut local = caller.clone();
+        local.extend([("db.system", "redis"), ("server.address", "localhost")]);
+        assert_eq!(db.resolve_key(&attrs(&local)), None);
+    }
+
+    // A row that names no engine is not read further.
+    assert_eq!(
+        db.resolve_key(&attrs(&[("server.address", "db.example.com")])),
+        None
+    );
+}
+
 #[test]
 fn messaging_entity_keys_spans_and_metrics() {
     let mut mq = MessagingEntityKeys::new("proj-1");
 
-    // 1. Producer span with Kafka topic
+    // 1. A producer span of a Kafka topic.
     let mut span = blank_span(
         "SPAN_KIND_PRODUCER",
         attrs(&[
             ("messaging.system", "kafka"),
-            ("messaging.destination.name", "orders.events"),
+            ("messaging.destination.name", "Orders.Events"),
             ("server.address", "kafka-0.prod"),
         ]),
     );
     assert!(mq.append_to_span(&mut span));
     assert_eq!(
-        span.entity_keys[0],
-        key_for_message_queue("proj-1", "kafka", "orders.events", None)
+        span.entity_keys,
+        vec![key_for_message_queue(
+            "proj-1",
+            "kafka",
+            "orders.events",
+            None
+        )]
     );
+    assert!(!mq.append_to_span(&mut span)); // deduped
 
-    // 2. SERVER span ignored
+    // 2. A messaging operation is never served.
     let mut srv = blank_span(
         "SPAN_KIND_SERVER",
         attrs(&[
@@ -305,16 +410,13 @@ fn messaging_entity_keys_spans_and_metrics() {
     );
     assert!(!mq.append_to_span(&mut srv));
 
-    // 3. Azure Service Bus with namespace scope and curated metric
+    // 3. A Service Bus client metric, keyed with its namespace.
     let mut az_metric = blank_metric(
         "messaging.client.operation.duration",
         attrs(&[
             ("messaging.system", "servicebus"),
             ("messaging.destination.name", "invoices"),
-            (
-                "azure.servicebus.namespace",
-                "corp-sb.servicebus.windows.net",
-            ),
+            ("server.address", "corp-sb.servicebus.windows.net"),
         ]),
     );
     assert!(MessagingEntityKeys::is_messaging_metric(
@@ -323,38 +425,33 @@ fn messaging_entity_keys_spans_and_metrics() {
     ));
     assert!(mq.append_to_metric(&mut az_metric));
     assert_eq!(
-        az_metric.entity_keys[0],
-        key_for_message_queue(
+        az_metric.entity_keys,
+        vec![key_for_message_queue(
             "proj-1",
             "servicebus",
             "invoices",
-            Some("corp-sb.servicebus.windows.net")
-        )
+            Some("corp-sb")
+        )]
     );
 
-    // 4. Broker metric (kafka.consumer.*) without messaging.system infers kafka
-    let mut broker_m = blank_metric(
-        "kafka.consumer.lag",
-        attrs(&[("topic", "payments-v2"), ("server.address", "broker-1")]),
+    // 4. A broker's curated metric names its queue without messaging.system.
+    let mut broker = blank_metric(
+        "rabbitmq.message.current",
+        attrs(&[
+            ("resource.rabbitmq.queue.name", "emails"),
+            ("state", "ready"),
+        ]),
     );
-    assert!(mq.append_to_metric(&mut broker_m));
-    assert_eq!(broker_m.entity_keys.len(), 1);
-
-    // 5. SQS queue name from AWS URL
-    let mut sqs_m = blank_metric(
-        "aws.sqs.approximate_number_of_messages_visible",
-        attrs(&[(
-            "url",
-            "https://sqs.us-east-1.amazonaws.com/123456789012/jobs-queue",
-        )]),
-    );
-    assert!(mq.append_to_metric(&mut sqs_m));
-    assert_eq!(sqs_m.entity_keys.len(), 1);
-
-    // 6. Temporary / redacted destinations skipped
+    assert!(mq.append_to_metric(&mut broker));
     assert_eq!(
-        mq.resolve_key(
-            Some("messaging.client.sent"),
+        broker.entity_keys,
+        vec![key_for_message_queue("proj-1", "rabbitmq", "emails", None)]
+    );
+
+    // 5. A temporary or scrubbed destination is no queue.
+    assert_eq!(
+        mq.metric_key(
+            "messaging.client.sent.messages",
             &attrs(&[
                 ("messaging.system", "rabbitmq"),
                 ("messaging.destination.temporary", "true"),
@@ -364,20 +461,105 @@ fn messaging_entity_keys_spans_and_metrics() {
         None
     );
     assert_eq!(
-        mq.resolve_key(
-            Some("messaging.client.sent"),
+        mq.span_key(
             &attrs(&[
                 ("messaging.system", "nats"),
                 ("messaging.destination.name", "[REDACTED]"),
             ]),
+            Some("SPAN_KIND_PRODUCER"),
         ),
         None
     );
-    // Unrelated metric ignored
+    // A metric that is no messaging metric is not read.
     assert!(!MessagingEntityKeys::is_messaging_metric(
         "cpu.usage",
         &BTreeMap::new()
     ));
+    assert!(MessagingEntityKeys::is_messaging_metric_name(
+        " Kafka.Consumer_Group.Lag_Sum "
+    ));
+}
+
+/// What Node's ingest stamped, for its own fixtures (`ou-message-queues`' parity fixture).
+const NODE_MESSAGING: &str =
+    include_str!("../../ou-message-queues/tests/fixtures/node_messaging.json");
+
+/// A fixture's attributes as this ingest keeps them: every value as text.
+fn stored_attributes(attributes: &serde_json::Value) -> BTreeMap<String, String> {
+    attributes
+        .as_object()
+        .map(|attributes| {
+            attributes
+                .iter()
+                .map(|(key, value)| {
+                    let text = match value {
+                        serde_json::Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    (key.clone(), text)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn messaging_keys_are_the_keys_node_s_ingest_stamped() -> Result<(), Box<dyn std::error::Error>> {
+    let node: serde_json::Value = serde_json::from_str(NODE_MESSAGING)?;
+    let ingest = &node["ingest"];
+    let project = ingest["projectId"].as_str().ok_or("a project")?;
+    let mut mq = MessagingEntityKeys::new(project);
+    let spans = node["spans"].as_array().ok_or("spans")?;
+    let span_keys = ingest["spans"].as_array().ok_or("span keys")?;
+    assert_eq!(spans.len(), span_keys.len());
+    for (fixture, expected) in spans.iter().zip(span_keys) {
+        let attributes = stored_attributes(&fixture["attributes"]);
+        let kind = fixture["kind"].as_str();
+        assert_eq!(
+            serde_json::json!(mq.span_key(&attributes, kind)),
+            *expected,
+            "{}",
+            fixture["name"]
+        );
+    }
+    let metrics = node["metrics"].as_array().ok_or("metrics")?;
+    let metric_keys = ingest["metrics"].as_array().ok_or("metric keys")?;
+    assert_eq!(metrics.len(), metric_keys.len());
+    for (fixture, expected) in metrics.iter().zip(metric_keys) {
+        let attributes = stored_attributes(&fixture["attributes"]);
+        let name = fixture["metricName"].as_str().unwrap_or_default();
+        assert_eq!(
+            serde_json::json!(mq.metric_key(name, &attributes)),
+            *expected,
+            "{}",
+            fixture["name"]
+        );
+    }
+    for case in ingest["metricNames"].as_array().ok_or("names")? {
+        let name = case["name"].as_str().unwrap_or_default();
+        assert_eq!(
+            serde_json::json!(MessagingEntityKeys::is_messaging_metric_name(name)),
+            case["isMessagingMetricName"],
+            "{name:?}"
+        );
+        assert_eq!(
+            serde_json::json!(MessagingEntityKeys::is_messaging_metric(
+                name,
+                &attrs(&[("messaging.system", "kafka")])
+            )),
+            case["withSystem"],
+            "{name:?}"
+        );
+        assert_eq!(
+            serde_json::json!(MessagingEntityKeys::is_messaging_metric(
+                name,
+                &attrs(&[("messaging.system", "")])
+            )),
+            case["withBlankSystem"],
+            "{name:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -414,69 +596,7 @@ fn openstack_trace_entity_keys() {
 }
 
 #[test]
-fn cloud_monitored_resources_aws_azure_gcp() -> TestResult {
-    let mut collector = CloudMonitoredResources::new();
-
-    // AWS CloudWatch
-    let aws_m = blank_metric(
-        "aws.ec2.cpu_utilization",
-        attrs(&[
-            ("cloud.provider", "aws"),
-            ("cloud.account.id", "123456789012"),
-            ("cloud.region", "us-east-1"),
-            ("aws.cloudwatch.namespace", "AWS/EC2"),
-            ("InstanceId", "i-0abc123"),
-        ]),
-    );
-    let aws_r = resolve_cloud_monitored_resource(&aws_m.name, &aws_m.attributes)
-        .ok_or("expected aws resource")?;
-    assert_eq!(aws_r.source, CloudMonitoringSource::AwsCloudWatch);
-    assert_eq!(aws_r.resource_id, "InstanceId=i-0abc123");
-    assert!(collector.observe_metric(&aws_m));
-    assert!(collector.observe_metric(&aws_m)); // already recorded, deduped in map
-
-    // Azure Monitor
-    let az_m = blank_metric(
-        "azure.vm.percentage_cpu",
-        attrs(&[
-            ("azure.subscription_id", "sub-1"),
-            ("azure.resource_id", "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
-            ("location", "eastus"),
-        ]),
-    );
-    let az_r = resolve_cloud_monitored_resource(&az_m.name, &az_m.attributes)
-        .ok_or("expected azure resource")?;
-    assert_eq!(az_r.source, CloudMonitoringSource::AzureMonitor);
-    assert!(collector.observe_metric(&az_m));
-
-    // GCP Cloud Monitoring
-    let gcp_m = blank_metric(
-        "gcp.compute.instance.cpu.utilization",
-        attrs(&[
-            ("resource.cloud.provider", "gcp"),
-            ("resource.gcp.project_id", "my-gcp-proj"),
-            ("resource.gcp.resource_type", "gce_instance"),
-            ("resource.gcp.gce.instance.id", "99887766"),
-            ("resource.cloud.availability_zone", "us-central1-a"),
-        ]),
-    );
-    let gcp_r = resolve_cloud_monitored_resource(&gcp_m.name, &gcp_m.attributes)
-        .ok_or("expected gcp resource")?;
-    assert_eq!(gcp_r.source, CloudMonitoringSource::GoogleCloudMonitoring);
-    assert_eq!(gcp_r.resource_id, "99887766");
-    assert!(collector.observe_metric(&gcp_m));
-
-    // Unknown / non-cloud metric returns None
-    let local_m = blank_metric("app.requests", attrs(&[("env", "dev")]));
-    assert!(resolve_cloud_monitored_resource(&local_m.name, &local_m.attributes).is_none());
-    assert!(!collector.observe_metric(&local_m));
-
-    assert_eq!(collector.resources().len(), 3);
-    Ok(())
-}
-
-#[test]
-fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResult {
+fn correlation_edge_cases_memo_cache_and_brokers() -> TestResult {
     // 1. Resource entity keys with service.namespace + dedup
     let res = attrs(&[
         ("service.name", "billing"),
@@ -486,12 +606,20 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     assert_eq!(keys.len(), 1);
     assert!(!sc.service_entity_key.is_empty());
 
-    // 2. DatabaseCallEntityKeys: memcached default port, db.server.address fallback,
-    //    memo cache hit, metric dedup, non-resolvable span/metric
+    // 2. DatabaseCallEntityKeys: memcached default port, memo cache hit, metric dedup,
+    //    non-resolvable span/metric. `db.server.address` is none of the addresses Node's
+    //    resolver reads (`DATABASE_ADDRESS_ATTRIBUTES`), so it alone names no database.
     let mut db = DatabaseCallEntityKeys::new("proj-1");
+    assert_eq!(
+        db.resolve_key(&attrs(&[
+            ("db.system", "memcached"),
+            ("db.server.address", "mc-01.internal"),
+        ])),
+        None
+    );
     let mc_attrs = attrs(&[
         ("db.system", "memcached"),
-        ("db.server.address", "mc-01.internal"),
+        ("server.address", "mc-01.internal"),
     ]);
     let k1 = db.resolve_key(&mc_attrs).ok_or("expected memcached key")?;
     let k2 = db.resolve_key(&mc_attrs).ok_or("expected memo hit")?;
@@ -506,32 +634,30 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     let mut sp_empty = blank_span("SPAN_KIND_CLIENT", BTreeMap::new());
     assert!(!db.append_to_span(&mut sp_empty));
 
-    // 3. MessagingEntityKeys: rabbitmq, gcp.pubsub, azure.servicebus, azure.eventhub, az.namespace,
-    //    memo cache hit, span/metric dedup, non-resolvable span/metric
+    // 3. MessagingEntityKeys: broker metrics of several systems, memo hits, span and metric
+    //    dedup, rows that name no queue
     let mut mq = MessagingEntityKeys::new("proj-1");
     for (mname, extra) in [
-        ("rabbitmq.messages.published", ("queue", "emails")),
-        ("gcp.pubsub.messages.acked", ("topic", "events")),
-        ("azure.servicebus.messages.active", ("queue", "orders")),
-        ("azure.eventhub.incoming.messages", ("topic", "telemetry")),
+        (
+            "rabbitmq.message.published",
+            ("resource.rabbitmq.queue.name", "emails"),
+        ),
+        ("kafka.consumer_group.lag_sum", ("topic", "events")),
     ] {
         let mut m = blank_metric(mname, attrs(&[extra]));
-        assert!(mq.append_to_metric(&mut m));
+        assert!(mq.append_to_metric(&mut m), "{mname}");
         assert!(!mq.append_to_metric(&mut m)); // deduped
     }
     let eh_attrs = attrs(&[
         ("az.namespace", "Microsoft.EventHub"),
-        ("messaging.destination", "clickstream"),
-        (
-            "messaging.azure.namespace",
-            "corp-eh.servicebus.windows.net",
-        ),
+        ("message_bus.destination", "clickstream"),
+        ("peer.address", "corp-eh.servicebus.windows.net"),
     ]);
     let ek1 = mq
-        .resolve_key(None, &eh_attrs)
+        .span_key(&eh_attrs, Some("SPAN_KIND_CONSUMER"))
         .ok_or("expected eventhub key")?;
     let ek2 = mq
-        .resolve_key(None, &eh_attrs)
+        .span_key(&eh_attrs, Some("SPAN_KIND_CONSUMER"))
         .ok_or("expected eventhub memo")?;
     assert_eq!(ek1, ek2);
 
@@ -542,7 +668,7 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     assert!(!mq.append_to_span(&mut sp_mq_empty));
     let mut m_mq_empty = blank_metric("kafka.consumer.lag", BTreeMap::new());
     assert!(!mq.append_to_metric(&mut m_mq_empty));
-    assert_eq!(mq.resolve_key(Some("other.metric"), &BTreeMap::new()), None);
+    assert_eq!(mq.metric_key("other.metric", &BTreeMap::new()), None);
 
     // 4. OpenStack: scrubbed attribute skipped
     let mut os = OpenStackTraceEntityKeys::new("proj-1");
@@ -555,22 +681,6 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     );
     assert_eq!(os.append_to_span(&mut os_scrub), 0); // scrubbed instance skipped!
 
-    // 5. CloudMonitoredResources: AWS `aws.cloudwatch.dimension.*` (including multiple sorted dims & scrubbed skip),
-    //    AWS empty dims -> None, Azure scrubbed ARM ID -> None, GCP scrubbed ID -> None, GCP missing ID -> None
-    let aws_dim = attrs(&[
-        ("resource.service.namespace", "AWS/RDS"),
-        ("aws.cloudwatch.dimension.DBInstanceIdentifier", "prod-db-1"),
-        ("aws.cloudwatch.dimension.EngineName", "postgres"),
-        ("aws.cloudwatch.dimension.Ignored", "[REDACTED]"),
-        ("resource.cloud.account.id", "111122223333"),
-        ("resource.cloud.region", "eu-west-1"),
-    ]);
-    let r = resolve_cloud_monitored_resource("aws.rds.cpu", &aws_dim)
-        .ok_or("expected aws dim resource")?;
-    assert_eq!(r.account_id.as_deref(), Some("111122223333"));
-    assert_eq!(r.region.as_deref(), Some("eu-west-1"));
-    assert!(r.resource_id.contains(','));
-
     // Resource entity keys without k8s.cluster.name (pod & node standalone)
     let (k_standalone, sc_standalone) = extract_resource_entity_keys(
         "proj-1",
@@ -579,27 +689,6 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     assert_eq!(k_standalone.len(), 2);
     assert!(!sc_standalone.k8s_node_entity_key.is_empty());
     assert!(!sc_standalone.k8s_pod_entity_key.is_empty());
-
-    assert!(resolve_cloud_monitored_resource(
-        "aws.ec2.cpu",
-        &attrs(&[("aws.cloudwatch.namespace", "AWS/EC2")])
-    )
-    .is_none());
-    assert!(resolve_cloud_monitored_resource(
-        "azure.vm.cpu",
-        &attrs(&[("azure.resource_id", "/subscriptions/sub/[REDACTED]")])
-    )
-    .is_none());
-    assert!(resolve_cloud_monitored_resource(
-        "gcp.compute.cpu",
-        &attrs(&[("resource.gcp.gce.instance.id", "[REDACTED]")])
-    )
-    .is_none());
-    assert!(resolve_cloud_monitored_resource(
-        "gcp.compute.cpu",
-        &attrs(&[("resource.cloud.provider", "gcp")])
-    )
-    .is_none());
 
     Ok(())
 }
@@ -625,7 +714,7 @@ fn resolvers_keep_resolving_once_their_memo_is_full() {
             ("messaging.destination.name", &topic),
         ]);
         assert_eq!(
-            mq.resolve_key(None, &mq_attrs),
+            mq.span_key(&mq_attrs, Some("SPAN_KIND_PRODUCER")),
             Some(key_for_message_queue("proj-1", "kafka", &topic, None))
         );
         let id = format!("vm-{i}");
@@ -650,77 +739,41 @@ fn resolvers_keep_resolving_once_their_memo_is_full() {
 
 #[test]
 fn messaging_systems_take_nodes_canonical_names() {
-    // MessagingSystem.ts normalizeMessagingSystem: an alias maps to its
-    // descriptor's system - "aws.sns" with a dot, "aws_sqs" with an
-    // underscore - and a name no descriptor knows is kept as it came.
+    // MessagingSystem.ts: an alias maps to its descriptor's system - "aws.sns" with a dot,
+    // "aws_sqs" with an underscore - a queue is keyed on its system's identity family (an
+    // Artemis queue's on "jms", which its JMS clients say), a Pulsar topic by its full name,
+    // and a name no descriptor knows is kept as it came. Node's answers for each spelling are
+    // in the queue crate's fixture.
     let mut mq = MessagingEntityKeys::new("proj-1");
-    for (raw, system) in [
-        ("sns", "aws.sns"),
-        ("AWS_SNS", "aws.sns"),
-        ("amazonsns", "aws.sns"),
-        ("amazonsqs", "aws_sqs"),
-        ("aws.sqs", "aws_sqs"),
-        ("google_pubsub", "gcp_pubsub"),
-        ("azure.servicebus", "servicebus"),
-        ("azure.eventhubs", "eventhubs"),
-        ("microsoft.eventgrid", "eventgrid"),
-        ("artemis", "activemq"),
-        ("apache_pulsar", "pulsar"),
-        ("jetstream", "nats"),
-        ("amqp", "amqp"),
-        ("ibmmq", "ibmmq"),
+    for (raw, system, destination) in [
+        ("sns", "aws.sns", "orders"),
+        ("amazonsqs", "aws_sqs", "orders"),
+        ("aws.sqs", "aws_sqs", "orders"),
+        ("google_pubsub", "gcp_pubsub", "orders"),
+        ("azure.servicebus", "servicebus", "orders"),
+        ("azure.eventhubs", "eventhubs", "orders"),
+        ("artemis", "jms", "orders"),
+        (
+            "apache_pulsar",
+            "pulsar",
+            "persistent://public/default/orders",
+        ),
+        ("jetstream", "nats", "orders"),
+        ("ibmmq", "ibmmq", "orders"),
     ] {
-        let key = mq.resolve_key(
-            None,
+        let key = mq.span_key(
             &attrs(&[
                 ("messaging.system", raw),
                 ("messaging.destination.name", "orders"),
             ]),
+            Some("SPAN_KIND_PRODUCER"),
         );
         assert_eq!(
             key,
-            Some(key_for_message_queue("proj-1", system, "orders", None)),
+            Some(key_for_message_queue("proj-1", system, destination, None)),
             "{raw}"
         );
     }
-}
-
-/*
- * resolve_cloud_monitored_resource is not Node's CloudMonitoredResource.ts
- * (which reads `azuremonitor.resource_id`, `Namespace` and `Dimensions.*`):
- * these pin the Rust resolver's own reading until it is ported.
- */
-#[test]
-fn rust_cloud_resolver_reads_bare_arm_ids_regions_and_scrubbed_dimensions() -> TestResult {
-    let res = resolve_cloud_monitored_resource(
-        "cpu",
-        &attrs(&[
-            (
-                "azure.resource_id",
-                "/subscriptions/sub-1/resourceGroups/rg-1",
-            ),
-            ("resource.cloud.region", "westeurope"),
-        ]),
-    )
-    .ok_or("no resource for an ARM id")?;
-    assert_eq!(res.resource_type, "azure.resource");
-    assert_eq!(res.region.as_deref(), Some("westeurope"));
-    assert_eq!(res.account_id.as_deref(), Some("sub-1"));
-
-    // A scrubbed or loopback candidate dimension names no resource.
-    for value in ["[REDACTED]", "localhost"] {
-        assert_eq!(
-            resolve_cloud_monitored_resource(
-                "cpu",
-                &attrs(&[
-                    ("aws.cloudwatch.namespace", "AWS/EC2"),
-                    ("InstanceId", value)
-                ]),
-            ),
-            None
-        );
-    }
-    Ok(())
 }
 
 #[test]
@@ -793,7 +846,7 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
         ("k8s.namespace.name", "billing"),
         ("k8s.deployment.name", "api-deploy"),
         ("openstack.cloud.name", "os-west"),
-        ("openstack.hypervisor.hostname", "hv-01"),
+        ("openstack.hypervisor.name", "hv-01"),
         ("openstack.instance.id", "inst-99"),
         ("oneuptime.database.server.id", "db-srv-1"),
     ]);
@@ -822,7 +875,7 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
         EntityType::OpenStackHypervisor,
         &attrs(&[
             ("openstack.cloud.name", "os-west"),
-            ("openstack.hypervisor.hostname", "hv-01")
+            ("openstack.hypervisor.name", "hv-01")
         ])
     )));
     assert!(extra_keys.contains(&entity_key(
@@ -833,9 +886,16 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
             ("openstack.instance.id", "inst-99")
         ])
     )));
-    assert!(extra_keys.contains(&entity_key(
+    // A database's row is keyed by the row discovery found for the resource, never by the
+    // id it says: it is no entity the attributes name.
+    let row_key = entity_key(
         "proj-1",
         EntityType::DatabaseServer,
-        &attrs(&[("oneuptime.database.server.id", "db-srv-1")])
-    )));
+        &attrs(&[("oneuptime.database.server.id", "db-srv-1")]),
+    );
+    assert!(!extra_keys.contains(&row_key));
+    assert_eq!(
+        ou_telemetry::correlation::key_for_database_server_row("proj-1", "db-srv-1"),
+        row_key
+    );
 }

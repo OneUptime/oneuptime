@@ -9,11 +9,18 @@
 //!   `AlwaysAskWrites` Data Security human-approval refusals, tenant/RBAC permission checks,
 //!   and 10-attempt restricted-column stripping on read retries.
 
+use crate::always_ask::{
+    asks_in_every_mode_refusal, describe_writes_that_ask_a_person, find_always_ask_changes,
+};
 use async_trait::async_trait;
-use ou_schema_ir::{ch_tables, find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
+use ou_db_pg::UserPermission;
+use ou_schema_ir::{
+    ch_tables, find_pg_table, is_after_create_column_kept_from_updates, pg_tables,
+    PgColumnDescriptor, PgTableDescriptor,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Default pagination limit for MCP `list_*` tools.
@@ -252,7 +259,7 @@ pub fn unknown_toolsets_message(invalid: &[String]) -> String {
 
 /// What JavaScript's `String.prototype.trim` takes off a string's ends: its white space and
 /// line terminators, which are not quite Rust's (`U+FEFF` is one, `U+0085` is not).
-const fn is_js_whitespace(c: char) -> bool {
+pub(crate) const fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
@@ -370,56 +377,16 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "add_monitors_to_status_page",
     "who_is_told",
     // Closed loop (ClosedLoopTools)
-    "list_ai_insights",
-    "list_code_tasks",
-    "list_auto_remediation_suggestions",
-    "get_ai_outcomes",
     "get_pull_request_production_verdict",
-    "record_deployment",
-    "trigger_runbook",
+    // Waits on its run route holding what Node checked before a run: #14675.
     "trigger_workflow",
-    "confirm_or_dismiss_insight",
-    "start_code_task",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
-    "lookup_context",
-    "get_trace",
-    "query_traces",
     "query_feature_flag_impact",
-    "baseline_anomaly",
-    "query_metrics",
-    "top_exceptions",
     "find_code_for_exception",
     "search_code",
     "read_code_file",
-    "log_histogram",
-    "search_logs",
-    "get_profile_hotspots",
-    "compare_profiles",
-    "get_profile_function",
-    "recent_changes",
     "get_change_details",
-    "query_slos",
-    "query_monitors",
-    "get_on_call_status",
-    "query_on_call_pages",
-    "query_on_call_policies",
-    "query_incidents",
-    "search_incidents",
-    "get_incident_timeline",
-    "query_alerts",
-    "search_alerts",
-    "get_alert_timeline",
-    "get_ai_investigation",
-    "query_ai_insights",
-    "query_telemetry_resources",
-    "query_resource_telemetry",
-    "query_containers",
-    "query_rum_applications",
-    "query_rum_web_vitals",
-    "query_runbooks",
-    "search_security_events",
-    "security_event_summary",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",
@@ -467,14 +434,27 @@ fn tool_matches_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
 fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
     let table = tool.table_name.as_deref().unwrap_or("");
     let name = tool.name.as_str();
+    if let Some(held) = crate::toolbox::in_toolset(name, toolset) {
+        return held;
+    }
     match toolset {
-        "sre" => name.starts_with("sre_") || name == "get_ai_investigation",
+        "sre" => {
+            name.starts_with("sre_")
+                || matches!(
+                    name,
+                    "list_ai_insights"
+                        | "list_code_tasks"
+                        | "list_auto_remediation_suggestions"
+                        | "get_ai_outcomes"
+                )
+        }
         "closed-loop" => matches!(
             name,
-            "get_ai_investigation"
+            "confirm_or_dismiss_insight"
+                | "get_ai_outcomes"
                 | "list_ai_insights"
                 | "list_code_tasks"
-                | "list_auto_remediations"
+                | "list_auto_remediation_suggestions"
                 | "record_deployment"
                 | "start_code_task"
                 | "trigger_runbook"
@@ -489,6 +469,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "resolve_incident"
                         | "add_incident_note"
                         | "oneuptime_move_in_list"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "alerts" => {
@@ -500,25 +481,28 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                         | "resolve_alert"
                         | "add_alert_note"
                         | "oneuptime_move_in_list"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "monitors" => {
             table.starts_with("Monitor")
                 || matches!(name, "set_up_website_monitoring" | "set_up_service_monitor")
         }
-        "telemetry" => matches!(
-            table,
-            "LogItemV3"
-                | "MetricItemV3"
-                | "SpanItemV3"
-                | "ExceptionItemV3"
-                | "MonitorLogV4"
-                | "ChangeEventV1"
-                | "Service"
-                | "ServiceLevelObjective"
-                | "TelemetryException"
-                | "Host"
-        ),
+        "telemetry" => {
+            matches!(
+                table,
+                "LogItemV3"
+                    | "MetricItemV3"
+                    | "SpanItemV3"
+                    | "ExceptionItemV3"
+                    | "MonitorLogV4"
+                    | "ChangeEventV1"
+                    | "Service"
+                    | "ServiceLevelObjective"
+                    | "TelemetryException"
+                    | "Host"
+            ) || matches!(name, "record_deployment" | "list_ai_insights")
+        }
         "on-call" => {
             table.starts_with("OnCallDuty")
                 || table == "Team"
@@ -773,74 +757,6 @@ fn collation_key(name: &str) -> Vec<u32> {
 }
 
 // ============================================================================
-// 2. AlwaysAskWrites Safety Guard (Data Security Human-Approval Refusal)
-// ============================================================================
-
-/// How the refusal of a write OneUptime asks a person about, in every mode, begins
-/// (`ASKS_IN_EVERY_MODE_REFUSAL_PREFIX`): the tool handler reads it to tell the agent not to
-/// retry, nor to make the change another way.
-///
-/// Which writes those are is the port's own short list below; Node reads them from
-/// `AIAlwaysAskChanges`, with the page each is made on, which is not ported (follow-up), and
-/// the words after this opening are the port's own until it is.
-pub const ASKS_IN_EVERY_MODE_REFUSAL_PREFIX: &str =
-    "Not done: OneUptime asks a person before this, in every mode.";
-
-/// What the agent is told to do after that refusal (`ASKS_IN_EVERY_MODE_SUGGESTION`).
-pub const ASKS_IN_EVERY_MODE_SUGGESTION: &str = "Do not retry this tool, and do not make the same change another way. Tell the person it needs their approval in OneUptime, and give them the page the error names: its own button, or Ask AI there, shows them the change first.";
-
-/// Checks whether a record write violates `AlwaysAskWrites` (high-risk Data Security mutations).
-pub fn check_always_ask_writes(
-    table_name: &str,
-    operation: McpOperation,
-    data: Option<&Map<String, Value>>,
-) -> Result<(), String> {
-    match (table_name, operation) {
-        ("DataSecurityIssue", McpOperation::Update) => {
-            if let Some(status) = data
-                .and_then(|d| d.get("status"))
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-            {
-                if matches!(
-                    status.as_str(),
-                    "accepted" | "riskaccepted" | "risk_accepted"
-                ) {
-                    return Err(format!(
-                        "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Accepting a Data Security risk cannot be done over MCP. Open Data Security → Issues in OneUptime."
-                    ));
-                }
-            }
-        }
-        ("DataSecurityFinding", McpOperation::Update) => {
-            let suppressed_bool = data
-                .and_then(|d| d.get("isSuppressed"))
-                .and_then(Value::as_bool)
-                == Some(true);
-            let suppressed_status = data
-                .and_then(|d| d.get("status"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case("suppressed"));
-            if suppressed_bool || suppressed_status {
-                return Err(format!(
-                    "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Suppressing a Data Security finding must be reviewed in the OneUptime UI."
-                ));
-            }
-        }
-        (
-            "DataSecurityResidencyRule" | "DataSecurityComplianceSetting",
-            McpOperation::Create | McpOperation::Update | McpOperation::Delete,
-        ) => {
-            return Err(format!(
-                "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Changing Data Security compliance/residency policy ({table_name}) must be done by a person in OneUptime."
-            ));
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-// ============================================================================
 // 3. Schema-IR Dynamic Tool Generator & Catalog
 // ============================================================================
 
@@ -916,11 +832,14 @@ fn is_column_creatable(col: &PgColumnDescriptor) -> bool {
         && !col.create_permissions().is_empty()
 }
 
-fn is_column_updatable(col: &PgColumnDescriptor) -> bool {
+/// Whether an update may set `col` of `table`: not a column only OneUptime writes, nor one it
+/// keeps once the record exists that its record's update hooks do not move the record for yet
+/// (`ou_schema_ir::AFTER_CREATE_COLUMNS_AN_UPDATE_SETS`), and one some permission may update.
+fn is_column_updatable(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
     !col.computed
         && !col.primary
         && col.server_owned != Some("always")
-        && col.server_owned != Some("after-create")
+        && !is_after_create_column_kept_from_updates(table.table_name, col)
         && !col.update_permissions().is_empty()
 }
 
@@ -1112,12 +1031,12 @@ impl McpCatalog {
                         "required": c.required,
                         "readable": is_column_readable(c),
                         "creatable": is_column_creatable(c),
-                        "updatable": is_column_updatable(c),
+                        "updatable": is_column_updatable(pg, c),
                         "secret": c.secret
                     })
                 })
                 .collect();
-            return Some(json!({
+            let mut described = json!({
                 "kind": "postgres",
                 "tableName": pg.table_name,
                 "singularName": pg.singular_name,
@@ -1127,7 +1046,11 @@ impl McpCatalog {
                 "tenantColumn": pg.tenant_column,
                 "accessControlColumn": pg.access_control_column,
                 "columns": cols
-            }));
+            });
+            if let Some(asks) = describe_writes_that_ask_a_person(pg.table_name) {
+                described["asksAPerson"] = Value::String(asks);
+            }
+            return Some(described);
         }
         if let Some(ch) = ou_schema_ir::find_ch_table(table_name) {
             let cols: Vec<Value> = ch
@@ -1279,7 +1202,7 @@ fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> 
                 create_required.push(Value::String(col.name.to_string()));
             }
         }
-        if is_column_updatable(col) {
+        if is_column_updatable(table, col) {
             update_props.insert(col.name.to_string(), pg_column_json_schema(col));
         }
     }
@@ -1604,6 +1527,8 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .chain(crate::workflow_tools::workflow_tool_descriptors())
     .chain(crate::setup_health_tool::setup_health_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
+    .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
+    .chain(crate::toolbox::descriptors())
     .chain(crate::docs_tools::docs_tool_descriptors())
     .collect()
 }
@@ -1679,8 +1604,9 @@ pub struct ToolExecutionContext {
     pub mcp_client_id: Option<String>,
     /// OAuth client name for audit logging.
     pub mcp_client_name: Option<String>,
-    /// Caller's effective permissions in `project_id`.
-    pub permissions: BTreeSet<String>,
+    /// What the caller was given in `project_id`, each row with its labels, its scope and
+    /// whether it is a block.
+    pub permissions: Vec<UserPermission>,
     /// True if caller holds write capability.
     pub can_write: bool,
     /// True if caller is an API key master admin.
@@ -1761,6 +1687,20 @@ pub fn extract_create_data(
 /// top level beside `id` (Node's `OneUptimeApiService.buildUpdateData`, #14465).
 pub fn extract_update_data(arguments: &Map<String, Value>) -> Option<Map<String, Value>> {
     extract_record_data(None, arguments)
+}
+
+/// The columns a create or an update tool writes; a delete writes none.
+pub(crate) fn extract_written(
+    table_name: &str,
+    operation: McpOperation,
+    arguments: &Map<String, Value>,
+) -> Map<String, Value> {
+    match operation {
+        McpOperation::Create => extract_create_data(table_name, arguments),
+        McpOperation::Update => extract_update_data(arguments),
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 /// The owners a create of an incident or an alert starts with, as the create's misc data
@@ -1934,12 +1874,13 @@ impl InMemoryMcpBackend {
             return Err("Read-only credentials cannot execute mutating tools.".to_string());
         }
         if !tool.required_permissions.is_empty() && !ctx.permissions.is_empty() {
-            let allowed = ctx.permissions.contains("ProjectOwner")
-                || ctx.permissions.contains("ProjectAdmin")
-                || tool
-                    .required_permissions
-                    .iter()
-                    .any(|p| ctx.permissions.contains(p));
+            let holds = |name: &str| {
+                let mut rows = ctx.permissions.iter();
+                rows.any(|row| row.is_allow_row() && row.permission == name)
+            };
+            let allowed = holds("ProjectOwner")
+                || holds("ProjectAdmin")
+                || tool.required_permissions.iter().any(|p| holds(p));
             if !allowed {
                 return Err(format!(
                     "Insufficient RBAC permissions to invoke '{}'.",
@@ -1962,13 +1903,23 @@ impl McpToolBackend for InMemoryMcpBackend {
     ) -> Result<Value, String> {
         Self::enforce_rbac(tool, ctx)?;
 
-        // Always-Ask Data Security writes guard
+        // What a person is asked before, in every mode (always_ask)
         if let Some(ref table_name) = tool.table_name {
-            let written = match tool.operation {
-                McpOperation::Create => extract_create_data(table_name, arguments),
-                _ => extract_update_data(arguments),
-            };
-            check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
+            let stored = ctx
+                .project_id
+                .clone()
+                .zip(arguments.get("id").and_then(Value::as_str))
+                .and_then(|(project, id)| {
+                    let records = self.records.read();
+                    let record = records.get(&(project, table_name.clone()))?.get(id)?;
+                    record.as_object().cloned()
+                });
+            let written = extract_written(table_name, tool.operation, arguments);
+            let found =
+                find_always_ask_changes(table_name, tool.operation, &written, stored.as_ref());
+            if let Some(each) = found.first() {
+                return Err(asks_in_every_mode_refusal(each.change, &tool.name, None));
+            }
         }
 
         // Built-in discovery & meta tools

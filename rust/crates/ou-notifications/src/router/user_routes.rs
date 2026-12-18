@@ -14,6 +14,10 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_security::{
+    SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
+};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -40,12 +44,13 @@ use crate::email_settings::{js_text, project_smtp_config_to_email_server, MailTr
 use crate::email_templates::EmailEnvelope;
 use crate::messaging_push::PushDeliveryLevel;
 use crate::push_support::{
-    build_expo_push_client, send_push_to_device, DevicePushMessage, DEFAULT_VAPID_SUBJECT,
+    build_expo_push_client, push_failure_reason, send_push_to_device, DevicePushMessage,
+    DEFAULT_VAPID_SUBJECT,
 };
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
-    build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
-    GatewayPayloadInput, TwilioClient, TwimlStep,
+    build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
 use chrono::Utc;
 
@@ -529,6 +534,16 @@ pub(crate) async fn handle_server_test_sms(
     send_server_test_sms(&state, &phone).await
 }
 
+/// Counts a server test SMS or call, or a test push to one device, for OneUptime Health >
+/// Delivery: Node sent each through the senders a real one goes through
+/// (`ServerTestSendService`), which counted it as one of the server's own settings, sent or
+/// failed with its provider's code. One that is not set up is answered before any is sent.
+fn count_server_test(channel: DeliveryChannel, went_out: bool, failure_reason: Option<String>) {
+    let mut dispatch = DeliveryDispatch::start(channel);
+    dispatch.set_failure_reason(failure_reason);
+    dispatch.end_as_sent(went_out);
+}
+
 async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Response {
     // 1. Check GlobalConfig/env unified server telephony config when data_store is attached.
     let server_cfg = match &state.data_store {
@@ -545,6 +560,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
                 .await
             {
                 Ok(_) => {
+                    count_server_test(DeliveryChannel::Sms, true, None);
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::success(
@@ -555,6 +571,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
                     server_test_answer("SMS", "accepted", to, Some(provider_name), None)
                 }
                 Err(err) => {
+                    count_server_test(DeliveryChannel::Sms, false, telephony_failure_reason(&err));
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -590,6 +607,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
             });
             let outcome = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
             if outcome.delivered {
+                count_server_test(DeliveryChannel::Sms, true, None);
                 if let Some(store) = &state.data_store {
                     let _ = store
                         .record_server_sending_health(&ServerSendingOutcome::success(
@@ -605,6 +623,13 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
                     None,
                 );
             }
+            count_server_test(
+                DeliveryChannel::Sms,
+                false,
+                outcome
+                    .status_code
+                    .and_then(ou_delivery_ledger::reason::of_http_status),
+            );
             let reason = if outcome.message.trim().is_empty() {
                 "Gateway refused the test SMS.".to_owned()
             } else {
@@ -647,6 +672,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
     };
     match twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await {
         Ok(_) => {
+            count_server_test(DeliveryChannel::Sms, true, None);
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::success(
@@ -657,6 +683,7 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
             server_test_answer("SMS", "accepted", to, Some("Twilio"), None)
         }
         Err(err) => {
+            count_server_test(DeliveryChannel::Sms, false, telephony_failure_reason(&err));
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -729,6 +756,7 @@ async fn send_server_test_call(
                 .await
             {
                 Ok(_) => {
+                    count_server_test(DeliveryChannel::Call, true, None);
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::success(
@@ -739,6 +767,7 @@ async fn send_server_test_call(
                     server_test_answer("Call", "accepted", to, Some(provider_name), None)
                 }
                 Err(err) => {
+                    count_server_test(DeliveryChannel::Call, false, telephony_failure_reason(&err));
                     if let Some(store) = &state.data_store {
                         let _ = store
                             .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -774,6 +803,7 @@ async fn send_server_test_call(
             });
             let outcome = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
             if outcome.delivered {
+                count_server_test(DeliveryChannel::Call, true, None);
                 if let Some(store) = &state.data_store {
                     let _ = store
                         .record_server_sending_health(&ServerSendingOutcome::success(
@@ -789,6 +819,13 @@ async fn send_server_test_call(
                     None,
                 );
             }
+            count_server_test(
+                DeliveryChannel::Call,
+                false,
+                outcome
+                    .status_code
+                    .and_then(ou_delivery_ledger::reason::of_http_status),
+            );
             let reason = if outcome.message.trim().is_empty() {
                 "Gateway refused the test call.".to_owned()
             } else {
@@ -840,6 +877,7 @@ async fn send_server_test_call(
         .await
     {
         Ok(_) => {
+            count_server_test(DeliveryChannel::Call, true, None);
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::success(
@@ -850,6 +888,7 @@ async fn send_server_test_call(
             server_test_answer("Call", "accepted", to, Some("Twilio"), None)
         }
         Err(err) => {
+            count_server_test(DeliveryChannel::Call, false, telephony_failure_reason(&err));
             if let Some(store) = &state.data_store {
                 let _ = store
                     .record_server_sending_health(&ServerSendingOutcome::failure(
@@ -966,6 +1005,11 @@ pub(crate) async fn handle_server_test_push(
             &state.webhook_ssrf_policy,
         )
         .await;
+        count_server_test(
+            DeliveryChannel::Push,
+            outcome.accepted,
+            push_failure_reason(&outcome),
+        );
         if provider_used.is_none() {
             provider_used = Some(outcome.provider_label);
         }
@@ -2191,6 +2235,14 @@ pub(crate) async fn handle_subscriber_preview(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    // A preview renders an email per page: bounded per person
+    // (`SubscriberNotificationPreviewRateLimit`).
+    let limit = SubscriberNotificationPreviewRateLimit::new(Arc::clone(
+        &state.verification_rate_limit_store,
+    ));
+    if let Some(refusal) = limit.enforce(Some(&caller.user_id)).await {
+        return refusal;
+    }
 
     let parsed = match parse_preview_request(&body) {
         Ok(p) => p,
@@ -2295,6 +2347,14 @@ pub(crate) async fn handle_subscriber_preview_send_test(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    // Test emails a person sends themselves, bounded per person
+    // (`SubscriberNotificationTestSendRateLimit`).
+    let limit = SubscriberNotificationTestSendRateLimit::new(Arc::clone(
+        &state.verification_rate_limit_store,
+    ));
+    if let Some(refusal) = limit.enforce(Some(&caller.user_id)).await {
+        return refusal;
+    }
 
     let Some(status_page_id) = read_str_field(&body, &["statusPageId", "status_page_id"]) else {
         return answers::exception_answer(

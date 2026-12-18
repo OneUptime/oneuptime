@@ -8,8 +8,13 @@
 //! - with it, a code fix's pull request opened (`openFixPullRequest`), a review posted on a
 //!   pull request (`createPullRequestReview`), and an issue or pull request read with its
 //!   changed files and comments ([`conversation`]);
+//! - a fix pull request's state and CI, read with a token minted for its whole installation
+//!   ([`pull_request_sync`]);
 //! - a comment posted or edited, and a reaction, in an issue or pull request's conversation
-//!   ([`replies`]).
+//!   ([`replies`]);
+//! - a repository's branches and the text of its files ([`code`]), and people and teams asked
+//!   to review a pull request ([`reviewers`]);
+//! - what a commit's failing checks said, with the logs of their jobs ([`failing_checks`]).
 //!
 //! Nothing here answers for GitHub: what GitHub refuses, or does not answer, fails the call
 //! with what it said.
@@ -23,8 +28,15 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
+pub mod check_runs;
+pub mod code;
+pub mod commits;
 pub mod conversation;
+pub mod failing_checks;
+pub mod pull_request_lessons;
+pub mod pull_request_sync;
 pub mod replies;
+pub mod reviewers;
 
 /// GitHub's REST API.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
@@ -202,8 +214,47 @@ impl Answer {
 /// A token GitHub minted, or the description of why it could not for what was named
 /// (HTTP 422: a repository the installation does not know by that name).
 enum Minted {
-    Token(String),
+    Token(InstallationToken),
     Unprocessable(String),
+}
+
+/// A token of an installation, as GitHub minted it: the token, and when GitHub ends it
+/// (an hour on). The token is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InstallationToken {
+    /// The token.
+    pub token: String,
+    /// When GitHub ends it, as GitHub said (`expires_at`), when it said.
+    pub expires_at: Option<String>,
+}
+
+impl fmt::Debug for InstallationToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstallationToken")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// GitHub's own slug rule, applied to an App's display name (`slugifyAppName`): lower case,
+/// every run of other characters than letters and digits one hyphen, none at the ends. None
+/// for a name that says nothing.
+pub fn slugify_app_name(name: &str) -> Option<String> {
+    let mut slug = String::new();
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    (!slug.is_empty()).then(|| slug.to_string())
+}
+
+/// The login GitHub attributes the App's own comments to (`toBotLogin`).
+pub fn bot_login(app_slug: &str) -> String {
+    format!("{}[bot]", app_slug.to_lowercase())
 }
 
 /// The OneUptime GitHub App, as this server signs and asks as it.
@@ -259,6 +310,33 @@ impl GitHubApp {
     pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
         self.api_base = api_base.into().trim_end_matches('/').to_string();
         self
+    }
+
+    /// The name GitHub knows the App by (`GET /app`'s `slug`): what people type after the
+    /// "@", and what its bot login is named after. Asked of GitHub rather than read from
+    /// `GITHUB_APP_NAME`, which holds the App's display name.
+    pub async fn read_slug(&self) -> Result<Option<String>, GitHubAppError> {
+        let jwt = self.app_jwt()?;
+        let answer = self
+            .send(
+                self.http()?
+                    .get(format!("{}/app", self.api_base))
+                    .bearer_auth(jwt),
+                "OneUptime asked GitHub for its GitHub App's name, and",
+            )
+            .await?;
+        if !answer.is_success() {
+            return Err(GitHubAppError::Failed(format!(
+                "GitHub did not answer the GitHub App's name. {}",
+                answer.describe()
+            )));
+        }
+        Ok(answer
+            .body
+            .get("slug")
+            .and_then(Value::as_str)
+            .filter(|slug| !slug.is_empty())
+            .map(str::to_string))
     }
 
     fn http(&self) -> Result<&reqwest::Client, GitHubAppError> {
@@ -345,12 +423,23 @@ impl GitHubApp {
                 answer.describe()
             )));
         }
+        let expires_at = answer
+            .body
+            .get("expires_at")
+            .and_then(Value::as_str)
+            .filter(|at| !at.is_empty())
+            .map(str::to_string);
         answer
             .body
             .get("token")
             .and_then(Value::as_str)
             .filter(|token| !token.is_empty())
-            .map(|token| Minted::Token(token.to_string()))
+            .map(|token| {
+                Minted::Token(InstallationToken {
+                    token: token.to_string(),
+                    expires_at: expires_at.clone(),
+                })
+            })
             .ok_or_else(|| {
                 GitHubAppError::Failed(format!(
                     "GitHub answered no token for installation {installation_id}."
@@ -370,6 +459,25 @@ impl GitHubApp {
         repository_name: &str,
         permissions: &[(&str, &str)],
     ) -> Result<String, GitHubAppError> {
+        self.repository_access_token(
+            installation_id,
+            organization_name,
+            repository_name,
+            permissions,
+        )
+        .await
+        .map(|minted| minted.token)
+    }
+
+    /// [`Self::repository_token`], with when GitHub ends it (`getRepositoryAccessToken`'s
+    /// `GitHubInstallationToken`): what a Runner is handed to push a fix's branch with.
+    pub async fn repository_access_token(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+        permissions: &[(&str, &str)],
+    ) -> Result<InstallationToken, GitHubAppError> {
         let permissions: Map<String, Value> = permissions
             .iter()
             .map(|(name, access)| ((*name).to_string(), json!(access)))
@@ -413,7 +521,7 @@ impl GitHubApp {
     ) -> Result<Option<i64>, GitHubAppError> {
         let request = json!({ "permissions": { "metadata": "read" } });
         let token = match self.mint(installation_id, &request).await? {
-            Minted::Token(token) => token,
+            Minted::Token(minted) => minted.token,
             Minted::Unprocessable(_) => return Ok(None),
         };
         let url = format!(

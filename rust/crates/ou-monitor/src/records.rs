@@ -2057,7 +2057,7 @@ impl MonitorRecords {
             } else {
                 ("Scheduled", "Scheduled for execution.", true)
             };
-            sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+            let scheduled = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
                 .bind(Uuid::new_v4())
                 .bind(project_id)
                 .bind(policy_id)
@@ -2067,7 +2067,13 @@ impl MonitorRecords {
                 .bind(kind.notification_event_type())
                 .bind(schedule_now)
                 .execute(&self.pool)
-                .await?;
+                .await;
+            if scheduled.is_err() {
+                // A run that never started pages nobody: counted for OneUptime Health >
+                // Delivery and Admin Health (`OnCallPolicyStartFailures.report`).
+                ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
+            }
+            scheduled?;
         }
 
         Ok(())

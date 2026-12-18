@@ -332,9 +332,6 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
 
         // Configure full status page switches on PG.
         let pool = store.pg_pool().ok_or("expected pg pool")?.clone();
-        for statement in include_str!("../../ou-db-pg/migrations/1809353779301-AddIncidentSeverityHistory.sql").split(";").map(str::trim).filter(|s| !s.is_empty()) {
-            sqlx::query(sqlx::AssertSqlSafe(statement)).execute(&pool).await?;
-        }
         sqlx::query(
             r#"UPDATE "StatusPage"
                SET "showIncidentsOnStatusPage" = true,
@@ -899,6 +896,58 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         assert_eq!(ov["episodePublicNotes"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["scheduledMaintenanceEvents"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["scheduledMaintenanceEvents"][0]["_id"], sm_shown);
+        // The uptime history names an episode's incidents while the page shows them there,
+        let titles = |overview: &Value| -> Vec<String> {
+            overview["timelineIncidents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|incident| incident["title"].as_str().map(str::to_string))
+                .collect()
+        };
+        assert!(titles(&ov).contains(&"API Outage".to_string()), "{:?}", titles(&ov));
+        assert_eq!(ov["timelineEpisodes"], json!([]));
+        // the episode in their place while it hides them, and only episodes on a page that
+        // shows no incidents: when and where, and never which incident it was.
+        for (column, left) in [
+            ("showRelatedIncidentsOnEpisodes", vec!["Hidden PM Incident".to_string()]),
+            ("showIncidentsOnStatusPage", Vec::new()),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "StatusPage" SET "{column}" = false WHERE "_id" = $1::uuid"#
+            )))
+            .bind(&page_id)
+            .execute(&pool)
+            .await?;
+            let hiding = send(
+                &router,
+                Method::GET,
+                &format!("/api/status-page/overview/{page_id}"),
+                &[],
+                None,
+            )
+            .await?
+            .json()?;
+            assert_eq!(titles(&hiding), left, "{column}");
+            let episodes = hiding["timelineEpisodes"].as_array().ok_or("episodes")?;
+            assert_eq!(episodes.len(), 1, "{column}");
+            assert_eq!(episodes[0]["_id"], ep_id, "{column}");
+            assert!(episodes[0]["title"].is_string() && episodes[0]["incidentSeverity"].is_object());
+            let of_episode = episodes[0]["incidents"].as_array().ok_or("incidents")?;
+            assert!(!of_episode.is_empty(), "{column}");
+            for incident in of_episode {
+                assert!(incident["declaredAt"].is_object() || incident["declaredAt"].is_string());
+                assert_eq!(incident["monitors"], json!([{ "_id": mon_id }]));
+                assert!(incident.get("_id").is_none() && incident.get("title").is_none());
+            }
+        }
+        sqlx::query(
+            r#"UPDATE "StatusPage" SET "showRelatedIncidentsOnEpisodes" = true,
+                   "showIncidentsOnStatusPage" = true WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&page_id)
+        .execute(&pool)
+        .await?;
 
         // 2. INCIDENTS list & item routes: postmortem stripping, monitor narrowing, partOfEpisodes.
         let inc_list = send(
@@ -1207,6 +1256,55 @@ async fn a_status_page_read_in_british_columbia_starts_its_days_at_its_midnight(
                 ),
             ]
         );
+        Ok(())
+    })
+    .await
+}
+
+/// "Show history in days" takes any number, such as 999999999 for "for ever": the page shows all
+/// there is.
+#[tokio::test]
+async fn a_history_of_any_number_of_days_is_shown() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let pool = store.pool().ok_or("a database")?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentHistoryInDays" = $2, "showEpisodeHistoryInDays" = $2,
+                   "showAnnouncementHistoryInDays" = $2, "showScheduledEventHistoryInDays" = $2,
+                   "showUptimeHistoryInDays" = $2, "reportDataInDays" = $2,
+                   "showIncidentsOnStatusPage" = TRUE, "showEpisodesOnStatusPage" = TRUE
+               WHERE _id = $1"#,
+        )
+        .bind(Uuid::parse_str(&world.page)?)
+        .bind(i32::MAX)
+        .execute(pool)
+        .await?;
+
+        for list in [
+            "overview",
+            "incidents",
+            "episodes",
+            "announcements",
+            "scheduled-maintenance-events",
+        ] {
+            let uri = format!("/api/status-page/{list}/{}", world.page);
+            let answer = send(&router, Method::POST, &uri, &[], None).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{list}");
+            if list == "announcements" {
+                let titles: Vec<Value> = answer.json()?["announcements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|announcement| announcement["title"].clone())
+                    .collect();
+                assert_eq!(titles, ["Maintenance window moved", "Old news"]);
+            }
+        }
+        // What the page's summary, badges and feeds are made from.
+        store.status_page_content(&world.page).await?;
         Ok(())
     })
     .await

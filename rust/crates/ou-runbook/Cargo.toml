@@ -18,12 +18,23 @@ http.workspace = true
 hyper.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
+# GitLab's, Forgejo's and Gitea's APIs, through the egress guard: a fix's merge or pull
+# request on a Git server only this Runner reaches is opened here, as Node's Runner opened it.
+ou-code-host.workspace = true
+# What an AI command's output is stored as: its credentials masked by the rules Node's
+# KubectlOutputRedactor and ResourceOutputRedactor applied before RunnerJobService stored it.
+ou-command-redaction.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+# What a Database Agent says of Data Observability in its posture, read as it writes it.
+ou-database-agent.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
+ou-markdown.workspace = true
+ou-resource-policy.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-security.workspace = true
@@ -43,7 +54,10 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 futures.workspace = true
+ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

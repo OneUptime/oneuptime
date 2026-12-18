@@ -24,14 +24,19 @@ use ou_db_pg::{
 };
 use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
+use ou_domain_core::network_alert_policy_engine::{
+    MonitorPlanCheck, PolicyEngine, PolicyRunContext,
+};
+use ou_domain_core::network_controller_device_add::PgPersonProps;
+use ou_domain_core::network_import::runner::{ImportRunner, RunnerTiming};
 use ou_domain_core::network_parity::{
-    backfill_missing_site_materialized_paths, recompute_network_site_rollup,
-    register_network_hooks, requeue_recurring_discovery_scans, sync_network_alert_policy,
+    backfill_missing_site_materialized_paths, register_network_hooks,
     DELETE_EMPTY_SITES_REFUSED_MESSAGE,
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::{or_skip, TestClickHouseDatabase};
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -70,6 +75,19 @@ async fn send_json(
     Ok((status, val))
 }
 
+/// The worker's stores on `pool`, as the requeue job reads and writes through them.
+fn requeue_deps(pool: &PgPool) -> ou_workers::ExecutorDeps {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    ou_workers::ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(ou_cache::LocalCacheBackend::new(16)),
+    )
+}
+
 async fn insert_project_and_users(
     pool: &PgPool,
     project_id: Uuid,
@@ -100,6 +118,39 @@ async fn insert_project_and_users(
         .execute(pool)
         .await?;
     }
+    Ok(())
+}
+
+/// Makes `user_id` an owner of `project_id` in Node's membership rows, which the jobs that act
+/// as a person read (the routes here ask the in-memory resolver).
+async fn make_project_member(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> TestResult {
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Owners', $3)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("owners-{team_id}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission", "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', false)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -152,6 +203,8 @@ async fn build_live_app(
                 UserPermission::allow("ReadNetworkDeviceDiscoveryScan"),
                 UserPermission::allow("ReadNetworkEndpoint"),
                 UserPermission::allow("ReadHost"),
+                // A host's cloud machine is read as its reader, as Node's `vmOfHost` reads it.
+                UserPermission::allow("ReadCloudResource"),
             ],
         ),
     ] {
@@ -704,7 +757,11 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "cloud-machine failed: {machine_json}");
-    assert_eq!(machine_json["machine"]["_id"], aws_cr_id.to_string());
+    assert_eq!(
+        machine_json["machine"]["cloudResourceId"],
+        aws_cr_id.to_string()
+    );
+    assert_eq!(machine_json["machine"]["instanceId"], "i-0abc123456");
 
     let (st, of_cr_json) = send_json(
         &app,
@@ -716,7 +773,7 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "of-cloud-resource failed: {of_cr_json}");
-    assert_eq!(of_cr_json["host"]["id"], aws_host_id.to_string());
+    assert_eq!(of_cr_json["host"]["hostId"], aws_host_id.to_string());
 
     // -----------------------------------------------------------------------
     // 4. #14156 — Live ClickHouse LogItemV3 HostLogSession lines (GET & POST)
@@ -912,13 +969,22 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     assert_eq!(cleared_serial, None);
 
     // -----------------------------------------------------------------------
-    // 6. #14156 — Discovery import retry creates new Queued row with retryOfImportId
+    // 6. #14156 — Discovery import retry queues a new import of the hosts that failed, with
+    //    retryOfImportId, for the import job to run (Node's `DiscoveryImportRunner.retry`)
     // -----------------------------------------------------------------------
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let orig_import = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "NetworkDeviceDiscoveryImport" ("_id", "projectId", "status",
            "hosts", "results", "progress", "settings", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, 'Completed', '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, 1, now(), now())"#,
+           VALUES ($1, $2, 'Completed',
+             '[{"ipAddress": "10.9.0.1"}, {"ipAddress": "10.9.0.2"}]'::jsonb,
+             '[{"ipAddress": "10.9.0.1", "name": "core-1", "isPingOnly": false, "device": "Created", "monitor": "NotRequested"},
+               {"ipAddress": "10.9.0.2", "name": "core-2", "isPingOnly": false, "device": "Failed",
+                "deviceError": "The probe could not reach it.", "monitor": "NotRequested"}]'::jsonb,
+             '{}'::jsonb, '{"alerting": "None"}'::jsonb, 1, now(), now())"#,
     )
     .bind(orig_import)
     .bind(project_id)
@@ -935,6 +1001,13 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "discovery retry failed: {retry_json}");
+    assert_eq!(retry_json["import"]["status"], "Queued");
+    assert_eq!(
+        retry_json["import"]["retryOfImportId"],
+        orig_import.to_string()
+    );
+    // Only the host that failed is tried again.
+    assert_eq!(retry_json["import"]["progress"]["hosts"], 1);
     let new_import_id = Uuid::parse_str(
         retry_json["import"]["id"]
             .as_str()
@@ -942,15 +1015,50 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     )?;
     assert_ne!(new_import_id, orig_import);
     let pg_retry = sqlx::query(
-        r#"SELECT "status", "retryOfImportId" FROM "NetworkDeviceDiscoveryImport" WHERE "_id" = $1"#,
+        r#"SELECT "status", "retryOfImportId", "hosts" FROM "NetworkDeviceDiscoveryImport" WHERE "_id" = $1"#,
     )
     .bind(new_import_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(pg_retry.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(pg_retry.try_get::<String, _>("status")?, "Queued");
     assert_eq!(
         pg_retry.try_get::<Option<Uuid>, _>("retryOfImportId")?,
         Some(orig_import)
+    );
+    let retried_hosts: Value = pg_retry.try_get("hosts")?;
+    assert_eq!(retried_hosts[0]["ipAddress"], "10.9.0.2");
+    let queued_jobs: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "ou_jobs"
+           WHERE "payload" ->> 'jobName' = 'NetworkDeviceDiscovery:RunDiscoveryImports'
+             AND "payload" -> 'data' ->> 'projectId' = $1"#,
+    )
+    .bind(project_id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued_jobs, 1, "the retry queues the project's import job");
+
+    // Once the retry has imported its one host, there is nothing left to try again.
+    sqlx::query(
+        r#"UPDATE "NetworkDeviceDiscoveryImport" SET "status" = 'Completed',
+             "results" = '[{"ipAddress": "10.9.0.2", "name": "core-2", "isPingOnly": false, "device": "Created", "monitor": "NotRequested"}]'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(new_import_id)
+    .execute(&pool)
+    .await?;
+    let (st, nothing_json) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/network-device-discovery-import/import/{new_import_id}/retry"),
+        owner_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{nothing_json}");
+    assert_eq!(
+        nothing_json["message"],
+        "Every host of this import was imported, so there is nothing to try again."
     );
 
     Ok(())
@@ -960,6 +1068,10 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
 async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecycle_pg(
 ) -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+    // The job queue a status change's follow-up job is queued in, as the server has it.
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
 
     let project_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
@@ -1230,7 +1342,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     sqlx::query(
         r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType",
            "monitoringInterval", "monitorSteps", "version")
-           VALUES ($1, $2, 'Ping Reachability', $3, 'Ping', '*/5 * * * *', $4, 1)"#,
+           VALUES ($1, $2, 'Device Health', $3, 'Network Device', '*/5 * * * *', $4, 1)"#,
     )
     .bind(tpl_id)
     .bind(project_id)
@@ -1241,7 +1353,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
             "defaultMonitorStatusId": op_status.to_string(),
             "monitorStepsInstanceArray": [{
                 "_type": "MonitorStep",
-                "value": { "id": "step-1", "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } }
+                "value": { "id": "step-1", "networkDeviceMonitor": { "networkDeviceId": "template" } }
             }]
         }
     }))
@@ -1261,12 +1373,32 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     .execute(&pool)
     .await?;
 
-    let sync_res = sync_network_alert_policy(&pool, policy_id).await?;
+    // The records' service with the monitors' hooks, as the server's is: the policy's
+    // monitors are made through the monitors' own create.
+    let mut engine_hooks = ou_db_pg::PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(&mut engine_hooks, &ou_model_hooks::ModelHookDeps::new())?;
+    let engine_service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: engine_hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let plans = MonitorPlanCheck::off();
+    let mut run = PolicyRunContext::new(project_id);
+    let sync_res = PolicyEngine::new(&engine_service, &pool, &plans)
+        .sync_policy(policy_id, &mut run)
+        .await?
+        .ok_or("the policy syncs")?;
     assert_eq!(
         sync_res.covered_devices, 1,
         "only root_site_id device matches"
     );
-    assert_eq!(sync_res.monitors_created, 1);
+    assert_eq!(
+        sync_res.monitors_created, 1,
+        "the policy's monitor is made: {:?} {:?}",
+        sync_res.error, run.failures
+    );
 
     let covered: i32 = sqlx::query_scalar(
         r#"SELECT "coveredDeviceCount" FROM "NetworkAlertPolicy" WHERE "_id" = $1"#,
@@ -1288,7 +1420,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
 
     // -----------------------------------------------------------------------
     // 5. #14433 + #14429 — MonitorStatusTimelineEngine status change triggers:
-    //    MonitorFeed, WorkflowLog + queue, FollowUpStatusChanges job,
+    //    WorkflowLog + queue, FollowUpStatusChanges job (the feed item),
     //    NetworkDevice.currentMonitorStatusId, NetworkSite rollup + Site Alert!
     // -----------------------------------------------------------------------
     let wf_id = Uuid::new_v4();
@@ -1324,18 +1456,17 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     )
     .await?;
 
-    // Verify MonitorFeed row written
-    let feed_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "MonitorFeed"
-           WHERE "monitorId" = $1 AND "monitorFeedEventType" = 'MonitorStatusUpdated'"#,
+    // The status change's follow-up job is queued, to file its feed item and post it to
+    // the monitor's channels (`MonitorStatusTimeline:FollowUpStatusChanges`).
+    let follow_up: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT payload FROM "ou_jobs"
+           WHERE payload->>'jobName' = 'MonitorStatusTimeline:FollowUpStatusChanges'
+             AND payload->'data'->>'monitorId' = $1"#,
     )
-    .bind(policy_monitor_id)
+    .bind(policy_monitor_id.to_string())
     .fetch_one(&pool)
     .await?;
-    assert!(
-        feed_count >= 1,
-        "MonitorFeed row must be written on status change"
-    );
+    assert!(follow_up["data"]["monitorStatusTimelineId"].is_string());
 
     // Verify WorkflowLog created for listening workflow
     let wf_log_count: i64 = sqlx::query_scalar(
@@ -1350,7 +1481,9 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         "Workflow must be triggered on monitor status change"
     );
 
-    // Verify NetworkDevice.currentMonitorStatusId updated AND NetworkSite rolled up + site alert opened!
+    // The device takes its monitor's stamp, and its site and every site above it are made due
+    // for the project's rollup job, which is queued (Node's requestRollupsForSitesAndAncestors);
+    // the rollup itself is pinned by tests/infra_jobs/site_rollups.rs.
     let dev_status: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
     )
@@ -1358,52 +1491,13 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     .fetch_one(&pool)
     .await?;
     assert_eq!(dev_status, Some(down_status));
-
-    let site_row = sqlx::query(
-        r#"SELECT "currentMonitorStatusId", "currentActiveAlertId", "nextRollupDueAt" IS NOT NULL AS "hasDue"
-           FROM "NetworkSite" WHERE "_id" = $1"#,
+    let is_due: bool = sqlx::query_scalar(
+        r#"SELECT "nextRollupDueAt" <= now() FROM "NetworkSite" WHERE "_id" = $1"#,
     )
     .bind(root_site_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(
-        site_row.try_get::<Option<Uuid>, _>("currentMonitorStatusId")?,
-        Some(down_status)
-    );
-    assert!(site_row.try_get::<bool, _>("hasDue")?);
-    let site_alert_id = site_row
-        .try_get::<Option<Uuid>, _>("currentActiveAlertId")?
-        .ok_or("expected unhealthy site alert to open")?;
-    let site_alert_title: String =
-        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "_id" = $1"#)
-            .bind(site_alert_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(site_alert_title, "Network site Region East is Offline");
-
-    // Recovering monitor back to Operational resolves the site alert!
-    MonitorStatusTimelineEngine::record_status_change(
-        &domain_state,
-        RecordMonitorStatusInput {
-            project_id: project_id.to_string(),
-            monitor_id: policy_monitor_id.to_string(),
-            monitor_status_id: op_status.to_string(),
-            is_operational: true,
-            is_monitoring_off: false,
-            starts_at_ms: Utc::now().timestamp_millis() + 1000,
-            state_change_log: Some(json!({ "isOnline": true })),
-            root_cause: Some("Ping recovered.".to_string()),
-            is_owner_notified: true,
-        },
-    )
-    .await?;
-    let _ = recompute_network_site_rollup(&pool, project_id, root_site_id).await?;
-    let cleared_alert: Option<Uuid> =
-        sqlx::query_scalar(r#"SELECT "currentActiveAlertId" FROM "NetworkSite" WHERE "_id" = $1"#)
-            .bind(root_site_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(cleared_alert, None, "site alert must clear on recovery");
+    assert!(is_due, "the device's site is due for its rollup");
 
     // -----------------------------------------------------------------------
     // 6. #14429 — Discovery scan run, recurring scan requeue, naming rules,
@@ -1438,14 +1532,14 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     .execute(&pool)
     .await?;
 
-    // Preview scan uses saved naming rules!
+    // The preview of the hosts a person picked names them by the saved naming rules.
     let (st, prev_json) = send_json(
         &app,
         Method::POST,
         "/api/network-device-naming/preview-scan",
         owner_token,
         project_id,
-        Some(json!({ "scanId": scan_id })),
+        Some(json!({ "scanId": scan_id, "ipAddresses": ["10.20.0.55"] })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "preview-scan: {prev_json}");
@@ -1453,19 +1547,58 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     assert_eq!(prev_json["items"][0]["name"], "east-edge-nyc-55");
     assert_eq!(prev_json["items"][0]["outcome"], "Named");
 
-    // Start discovery import creates real NetworkDevice named by rule!
+    // The import is queued for its job, which creates the NetworkDevice named by the rule as
+    // the person who asked (Node's `DiscoveryImportRunner`).
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let (st, imp_json) = send_json(
         &app,
         Method::POST,
         "/api/network-device-discovery-import/start",
         owner_token,
         project_id,
-        Some(json!({ "scanId": scan_id, "settings": { "alerting": "None" } })),
+        Some(json!({
+            "scanId": scan_id,
+            "ipAddresses": ["10.20.0.55"],
+            "settings": { "alerting": "None" },
+        })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "discovery import start: {imp_json}");
-    assert_eq!(imp_json["import"]["status"], "Completed");
-    assert_eq!(imp_json["import"]["progress"]["devicesCreated"], 1);
+    assert_eq!(imp_json["import"]["status"], "Queued");
+    let import_id = Uuid::parse_str(imp_json["import"]["id"].as_str().ok_or("no import id")?)?;
+    make_project_member(&pool, project_id, owner_id).await?;
+    // The job's records' service, with the server's hooks.
+    let mut import_hooks = PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(&mut import_hooks, &ou_model_hooks::ModelHookDeps::new())?;
+    register_network_hooks(&mut import_hooks)?;
+    let import_service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: import_hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let person = PgPersonProps::new(pool.clone(), &ou_config::EnvSource::default(), false);
+    let ran = ImportRunner {
+        service: &import_service,
+        pool: &pool,
+        plans: &MonitorPlanCheck::off(),
+        person: &person,
+        timing: RunnerTiming::default(),
+    }
+    .run_project(project_id, &JobDeadline::none())
+    .await?;
+    assert_eq!(ran, 1);
+    let (status, devices_created): (String, Option<i64>) = sqlx::query_as(
+        r#"SELECT "status", ("progress" ->> 'devicesCreated')::bigint
+           FROM "NetworkDeviceDiscoveryImport" WHERE "_id" = $1"#,
+    )
+    .bind(import_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((status.as_str(), devices_created), ("Completed", Some(1)));
 
     let imported_dev_id: Uuid = sqlx::query_scalar(
         r#"SELECT "_id" FROM "NetworkDevice"
@@ -1550,8 +1683,9 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     assert_eq!(lrule_res["labelsAttached"], 1);
 
     // Recurring scan requeue + manual scan run both flip status to Pending!
-    let requeued = requeue_recurring_discovery_scans(&pool).await?;
-    assert!(requeued >= 1);
+    let requeued =
+        ou_domain_core::infra_jobs::discovery_scans::run(&requeue_deps(&pool), Utc::now()).await?;
+    assert!(requeued.requeued >= 1);
     let scan_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "NetworkDeviceDiscoveryScan" WHERE "_id" = $1"#)
             .bind(scan_id)
@@ -1679,5 +1813,441 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         "disabling monitor must auto-resolve its open auto-resolvable alert"
     );
 
+    Ok(())
+}
+
+/// The add-devices route asks as Node's does: a probe the project may not use and a connection
+/// of another project are refused, the ask is recorded on the connection, queued, with its
+/// job, and another ask while it is under way is refused.
+#[tokio::test]
+async fn adding_a_connections_devices_records_the_ask_and_queues_its_job_pg() -> TestResult {
+    let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let (project_id, owner_id, viewer_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    insert_project_and_users(&pool, project_id, owner_id, viewer_id).await?;
+    let other_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Elsewhere', $2, 1)"#,
+    )
+    .bind(other_project)
+    .bind(format!("elsewhere-{other_project}"))
+    .execute(&pool)
+    .await?;
+    let connection = |project: Uuid| {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "NetworkControllerConnection" ("projectId", "name", "provider", "config",
+                 "secrets", "isEnabled", "version")
+               VALUES ($1, 'Meraki', 'meraki', '{"region":"global","organizationId":"549236"}'::jsonb,
+                 '{"apiKey":"0123456789abcdef0123456789abcdef01234567"}', true, 1)
+               RETURNING "_id""#,
+        )
+        .bind(project)
+    };
+    let ours = connection(project_id).fetch_one(&pool).await?;
+    let theirs = connection(other_project).fetch_one(&pool).await?;
+    let their_probe: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe" ("version", "projectId", "key", "name", "slug", "probeVersion", "isGlobalProbe")
+           VALUES (1, $1, 'key-' || gen_random_uuid(), 'Their probe', 'probe-' || gen_random_uuid(), '1.0.0', false)
+           RETURNING "_id""#,
+    )
+    .bind(other_project)
+    .fetch_one(&pool)
+    .await?;
+    let (app, owner_jwt, _) =
+        build_live_app(pool.clone(), None, project_id, owner_id, viewer_id).await?;
+    let add =
+        |connection: Uuid| format!("/api/network-controller-connection/{connection}/add-devices");
+
+    let (status, refused) = send_json(
+        &app,
+        Method::POST,
+        &add(ours),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["switch"], "probeId": their_probe.to_string() })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["message"], "Pick a probe of this project, or none.");
+    let (status, refused) = send_json(
+        &app,
+        Method::POST,
+        &add(theirs),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["switch"] })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "You are not authorized to access this project's data."
+    );
+
+    let (status, asked) = send_json(
+        &app,
+        Method::POST,
+        &add(ours),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["camera", "switch"], "groupBySite": false })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let state = &asked["lastDeviceAdd"];
+    assert_eq!(state["status"], "queued");
+    assert_eq!(
+        state["request"],
+        json!({ "productTypes": ["switch", "camera"], "groupBySite": false })
+    );
+    assert_eq!(state["requestedByUserId"], owner_id.to_string());
+    let stored: Value = sqlx::query_scalar(
+        r#"SELECT "lastDeviceAdd" FROM "NetworkControllerConnection" WHERE "_id" = $1"#,
+    )
+    .bind(ours)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(&stored, state);
+    let jobs: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "payload"->>'jobName' FROM "ou_jobs" WHERE "payload"->'data'->>'connectionId' = $1"#,
+    )
+    .bind(ours.to_string())
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(jobs, vec!["NetworkControllerConnection:AddDevices"]);
+
+    let (status, refused) = send_json(
+        &app,
+        Method::POST,
+        &add(ours),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "productTypes": ["switch"] })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "Devices are being added from this connection already. Wait for them to be added, then add more."
+    );
+    Ok(())
+}
+
+/// The naming routes as Node's `NetworkDeviceNamingAPI` answers them (#6619, #13942): a
+/// preview names the hosts a person picked by the saved rules, and says which rule named each
+/// only to someone who may read the rules; the plan lists the devices that do not follow the
+/// rules, counts those that do and renames none; an apply renames the devices a person picked
+/// from the plan, each only while it still has the name they saw, and only in the project.
+#[tokio::test]
+async fn naming_rules_are_previewed_planned_and_applied_as_node_did_pg() -> TestResult {
+    let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let viewer_id = Uuid::new_v4();
+    insert_project_and_users(&pool, project_id, owner_id, viewer_id).await?;
+    let (app, owner_token, viewer_token) =
+        build_live_app(pool.clone(), None, project_id, owner_id, viewer_id).await?;
+    let (owner_token, viewer_token) = (owner_token.as_str(), viewer_token.as_str());
+
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "key", "name", "slug", "probeVersion", "projectId",
+           "isGlobalProbe", "connectionStatus", "version")
+           VALUES ($1, 'probe-key-naming', 'Naming Probe', $2, '1.0.0', $3, FALSE, 'connected', 1)"#,
+    )
+    .bind(probe_id)
+    .bind(format!("probe-{probe_id}"))
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let scan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan" ("_id", "projectId", "probeId", "cidr",
+           "status", "discoveredDevices", "version")
+           VALUES ($1, $2, $3, '10.20.0.0/16', 'Completed', $4, 1)"#,
+    )
+    .bind(scan_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(json!([
+        { "ipAddress": "10.20.0.55", "sysName": "edge-nyc-55", "snmpReachable": true },
+        { "ipAddress": "10.20.0.56", "sysName": "edge-nyc-56", "snmpReachable": true },
+        { "ipAddress": "192.168.9.9", "sysName": "lobby-cam", "snmpReachable": true }
+    ]))
+    .execute(&pool)
+    .await?;
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceNamingRule" ("_id", "projectId", "name", "isEnabled",
+           "priority", "ipMatchTarget", "namePattern", "version")
+           VALUES ($1, $2, 'East Prefix', TRUE, 1, '10.20.0.0/24', 'east-{discoveredName}', 1)"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // A preview of the scan's hosts a person picked.
+    let preview_scan = json!({ "scanId": scan_id, "ipAddresses": ["10.20.0.55", "192.168.9.9"] });
+    let (st, preview) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/preview-scan",
+        owner_token,
+        project_id,
+        Some(preview_scan.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "preview-scan: {preview}");
+    assert_eq!(preview["hasRules"], true);
+    let item = |preview: &Value, key: &str| {
+        preview["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["key"] == key))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let named = item(&preview, "10.20.0.55");
+    assert_eq!(named["discoveredName"], "edge-nyc-55");
+    assert_eq!(named["name"], "east-edge-nyc-55");
+    assert_eq!(named["outcome"], "Named");
+    assert_eq!(named["ruleId"], rule_id.to_string());
+    assert_eq!(named["ruleName"], "East Prefix");
+    assert_eq!(item(&preview, "192.168.9.9")["outcome"], "NoMatchingRule");
+    assert_eq!(preview["items"].as_array().map(Vec::len), Some(2));
+
+    // Someone who may read the scan but not the rules sees the names, not the rules.
+    let (st, redacted) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/preview-scan",
+        viewer_token,
+        project_id,
+        Some(preview_scan),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "viewer preview-scan: {redacted}");
+    let redacted_named = item(&redacted, "10.20.0.55");
+    assert_eq!(redacted_named["name"], "east-edge-nyc-55");
+    assert!(redacted_named.get("ruleId").is_none(), "{redacted_named}");
+    assert!(redacted_named.get("ruleName").is_none(), "{redacted_named}");
+
+    // No host picked: refused in Node's words.
+    let (st, unpicked) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/preview-scan",
+        owner_token,
+        project_id,
+        Some(json!({ "scanId": scan_id })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{unpicked}");
+    assert_eq!(unpicked["message"], "Select the hosts to import.");
+
+    // A preview of devices the Discovered Devices list adds, keyed by their row.
+    let switch_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "hostname", "slug",
+           "isArchived", "version")
+           VALUES ($1, $2, 'core-switch', '10.30.0.1', $3, TRUE, 1)"#,
+    )
+    .bind(switch_id)
+    .bind(project_id)
+    .bind(format!("switch-{switch_id}"))
+    .execute(&pool)
+    .await?;
+    let endpoint_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkEndpoint" ("_id", "projectId", "attachedNetworkDeviceId",
+           "macAddress", "ipAddress", "hostname", "version")
+           VALUES ($1, $2, $3, '02:00:00:00:00:77', '10.20.0.77', 'printer-77', 1)"#,
+    )
+    .bind(endpoint_id)
+    .bind(project_id)
+    .bind(switch_id)
+    .execute(&pool)
+    .await?;
+    let (st, listed) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/preview-discovered-devices",
+        owner_token,
+        project_id,
+        Some(json!({ "endpointIds": [endpoint_id] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "preview-discovered-devices: {listed}");
+    assert_eq!(listed["hasRules"], true);
+    let printer = item(&listed, &format!("endpoint:{endpoint_id}"));
+    assert_eq!(printer["discoveredName"], "printer-77");
+    assert_eq!(printer["name"], "east-printer-77");
+    assert_eq!(printer["outcome"], "Named");
+
+    // The devices already in the project: one the rule renames, one already called what the
+    // rule calls it, one no rule is about; and another project's.
+    let device = |name: &'static str, hostname: &'static str, discovered: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "hostname", "slug",
+                   "discoveredName", "ruleAssignedName", "version")
+                   VALUES ($1, $2, $3, $4, $5, $6,
+                     CASE WHEN $3 LIKE 'east-%' THEN $3 END, 1)"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(name)
+            .bind(hostname)
+            .bind(format!("device-{id}"))
+            .bind(discovered)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+    let renamed_id = device("edge-nyc-60", "10.20.0.60", "edge-nyc-60").await?;
+    let following_id = device("east-edge-nyc-61", "10.20.0.61", "edge-nyc-61").await?;
+    let unruled_id = device("lobby-cam", "192.168.9.10", "lobby-cam").await?;
+    let other_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+           VALUES ($1, 'Other Co', $2, 1)"#,
+    )
+    .bind(other_project)
+    .bind(format!("other-{other_project}"))
+    .execute(&pool)
+    .await?;
+    let elsewhere_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "hostname", "slug",
+           "discoveredName", "version")
+           VALUES ($1, $2, 'other-sw', '10.20.0.70', $3, 'other-sw', 1)"#,
+    )
+    .bind(elsewhere_id)
+    .bind(other_project)
+    .bind(format!("device-{elsewhere_id}"))
+    .execute(&pool)
+    .await?;
+    let names = || {
+        let pool = pool.clone();
+        async move {
+            let mut names: Vec<String> = sqlx::query_scalar(
+                r#"SELECT "name" FROM "NetworkDevice" WHERE "deletedAt" IS NULL ORDER BY "name""#,
+            )
+            .fetch_all(&pool)
+            .await?;
+            names.sort();
+            Ok::<Vec<String>, sqlx::Error>(names)
+        }
+    };
+    let names_before = names().await?;
+
+    let (st, plan) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/plan",
+        owner_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "plan: {plan}");
+    assert_eq!(plan["hasRules"], true);
+    assert_eq!(
+        plan["devicesChecked"], 3,
+        "the archived switch is not planned: {plan}"
+    );
+    assert_eq!(plan["followingCount"], 1);
+    assert_eq!(plan["isTruncated"], false);
+    let planned = |device_id: Uuid| {
+        plan["items"]
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item["deviceId"] == device_id.to_string())
+            })
+            .cloned()
+            .unwrap_or_default()
+    };
+    let rename = planned(renamed_id);
+    assert_eq!(rename["currentName"], "edge-nyc-60");
+    assert_eq!(rename["name"], "east-edge-nyc-60");
+    assert_eq!(rename["outcome"], "Named");
+    assert_eq!(rename["isNamedByPerson"], false);
+    assert_eq!(planned(unruled_id)["outcome"], "NoMatchingRule");
+    assert_eq!(planned(following_id), Value::Null);
+    assert_eq!(names().await?, names_before, "a plan renames nothing");
+
+    // The person picks the rename; another project's device, and one renamed since the plan,
+    // are left alone with the reason.
+    let (st, applied) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/apply",
+        owner_token,
+        project_id,
+        Some(json!({ "renames": [
+            { "deviceId": renamed_id, "fromName": "edge-nyc-60", "toName": "east-edge-nyc-60" },
+            { "deviceId": elsewhere_id, "fromName": "other-sw", "toName": "east-other-sw" },
+            { "deviceId": unruled_id, "fromName": "lobby-camera", "toName": "east-lobby-cam" }
+        ] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "apply: {applied}");
+    assert_eq!(
+        applied,
+        json!({
+            "renamed": 1,
+            "skipped": [
+                {
+                    "deviceId": elsewhere_id.to_string(),
+                    "reason": "The device was deleted, or is no longer in this project.",
+                },
+                {
+                    "deviceId": unruled_id.to_string(),
+                    "reason": "The device was renamed since the preview, so it was left alone.",
+                },
+            ],
+        })
+    );
+    let (name, rule_assigned): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "name", "ruleAssignedName" FROM "NetworkDevice" WHERE "_id" = $1"#,
+    )
+    .bind(renamed_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(name, "east-edge-nyc-60");
+    assert_eq!(rule_assigned.as_deref(), Some("east-edge-nyc-60"));
+    let others: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "name" FROM "NetworkDevice" WHERE "_id" = ANY($1) ORDER BY "name""#,
+    )
+    .bind(vec![elsewhere_id, unruled_id])
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(others, ["lobby-cam", "other-sw"]);
+
+    // Planning and applying take editing the rules, which a reader may not.
+    for route in ["plan", "apply"] {
+        let (st, refused) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/network-device-naming/{route}"),
+            viewer_token,
+            project_id,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {refused}");
+        assert_eq!(
+            refused["message"],
+            "You do not have permission to apply the naming rules. Missing permission: Edit Network Device Naming Rule, for all resources in the project.",
+            "{route}"
+        );
+    }
     Ok(())
 }

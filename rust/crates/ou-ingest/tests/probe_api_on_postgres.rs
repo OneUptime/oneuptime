@@ -10,10 +10,10 @@ use http_body_util::BodyExt;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::probe_ingest::{
-    self, ProbeIngestState, ProbeSchedulingLane, INVALID_REGISTER_PROBE_KEY_MESSAGE,
-    MISSING_REGISTRATION_PROBE_KEY_MESSAGE, REGISTRATION_DISABLED_MESSAGE,
-    SHIPPED_PROBE_KEY_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE, WRONG_PROBE_KEYS_MESSAGE,
-    WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
+    self, ProbeIngestState, ProbeSchedulingLane, ProbeSchedulingLimiter,
+    INVALID_REGISTER_PROBE_KEY_MESSAGE, MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
+    REGISTRATION_DISABLED_MESSAGE, SHIPPED_PROBE_KEY_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
 };
 use ou_monitor::probe_store::PgProbeStore;
 use ou_testkit::TestPgDatabase;
@@ -76,11 +76,21 @@ async fn post(
     uri: &str,
     body: Value,
 ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn Error>> {
+    post_from(router, [203, 0, 113, 9], uri, body).await
+}
+
+/// [`post`], from the client at `address`.
+async fn post_from(
+    router: &Router,
+    address: [u8; 4],
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn Error>> {
     let request = Request::builder()
         .method(Method::POST)
         .uri(uri)
         .header("content-type", "application/json")
-        .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40_000))))
+        .extension(ConnectInfo(SocketAddr::from((address, 40_000))))
         .body(Body::from(body.to_string()))?;
     let response = router.clone().oneshot(request).await?;
     let status = response.status();
@@ -235,28 +245,72 @@ async fn registers_global_probes_in_nodes_table_and_lets_them_in() -> TestResult
     .await?;
     assert!(written, "the heartbeat is written");
 
-    // A wrong key is refused in Node's words, then the address is refused for a while.
-    let (status, _, refused) = post(
-        &api.router,
-        "/alive",
-        json!({"probeId": id, "probeKey": "a-wrong-key-0"}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(refused["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
-    let mut last = StatusCode::OK;
-    let mut last_body = Value::Null;
-    for attempt in 1..10 {
-        let (status, _, body) = post(
+    // Wrong keys for an id no probe has are never counted: nothing can be let in with it.
+    let nobody = Uuid::new_v4().to_string();
+    for attempt in 0..15 {
+        let (status, _, refused) = post(
+            &api.router,
+            "/alive",
+            json!({"probeId": nobody, "probeKey": format!("a-guess-{attempt}")}),
+        )
+        .await?;
+        assert_eq!(
+            (status, &refused["message"]),
+            (
+                StatusCode::BAD_REQUEST,
+                &json!(WRONG_PROBE_ID_OR_KEY_MESSAGE)
+            )
+        );
+    }
+    // Ten different wrong keys for the probe are refused in Node's words...
+    for attempt in 0..10 {
+        let (status, _, refused) = post(
             &api.router,
             "/alive",
             json!({"probeId": id, "probeKey": format!("a-wrong-key-{attempt}")}),
         )
         .await?;
-        (last, last_body) = (status, body);
+        assert_eq!(
+            (status, &refused["message"]),
+            (
+                StatusCode::BAD_REQUEST,
+                &json!(WRONG_PROBE_ID_OR_KEY_MESSAGE)
+            ),
+            "wrong key {attempt}"
+        );
     }
-    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(last_body["message"], WRONG_PROBE_KEYS_MESSAGE);
+    // ...the eleventh is refused for a while, and so is the probe's right key from that
+    // address, in any spelling of its id; from another address the probe goes on.
+    let (status, headers, over) = post(
+        &api.router,
+        "/alive",
+        json!({"probeId": id, "probeKey": "a-wrong-key-10"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over["message"], WRONG_PROBE_KEYS_MESSAGE);
+    assert!(headers.contains_key("retry-after"));
+    let (status, _, over) = post(
+        &api.router,
+        "/alive",
+        json!({"probeId": id.to_uppercase(), "probeKey": probe_key}),
+    )
+    .await?;
+    assert_eq!(
+        (status, &over["message"]),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!(WRONG_PROBE_KEYS_MESSAGE)
+        )
+    );
+    let (status, _, alive) = post_from(
+        &api.router,
+        [198, 51, 100, 30],
+        "/alive",
+        json!({"probeId": id, "probeKey": probe_key}),
+    )
+    .await?;
+    assert_eq!((status, alive), (StatusCode::OK, json!({})));
 
     // Node's refusals of a registration, in Node's words.
     let refusals = [
@@ -306,9 +360,8 @@ async fn registers_global_probes_in_nodes_table_and_lets_them_in() -> TestResult
         json!({"error": "name is required. Fill in name, then try again."})
     );
 
-    // Wrong registration keys: refused, then the address is refused for a while.
-    let mut last = StatusCode::OK;
-    let mut last_body = Value::Null;
+    // Ten different wrong registration keys are refused as wrong keys; the eleventh is
+    // refused for a while, and so is the right key from that address.
     for attempt in 0..10 {
         let (status, _, body) = post(
             &api.router,
@@ -316,13 +369,26 @@ async fn registers_global_probes_in_nodes_table_and_lets_them_in() -> TestResult
             json!({"registerProbeKey": format!("wrong-{attempt}"), "probeKey": "k"}),
         )
         .await?;
-        if attempt == 0 {
-            assert_eq!(body["message"], INVALID_REGISTER_PROBE_KEY_MESSAGE);
-        }
-        (last, last_body) = (status, body);
+        assert_eq!(
+            (status, &body["message"]),
+            (
+                StatusCode::BAD_REQUEST,
+                &json!(INVALID_REGISTER_PROBE_KEY_MESSAGE)
+            ),
+            "wrong registration key {attempt}"
+        );
     }
-    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(last_body["message"], WRONG_PROBE_REGISTRATION_KEYS_MESSAGE);
+    for key in ["wrong-10".to_string(), register_key()] {
+        let (status, headers, body) = post(
+            &api.router,
+            "/register",
+            json!({"registerProbeKey": key, "probeKey": "k"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["message"], WRONG_PROBE_REGISTRATION_KEYS_MESSAGE);
+        assert!(headers.contains_key("retry-after"));
+    }
 
     api.state.set_register_probe_key(None);
     let (status, _, off) = post(&api.router, "/register", json!({})).await?;
@@ -607,5 +673,64 @@ async fn answers_failures_as_nodes_error_handler_does() -> TestResult {
             json!({"error": UNEXPLAINED})
         )
     );
+    Ok(())
+}
+
+/// `/monitor/pending-count` (`ProbePendingCount.ts`): counted in the work lane and kept; with a
+/// count kept, a busy lane answers it instead of a 429 or a 0, which would scale the probe's
+/// KEDA autoscaler down.
+#[tokio::test]
+async fn a_pending_count_is_kept_and_answers_for_a_busy_work_lane() -> TestResult {
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn ou_cache::CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let quick = ou_ingest::probe_scheduling::KeyedLimits {
+        max_wait: std::time::Duration::from_millis(100),
+        ..ou_ingest::probe_scheduling::KeyedLimits::probe_scheduling(1)
+    };
+    let state = api
+        .state
+        .clone()
+        .with_pending_count_cache(Arc::clone(&cache))
+        .with_scheduling_limiter(ProbeSchedulingLimiter::with_limits(
+            quick,
+            quick,
+            quick,
+            ou_ingest::probe_scheduling::KeyedLimits::monitor_tests(1),
+        ));
+    let router = probe_ingest::router(state.clone());
+    let key = Uuid::new_v4().to_string();
+    let probe_id = probe(&api.pool, &key).await?;
+    due_monitor(&api.pool, probe_id, &node_case("website-default")?).await?;
+    let credentials = json!({"probeId": probe_id.to_string(), "probeKey": key});
+    let kept = format!("probe-pending-count-{probe_id}");
+
+    // Counted, and kept for 15 minutes.
+    let (status, _, pending) = post(&router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+    assert_eq!(cache.get(&kept).await?.as_deref(), Some("1"));
+
+    // The work lane busy: the count kept answers, at once.
+    let held = state
+        .scheduling_limiter
+        .try_acquire(ProbeSchedulingLane::Work)
+        .ok_or("the work lane has a slot")?;
+    let asked = std::time::Instant::now();
+    let (status, _, pending) = post(&router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+    assert!(asked.elapsed() < std::time::Duration::from_secs(2));
+
+    // None kept: busy is 429, with when to ask again.
+    cache.delete(&kept).await?;
+    let (status, headers, _) = post(&router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key("retry-after"));
+
+    // The lane free again: counted, and kept again.
+    drop(held);
+    let (status, _, pending) = post(&router, "/monitor/pending-count", credentials).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+    assert_eq!(cache.get(&kept).await?.as_deref(), Some("1"));
     Ok(())
 }

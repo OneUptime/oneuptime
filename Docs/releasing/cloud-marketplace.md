@@ -299,19 +299,14 @@ available here" and nothing else changes.
 | `AZURE_MARKETPLACE_CLIENT_ID`                           | `cloudMarketplace.azure.clientId`                        | The single-tenant fulfillment app in the offer's Technical configuration                      |
 | `AZURE_MARKETPLACE_CLIENT_SECRET`                       | `cloudMarketplace.azure.clientSecret`                    | Its client secret (or `existingSecret`)                                                       |
 | `GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID`                  | `cloudMarketplace.googleCloud.providerId`                | Partner ID from Producer Portal                                                               |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY`          | `cloudMarketplace.googleCloud.serviceAccountKey`         | JSON key of the linked service account, raw or base64 (or `existingSecret`)                   |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME`                 | `cloudMarketplace.googleCloud.serviceName`               | Service Control service (Producer Portal, "Service domain")                                   |
+| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC`                 | `cloudMarketplace.googleCloud.usageMetric`               | Full metric name of `usage_units`, exactly as Producer Portal shows it                        |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL` | `cloudMarketplace.googleCloud.pubSubServiceAccountEmail` | The push subscription's authentication service account                                        |
 | `GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE`              | `cloudMarketplace.googleCloud.signupAudience`            | Optional; defaults to `HOST` (`oneuptime.com`)                                                |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE`              | `cloudMarketplace.googleCloud.pubSubAudience`            | Optional; defaults to the push endpoint's URL                                                 |
 | `MICROSOFT_SIGN_IN_CLIENT_ID`                           | `microsoftSignInApp.clientId`                            | Multi-tenant Sign in with Microsoft app (public)                                              |
 | `MICROSOFT_SIGN_IN_CLIENT_SECRET`                       | `microsoftSignInApp.clientSecret`                        | Its client secret (or `existingSecret`)                                                       |
-
-The Node.js server also took the linked service account's JSON key
-(`GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY`), the Service Control service
-(`GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME`) and the usage metric
-(`GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC`), to approve accounts and
-entitlements and to report usage. The Rust server does neither yet (#14512),
-so it reads none of the three; keep their values from the steps below for
-then.
 
 The URLs each marketplace asks for (production):
 

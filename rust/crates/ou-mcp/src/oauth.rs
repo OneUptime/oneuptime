@@ -20,7 +20,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, Method, StatusCode};
 use moka::future::Cache as MokaCache;
+use ou_base_api::SsoEvidence;
 use ou_cache::CacheBackend;
+use ou_db_pg::UserPermission;
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
 use ou_security::{
     count_client_request, seconds_until_window_end, sign_mcp_delegation_token,
@@ -1557,10 +1559,11 @@ pub struct LiveUserAccess {
     pub project_active: bool,
     /// True if one of user's teams holds `AuthorizeMcpClient`.
     pub has_authorize_mcp_permission: bool,
-    /// True if project SSO freshness requirement is satisfied.
+    /// Whether the SSO sign-in shown for the project still lets them in, or none is asked for.
     pub sso_fresh: bool,
-    /// User's project permissions for downstream RBAC checks.
-    pub permissions: Vec<String>,
+    /// What the user's teams give them in the project, each row with its labels, its scope and
+    /// whether it is a block.
+    pub permissions: Vec<UserPermission>,
 }
 
 impl LiveUserAccess {
@@ -1579,11 +1582,13 @@ impl LiveUserAccess {
 /// Uncached live access oracle consulted on every OAuth tool call.
 #[async_trait]
 pub trait LiveAccessChecker: Send + Sync + std::fmt::Debug {
-    /// Loads live user, membership, project, `AuthorizeMcpClient`, and SSO freshness status.
+    /// Loads live user, membership, project, `AuthorizeMcpClient`, and SSO standing, the last by
+    /// `sso`: the sign-in the grant was approved under.
     async fn check_live_access(
         &self,
         user_id: &str,
         project_id: &str,
+        sso: Option<&SsoEvidence>,
     ) -> Result<Option<LiveUserAccess>, String>;
 }
 
@@ -1612,6 +1617,7 @@ impl LiveAccessChecker for InMemoryLiveAccessChecker {
         &self,
         user_id: &str,
         project_id: &str,
+        _sso: Option<&SsoEvidence>,
     ) -> Result<Option<LiveUserAccess>, String> {
         Ok(self
             .records
@@ -1642,8 +1648,8 @@ pub struct AuthenticatedOAuthPrincipal {
     pub scopes: Vec<McpOAuthScope>,
     /// True iff `mcp:write` is granted.
     pub can_write: bool,
-    /// Live permissions held by the user in `project_id`.
-    pub permissions: Vec<String>,
+    /// What the user holds in `project_id` now ([`LiveUserAccess::permissions`]).
+    pub permissions: Vec<UserPermission>,
     /// Fresh 60-second HS256-signed delegation token (never the raw `oumcp_at_` access token!).
     pub delegation_token: String,
 }
@@ -1957,6 +1963,9 @@ pub struct OAuthGrantRecord {
     pub scopes: Vec<McpOAuthScope>,
     /// Canonical MCP resource URL (`resource`).
     pub resource: String,
+    /// The SSO sign-in the member approved it under (`ssoProviderType`, `ssoProviderId`,
+    /// `ssoExpiresAt`), where the project asked for one: every use is held to it.
+    pub sso: Option<SsoEvidence>,
     /// True once revoked (`deletedAt IS NOT NULL`).
     pub revoked: bool,
 }
@@ -2037,6 +2046,14 @@ pub trait McpOAuthStore: Send + Sync + std::fmt::Debug {
 
     /// Atomically revokes `grant_id` and every token issued under it.
     async fn revoke_grant_family(&self, grant_id: &str, now: DateTime<Utc>) -> Result<(), String>;
+
+    /// Revokes the grants `grant`'s client holds beside it for the same member and project, and
+    /// every token issued under them (`McpOAuthGrantService.revokeEarlierGrantsOfClient`).
+    async fn revoke_earlier_grants(
+        &self,
+        grant: &OAuthGrantRecord,
+        now: DateTime<Utc>,
+    ) -> Result<(), String>;
 }
 
 #[derive(Debug, Default)]
@@ -2197,6 +2214,30 @@ impl McpOAuthStore for InMemoryMcpOAuthStore {
             if tok.grant_id == grant_id {
                 tok.revoked = true;
             }
+        }
+        Ok(())
+    }
+
+    async fn revoke_earlier_grants(
+        &self,
+        grant: &OAuthGrantRecord,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let earlier: Vec<String> = self
+            .inner
+            .read()
+            .grants
+            .values()
+            .filter(|held| {
+                held.grant_id != grant.grant_id
+                    && held.user_id == grant.user_id
+                    && held.project_id == grant.project_id
+                    && held.client_id == grant.client_id
+            })
+            .map(|held| held.grant_id.clone())
+            .collect();
+        for grant_id in earlier {
+            self.revoke_grant_family(&grant_id, now).await?;
         }
         Ok(())
     }
@@ -2517,12 +2558,14 @@ impl McpOAuthServer {
     /// Records a member's approval of `request` in `project_id` with `scopes`, and issues the
     /// 5-minute single-use code its client collects the tokens with
     /// (`McpOAuthGrantService.createPendingGrant`, `McpOAuthTokenService.issueAuthorizationCode`).
+    /// `sso` is the sign-in the project let them in by, where it asks for one.
     pub async fn grant_consent(
         &self,
         request: &McpOAuthAuthorizationRequest,
         user_id: &str,
         project_id: &str,
         scopes: Vec<McpOAuthScope>,
+        sso: Option<SsoEvidence>,
         now: DateTime<Utc>,
     ) -> Result<String, OAuthError> {
         let grant_id = Uuid::new_v4().to_string();
@@ -2535,6 +2578,7 @@ impl McpOAuthServer {
             project_id: project_id.to_string(),
             scopes,
             resource: request.resource.clone(),
+            sso,
             revoked: false,
         };
         let token = StoredOAuthToken {
@@ -2620,8 +2664,19 @@ impl McpOAuthServer {
             self.revoke_grant(&grant.grant_id, now).await;
             return Err(err);
         }
-        self.issue_tokens(&grant.grant_id, None, INVALID_CODE_DESCRIPTION, now)
-            .await
+        let issued = self
+            .issue_tokens(&grant.grant_id, None, INVALID_CODE_DESCRIPTION, now)
+            .await?;
+        // A registered client's id is its installation's own, so one that connects again
+        // replaces what it held before. A metadata document's is shared by every installation of
+        // the client: replacing there would sign out a member's other ones. What could not be
+        // removed stays what it was; the client keeps the tokens it has just been given.
+        if !client.is_cimd {
+            if let Err(error) = self.store.revoke_earlier_grants(&grant, now).await {
+                tracing::warn!(%error, "MCP OAuth: could not remove a client's earlier grants.");
+            }
+        }
+        Ok(issued)
     }
 
     /// Claims an authorization code for `client`, as `TokenEndpoint.exchangeAuthorizationCode`
@@ -2759,7 +2814,7 @@ impl McpOAuthServer {
     ) -> Result<(), OAuthError> {
         match self
             .live_access
-            .check_live_access(&grant.user_id, &grant.project_id)
+            .check_live_access(&grant.user_id, &grant.project_id, grant.sso.as_ref())
             .await
         {
             Ok(Some(access)) if access.allows_mcp() => Ok(()),
@@ -2898,7 +2953,7 @@ impl McpOAuthServer {
         // fails with a 500 and the client keeps its token to try again.
         let live = self
             .live_access
-            .check_live_access(&grant.user_id, &grant.project_id)
+            .check_live_access(&grant.user_id, &grant.project_id, grant.sso.as_ref())
             .await
             .map_err(AccessTokenRefusal::LookupFailed)?
             .filter(LiveUserAccess::allows_mcp)
@@ -3216,6 +3271,7 @@ mod tests {
                 project_id: text(claims, "p")?,
                 scopes: Vec::new(),
                 resource: String::new(),
+                sso: None,
                 revoked: false,
             };
             let live = LiveUserAccess {
@@ -3253,6 +3309,7 @@ mod tests {
             project_id: "b0000000-0000-4000-8000-000000000001".to_string(),
             scopes: Vec::new(),
             resource: String::new(),
+            sso: None,
             revoked: false,
         };
         let live = LiveUserAccess {

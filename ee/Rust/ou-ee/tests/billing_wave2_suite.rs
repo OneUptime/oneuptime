@@ -65,14 +65,11 @@ use ou_ee::billing_hooks::{
     MONITOR_TABLE, TEAM_MEMBER_SEAT_SYNC_JOB, TEAM_MEMBER_TABLE,
 };
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
-use ou_ee::marketplace::SelfHostedUsageTransport;
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::enterprise_job_catalog;
-use ou_ee::workers::{
-    EnterpriseJobContext, EnterpriseJobExecutor, UnconfiguredSelfHostedTransport,
-};
+use ou_ee::workers::{EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
@@ -222,6 +219,14 @@ async fn insert_project(
     .bind(status)
     .bind(metered_status)
     .bind(marketplace)
+    .execute(pool)
+    .await?;
+    // A project with a metered subscription has been billed for its telemetry for a while.
+    sqlx::query(
+        r#"UPDATE "Project" SET "meteredBillingStartsAt" = NOW() - INTERVAL '30 days'
+           WHERE _id = $1 AND "paymentProviderMeteredSubscriptionId" IS NOT NULL"#,
+    )
+    .bind(id)
     .execute(pool)
     .await?;
     Ok(id)
@@ -962,6 +967,14 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         .subscriptions
         .is_empty());
     assert!(enterprise.has_payment_methods("cus_ent").await?);
+    // A customer of no stamp yet starts now.
+    let first_pass = Utc::now();
+    assert_eq!(
+        enterprise
+            .metered_billing_start("cus_first", first_pass)
+            .await?,
+        first_pass
+    );
     assert_eq!(enterprise.get_payment_methods("cus_ent").await?.len(), 2);
     enterprise
         .set_default_payment_method("cus_ent", "pm_1")
@@ -1605,11 +1618,16 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // 3. Valid read triggers Stripe sync, replaces rows, clears stale pin, updates Project CAS, invalidates Valkey!
     let read_pm_props = props_with_permission(project_id, "ReadBillingPaymentMethod");
+    // A read answers only the columns it names.
+    let pm_select = Map::from_iter([(
+        "paymentProviderPaymentMethodId".to_string(),
+        Value::Bool(true),
+    )]);
     let res = svc
         .find_by(
             pm_table,
             Map::new(),
-            None,
+            Some(&pm_select),
             None,
             0,
             10,
@@ -1707,11 +1725,12 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // Forget cache -> diff-based keepInvoices updates in_h1 and soft-deletes in_h2!
     PgBillingStore::forget_invoice_list_read(Some(cache.as_ref()), project_id).await;
+    let inv_select = Map::from_iter([("invoiceNumber".to_string(), Value::Bool(true))]);
     let inv_res2 = svc
         .find_by(
             inv_table,
             Map::new(),
-            None,
+            Some(&inv_select),
             None,
             0,
             10,
@@ -3439,12 +3458,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let semaphore = Arc::new(Semaphore::in_process());
     let store = Arc::new(PgBillingStore::new(pool.clone()));
 
-    // 1. Workers coverage: UnconfiguredSelfHostedTransport, Debug, with_self_hosted_transport, unknown job name,
-    //    no-provider billing fallbacks!
-    assert_eq!(
-        UnconfiguredSelfHostedTransport.report_usage(now, 5).await,
-        ou_ee::marketplace::SelfHostedReportOutcome::TransientError
-    );
+    // 1. Workers coverage: Debug, unknown job name, no-provider billing fallbacks!
     let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let license = Arc::new(LicenseProvider::new(
         Arc::new(PgLicenseStore::new(pool.clone())),
@@ -3460,19 +3474,16 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         false,
     ));
     let gov = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
-    let job_ctx = Arc::new(
-        EnterpriseJobContext::new(
-            pool.clone(),
-            None,
-            EnvSource::new(),
-            license,
-            session_lengths,
-            audit,
-            gov,
-            None,
-        )
-        .with_self_hosted_transport(Arc::new(UnconfiguredSelfHostedTransport)),
-    );
+    let job_ctx = Arc::new(EnterpriseJobContext::new(
+        pool.clone(),
+        None,
+        EnvSource::new(),
+        license,
+        session_lengths,
+        audit,
+        gov,
+        None,
+    ));
     assert!(format!("{job_ctx:?}").contains("EnterpriseJobContext"));
     let exec = EnterpriseJobExecutor::new(job_ctx);
     static UNKNOWN_SPEC: JobSpec = JobSpec {
@@ -4028,7 +4039,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         "TelErr",
         Some("cus_telerr"),
         Some("price_growth_m"),
-        Some("sub_te_p"),
+        None,
         Some("sub_te_m"),
         Some("active"),
         Some("active"),
@@ -4092,6 +4103,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(is_rep_after_500);
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionId" = 'sub_te_p' WHERE _id = $1"#,
+    )
+    .bind(p_tel)
+    .execute(&pool)
+    .await?;
     // Active monitor report with project_id = None and provider enabled (unauthorized PAYG skipped cleanly):
     let _ = store
         .report_active_monitor_usage_with_provider(None, &bs_bad, &payg_local, now)

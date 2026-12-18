@@ -336,9 +336,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### درخواست‌های HTTP
 
-هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست.
+هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### کارهای پس‌زمینه و صف‌ها
 
-کارهایی که OneUptime در Valkey در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار.
+کارهایی که OneUptime در PostgreSQL در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | هیستوگرام | `ms` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | هر کار پیش از آنکه کارگری آن را شروع کند چقدر در صفش منتظر ماند |
 | `worker.job.retry.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | کارهایی که پس از تلاشی ناموفق دوباره شروع شدند |
 | `worker.job.stalled.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | کارهایی که کارگرشان پیش از پایان آن‌ها تمدید قفلشان را متوقف کرد |
-| `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به Valkey |
+| `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به PostgreSQL |
 | `queue.enqueue.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `outcome` | کارهایی که به یک صف اضافه شدند، بر اساس `outcome`: `enqueued`، `deduplicated`، یا `error` برای کاری که نتوانست اضافه شود، مانند کاری که وقتی Valkey صف‌ها در دسترس نیست رد می‌شود |
 | `queue.size` | گِیج | `1` | `messaging.system`، `messaging.destination.name`، `state` | کارهایی که اکنون در هر صف هستند، بر اساس `state`: `waiting`، `active`، `delayed`، `failed` و بقیه |
 
@@ -428,6 +430,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 ### بررسی‌های سلامت، لاگ‌ها و خطاها
 
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | شمارنده | `1` | — | پاسخ‌ها به `/status` |
@@ -444,7 +448,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 ### دریافت تله‌متری
 
-لاگ‌ها، متریک‌ها، ترِیس‌ها و بقیهٔ داده‌هایی که OneUptime برای پروژه‌هایش دریافت می‌کند. `telemetry.signal` نوع آن است، مانند `logs` یا `traces`، و `telemetry.surface` راهی که از آن رسید: OTLP، یک نقطه پایانی سازگار، یک بارگذاری.
+لاگ‌ها، متریک‌ها، ترِیس‌ها و بقیهٔ داده‌هایی که OneUptime برای پروژه‌هایش دریافت می‌کند. `telemetry.signal` نوع آن است، مانند `logs` یا `traces`، و `telemetry.surface` راهی که از آن رسید: OTLP، یک نقطه پایانی سازگار، یک بارگذاری. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. It does not record yet `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -489,8 +493,6 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 ### پراب‌ها
 
 پراب‌ها این‌ها را ثبت می‌کنند، به‌جز متریک‌های `probe.scheduling.*`، `probe.dispatch.lag` و `probe.monitor_test.wait`، که سرورهای `app`، همان‌هایی که کار پراب‌ها را به آن‌ها می‌سپارند، ثبتشان می‌کنند.
-
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -569,6 +571,8 @@ The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send t
 | `oneuptime.realtime.before_write.decision.skipped.count` | شمارنده | `1` | `oneuptime.realtime.table`، `oneuptime.realtime.event_type` | تغییراتی که لازم نبود برایشان دسترسی خواندن هیچ‌کس بررسی شود |
 
 ### گردش‌های کاری، رانبوک‌ها، Runner و هوش مصنوعی
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

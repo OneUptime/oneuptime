@@ -12,8 +12,8 @@
  *
  * The baseline is frozen at the final Node/TypeORM release (#13843). All new
  * schema changes are authored as Rust `SqlMigration` entries registered in
- * `rust/bins/oneuptime/src/migrate.rs` (`rust_schema_migrations()`) and tracked
- * in `ou_schema_migrations`. See `Docs/migrations/README.md`.
+ * `rust/crates/ou-db-pg/src/release.rs` (`rust_schema_migrations()`) and
+ * tracked in `ou_schema_migrations`. See `Docs/migrations/README.md`.
  */
 
 const fs = require("fs");
@@ -179,7 +179,7 @@ function main() {
   console.error(
     [
       "The Rust database baseline (rust/crates/ou-db-pg/baseline and rust/crates/ou-db-ch/baseline) is frozen.",
-      "Make new PostgreSQL schema changes as Rust SqlMigration entries in rust/bins/oneuptime/src/migrate.rs (ou_schema_migrations),",
+      "Make new PostgreSQL schema changes as Rust SqlMigration entries in rust/crates/ou-db-pg/src/release.rs (ou_schema_migrations),",
       "and update Schema IR via `oneuptime generate schema-unpack` / `schema-pack` / `schema-validate` / `all`.",
       "See Docs/migrations/README.md for details, or pass `--compare-postgres <pg_dump file>` to verify the baseline.",
     ].join("\n"),

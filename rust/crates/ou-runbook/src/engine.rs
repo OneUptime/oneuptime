@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
+use ou_runtime::app_metrics::automation;
 use parking_lot::RwLock;
 use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
@@ -21,7 +22,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -1784,6 +1785,11 @@ impl RunbookExecutionEngine {
         self.runbooks.read().get(&runbook_id).cloned()
     }
 
+    /// Forgets a runbook that was deleted: nothing starts it from here any more.
+    pub fn forget_runbook(&self, runbook_id: Uuid) {
+        self.runbooks.write().remove(&runbook_id);
+    }
+
     /// Registers ownership of a linked incident, alert, or scheduled maintenance record.
     pub fn register_linked_record(&self, record_id: Uuid, project_id: Uuid) {
         self.linked_record_projects
@@ -2171,6 +2177,31 @@ impl RunbookExecutionEngine {
         execution_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
+        // A run already ended, or none, is no pass to count.
+        let counted = self
+            .executions
+            .read()
+            .get(&execution_id)
+            .is_some_and(|exec| !exec.status.is_terminal());
+        let started = Instant::now();
+        let mut ended_elsewhere = false;
+        let passed = self
+            .run_execution_pass(execution_id, now, &mut ended_elsewhere)
+            .await;
+        if let (true, Ok(exec)) = (counted, &passed) {
+            count_execution_pass(exec, ended_elsewhere, started);
+        }
+        passed
+    }
+
+    /// One pass of [`Self::run_execution`]; `ended_elsewhere` is set when it stops because
+    /// another process ended the run (`hasReachedTerminalState`).
+    async fn run_execution_pass(
+        &self,
+        execution_id: Uuid,
+        now: DateTime<Utc>,
+        ended_elsewhere: &mut bool,
+    ) -> Result<RunbookExecution, EngineError> {
         let mut exec = self
             .executions
             .read()
@@ -2196,6 +2227,7 @@ impl RunbookExecutionEngine {
                 // Check before starting the step whether another process (e.g. an API
                 // replica handling Cancel) already ended this execution in PostgreSQL.
                 if let Some(ended) = self.ended_execution_live(execution_id).await {
+                    *ended_elsewhere = true;
                     return Ok(ended);
                 }
 
@@ -2210,6 +2242,7 @@ impl RunbookExecutionEngine {
                     if exec.step_executions[idx].started_at.is_none() {
                         exec.step_executions[idx].started_at = Some(now);
                     }
+                    count_step(step.step_type, "waiting", Instant::now());
                     exec.status = RunbookExecutionStatus::WaitingForManualStep;
                     exec.next_look_at = None;
                     exec.stuck_after = None;
@@ -2218,6 +2251,8 @@ impl RunbookExecutionEngine {
                     return Ok(exec);
                 }
 
+                // Each step is timed from when this pass takes it up, as Node timed it.
+                let step_started = Instant::now();
                 let result = match step.step_type {
                     RunbookStepType::Manual => {
                         exec.step_executions[idx].status =
@@ -2225,6 +2260,7 @@ impl RunbookExecutionEngine {
                         if exec.step_executions[idx].started_at.is_none() {
                             exec.step_executions[idx].started_at = Some(now);
                         }
+                        count_step(step.step_type, "waiting", step_started);
                         exec.status = RunbookExecutionStatus::WaitingForManualStep;
                         exec.next_look_at = None;
                         exec.stuck_after = None;
@@ -2257,6 +2293,7 @@ impl RunbookExecutionEngine {
                         // the result is not recorded and nothing more runs
                         // (runExecution's hasReachedTerminalState).
                         if let Some(ended) = self.ended_execution_live(execution_id).await {
+                            *ended_elsewhere = true;
                             return Ok(ended);
                         }
                         result
@@ -2292,6 +2329,7 @@ impl RunbookExecutionEngine {
                             StepJobLook::Finished(result) => result,
                             StepJobLook::Unclaimed => {
                                 // Still within claim window: remain parked without blocking.
+                                count_step(step.step_type, "waiting", step_started);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
                                 exec.version += 1;
                                 self.executions.write().insert(exec.id, exec.clone());
@@ -2299,6 +2337,7 @@ impl RunbookExecutionEngine {
                             }
                             StepJobLook::Held => {
                                 // Claimed or Running: re-schedule check-back and stay parked.
+                                count_step(step.step_type, "waiting", step_started);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
                                 exec.next_look_at =
                                     Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
@@ -2320,6 +2359,7 @@ impl RunbookExecutionEngine {
                             }
                             StepJobLook::Send => {
                                 if let Some(ended) = self.ended_execution_live(execution_id).await {
+                                    *ended_elsewhere = true;
                                     return Ok(ended);
                                 }
                                 let uses_runner = step.step_type
@@ -2348,6 +2388,7 @@ impl RunbookExecutionEngine {
                                                     &mut exec.step_executions[idx],
                                                     failed_step_result(msg),
                                                     now,
+                                                    step_started,
                                                 );
                                                 if !step.continue_on_error {
                                                     break;
@@ -2366,6 +2407,7 @@ impl RunbookExecutionEngine {
                                                         "Failed to resolve Runner for step: {err}"
                                                     )),
                                                     now,
+                                                    step_started,
                                                 );
                                                 if !step.continue_on_error {
                                                     break;
@@ -2375,7 +2417,7 @@ impl RunbookExecutionEngine {
                                         }
                                     }
                                 }
-                                return Ok(self
+                                let parked = self
                                     .send_step_job(
                                         exec,
                                         idx,
@@ -2383,12 +2425,14 @@ impl RunbookExecutionEngine {
                                         claim_timeout_ms,
                                         now,
                                     )
-                                    .await);
+                                    .await;
+                                count_step(step.step_type, "waiting", step_started);
+                                return Ok(parked);
                             }
                         }
                     }
                 };
-                record_step_result(&mut exec.step_executions[idx], result, now);
+                record_step_result(&mut exec.step_executions[idx], result, now, step_started);
                 // Legacy pre-migration run whose step snapshot still holds `requireApproval`
                 // pauses after the step runs until an operator approves continuing.
                 if exec.step_executions[idx].status == RunbookStepExecutionStatus::Completed
@@ -2416,6 +2460,7 @@ impl RunbookExecutionEngine {
         // Re-check terminal state before finalizing across replicas so a concurrent
         // Cancel is never overwritten with Completed or Failed.
         if let Some(ended) = self.ended_execution_live(execution_id).await {
+            *ended_elsewhere = true;
             return Ok(ended);
         }
 
@@ -3318,12 +3363,70 @@ fn unclaimed_step_message(job: &RunnerJob, claim_timeout_ms: u64) -> String {
     }
 }
 
+/// A runbook pass counted in OneUptime's own metrics, as Node's `RunRunbook` counted each
+/// (`recordExecutionMetric`): by how the run stood when the pass ended (`completed`, `failed`,
+/// `waiting` for a person or a runner, `cancelled`, also when another process ended it), and how
+/// long the pass took. A pass that failed to run is not counted, as Node counted none.
+fn count_execution_pass(exec: &RunbookExecution, ended_elsewhere: bool, started: Instant) {
+    let outcome = match exec.status {
+        // Another process ended it (`hasReachedTerminalState`), cancelled or failed.
+        _ if ended_elsewhere => "cancelled",
+        RunbookExecutionStatus::Completed => "completed",
+        RunbookExecutionStatus::Cancelled => "cancelled",
+        RunbookExecutionStatus::Failed => "failed",
+        RunbookExecutionStatus::WaitingForManualStep
+        | RunbookExecutionStatus::WaitingOnRunner
+        | RunbookExecutionStatus::Running
+        | RunbookExecutionStatus::Scheduled => "waiting",
+    };
+    automation::record(
+        &automation::RUNBOOK_EXECUTION_COUNT,
+        &automation::RUNBOOK_EXECUTION_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[("outcome", outcome)],
+    );
+}
+
+/// A step's type as Node names it (`RunbookStepType`): `HttpRequest`, `AI`, `SSH` and the rest.
+fn step_type_name(step_type: RunbookStepType) -> String {
+    match serde_json::to_value(step_type) {
+        Ok(Value::String(name)) => name,
+        _ => "unknown".to_string(),
+    }
+}
+
+/// A step counted in OneUptime's own metrics (`recordStepMetric`): by its type and `outcome`
+/// (`completed`, `failed`, or `waiting` for a person or a runner), timed from `started`, when
+/// the pass took the step up.
+fn count_step(step_type: RunbookStepType, outcome: &str, started: Instant) {
+    let step_type = step_type_name(step_type);
+    automation::record(
+        &automation::RUNBOOK_STEP_COUNT,
+        &automation::RUNBOOK_STEP_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[
+            ("runbook.step.type", step_type.as_str()),
+            ("outcome", outcome),
+        ],
+    );
+}
+
 /// Records what a step came back with, as Node's runExecution does.
 fn record_step_result(
     state: &mut RunbookStepExecutionState,
     result: RunnerJobResult,
     now: DateTime<Utc>,
+    started: Instant,
 ) {
+    count_step(
+        state.step.step_type,
+        if result.success {
+            "completed"
+        } else {
+            "failed"
+        },
+        started,
+    );
     state.status = if result.success {
         RunbookStepExecutionStatus::Completed
     } else {

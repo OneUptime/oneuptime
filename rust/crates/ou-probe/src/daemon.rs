@@ -19,6 +19,7 @@ use crate::batcher::{BatcherConfig, ProbeResponseBatcher};
 use crate::check_slots::{Reservation, SyntheticLane, SyntheticPlace, SyntheticRejection};
 use crate::client::{MonitorsDueHint, ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
+use crate::cron_runs;
 use crate::ingress::{
     build_incoming_request_ingress_router, build_probe_control_router, IngressState,
     NetworkDevicePollTracker, ProbeControlState,
@@ -37,9 +38,12 @@ use crate::network_device::{
     DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
-use crate::receivers::netflow::NetFlowReceiver;
-use crate::receivers::snmp_trap::{parse_v3_users_from_receiver_response, SnmpTrapReceiver};
-use crate::receivers::syslog::SyslogReceiver;
+use crate::receivers::flow_address_namer::FlowAddressNamer;
+use crate::receivers::netflow::{bind_flow_port, NetFlowReceiver};
+use crate::receivers::snmp_trap::{
+    bind_trap_port, parse_v3_users_from_receiver_response, SnmpTrapReceiver,
+};
+use crate::receivers::syslog::{bind_syslog_port, SyslogReceiver};
 use crate::recent_problems::{
     ProbeRecentLogLevel, ProbeRecentProblemsTracker, CHECK_IN_LOG_LINES_FIELD,
     PROBE_RECENT_PROBLEMS_FIELD,
@@ -61,7 +65,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::TcpListener;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
@@ -1220,17 +1224,64 @@ impl ProbeDaemon {
 
     async fn run_fast_auxiliary_tick(&self, wakeups: &DaemonWakeups) {
         let now_ms = now_epoch_ms();
-        if let Ok(woken) = self.refresh_pending_work_flags_once().await {
+        let refreshed = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::PENDING_WORK_REFRESH,
+            self.refresh_pending_work_flags_once(),
+        )
+        .await;
+        if let Ok(woken) = refreshed {
             wakeups.notify_features(&woken);
         }
-        let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
-        let _ = self.agentless.poll_packet_captures_once(now_ms).await;
-        let _ = self.agentless.poll_host_work_once(now_ms).await;
-        let _ = self.agentless.poll_vmware_work_once(now_ms).await;
-        let _ = self.agentless.poll_xcp_ng_work_once(now_ms).await;
-        let _ = self.agentless.poll_storage_array_work_once(now_ms).await;
-        let _ = self.agentless.poll_openstack_work_once(now_ms).await;
-        let _ = self.agentless.poll_openstack_checks_once(now_ms).await;
+        let _ = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::NETWORK_DEVICE_DIAGNOSTICS,
+            Box::pin(self.poll_and_execute_network_device_diagnostics_once()),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            self.config.packet_capture_enabled,
+            cron_runs::PACKET_CAPTURES,
+            self.agentless.poll_packet_captures_once(now_ms),
+        )
+        .await;
+        let collects = self.agentless.is_agentless_allowed();
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::HOST_WORK,
+            self.agentless.poll_host_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::VMWARE_WORK,
+            self.agentless.poll_vmware_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::XCP_NG_WORK,
+            self.agentless.poll_xcp_ng_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::STORAGE_ARRAY_WORK,
+            self.agentless.poll_storage_array_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::OPENSTACK_WORK,
+            self.agentless.poll_openstack_work_once(now_ms),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::OPENSTACK_CHECKS,
+            self.agentless.poll_openstack_checks_once(now_ms),
+        )
+        .await;
     }
 
     /// Fetches `/probe/pending-work` and returns newly active features without executing them
@@ -1275,8 +1326,18 @@ impl ProbeDaemon {
             }
         }
         let now_ms = now_epoch_ms();
-        let _ = Box::pin(self.poll_and_execute_network_devices_once()).await;
-        let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
+        let _ = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::NETWORK_DEVICE_FETCH_LIST,
+            Box::pin(self.poll_and_execute_network_devices_once()),
+        )
+        .await;
+        let _ = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::DISCOVERY_SCAN_FETCH,
+            self.agentless.poll_discovery_scans_once(now_ms),
+        )
+        .await;
     }
 
     /// Syncs `/probe/snmp-trap/receiver` once and loads the returned SNMPv3 users into the
@@ -1301,20 +1362,32 @@ impl ProbeDaemon {
     async fn run_slow_auxiliary_tick(&self) {
         let now_ms = now_epoch_ms();
         let _ = self.executor.sync_browser_runner_concurrency().await;
-        if let Err(err) = self.agentless.report_packet_capture_capability_once().await {
+        if let Err(err) = cron_runs::counted_carrying_on(
+            true,
+            cron_runs::REPORT_PACKET_CAPTURE_CAPABILITY,
+            self.agentless.report_packet_capture_capability_once(),
+        )
+        .await
+        {
             tracing::debug!(error = %err, "packet capture capability report failed");
         }
-        if let Err(err) = self
-            .agentless
-            .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
-            .await
+        let collects = self.agentless.is_agentless_allowed();
+        let env = |k: &str| std::env::var(k).ok();
+        if let Err(err) = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::DATA_SECURITY_SCAN_DATABASES,
+            self.agentless.poll_data_security_once(now_ms, &env),
+        )
+        .await
         {
             tracing::debug!(error = %err, "data security work poll failed");
         }
-        if let Err(err) = self
-            .agentless
-            .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
-            .await
+        if let Err(err) = cron_runs::counted_carrying_on(
+            collects,
+            cron_runs::DATA_OBSERVABILITY_COLLECT_TABLE_HEALTH,
+            self.agentless.poll_data_observability_once(now_ms, &env),
+        )
+        .await
         {
             tracing::debug!(error = %err, "data observability work poll failed");
         }
@@ -1526,7 +1599,13 @@ impl ProbeDaemon {
                             () = &mut stop => break,
                             _ = tick.tick() => {}
                         }
-                        if let Err(err) = daemon.sync_snmp_trap_receiver_users_once().await {
+                        if let Err(err) = cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::SYNC_SNMP_TRAP_RECEIVER,
+                            daemon.sync_snmp_trap_receiver_users_once(),
+                        )
+                        .await
+                        {
                             tracing::debug!(
                                 error = %err,
                                 "SNMP trap receiver sync failed; keeping existing SNMPv3 users"
@@ -1592,7 +1671,12 @@ impl ProbeDaemon {
                             _ = alive_tick.tick() => {
                                 let now = Utc::now();
                                 let check_in = daemon.build_alive_check_in(now);
-                                match daemon.client.send_alive(check_in).await {
+                                match cron_runs::counted(
+                                    cron_runs::ALIVE,
+                                    daemon.client.send_alive(check_in),
+                                )
+                                .await
+                                {
                                     Ok(resp) => {
                                         readiness.mark_alive_success();
                                         daemon.recent_problems.mark_check_in_answered();
@@ -1649,10 +1733,14 @@ impl ProbeDaemon {
                             () = slot_freed.notified(), if may_have_more => {}
                         }
                         while in_flight.try_join_next().is_some() {}
-                        match Box::pin(daemon.claim_and_dispatch_monitors_once(
-                            &mut in_flight,
-                            Some(Arc::clone(&slot_freed)),
-                        ))
+                        match cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::MONITOR_FETCH_LIST,
+                            Box::pin(daemon.claim_and_dispatch_monitors_once(
+                                &mut in_flight,
+                                Some(Arc::clone(&slot_freed)),
+                            )),
+                        )
                         .await
                         {
                             Ok((count, hint)) => {
@@ -1695,8 +1783,12 @@ impl ProbeDaemon {
                             _ = test_tick.tick() => {}
                             () = wake.notified() => {}
                         }
-                        if let Err(err) =
-                            Box::pin(daemon.poll_and_execute_monitor_tests_once()).await
+                        if let Err(err) = cron_runs::counted_carrying_on(
+                            true,
+                            cron_runs::MONITOR_TEST,
+                            Box::pin(daemon.poll_and_execute_monitor_tests_once()),
+                        )
+                        .await
                         {
                             tracing::debug!(error = %err, "monitor test poll failed");
                         }
@@ -1793,16 +1885,15 @@ impl ProbeDaemon {
 
     async fn spawn_passive_receivers(&self, tasks: &mut JoinSet<()>, shutdown: &ShutdownSignal) {
         if self.config.snmp_trap_receiver_enabled {
-            let bind_addr = format!(
-                "{}:{}",
-                self.config.bind_host, self.config.snmp_trap_receiver_port
-            );
-            match UdpSocket::bind(&bind_addr).await {
-                Ok(sock) => {
+            let port = self.config.snmp_trap_receiver_port;
+            let bind_addr = format!("{}:{port}", self.config.bind_host);
+            match bind_trap_port(&self.config.bind_host, port).await {
+                Ok(sockets) => {
                     let recv = (*self.snmp_trap_receiver).clone();
                     let sig = shutdown.clone();
                     tasks.spawn(async move {
-                        recv.run_on_socket(sock, Duration::from_secs(5), sig).await;
+                        recv.run_on_sockets(sockets, Duration::from_secs(5), sig)
+                            .await;
                     });
                 }
                 Err(err) => {
@@ -1812,44 +1903,48 @@ impl ProbeDaemon {
         }
 
         if self.config.syslog_receiver_enabled {
-            let bind_addr = format!(
-                "{}:{}",
-                self.config.bind_host, self.config.syslog_receiver_port
-            );
-            match (
-                UdpSocket::bind(&bind_addr).await,
-                TcpListener::bind(&bind_addr).await,
-            ) {
-                (Ok(udp), Ok(tcp)) => {
-                    let recv = SyslogReceiver::new(
-                        self.client.clone(),
-                        self.config.syslog_rate_limit_per_minute,
-                    );
-                    let sig = shutdown.clone();
-                    tasks.spawn(async move {
-                        recv.run_udp_and_tcp(udp, tcp, Duration::from_secs(5), sig)
-                            .await;
-                    });
-                }
-                (udp_res, tcp_res) => {
-                    let (udp_err, tcp_err) = (udp_res.err(), tcp_res.err());
-                    tracing::warn!(%bind_addr, ?udp_err, ?tcp_err, "{SYSLOG_BIND_FAILED}");
-                }
+            let port = self.config.syslog_receiver_port;
+            let bind_addr = format!("{}:{port}", self.config.bind_host);
+            let (udp, tcp) = bind_syslog_port(&self.config.bind_host, port).await;
+            if udp.is_err() || tcp.is_err() {
+                let (udp_err, tcp_err) = (udp.as_ref().err(), tcp.as_ref().err());
+                tracing::warn!(%bind_addr, ?udp_err, ?tcp_err, "{SYSLOG_BIND_FAILED}");
+            }
+            // Either half alone still receives what is sent to it.
+            let (udp, tcp) = (udp.unwrap_or_default(), tcp.unwrap_or_default());
+            if !udp.is_empty() || !tcp.is_empty() {
+                let recv = SyslogReceiver::new(
+                    self.client.clone(),
+                    self.config.syslog_rate_limit_per_minute,
+                );
+                let sig = shutdown.clone();
+                tasks.spawn(async move {
+                    recv.run_on(udp, tcp, Duration::from_secs(5), sig).await;
+                });
             }
         }
 
         if self.config.netflow_receiver_enabled {
+            // One collector for every port: its limit, templates and buffer are the probe's,
+            // not a port's.
+            let namer = FlowAddressNamer::new(self.config.flow_names.clone());
+            if let Some(lookups) = self.config.flow_names.describe() {
+                tracing::info!("{lookups}");
+            }
+            let collector = NetFlowReceiver::new(
+                self.client.clone(),
+                self.config.netflow_rate_limit_per_minute,
+                namer,
+            );
             for port in self.config.netflow_listening_ports() {
                 let bind_addr = format!("{}:{port}", self.config.bind_host);
-                match UdpSocket::bind(&bind_addr).await {
-                    Ok(sock) => {
-                        let recv = NetFlowReceiver::new(
-                            self.client.clone(),
-                            self.config.netflow_rate_limit_per_minute,
-                        );
+                match bind_flow_port(&self.config.bind_host, port).await {
+                    Ok(sockets) => {
+                        let recv = collector.clone();
                         let sig = shutdown.clone();
                         tasks.spawn(async move {
-                            recv.run_on_socket(sock, Duration::from_secs(5), sig).await;
+                            recv.run_on_sockets(sockets, Duration::from_secs(5), sig)
+                                .await;
                         });
                     }
                     Err(err) => {
@@ -2086,7 +2181,9 @@ mod tests {
         SnmpV3AuthProtocol, SnmpV3PrivProtocol, SnmpValue, SnmpVarbind, PDU_TRAP_V2,
     };
     use crate::receivers::snmp_trap::SNMP_TRAP_OID_VARBIND;
-    use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
+    use crate::test_support::{
+        capture_logs, dns_reply, joined, serve, wait_until, FakeDns, FakeResolver,
+    };
     use axum::extract::Path;
     use axum::http::{HeaderValue, StatusCode};
     use axum::response::IntoResponse;
@@ -2097,6 +2194,7 @@ mod tests {
     };
     use ou_config::EnvSource;
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+    use ou_runtime::app_metrics::cron;
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2149,16 +2247,6 @@ mod tests {
             RuntimeState::new("probe", "OneUptime", "18.7.0", "dev"),
             ShutdownController::new(),
         )
-    }
-
-    /// Polls `done` every few milliseconds, failing after ten seconds instead of hanging.
-    async fn wait_until(done: &dyn Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !done() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
     }
 
     #[derive(Clone, Default)]
@@ -2634,6 +2722,16 @@ mod tests {
                 && said.ends_with(" consecutive alive heartbeats (HTTP 500)."),
             "{said}"
         );
+        // Each failed heartbeat is a failed run of `Basic:Alive`, as the page's
+        // OneUptimeCronFailing alert reads it.
+        let runs = |job: &str, outcome: &str| {
+            cron::RUN_COUNT.sum_of(&[
+                ("cron.job", job),
+                ("cron.runner", "node_cron"),
+                ("outcome", outcome),
+            ])
+        };
+        assert!(runs("Basic:Alive", "error") >= 3.0);
 
         // A heartbeat answered makes it ready again.
         cp.failing.store(false, Ordering::SeqCst);
@@ -2641,6 +2739,11 @@ mod tests {
         wait_until(&|| cp.check_ins.load(Ordering::SeqCst) >= answered).await?;
         let ready = http.get(format!("{control}/status/ready")).send().await?;
         assert_eq!(ready.status(), StatusCode::OK);
+        assert!(runs("Basic:Alive", "success") >= 1.0);
+        // This OneUptime hands out no monitors: the fetch logs its failure and carries on, a
+        // success, as Node counted it.
+        assert!(runs("Probe:MonitorFetchList", "success") >= 1.0);
+        assert_eq!(runs("Probe:MonitorFetchList", "error"), 0.0);
         shutdown.trigger(&gate);
         joined(run).await??;
         Ok(())
@@ -3237,7 +3340,7 @@ mod tests {
         use axum::response::IntoResponse;
 
         // Start a local mock SNMP agent.
-        let snmp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let snmp_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
         let snmp_port = snmp_sock.local_addr()?.port();
         let (stop_snmp, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let snmp_task = tokio::spawn(async move {

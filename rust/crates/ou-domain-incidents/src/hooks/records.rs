@@ -8,26 +8,35 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+use super::episode_roles;
 use super::feeds::{self, FeedRecordKind};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
 };
 use super::lifecycle::{self, TimelineStateLock};
+use super::moved_together::{self, TakenAlongBy};
+use super::state_on_update::{
+    StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
+};
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
 };
 use crate::escalation::TriggeredRecordKind;
-use crate::grouping::group_record_in_postgres_with_options;
+use crate::grouping::{
+    group_record_in_postgres_with_options, GroupingOutcome, GROUPING_RULE_ADDITIONS_KEY,
+    GROUPING_RULE_REOPEN_KEY,
+};
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change,
     schedule_on_call_policies_for_record,
 };
 use crate::rules::{
-    apply_label_rules, apply_owner_rules, apply_runbook_rules, evaluate_alert_incident_rules,
-    on_incident_state_changed_sla, recalculate_sla_for_incident, refresh_reminder_schedule,
-    start_sla_for_incident, AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
+    apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
+    evaluate_alert_incident_rules, on_incident_state_changed_sla, recalculate_sla_for_incident,
+    refresh_reminder_schedule, start_sla_for_incident, AlertIncidentRuleResult, ReminderRecordKind,
+    RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
@@ -38,24 +47,96 @@ use crate::state_timeline::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::ai_rules::RuleEntity;
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
 };
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, RED_500};
-use ou_model_hooks::js;
+use ou_model_hooks::column_value::to_stored_boolean;
+use ou_model_hooks::edit_entries::select_to_tell;
+use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::service_references::check_create_for_table;
+use ou_model_hooks::state_changes::StateChange;
+use ou_model_hooks::{js, record_follow_up};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Display;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Runs the project's privacy rules on a record just created (`apply_privacy_rules`): when one
+/// matches, the record is private in the database and in `created`, and its feed says which rule
+/// made it so. A failure is logged and the create goes on, as Node's did. Its work is a future of
+/// its own on the heap: a create that creates more (an alert's rule declaring an incident, which
+/// starts an episode) runs it at every level, and none of them keeps it in its own frame.
+pub(crate) fn apply_privacy_rules_on_create<'a>(
+    ctx: HookContext<'a>,
+    pool: Option<&'a PgPool>,
+    (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
+    created: &'a mut PgRow,
+    props: &'a InteractionProps,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(apply_privacy_rules_on_create_now(
+        ctx,
+        pool,
+        (feed_kind, rule_kind),
+        created,
+        props,
+    ))
+}
+
+async fn apply_privacy_rules_on_create_now(
+    ctx: HookContext<'_>,
+    pool: Option<&PgPool>,
+    (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
+    created: &mut PgRow,
+    props: &InteractionProps,
+) {
+    let record_id = id_of(created, "_id");
+    let project_id = id_of(created, "projectId");
+    let (Some(pool), Ok(project_uuid), Ok(record_uuid)) = (
+        pool,
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&record_id),
+    ) else {
+        return;
+    };
+    match apply_privacy_rules(pool, rule_kind, project_uuid, record_uuid).await {
+        Ok(applied) => {
+            if let Some(markdown) = applied.feed_markdown {
+                created.insert("isPrivate".to_string(), Value::Bool(true));
+                feeds::write_feed_entry(
+                    ctx.service,
+                    feed_kind,
+                    &project_id,
+                    &record_id,
+                    "PrivacyRuleExecuted",
+                    markdown,
+                    None,
+                    Some(RED_500.to_string()),
+                    props,
+                )
+                .await;
+            }
+        }
+        Err(error) => tracing::error!(
+            %project_id,
+            %record_id,
+            error = %error,
+            "Applying privacy rules failed in onCreateSuccess"
+        ),
+    }
+}
 
 /// Registers the hooks of incidents', alerts', and episodes' records and of their state timelines.
 pub(super) fn register(
@@ -67,6 +148,8 @@ pub(super) fn register(
             record,
             postgres: deps.postgres.clone(),
             encryption_secret: deps.encryption_secret.clone(),
+            project_llm: deps.project_llm.clone(),
+            feeds: deps.feeds(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -74,6 +157,8 @@ pub(super) fn register(
             Arc::new(TimelineHooks {
                 record,
                 postgres: deps.postgres.clone(),
+                project_llm: deps.project_llm.clone(),
+                feeds: deps.feeds(),
             }),
         )?;
     }
@@ -81,6 +166,7 @@ pub(super) fn register(
         let hooks = EpisodeHooks {
             episode,
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         };
         registry.register(episode.names().table, Arc::new(hooks))?;
         registry.register(
@@ -88,6 +174,7 @@ pub(super) fn register(
             Arc::new(EpisodeTimelineHooks {
                 episode,
                 postgres: deps.postgres.clone(),
+                feeds: deps.feeds(),
             }),
         )?;
     }
@@ -95,6 +182,7 @@ pub(super) fn register(
         "ScheduledMaintenanceStateTimeline",
         Arc::new(ScheduledMaintenanceStateTimelineHooks {
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         }),
     )?;
     Ok(())
@@ -122,10 +210,35 @@ enum Record {
 }
 
 impl Record {
+    /// Which records the project's AI rules see it as.
+    const fn rule_entity(self) -> RuleEntity {
+        match self {
+            Self::Incident => RuleEntity::Incident,
+            Self::Alert => RuleEntity::Alert,
+        }
+    }
+
     fn names(self) -> &'static Names {
         match self {
             Self::Incident => &INCIDENT,
             Self::Alert => &ALERT,
+        }
+    }
+
+    /// The record as its channels know it.
+    fn workspace(self, project_id: &str, record_id: &str) -> WorkspaceRecord {
+        let kind = match self {
+            Self::Incident => WorkspaceEventType::Incident,
+            Self::Alert => WorkspaceEventType::Alert,
+        };
+        WorkspaceRecord::new(project_id, kind, record_id)
+    }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_STATE,
+            Self::Alert => &ALERT_STATE,
         }
     }
 }
@@ -327,43 +440,6 @@ fn id_text(value: &Value) -> String {
             wire.get("value").map(id_text).unwrap_or_default()
         }
         other => js::to_string(other),
-    }
-}
-
-/// Node's `toStoredBoolean`: the switch PostgreSQL stores a value as - a boolean, 1 or 0, or
-/// a literal it reads as one (`boolin`: true, yes, on, 1 and false, no, off, 0, and their
-/// starts) - and `None` for a value it is not.
-fn to_stored_boolean(value: Option<&Value>) -> Option<bool> {
-    match value? {
-        Value::Bool(flag) => Some(*flag),
-        Value::Number(number) => {
-            let number = number.as_f64()?;
-            if number == 1.0 {
-                Some(true)
-            } else if number == 0.0 {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Value::String(text) => {
-            let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r');
-            let text = text.trim_matches(space).to_lowercase();
-            if text.is_empty() {
-                None
-            } else if text == "1" || text == "on" {
-                Some(true)
-            } else if text == "0" || text == "off" || text == "of" {
-                Some(false)
-            } else if ["true", "yes"].iter().any(|word| word.starts_with(&text)) {
-                Some(true)
-            } else if ["false", "no"].iter().any(|word| word.starts_with(&text)) {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        _ => None,
     }
 }
 
@@ -675,6 +751,10 @@ struct RecordHooks {
     postgres: Option<PgPool>,
     /// Encryption secret used for private-record episode grouping HMAC keys.
     encryption_secret: String,
+    /// The project's AI service, asked before an automatic investigation is queued.
+    project_llm: ou_ai::ProjectLlmRelay,
+    /// What its feed is written, and its channels told, with.
+    feeds: RecordFeeds,
 }
 
 /// Maximum alerts that can be linked when declaring an incident (`MAX_ALERTS_PER_INCIDENT_LINK_ACTION`).
@@ -687,14 +767,28 @@ struct CarriedIncidentAlerts {
     acknowledged_alert_state_id: Option<String>,
     alert_ids_to_acknowledge: Vec<String>,
     carry_over_alert_owners: bool,
+    /// The name of the alert incident rule declaring the incident, which OneUptime's own engine
+    /// names (`INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY`).
+    declared_by_rule_name: Option<String>,
 }
+
+/// `miscDataProps` key naming the alert incident rule that declares an incident from its alert
+/// (`INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY`): read off OneUptime's own creates only, so no
+/// API request can put a rule's name on an incident it declared itself.
+pub(crate) const DECLARED_BY_ALERT_INCIDENT_RULE_KEY: &str = "declaredByAlertIncidentRule";
 
 /// Rows captured before an incident/alert/episode update so `on_update_success` knows each
 /// record's `projectId` for feed items and on-call rule re-evaluation.
 #[derive(Debug, Clone)]
 struct RecordUpdateCarry {
     rows: Vec<(String, String)>,
-    severity_before: HashMap<String, String>,
+}
+
+/// The incidents or alerts an update writes, as they were before it: what its feed entry compares
+/// them with ([`select_to_tell`]), and the project each is in.
+#[derive(Debug, Clone)]
+struct EditedRecords {
+    before: Vec<PgRow>,
 }
 
 /// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can
@@ -739,45 +833,30 @@ impl ModelHooks for RecordHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the record: held to its timeline's rule before
+        // anything is written.
+        self.record
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
         if self.record == Record::Incident {
             self.before_incident_update(ctx, &mut update_by).await?;
         }
-        let needs_rows = has_record_feed_update(&update_by.data)
-            || update_by.data.contains_key("incidentSeverityId")
-            || update_by.data.contains_key("alertSeverityId")
-            || update_by.data.contains_key("title")
-            || update_by.data.contains_key("description")
-            || update_by.data.contains_key("labels")
-            || update_by.data.contains_key("monitors")
-            || update_by.data.contains_key("enableReminders");
-        if needs_rows {
-            let select = if self.record == Record::Incident {
-                columns(&["_id", "projectId", "incidentSeverityId"])
-            } else {
-                columns(&["_id", "projectId"])
-            };
-            let rows = ctx
+        let record_type = self.record.workspace("", "").event_type;
+        let told = select_to_tell(record_type, &update_by.data);
+        if told.is_some() || is_told_alone(&update_by.data) {
+            let mut select = told.unwrap_or_default();
+            select.extend(columns(&["_id", "projectId"]));
+            if update_by.data.contains_key("postmortemNote") {
+                select.insert("postmortemNote".to_string(), json!(true));
+            }
+            let before = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            let severity_before = rows
-                .iter()
-                .map(|row| (id_of(row, "_id"), id_of(row, "incidentSeverityId")))
-                .collect();
-            let pairs: Vec<(String, String)> = rows
-                .iter()
-                .filter_map(|r| {
-                    let id = id_of(r, "_id");
-                    let pid = id_of(r, "projectId");
-                    (!id.is_empty() && !pid.is_empty()).then_some((id, pid))
-                })
-                .collect();
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(RecordUpdateCarry {
-                    rows: pairs,
-                    severity_before,
-                }),
+                CarryForward::new(EditedRecords { before }),
             ));
         }
         Ok(OnUpdate::new(update_by))
@@ -790,50 +869,54 @@ impl ModelHooks for RecordHooks {
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
-        let (carried_rows, severity_before) = on_update
+        let props = &on_update.update_by.props;
+        let before = on_update
             .carry_forward
-            .take::<RecordUpdateCarry>()
-            .map(|c| (c.rows, c.severity_before))
+            .take::<EditedRecords>()
+            .map(|edited| edited.before)
             .unwrap_or_default();
-
-        let feed_kind = match self.record {
-            Record::Incident => FeedRecordKind::Incident,
-            Record::Alert => FeedRecordKind::Alert,
-        };
-        let noun = self.record.names().noun;
-        if has_record_feed_update(data) {
-            let updated_set: HashSet<String> = updated_ids
+        let project_of = |record_id: &str| {
+            before
                 .iter()
-                .map(|id| id.to_string().to_lowercase())
-                .collect();
-            let targets: Vec<(String, String)> = if !carried_rows.is_empty() {
-                carried_rows
-                    .iter()
-                    .filter(|(id, _)| updated_set.contains(&id.to_lowercase()))
-                    .cloned()
-                    .collect()
-            } else if let Some(tenant) = on_update.update_by.props.tenant_id.as_deref() {
-                updated_ids
-                    .iter()
-                    .map(|id| (id.to_string(), tenant.to_string()))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            for (rec_id, proj_id) in &targets {
-                post_record_update_feeds(
-                    ctx,
-                    feed_kind,
-                    noun,
-                    proj_id,
-                    rec_id,
-                    data,
-                    severity_before.get(rec_id).map(String::as_str),
-                    &on_update.update_by.props,
-                )
+                .find(|row| id_of(row, "_id").eq_ignore_ascii_case(record_id))
+                .map(|row| id_of(row, "projectId"))
+                .filter(|project_id| !project_id.is_empty())
+                .or_else(|| props.tenant_id.clone())
+        };
+        for row in &before {
+            let id = id_of(row, "_id");
+            if !updated_ids
+                .iter()
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id))
+            {
+                continue;
+            }
+            let record = self.record.workspace(&id_of(row, "projectId"), &id);
+            self.feeds
+                .tell_edited(ctx.service, &record, data, row, props)
                 .await;
+            if let Some(note) = data.get("postmortemNote") {
+                let note = note.as_str().unwrap_or_default().trim();
+                let was = row.get("postmortemNote").and_then(Value::as_str);
+                if self.record == Record::Incident && note != was.unwrap_or_default().trim() {
+                    self.feeds
+                        .tell_postmortem_note(ctx.service, &record, note, props)
+                        .await;
+                }
+            }
+            if changes_topic(data) {
+                self.feeds
+                    .workspace_messaging
+                    .refresh_channel_topic(&record)
+                    .await;
             }
         }
+
+        // A state the update wrote is a change of the record's state, recorded on its timeline.
+        self.record
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
 
         let affects_on_call_or_owner_rules = data.contains_key("incidentSeverityId")
             || data.contains_key("alertSeverityId")
@@ -859,25 +942,27 @@ impl ModelHooks for RecordHooks {
                 };
                 let now = Utc::now();
                 for &rec_id in updated_ids {
-                    let rec_id_str = rec_id.to_string();
-                    let proj_str = carried_rows
-                        .iter()
-                        .find(|(id, _)| id.eq_ignore_ascii_case(&rec_id_str))
-                        .map(|(_, p)| p.as_str())
-                        .or(on_update.update_by.props.tenant_id.as_deref());
-                    if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
+                    if let Some(proj_uuid) = project_of(&rec_id.to_string())
+                        .and_then(|s: String| Uuid::parse_str(&s).ok())
+                    {
                         if affects_on_call_or_owner_rules {
+                            let previous_severity = before
+                                .iter()
+                                .find(|row| {
+                                    id_of(row, "_id").eq_ignore_ascii_case(&rec_id.to_string())
+                                })
+                                .and_then(|row| row.get("incidentSeverity"))
+                                .and_then(read_id);
                             if self.record == Record::Incident
                                 && data
                                     .get("incidentSeverityId")
                                     .and_then(read_id)
                                     .is_some_and(|id| {
-                                        severity_before
-                                            .get(&rec_id_str)
+                                        previous_severity
+                                            .as_deref()
                                             .is_none_or(|old| !old.eq_ignore_ascii_case(&id))
                                     })
                             {
-                                // A new severity can match a rule that opened no run before.
                                 or_logged(
                                     schedule_on_call_policies_for_record(pool, kind, proj_uuid, rec_id).await.map(|_| ()),
                                     (),
@@ -943,6 +1028,27 @@ impl ModelHooks for RecordHooks {
                                 );
                             }
                         }
+                        // While an AI rule makes OneUptime AI wait before it investigates the
+                        // record, the wait follows what the rules read of it.
+                        if affects_on_call_or_owner_rules {
+                            let project_llm = self.project_llm.get();
+                            let starter = ou_ai::InvestigationStarter {
+                                pool,
+                                project_llm: project_llm.as_deref(),
+                                server_products: None,
+                            };
+                            or_logged(
+                                ou_ai::follow_changed_record(
+                                    &starter,
+                                    proj_uuid,
+                                    self.record.rule_entity(),
+                                    rec_id,
+                                )
+                                .await,
+                                (),
+                                "Failed to follow a record update with its investigation's wait",
+                            );
+                        }
                     }
                 }
             }
@@ -958,12 +1064,34 @@ impl ModelHooks for RecordHooks {
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        created: PgRow,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let names = self.record.names();
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        // The project's privacy rules first, before anything is posted or sent about the record,
+        // so all that follows sees it private (`IncidentPrivacyRuleEngineService`,
+        // `AlertPrivacyRuleEngineService`).
+        let feed_kind = match self.record {
+            Record::Incident => FeedRecordKind::Incident,
+            Record::Alert => FeedRecordKind::Alert,
+        };
+        let rule_kind = match self.record {
+            Record::Incident => RuleRecordKind::Incident,
+            Record::Alert => RuleRecordKind::Alert,
+        };
+        apply_privacy_rules_on_create(
+            ctx,
+            self.postgres.as_ref(),
+            (feed_kind, rule_kind),
+            &mut created,
+            &create_by.props,
+        )
+        .await;
+        let record = self.record.workspace(&project_id, &record_id);
+        // What the create says about the record waits for its Created message in its channels.
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
         let first_state = first_state(ctx, self.record, &created, &create_by.props).await;
         or_logged(
             first_state,
@@ -984,6 +1112,7 @@ impl ModelHooks for RecordHooks {
         if let Some(alerts) = carried_alerts {
             apply_carried_incident_alerts(
                 ctx,
+                &self.feeds,
                 &record_id,
                 &project_id,
                 &created,
@@ -1041,8 +1170,17 @@ impl ModelHooks for RecordHooks {
             let now = Utc::now();
             if self.record == Record::Incident {
                 let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
+                let declared_at = created.get("declaredAt").and_then(moment_of);
+                let applied = apply_monitors_on_incident_create(
+                    ctx.service,
+                    pool,
+                    proj_uuid,
+                    rec_uuid,
+                    declared_at,
+                    &create_by.props,
+                );
                 or_logged(
-                    apply_monitors_on_incident_create(pool, proj_uuid, rec_uuid, starts_at).await,
+                    applied.await,
                     (),
                     "Applying monitor pause/status failed in IncidentService.onCreateSuccess",
                 );
@@ -1072,58 +1210,8 @@ impl ModelHooks for RecordHooks {
             );
         }
 
-        // Activity feed entry + deferred RecordCreatedFollowUp job (`#14421` Finding 3).
-        let (feed_kind, created_event, number_label) = match self.record {
-            Record::Incident => (
-                FeedRecordKind::Incident,
-                "IncidentCreated",
-                created
-                    .get("incidentNumberWithPrefix")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "Incident".to_string()),
-            ),
-            Record::Alert => (
-                FeedRecordKind::Alert,
-                "AlertCreated",
-                created
-                    .get("alertNumberWithPrefix")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "Alert".to_string()),
-            ),
-        };
-        let title = created
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled");
-        let label_title = match self.record {
-            Record::Incident => format!("Incident **{number_label}** created: {title}"),
-            Record::Alert => format!("Alert **{number_label}** created: {title}"),
-        };
-        let description = created
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        feeds::write_feed_entry(
-            ctx.service,
-            feed_kind,
-            &project_id,
-            &record_id,
-            created_event,
-            label_title,
-            description,
-            Some(RED_500.to_string()),
-            &create_by.props,
-        )
-        .await;
-        feeds::enqueue_record_created_follow_up(self.postgres.as_ref(), names.table, &record_id)
+        self.feeds
+            .write_created(ctx.service, &record, &create_by.props)
             .await;
 
         let effective_secret = if self.encryption_secret.is_empty() {
@@ -1132,6 +1220,7 @@ impl ModelHooks for RecordHooks {
             self.encryption_secret.as_str()
         };
 
+        let mut is_quiet = false;
         if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
             match self.record {
                 Record::Incident => {
@@ -1149,6 +1238,7 @@ impl ModelHooks for RecordHooks {
                         "On-call policy scheduling failed in IncidentService.onCreateSuccess",
                     );
                     let grouped = group_record_in_postgres_with_options(
+                        ctx.service,
                         pool,
                         effective_secret,
                         EpisodeKind::Incident,
@@ -1156,11 +1246,25 @@ impl ModelHooks for RecordHooks {
                         rec_uuid,
                     )
                     .await;
-                    or_logged(
-                        grouped.map(|_| ()),
-                        (),
+                    let outcome = or_logged(
+                        grouped.map(|(outcome, _)| Some(outcome)),
+                        None,
                         "Episode grouping failed in IncidentService.onCreateSuccess",
                     );
+                    if let Some(GroupingOutcome::CreatedEpisode {
+                        episode_id,
+                        rule_id,
+                        ..
+                    }) = outcome
+                    {
+                        episode_roles::give_grouping_rule_roles(
+                            ctx,
+                            &project_id,
+                            &episode_id,
+                            &rule_id,
+                        )
+                        .await;
+                    }
                     or_logged(
                         apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
                             .await,
@@ -1170,6 +1274,7 @@ impl ModelHooks for RecordHooks {
                 }
                 Record::Alert => {
                     let grouped = group_record_in_postgres_with_options(
+                        ctx.service,
                         pool,
                         effective_secret,
                         EpisodeKind::Alert,
@@ -1186,6 +1291,7 @@ impl ModelHooks for RecordHooks {
                             false
                         }
                     };
+                    is_quiet = suppress_notifications;
                     if suppress_notifications {
                         // Clear hold timestamp while keeping `isOwnerNotifiedOfAlertCreation = TRUE`
                         // so the owner notification worker never releases it after 5 minutes.
@@ -1242,30 +1348,35 @@ impl ModelHooks for RecordHooks {
             }
 
             // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
-            let ai_subject_kind = match self.record {
-                Record::Incident => "incident",
-                Record::Alert => "alert",
-            };
-            let inv_res =
-                ou_ai::trigger_investigation_on_create(pool, proj_uuid, ai_subject_kind, rec_uuid)
-                    .await;
-            or_logged(
-                inv_res.map(|_| ()),
-                (),
+            let entity = self.record.rule_entity();
+            let admission = self.project_llm.get();
+            let investigation = ou_ai::trigger_investigation_on_create(
+                pool,
+                admission.as_deref(),
+                proj_uuid,
+                entity.name(),
+                rec_uuid,
+            )
+            .await;
+            let is_investigation_queued = or_logged(
+                investigation.map(|outcome| outcome.is_queued()),
+                false,
                 &format!(
                     "AI investigation trigger failed in {}.onCreateSuccess",
                     names.service
                 ),
             );
 
-            let rem_res = match self.record {
-                Record::Incident => {
-                    ou_ai::evaluate_rules_for_incident(pool, proj_uuid, rec_uuid).await
-                }
-                Record::Alert => ou_ai::evaluate_rules_for_alert(pool, proj_uuid, rec_uuid).await,
-            };
+            // The rules that fix it wait for its investigation, when one was queued.
             or_logged(
-                rem_res.map(|_| ()),
+                ou_ai::apply_rules_to_new_record(
+                    pool,
+                    proj_uuid,
+                    entity,
+                    rec_uuid,
+                    is_investigation_queued,
+                )
+                .await,
                 (),
                 &format!(
                     "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
@@ -1275,6 +1386,7 @@ impl ModelHooks for RecordHooks {
         } else {
             release_created_notification(self.postgres.as_ref(), names, &created).await;
         }
+        record_follow_up::let_go(self.postgres.as_ref(), &record, is_quiet).await;
         Ok(created)
     }
 
@@ -1845,17 +1957,26 @@ async fn validate_incident_alert_links_on_create(
         acknowledged_alert_state_id = Some(ack_state_id);
     }
 
+    let declared_by_rule_name = misc
+        .get(DECLARED_BY_ALERT_INCIDENT_RULE_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| props.is_root && !name.is_empty())
+        .map(str::to_string);
+
     Ok(Some(CarriedIncidentAlerts {
         alert_ids_to_link: alert_ids,
         acknowledged_alert_state_id,
         alert_ids_to_acknowledge,
         carry_over_alert_owners,
+        declared_by_rule_name,
     }))
 }
 
 /// Post-create execution for `alertIdsToLink`, `carryOverAlertOwners`, and `acknowledgeAlertsToLink`.
 async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
     incident_id: &str,
     project_id: &str,
     created: &PgRow,
@@ -1864,6 +1985,30 @@ async fn apply_carried_incident_alerts(
 ) -> Result<(), DbError> {
     let root = InteractionProps::root();
     let link_table = table("IncidentAlert")?;
+
+    // 0. The alerts are told of once, in one "Declared from N alerts" entry, rather than once for
+    //    each link: declaring the incident from them is what made it, so the entry is the first
+    //    line of its feed. The declaring person is OneUptime's own engine's creator, or the
+    //    caller (`getDeclaringUserId`).
+    let declaring_user = if caller_props.is_root {
+        id_of(created, "createdByUserId")
+    } else {
+        caller_props.user_id.clone().unwrap_or_default()
+    };
+    let rule_id = id_of(created, "alertIncidentRuleId");
+    super::lifecycle::write_declared_from_alerts(
+        ctx.service,
+        feeds,
+        &WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id),
+        &alerts.alert_ids_to_link,
+        (Some(declaring_user.as_str()), caller_props),
+        (
+            alerts.declared_by_rule_name.as_deref(),
+            Some(rule_id.as_str()).filter(|id| !id.is_empty()),
+        ),
+        created.get("createdAt").and_then(moment_of),
+    )
+    .await;
 
     // 1. Insert IncidentAlert links.
     for alert_id in &alerts.alert_ids_to_link {
@@ -1887,11 +2032,16 @@ async fn apply_carried_incident_alerts(
                 ("incidentId", json!(incident_id)),
                 ("alertId", json!(alert_id)),
             ]);
-            if let Some(ref uid) = caller_props.user_id {
-                link_row.insert("createdByUserId".to_string(), json!(uid));
+            if !declaring_user.is_empty() {
+                link_row.insert("createdByUserId".to_string(), json!(declaring_user));
             }
+            let mut link = CreateBy::new(link_row, root.clone());
+            link.misc_data_props.insert(
+                super::lifecycle::DECLARED_WITH_INCIDENT_KEY.to_string(),
+                json!(true),
+            );
             ctx.service
-                .create_with(link_table, CreateBy::new(link_row, root.clone()))
+                .create_with(link_table, link)
                 .await
                 .map_err(|err| {
                     tracing::error!(
@@ -2645,7 +2795,7 @@ fn first_state_row(record: Record, created: &PgRow, is_first: bool) -> PgRow {
 
 /// Node's `FeedApiKeyActorUtil`: a write made with an API key by no person is OneUptime's, made
 /// for the key, which it names - "API key" for one with no name.
-fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
+pub(super) fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
     if let (None, Some(api_key_id)) = (&by.user_id, &by.api_key_id) {
         let name = js::trim(by.api_key_name.as_deref().unwrap_or_default());
         let name = if name.is_empty() { "API key" } else { name };
@@ -2875,6 +3025,10 @@ fn timeline_starts_at(at: Option<&Value>) -> Value {
 struct TimelineHooks {
     record: Record,
     postgres: Option<PgPool>,
+    /// The project's AI service, once the server hands it over: the investigation of a record
+    /// a change resolves is graded with it.
+    project_llm: ou_ai::ProjectLlmRelay,
+    feeds: RecordFeeds,
 }
 
 /// What a timeline row's create carries from before its write to after: the rows either side
@@ -2887,6 +3041,14 @@ struct TimelineCreate {
     lock: TimelineStateLock,
     side_effects: StateTransitionSideEffects,
     is_grouping_reopen: bool,
+}
+
+impl TimelineCreate {
+    /// The state the record was in before this one, `state_column` naming it.
+    fn state_before(&self, state_column: &str) -> Option<String> {
+        let before = self.before.as_ref()?;
+        Some(id_of(before, state_column)).filter(|id| !id.is_empty())
+    }
 }
 
 /// A state a timeline row moves between: `id`, with the name and place `state` gives it.
@@ -3045,6 +3207,11 @@ impl ModelHooks for TimelineHooks {
     ) -> Result<PgRow, DbError> {
         let names = self.record.names();
         let held = on_create.carry_forward.take::<TimelineCreate>();
+        let state_before = held
+            .as_ref()
+            .and_then(|held| held.state_before(names.timeline_state_keys[0]));
+        let has_state_after = held.as_ref().is_some_and(|held| held.after.is_some());
+        let mut moved_alerts = Vec::new();
         let timelines = table(names.timeline_table)?;
         let root = InteractionProps::root();
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
@@ -3097,7 +3264,7 @@ impl ModelHooks for TimelineHooks {
             StateTransitionSideEffects::default()
         };
 
-        lifecycle::apply_state_change_side_effects(
+        let is_root_cause_written = lifecycle::apply_state_change_side_effects(
             ctx,
             names.kind,
             &proj_id_str,
@@ -3107,6 +3274,14 @@ impl ModelHooks for TimelineHooks {
             &side_effects,
         )
         .await;
+        let grading = lifecycle::ResolveGrading {
+            project_llm: self.project_llm.get(),
+            state_before: state_before.clone(),
+            written_root_cause: side_effects
+                .written_root_cause
+                .clone()
+                .filter(|_| is_root_cause_written),
+        };
 
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
@@ -3141,7 +3316,7 @@ impl ModelHooks for TimelineHooks {
 
                 match self.record {
                     Record::Incident => {
-                        lifecycle::run_incident_state_change_follow_ups(
+                        moved_alerts = lifecycle::run_incident_state_change_follow_ups(
                             ctx,
                             pool,
                             proj_uuid,
@@ -3150,71 +3325,45 @@ impl ModelHooks for TimelineHooks {
                             starts_at,
                             had_before,
                             on_create.create_by.props.user_id.as_deref(),
+                            &grading,
                         )
                         .await;
                     }
                     Record::Alert => {
                         lifecycle::run_alert_state_change_follow_ups(
-                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at,
+                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at, &grading,
                         )
                         .await;
                     }
                 }
             }
         }
-        if had_before && !proj_id_str.is_empty() && !rec_id_str.is_empty() {
-            let (state_name, state_color) =
-                feeds::read_state_name_and_color(ctx, names.state_table, &state_id_str).await;
-            let (feed_kind, event_type, headline) = match self.record {
-                Record::Incident => (
-                    FeedRecordKind::Incident,
-                    "IncidentStateChanged",
-                    format!("Incident state changed to **{state_name}**."),
-                ),
-                Record::Alert => (
-                    FeedRecordKind::Alert,
-                    "AlertStateChanged",
-                    format!("Alert state changed to **{state_name}**."),
-                ),
-            };
-            let more_info = created
-                .get("rootCause")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|rc| format!("**Root Cause:**\n\n{rc}"));
-            let defer_feed = on_create
-                .create_by
-                .misc_data_props
-                .get("deferStateChangeFeed")
-                == Some(&json!(true));
-            if defer_feed {
-                let tl_id = id_of(&created, "_id");
-                feeds::enqueue_record_state_change_follow_up(
-                    self.postgres.as_ref(),
-                    names.table,
-                    &rec_id_str,
-                    &proj_id_str,
-                    &tl_id,
-                    &headline,
-                    &state_color,
-                )
-                .await;
-            } else {
-                feeds::write_feed_entry(
-                    ctx.service,
-                    feed_kind,
-                    &proj_id_str,
-                    &rec_id_str,
-                    event_type,
-                    headline,
-                    more_info,
-                    Some(state_color),
-                    &on_create.create_by.props,
-                )
-                .await;
-            }
-        }
+        let change = StateChange {
+            record: self.record.workspace(&proj_id_str, &rec_id_str),
+            state_id: &state_id_str,
+            state_before_id: state_before.as_deref(),
+            has_state_after,
+            is_current,
+            root_cause: created.get("rootCause").and_then(Value::as_str),
+            user_id: created.get("createdByUserId").and_then(Value::as_str),
+            props: &on_create.create_by.props,
+            members_moved: 0,
+        };
+        let posted_as = feeds::tell_state_changed(
+            ctx,
+            &self.feeds,
+            self.postgres.as_ref(),
+            &on_create.create_by.misc_data_props,
+            &id_of(&created, "_id"),
+            &change,
+        )
+        .await;
+        let by = TakenAlongBy {
+            record: change.record,
+            posted_as,
+        };
+        moved_together::write_linked_alerts_moved(ctx, &self.feeds, &by, &moved_alerts).await;
+        moved_together::tell(ctx, &self.feeds, by, moved_alerts).await;
         Ok(created)
     }
 
@@ -3281,11 +3430,30 @@ impl EpisodeRecord {
             Self::Alert => &ALERT_EPISODE,
         }
     }
+
+    /// The episode as its channels know it.
+    fn workspace(self, project_id: &str, episode_id: &str) -> WorkspaceRecord {
+        let kind = match self {
+            Self::Incident => WorkspaceEventType::IncidentEpisode,
+            Self::Alert => WorkspaceEventType::AlertEpisode,
+        };
+        WorkspaceRecord::new(project_id, kind, episode_id)
+    }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_EPISODE_STATE,
+            Self::Alert => &ALERT_EPISODE_STATE,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct EpisodeNames {
     table: &'static str,
+    /// The kind of record it holds.
+    member_type: WorkspaceEventType,
     noun: &'static str,
     service: &'static str,
     state_keys: [&'static str; 2],
@@ -3330,6 +3498,7 @@ impl EpisodeNames {
 
 const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
     table: "IncidentEpisode",
+    member_type: WorkspaceEventType::Incident,
     noun: "incident episode",
     service: "IncidentEpisodeService",
     state_keys: ["currentIncidentStateId", "currentIncidentState"],
@@ -3351,6 +3520,7 @@ const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
 
 const ALERT_EPISODE: EpisodeNames = EpisodeNames {
     table: "AlertEpisode",
+    member_type: WorkspaceEventType::Alert,
     noun: "alert episode",
     service: "AlertEpisodeService",
     state_keys: ["currentAlertStateId", "currentAlertState"],
@@ -3377,6 +3547,7 @@ const ALERT_EPISODE: EpisodeNames = EpisodeNames {
 struct EpisodeHooks {
     episode: EpisodeRecord,
     postgres: Option<PgPool>,
+    feeds: RecordFeeds,
 }
 
 #[async_trait]
@@ -3474,12 +3645,33 @@ impl ModelHooks for EpisodeHooks {
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        created: PgRow,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let names = self.episode.names();
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        let record = self.episode.workspace(&project_id, &record_id);
+        // What the create says about the episode waits for its Created message in its channels.
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+
+        // The project's privacy rules first (`IncidentEpisodePrivacyRuleEngineService`,
+        // `AlertEpisodePrivacyRuleEngineService`).
+        let kinds = match self.episode {
+            EpisodeRecord::Incident => (
+                FeedRecordKind::IncidentEpisode,
+                RuleRecordKind::IncidentEpisode,
+            ),
+            EpisodeRecord::Alert => (FeedRecordKind::AlertEpisode, RuleRecordKind::AlertEpisode),
+        };
+        apply_privacy_rules_on_create(
+            ctx,
+            self.postgres.as_ref(),
+            kinds,
+            &mut created,
+            &create_by.props,
+        )
+        .await;
 
         let first_tl = episode_first_state(ctx, self.episode, &created, &create_by.props).await;
         or_logged(
@@ -3521,6 +3713,8 @@ impl ModelHooks for EpisodeHooks {
             .await;
         }
 
+        write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, create_by).await;
+
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&project_id),
@@ -3542,42 +3736,8 @@ impl ModelHooks for EpisodeHooks {
             );
         }
 
-        // Activity feed entry + deferred RecordCreatedFollowUp job (`#14421` Finding 3).
-        let ep_feed_kind = match self.episode {
-            EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
-            EpisodeRecord::Alert => FeedRecordKind::AlertEpisode,
-        };
-        let ep_number = created
-            .get("episodeNumberWithPrefix")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| "Episode".to_string());
-        let ep_title = created
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled");
-        let ep_desc = created
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        feeds::write_feed_entry(
-            ctx.service,
-            ep_feed_kind,
-            &project_id,
-            &record_id,
-            "EpisodeCreated",
-            format!("Episode **{ep_number}** created: {ep_title}"),
-            ep_desc,
-            Some(RED_500.to_string()),
-            &create_by.props,
-        )
-        .await;
-        feeds::enqueue_record_created_follow_up(self.postgres.as_ref(), names.table, &record_id)
+        self.feeds
+            .write_created(ctx.service, &record, &create_by.props)
             .await;
 
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
@@ -3601,6 +3761,7 @@ impl ModelHooks for EpisodeHooks {
                 ),
             );
         }
+        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
 
         Ok(created)
     }
@@ -3610,6 +3771,12 @@ impl ModelHooks for EpisodeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the episode: held to its timeline's rule before
+        // anything is written.
+        self.episode
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
         let needs_rows = has_record_feed_update(&update_by.data)
             || update_by.data.contains_key("incidentSeverityId")
             || update_by.data.contains_key("alertSeverityId")
@@ -3634,10 +3801,7 @@ impl ModelHooks for EpisodeHooks {
                 .collect();
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(RecordUpdateCarry {
-                    rows: pairs,
-                    severity_before: HashMap::new(),
-                }),
+                CarryForward::new(RecordUpdateCarry { rows: pairs }),
             ));
         }
         Ok(OnUpdate::new(update_by))
@@ -3649,6 +3813,12 @@ impl ModelHooks for EpisodeHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        // A state the update wrote is a change of the episode's state, recorded on its
+        // timeline, which moves its members as every change of its state does.
+        self.episode
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
         let data = &on_update.update_by.data;
         let carried_rows = on_update
             .carry_forward
@@ -3764,6 +3934,85 @@ impl ModelHooks for EpisodeHooks {
 }
 
 /// Inserts an episode's initial state timeline row unless its timeline already holds that state.
+/// The "Episode Created by grouping rule" entry a grouping rule hands over with the episode it
+/// opens, written once (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode` and
+/// `applyToAlertEpisode`). Only OneUptime's own create hands one over.
+async fn write_grouping_rule_entry(
+    ctx: HookContext<'_>,
+    episode: EpisodeRecord,
+    project_id: &str,
+    episode_id: &str,
+    create_by: &CreateBy,
+) {
+    if !create_by.props.is_root {
+        return;
+    }
+    let entry = create_by
+        .misc_data_props
+        .get(GROUPING_RULE_ADDITIONS_KEY)
+        .and_then(|additions| additions.get("createdEntry"));
+    let text = |key: &str| {
+        entry
+            .and_then(|entry| entry.get(key))
+            .and_then(Value::as_str)
+    };
+    let (Some(feed_info), Some(more_info)) = (
+        text("feedInfoInMarkdown").filter(|text| !text.is_empty()),
+        text("moreInformationInMarkdown"),
+    ) else {
+        return;
+    };
+    let (feed_table, episode_column, type_column, feed_kind) = match episode {
+        EpisodeRecord::Incident => (
+            "IncidentEpisodeFeed",
+            "incidentEpisodeId",
+            "incidentEpisodeFeedEventType",
+            FeedRecordKind::IncidentEpisode,
+        ),
+        EpisodeRecord::Alert => (
+            "AlertEpisodeFeed",
+            "alertEpisodeId",
+            "alertEpisodeFeedEventType",
+            FeedRecordKind::AlertEpisode,
+        ),
+    };
+    let written = find_rows(
+        ctx,
+        feed_table,
+        object([
+            (episode_column, json!(episode_id)),
+            (type_column, json!("EpisodeCreated")),
+            ("feedInfoInMarkdown", json!(feed_info)),
+        ]),
+        columns(&["_id"]),
+        None,
+        1,
+    )
+    .await;
+    match written {
+        Ok(rows) if rows.is_empty() => {
+            feeds::write_feed_entry(
+                ctx.service,
+                feed_kind,
+                project_id,
+                episode_id,
+                "EpisodeCreated",
+                feed_info,
+                Some(more_info.to_string()),
+                Some(GREEN_500.to_string()),
+                &create_by.props,
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(error) => tracing::error!(
+            episode_id,
+            error = %error,
+            "Error creating episode feed for episode creation"
+        ),
+    }
+}
+
 async fn episode_first_state(
     ctx: HookContext<'_>,
     episode: EpisodeRecord,
@@ -3844,6 +4093,7 @@ async fn episode_first_state(
 struct EpisodeTimelineHooks {
     episode: EpisodeRecord,
     postgres: Option<PgPool>,
+    feeds: RecordFeeds,
 }
 
 #[async_trait]
@@ -3855,8 +4105,9 @@ impl ModelHooks for EpisodeTimelineHooks {
     ) -> Result<OnCreate, DbError> {
         let names = self.episode.names();
         let [state_column, state_relation] = names.timeline_state_keys;
-        let is_grouping_reopen =
-            create_by.misc_data_props.get("isGroupingRuleReopen") == Some(&json!(true));
+        // OneUptime's own reopen for a grouping rule's reopen window, never a request's.
+        let is_grouping_reopen = create_by.props.is_root
+            && create_by.misc_data_props.get(GROUPING_RULE_REOPEN_KEY) == Some(&json!(true));
         let data = &mut create_by.data;
         let Some(record_id) = data.get(names.record_column).and_then(read_id) else {
             return refuse(format!("{} is null", names.record_column));
@@ -3974,6 +4225,11 @@ impl ModelHooks for EpisodeTimelineHooks {
     ) -> Result<PgRow, DbError> {
         let names = self.episode.names();
         let held = on_create.carry_forward.take::<TimelineCreate>();
+        let state_before = held
+            .as_ref()
+            .and_then(|held| held.state_before(names.timeline_state_keys[0]));
+        let has_state_after = held.as_ref().is_some_and(|held| held.after.is_some());
+        let mut moved = Vec::new();
         let timelines = table(names.timeline_table)?;
         let root = InteractionProps::root();
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
@@ -4084,7 +4340,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                     );
                 }
                 if had_before && !is_grouping_reopen {
-                    lifecycle::cascade_episode_state_to_members(
+                    moved = lifecycle::cascade_episode_state_to_members(
                         ctx,
                         pool,
                         self.episode == EpisodeRecord::Incident,
@@ -4097,52 +4353,34 @@ impl ModelHooks for EpisodeTimelineHooks {
                 }
             }
         }
-        if had_before && !project_id.is_empty() && !episode_id.is_empty() {
-            let (state_name, state_color) =
-                feeds::read_state_name_and_color(ctx, names.state_table, &state_id).await;
-            let feed_kind = match self.episode {
-                EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
-                EpisodeRecord::Alert => FeedRecordKind::AlertEpisode,
-            };
-            let headline = format!("Episode state changed to **{state_name}**.");
-            let more_info = created
-                .get("rootCause")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|rc| format!("**Root Cause:**\n\n{rc}"));
-            let defer_feed = on_create
-                .create_by
-                .misc_data_props
-                .get("deferStateChangeFeed")
-                == Some(&json!(true));
-            if defer_feed {
-                let tl_id = id_of(&created, "_id");
-                feeds::enqueue_record_state_change_follow_up(
-                    self.postgres.as_ref(),
-                    names.table,
-                    &episode_id,
-                    &project_id,
-                    &tl_id,
-                    &headline,
-                    &state_color,
-                )
-                .await;
-            } else {
-                feeds::write_feed_entry(
-                    ctx.service,
-                    feed_kind,
-                    &project_id,
-                    &episode_id,
-                    "EpisodeStateChanged",
-                    headline,
-                    more_info,
-                    Some(state_color),
-                    &on_create.create_by.props,
-                )
-                .await;
-            }
-        }
+        let change = StateChange {
+            record: self.episode.workspace(&project_id, &episode_id),
+            state_id: &state_id,
+            state_before_id: state_before.as_deref(),
+            has_state_after,
+            is_current,
+            root_cause: created.get("rootCause").and_then(Value::as_str),
+            user_id: created.get("createdByUserId").and_then(Value::as_str),
+            props: &on_create.create_by.props,
+            members_moved: moved
+                .iter()
+                .filter(|member| member.record.event_type == names.member_type)
+                .count(),
+        };
+        let posted_as = feeds::tell_state_changed(
+            ctx,
+            &self.feeds,
+            self.postgres.as_ref(),
+            &on_create.create_by.misc_data_props,
+            &id_of(&created, "_id"),
+            &change,
+        )
+        .await;
+        let by = TakenAlongBy {
+            record: change.record,
+            posted_as,
+        };
+        moved_together::tell(ctx, &self.feeds, by, moved).await;
 
         Ok(created)
     }
@@ -4415,6 +4653,7 @@ const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineDeleteSpec = TimelineDeleteSpec
 #[derive(Debug, Default)]
 struct ScheduledMaintenanceStateTimelineHooks {
     postgres: Option<PgPool>,
+    feeds: RecordFeeds,
 }
 
 #[async_trait]
@@ -4550,18 +4789,15 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         let held = on_create.carry_forward.take::<TimelineCreate>();
+        let state_before = held
+            .as_ref()
+            .and_then(|held| held.state_before("scheduledMaintenanceStateId"));
+        let has_state_after = held.as_ref().is_some_and(|held| held.after.is_some());
         let timelines = table("ScheduledMaintenanceStateTimeline")?;
         let root = InteractionProps::root();
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
         let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
 
-        let had_before = matches!(
-            &held,
-            Some(TimelineCreate {
-                before: Some(_),
-                ..
-            })
-        );
         if let Some(TimelineCreate {
             before: Some(before),
             after,
@@ -4612,38 +4848,42 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         .await;
 
         if is_current {
-            if let (Some(ref pool), Ok(proj_uuid), Ok(maint_uuid), Ok(state_uuid)) = (
+            if let (Some(ref pool), Ok(proj_uuid), Ok(event_id), Ok(state_id), Ok(timeline_id)) = (
                 &self.postgres,
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&maint_id),
                 Uuid::parse_str(&state_id),
+                Uuid::parse_str(&id_of(&created, "_id")),
             ) {
-                lifecycle::run_maintenance_state_change_follow_ups(
-                    pool,
-                    proj_uuid,
-                    maint_uuid,
-                    state_uuid,
-                    lifecycle::created_starts_at(&created),
-                )
-                .await;
+                let moved = lifecycle::MaintenanceMove {
+                    event_id,
+                    state_id,
+                    state_before: state_before
+                        .as_deref()
+                        .and_then(|before| Uuid::parse_str(before).ok()),
+                    timeline_id,
+                };
+                lifecycle::run_maintenance_state_change_follow_ups(ctx, pool, proj_uuid, moved)
+                    .await;
             }
         }
-        if had_before && !project_id.is_empty() && !maint_id.is_empty() {
-            let (state_name, state_color) =
-                feeds::read_state_name_and_color(ctx, "ScheduledMaintenanceState", &state_id).await;
-            feeds::write_feed_entry(
-                ctx.service,
-                FeedRecordKind::ScheduledMaintenance,
-                &project_id,
-                &maint_id,
-                "ScheduledMaintenanceStateChanged",
-                format!("Scheduled maintenance state changed to **{state_name}**."),
-                None,
-                Some(state_color),
-                &on_create.create_by.props,
-            )
-            .await;
-        }
+        let change = StateChange {
+            record: WorkspaceRecord::new(
+                project_id.as_str(),
+                WorkspaceEventType::ScheduledMaintenance,
+                maint_id.as_str(),
+            ),
+            state_id: &state_id,
+            state_before_id: state_before.as_deref(),
+            has_state_after,
+            is_current,
+            // Its entry says none: the event's timeline shows it.
+            root_cause: None,
+            user_id: created.get("createdByUserId").and_then(Value::as_str),
+            props: &on_create.create_by.props,
+            members_moved: 0,
+        };
+        self.feeds.tell_state_changed(ctx.service, change).await;
 
         Ok(created)
     }
@@ -4674,7 +4914,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
 
 /// Node's `StateChangeFollowOn.getEventWriteProps`: OneUptime's own write, made for whoever
 /// changed the state and named as they are.
-fn follow_on_props(by: &InteractionProps) -> InteractionProps {
+pub(crate) fn follow_on_props(by: &InteractionProps) -> InteractionProps {
     let mut props = InteractionProps::root();
     props.user_id.clone_from(&by.user_id);
     props.user_type = by.user_type;
@@ -4698,178 +4938,23 @@ fn has_record_feed_update(data: &PgRow) -> bool {
         || data.contains_key("labels")
 }
 
-/// Only actual changes leave public snapshots, never the private update text or actor.
-async fn post_severity_change(
-    ctx: HookContext<'_>,
-    record_id: &str,
-    project_id: &str,
-    before: Option<&str>,
-    data: &PgRow,
-    props: &InteractionProps,
-    markdown: &str,
-) -> bool {
-    let Some(after) = data.get("incidentSeverityId").and_then(read_id) else {
-        return false;
-    };
-    if before.is_some_and(|before| before.eq_ignore_ascii_case(&after)) {
-        return false;
-    }
-    let names = read(
-        ctx,
-        "IncidentSeverity",
-        object([("projectId", json!(project_id))]),
-        &["_id", "name"],
-        None,
-    )
-    .await;
-    let names = match names {
-        Ok(names) => names,
-        Err(error) => {
-            tracing::warn!(%record_id, %error, "Could not read incident severity history names");
-            return false;
-        }
-    };
-    let name = |id: &str| {
-        names
-            .iter()
-            .find(|row| id_of(row, "_id").eq_ignore_ascii_case(id))
-            .and_then(|row| row.get("name"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-    let Some(to) = name(&after).filter(|name| !name.is_empty()) else {
-        return false;
-    };
-    let mut entry = ou_model_hooks::incident_feed::IncidentFeedItem::new(
-        record_id,
-        project_id,
-        ou_model_hooks::incident_feed::IncidentFeedEventType::INCIDENT_UPDATED,
-        markdown,
-    );
-    entry.incident_severity_changed_from_name = before.and_then(name);
-    entry.incident_severity_changed_to_name = Some(to);
-    entry.user_id.clone_from(&props.user_id);
-    entry.api_key_actor = Some(ou_model_hooks::incident_feed::FeedApiKeyActor::from_props(
-        props,
-    ));
-    entry.display_color = Some(BLUE_500.to_string());
-    ou_model_hooks::incident_feed::post_incident_feed_item(ctx.service, entry).await;
-    true
+/// Whether an edit writes something its own entry does not tell of, and whose records are read.
+fn is_told_alone(written: &PgRow) -> bool {
+    written.contains_key("postmortemNote") || written.contains_key("enableReminders")
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn post_record_update_feeds(
-    ctx: HookContext<'_>,
-    feed_kind: FeedRecordKind,
-    noun: &str,
-    project_id: &str,
-    record_id: &str,
-    data: &PgRow,
-    severity_before: Option<&str>,
-    props: &InteractionProps,
-) {
-    if let Some(rc) = data.get("rootCause").and_then(Value::as_str) {
-        let trimmed = rc.trim();
-        let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        feeds::write_feed_entry(
-            ctx.service,
-            feed_kind,
-            project_id,
-            record_id,
-            "RootCause",
-            "Root cause was updated.",
-            more,
-            Some(BLUE_500.to_string()),
-            props,
-        )
-        .await;
-    }
-    if let Some(notes) = data.get("remediationNotes").and_then(Value::as_str) {
-        let trimmed = notes.trim();
-        let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        feeds::write_feed_entry(
-            ctx.service,
-            feed_kind,
-            project_id,
-            record_id,
-            "RemediationNotes",
-            "Remediation notes were updated.",
-            more,
-            Some(BLUE_500.to_string()),
-            props,
-        )
-        .await;
-    }
-    if feed_kind == FeedRecordKind::Incident {
-        if let Some(pm) = data.get("postmortemNote").and_then(Value::as_str) {
-            let trimmed = pm.trim();
-            let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            feeds::write_feed_entry(
-                ctx.service,
-                feed_kind,
-                project_id,
-                record_id,
-                "PostmortemNote",
-                "Postmortem note was updated.",
-                more,
-                Some(BLUE_500.to_string()),
-                props,
-            )
-            .await;
-        }
-    }
-    let mut changed_fields: Vec<&str> = Vec::new();
-    if data.contains_key("title") {
-        changed_fields.push("title");
-    }
-    if data.contains_key("description") {
-        changed_fields.push("description");
-    }
-    if data.contains_key("incidentSeverityId") || data.contains_key("alertSeverityId") {
-        changed_fields.push("severity");
-    }
-    if data.contains_key("labels") {
-        changed_fields.push("labels");
-    }
-    if !changed_fields.is_empty() {
-        let event_type = match feed_kind {
-            FeedRecordKind::Incident => "IncidentUpdated",
-            _ => "AlertUpdated",
-        };
-        let label = changed_fields.join(", ");
-        let capitalized = if noun == "incident" {
-            "Incident"
-        } else {
-            "Alert"
-        };
-        let markdown = format!("{capitalized} updated ({label}).");
-        if feed_kind == FeedRecordKind::Incident
-            && post_severity_change(
-                ctx,
-                record_id,
-                project_id,
-                severity_before,
-                data,
-                props,
-                &markdown,
-            )
-            .await
-        {
-            return;
-        }
-        feeds::write_feed_entry(
-            ctx.service,
-            feed_kind,
-            project_id,
-            record_id,
-            event_type,
-            markdown,
-            None,
-            Some(BLUE_500.to_string()),
-            props,
-        )
-        .await;
-    }
+/// Whether an edit writes what a record's channels' topic says
+/// (`WorkspaceChannelTopic.refreshAfterUpdate`).
+fn changes_topic(written: &PgRow) -> bool {
+    [
+        "title",
+        "incidentSeverityId",
+        "incidentSeverity",
+        "alertSeverityId",
+        "alertSeverity",
+    ]
+    .iter()
+    .any(|column| written.contains_key(*column))
 }
 
 async fn post_episode_update_feeds(
@@ -5057,33 +5142,6 @@ mod tests {
     /// A refusal with `message`, as a result's error is compared.
     fn refused(message: &str) -> Option<DbError> {
         Some(DbError::BadData(message.to_string()))
-    }
-
-    #[test]
-    fn a_stored_boolean_is_read_as_postgresql_reads_one() {
-        for (value, expected) in [
-            (json!(true), Some(true)),
-            (json!(false), Some(false)),
-            (json!(1), Some(true)),
-            (json!(0.0), Some(false)),
-            (json!(2), None),
-            (json!(" Yes\t"), Some(true)),
-            (json!("t"), Some(true)),
-            (json!("on"), Some(true)),
-            (json!("1"), Some(true)),
-            (json!("of"), Some(false)),
-            (json!("OFF"), Some(false)),
-            (json!("0"), Some(false)),
-            (json!("n"), Some(false)),
-            (json!("fal"), Some(false)),
-            (json!("maybe"), None),
-            (json!(" "), None),
-            (json!("o"), None),
-            (json!([true]), None),
-        ] {
-            assert_eq!(to_stored_boolean(Some(&value)), expected, "{value}");
-        }
-        assert_eq!(to_stored_boolean(None), None);
     }
 
     #[test]

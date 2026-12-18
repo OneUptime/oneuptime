@@ -286,7 +286,11 @@ async fn master_password_verifies_and_upgrades_hashes_for_status_pages_and_dashb
         &json!({ "password": dash_old_hash }),
     )
     .await?;
-    assert_eq!(raw_hash_attempt.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(raw_hash_attempt.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        raw_hash_attempt.json()?["message"],
+        "Invalid master password. Please try again."
+    );
 
     let ok_dash = send_json(
         &router,
@@ -841,6 +845,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: Some(60),
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -858,6 +863,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -884,6 +890,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: Some(60),
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -898,6 +905,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -924,6 +932,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -939,6 +948,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -964,6 +974,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -982,6 +993,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await;
@@ -1037,6 +1049,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await?;
@@ -1054,6 +1067,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await;
@@ -1087,6 +1101,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await?;

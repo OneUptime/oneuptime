@@ -3,10 +3,14 @@
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
 mod admin;
+mod ai_tool_creates;
+mod approval_inbox;
 mod auth;
 mod boot;
 mod client_routes;
 mod compose;
+mod custom_domain_certificates;
+mod data_observability_agent;
 mod database;
 mod datastores;
 mod edition;
@@ -22,9 +26,12 @@ mod licensing;
 mod mcp_docs;
 mod not_ported;
 mod not_served;
+mod owner_channels;
 mod probes;
+mod process_settings;
 mod public_pages;
 mod realtime;
+mod remediation_jobs;
 mod support;
 mod tool_import;
 mod wiring;

@@ -19,11 +19,12 @@
 
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status, AuthRefusal,
-    BudgetRefusalKind, BudgetSignal, TelemetryIngestSurface,
+    BudgetRefusalKind, BudgetScope, BudgetSignal, TelemetryIngestSurface,
 };
 use crate::decompress::{
     decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
 };
+use crate::ingest_refusals::count_budget_refusal;
 use crate::otlp_http::{
     stamp_key_used, IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
     SERVICE_UNRESOLVED_MESSAGE,
@@ -40,10 +41,11 @@ use hyper::body::Incoming;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 /// Default OTLP/gRPC listening port.
@@ -133,6 +135,50 @@ pub fn decode_grpc_frame(
         ));
     }
     Ok((compressed_flag == 1, &raw[5..end]))
+}
+
+/// What Node's gRPC server counted a refusal of the shared gate as, in
+/// `telemetry.ingest.rejected.count` under the export's signal (`handleExport`): the queue's
+/// (`queue_shed`), a budget's (`budget_exceeded`), the project's billing (`payment_required`,
+/// `project_blocked`), the key's rate (`rate_limited`), or its key (`invalid_key`). A key that
+/// could not be read refuses nobody: `None`.
+pub fn grpc_rejected_reason(refusal: &AuthRefusal) -> Option<&'static str> {
+    if let Some(budget) = &refusal.budget_refusal {
+        return Some(match budget.scope {
+            BudgetScope::QueueFull | BudgetScope::QueueBacklogged => "queue_shed",
+            BudgetScope::ProjectTotal | BudgetScope::ProjectSignal | BudgetScope::IngestionKey => {
+                "budget_exceeded"
+            }
+        });
+    }
+    match refusal.status {
+        StatusCode::PAYMENT_REQUIRED => Some("payment_required"),
+        StatusCode::FORBIDDEN => Some("project_blocked"),
+        StatusCode::TOO_MANY_REQUESTS => Some("rate_limited"),
+        StatusCode::UNAUTHORIZED | StatusCode::UNPROCESSABLE_ENTITY => Some("invalid_key"),
+        _ => None,
+    }
+}
+
+/// Counts an export of `signal` refused (`telemetry.ingest.rejected.count`, surface `grpc`).
+fn count_grpc_rejected(signal: BudgetSignal, reason: &str) {
+    telemetry_ingest::count_rejected(
+        signal.slug(),
+        TelemetryIngestSurface::Grpc.as_slug(),
+        reason,
+    );
+}
+
+/// The answer to a refusal of the shared gate, counted as Node's gRPC server counted it.
+fn refused_export(
+    signal: BudgetSignal,
+    refusal: &AuthRefusal,
+) -> Response<BoxBody<Bytes, Infallible>> {
+    if let Some(reason) = grpc_rejected_reason(refusal) {
+        count_grpc_rejected(signal, reason);
+    }
+    let (code, msg, retry) = map_auth_refusal_to_grpc(refusal);
+    grpc_error_response(code, &msg, retry)
 }
 
 /// Maps an `AuthRefusal` from the shared auth/policy/RPM/budget gate into
@@ -237,7 +283,9 @@ fn grpc_ok_response() -> Response<BoxBody<Bytes, Infallible>> {
     response
 }
 
-/// Handles a single OTLP/gRPC HTTP/2 request against `OtlpIngestService`.
+/// Handles a single OTLP/gRPC HTTP/2 request against `OtlpIngestService`, counted in the
+/// telemetry ingestion metrics as Node counted each export (`handleExport`): by its signal and
+/// outcome, with its message's size once it is read.
 pub async fn handle_grpc_request(
     svc: Arc<OtlpIngestService>,
     req: Request<Incoming>,
@@ -250,9 +298,46 @@ pub async fn handle_grpc_request(
             None,
         );
     };
+    let started = Instant::now();
+    let mut message_bytes = 0u64;
+    let response = answer_grpc_export(svc, signal, req, &mut message_bytes).await;
+    telemetry_ingest::record_request(
+        IngestRoute::new(signal.slug(), TelemetryIngestSurface::Grpc.as_slug()),
+        grpc_outcome(&response),
+        started.elapsed().as_secs_f64() * 1000.0,
+        message_bytes,
+    );
+    response
+}
 
-    // Global kill switch -> gRPC OK with empty ExportResponse
+/// What a gRPC answer says of the export (`outcome`): OK is `accepted` (also while ingestion is
+/// switched off, as Node answered it), a status the exporter retries (`UNAVAILABLE`, `INTERNAL`,
+/// `UNKNOWN`, `DEADLINE_EXCEEDED`) an `error`, and any other refusal `rejected`.
+fn grpc_outcome(response: &Response<BoxBody<Bytes, Infallible>>) -> &'static str {
+    let status = response
+        .headers()
+        .get("grpc-status")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(GRPC_STATUS_OK);
+    match status {
+        GRPC_STATUS_OK => "accepted",
+        2 | 4 | 13 | GRPC_STATUS_UNAVAILABLE => "error",
+        _ => "rejected",
+    }
+}
+
+/// The answer to an export of `signal`; `message_bytes` is set to the size of its protobuf
+/// message once it is read and its coding undone (what Node's raw deserializer was handed).
+async fn answer_grpc_export(
+    svc: Arc<OtlpIngestService>,
+    signal: BudgetSignal,
+    req: Request<Incoming>,
+    message_bytes: &mut u64,
+) -> Response<BoxBody<Bytes, Infallible>> {
+    // Global kill switch -> gRPC OK with empty ExportResponse, counted as refused.
     if svc.switch.is_disabled() {
+        count_grpc_rejected(signal, "disabled");
         return grpc_ok_response();
     }
 
@@ -271,17 +356,17 @@ pub async fn handle_grpc_request(
     .await
     {
         Ok(ok) => ok,
-        Err(refusal) => {
-            let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
-            return grpc_error_response(code, &msg, retry);
-        }
+        Err(refusal) => return refused_export(signal, &refusal),
     };
 
-    // Check queue shedding for the specific gRPC signal (since Grpc surface is multi-signal)
+    // Check queue shedding for the specific gRPC signal (since Grpc surface is multi-signal),
+    // counted under the signal's own surface.
     if let Some(shed_refusal) = svc
         .shedder
         .check_shed(&authorized.policy.project_id, signal)
     {
+        count_grpc_rejected(signal, "queue_shed");
+        count_budget_refusal(TelemetryIngestSurface::Grpc, signal, &shed_refusal);
         return grpc_error_response(
             GRPC_STATUS_RESOURCE_EXHAUSTED,
             &shed_refusal.message,
@@ -335,19 +420,22 @@ pub async fn handle_grpc_request(
         let _ = ContentEncoding::Identity;
         msg_slice.to_vec()
     };
+    *message_bytes = payload.len() as u64;
 
-    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size)
-    if let Err(refusal) = authorize_budget_after_body(
+    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size,
+    // and settled to what is stored once the batch is)
+    let authorized = match authorize_budget_after_body(
         &authorized,
+        TelemetryIngestSurface::Grpc,
         signal,
         payload.len() as u64,
         svc.budget_gate.as_ref(),
     )
     .await
     {
-        let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
-        return grpc_error_response(code, &msg, retry);
-    }
+        Ok(counted) => authorized.counted(counted),
+        Err(refusal) => return refused_export(signal, &refusal),
+    };
 
     // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL
     let service_name_header = service_name_header(&headers);
@@ -433,11 +521,45 @@ impl OtlpGrpcServerHandle {
     }
 }
 
+/// The most HTTP/2 streams one OTLP/gRPC connection may have open at once
+/// when `GRPC_MAX_CONCURRENT_STREAMS` does not say: Node's 256.
+pub const DEFAULT_GRPC_MAX_CONCURRENT_STREAMS: u32 = 256;
+
+/// `GRPC_MAX_CONCURRENT_STREAMS`: the most HTTP/2 streams one OTLP/gRPC
+/// connection may have open at once, a whole number of 1 or more, else
+/// [`DEFAULT_GRPC_MAX_CONCURRENT_STREAMS`]; a value that is no such number is
+/// a warning.
+pub fn grpc_max_concurrent_streams(
+    env: &ou_config::EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> u32 {
+    let streams = env.parse_int(
+        "GRPC_MAX_CONCURRENT_STREAMS",
+        i64::from(DEFAULT_GRPC_MAX_CONCURRENT_STREAMS),
+        Some(1),
+        Some(i64::from(u32::MAX)),
+        warnings,
+    );
+    u32::try_from(streams).unwrap_or(DEFAULT_GRPC_MAX_CONCURRENT_STREAMS)
+}
+
 /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` (e.g. `0.0.0.0:4317` or `127.0.0.1:0`).
 pub async fn spawn_otlp_grpc_server(
     addr: SocketAddr,
     service: Arc<OtlpIngestService>,
 ) -> std::io::Result<OtlpGrpcServerHandle> {
+    spawn_otlp_grpc_server_with_streams(addr, service, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS).await
+}
+
+/// Starts the native HTTP/2 OTLP/gRPC server bound to `addr`, each
+/// connection taking at most `max_concurrent_streams` streams at once
+/// (`GRPC_MAX_CONCURRENT_STREAMS`).
+pub async fn spawn_otlp_grpc_server_with_streams(
+    addr: SocketAddr,
+    service: Arc<OtlpIngestService>,
+    max_concurrent_streams: u32,
+) -> std::io::Result<OtlpGrpcServerHandle> {
+    let max_concurrent_streams = max_concurrent_streams.max(1);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
@@ -468,6 +590,7 @@ pub async fn spawn_otlp_grpc_server(
                             async move { Ok::<_, Infallible>(handle_grpc_request(s, req).await) }
                         });
                         let _ = http2::Builder::new(TokioExecutor::new())
+                            .max_concurrent_streams(max_concurrent_streams)
                             .serve_connection(io, h2_service)
                             .await;
                     });

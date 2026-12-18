@@ -705,7 +705,10 @@ async fn a_column_a_create_hook_writes_is_one_its_props_may_write() -> TestResul
             vec![],
         )
         .await;
-    assert!(matches!(refused, Err(DbError::NotAuthorized(_))));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.starts_with("User is not allowed to create on unit column of")),
+        "{refused:?}"
+    );
     assert_eq!(log.take(), vec!["create_error:around:none"]);
 
     // Nor may onBeforeCreate name it for them: checked against the props it goes on with.
@@ -713,7 +716,10 @@ async fn a_column_a_create_hook_writes_is_one_its_props_may_write() -> TestResul
     let refused = service
         .create(metric_type, Map::new(), &telemetry_member, vec![])
         .await;
-    assert!(matches!(refused, Err(DbError::NotAuthorized(_))));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.starts_with("User is not allowed to create on unit column of")),
+        "{refused:?}"
+    );
     assert_eq!(
         log.take(),
         vec!["before_create:MetricType:0", "create_error:around:create"]
@@ -1371,10 +1377,20 @@ async fn a_move_in_a_list_runs_its_hooks_whatever_the_props_say() -> TestResult 
     quiet.ignore_hooks = true;
 
     // onBeforeMoveInList before the order is written, onMoveInListSuccess after, with the
-    // row as it was read before the move.
+    // row as it was read before the move; between them, each row given another number in the
+    // audit log (Node's `ContiguousOrder.recordInAuditLog`).
     let moved = service.move_in_list(group, ids[2], ids[0], &quiet).await?;
     assert_eq!(moved.changed_rows.len(), 3);
-    assert_eq!(log.take(), vec!["before_move:3", "move_success:3:3"]);
+    assert_eq!(
+        log.take(),
+        vec![
+            "before_move:3",
+            "audit:update",
+            "audit:update",
+            "audit:update",
+            "move_success:3:3"
+        ]
+    );
 
     // A move that changes nothing runs neither.
     let moved = service.move_in_list(group, ids[2], ids[2], &quiet).await?;

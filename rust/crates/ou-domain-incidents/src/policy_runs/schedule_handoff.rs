@@ -21,9 +21,13 @@
 //! - A turn of active hours is told once: not "You are now on-call" again when the person
 //!   resumes their own turn after its hours closed, and not "You are no longer on-call" while
 //!   they are only between two windows of it.
+//!
+//! Each policy's feed and channels are then told once ([`handoff_posts`]).
 
 use crate::escalation::schedule_layer_inputs;
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use crate::policy_runs::chat_people::PolicyChannels;
+use crate::policy_runs::handoff_posts::{self, Handoff};
 use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -31,6 +35,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
@@ -38,6 +43,7 @@ use ou_workers::user_notifications::{
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The notification setting a person is told under when they are on call now
@@ -297,12 +303,19 @@ pub struct HandoffDeps<'a> {
     pub public_base_url: &'a str,
     /// The locks that keep two refreshes of one schedule apart (Node's `Semaphore`).
     pub locks: &'a Semaphore,
+    /// The policies' feeds and channels.
+    pub channels: &'a PolicyChannels,
+    /// What keeps the Slack user groups and Microsoft Teams tags that follow a schedule in
+    /// step: the server's, which puts whoever comes on call in them at once (Node's
+    /// `requestSyncForSchedules`). Without it they are left due for their own job's next round.
+    pub user_groups: Option<&'a Arc<WorkspaceUserGroupSync>>,
 }
 
 impl std::fmt::Debug for HandoffDeps<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandoffDeps")
             .field("public_base_url", &self.public_base_url)
+            .field("user_groups", &self.user_groups.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -899,8 +912,9 @@ async fn end_time_logs(
 }
 
 /// Tells the people of a change of `schedule_id`'s roster from `previous` to `new`, once
-/// for each policy that pages the schedule, and keeps each rule's time logs (Node's
-/// `sendNotificationToUserOnScheduleHandoff`). Returns the policies it spoke for.
+/// for each policy that pages the schedule, keeps each rule's time logs, and tells each
+/// policy's feed and channels (Node's `sendNotificationToUserOnScheduleHandoff`). Returns the
+/// policies it spoke for.
 ///
 /// It is called before the new roster is stored: a failed read or send leaves the roster
 /// as it was, so the next run tells them again - at worst twice, never not at all.
@@ -1022,6 +1036,29 @@ pub async fn tell_schedule_handoff(
                 .await?;
             }
         }
+    }
+
+    // Each policy's feed and channels, once.
+    let is_member = |user_id: Option<Uuid>| user_id.is_none_or(|id| reach.is_member(id));
+    for policy in &policies {
+        let handoff = Handoff {
+            project_id: policy.project_id,
+            policy_id: policy.policy_id,
+            policy_name: policy.policy_name.clone(),
+            schedule_id,
+            schedule_name: policy.schedule_name.clone(),
+            schedule_timezone: policy.schedule_timezone.clone(),
+            previous_user_id: previous.current_user_id,
+            previous_next_user_id: previous.next_user_id,
+            current_user_id: new.current_user_id,
+            handoff_at: new.handoff_at,
+            next_user_id: new.next_user_id,
+            next_starts_at: new.next_start_at.or(new.handoff_at),
+            is_current_member: is_member(new.current_user_id),
+            is_next_member: is_member(new.next_user_id),
+            off_hours_until: new.off_hours_until,
+        };
+        handoff_posts::post(deps.channels, deps.pool, &handoff, now).await;
     }
     Ok(policies)
 }

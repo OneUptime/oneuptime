@@ -16,7 +16,7 @@ pub const CONVERSATION_READ_PERMISSIONS: &[(&str, &str)] = &[
 ];
 
 /// The most changed files one page of GitHub's answer holds.
-const FILES_PER_PAGE: usize = 100;
+pub(crate) const FILES_PER_PAGE: usize = 100;
 
 /// The repository a conversation is in.
 #[derive(Debug, Clone, Copy)]
@@ -119,6 +119,82 @@ pub struct IssueComment {
     pub is_bot: bool,
     /// When.
     pub created_at: String,
+}
+
+impl PullRequestDetails {
+    /// Whether its branch is in another repository than `organization_name/repository_name`
+    /// (`isFromFork`): a fork is not one the App is installed on, so nothing can be pushed to
+    /// that branch. A deleted fork, which GitHub answers no repository for, is one too.
+    pub fn is_from_fork(&self, organization_name: &str, repository_name: &str) -> bool {
+        self.head_repository_full_name
+            .as_deref()
+            .is_none_or(|full_name| {
+                full_name.to_lowercase()
+                    != format!("{organization_name}/{repository_name}").to_lowercase()
+            })
+    }
+}
+
+/// What a GitHub user may do in a repository (`GitHubRepositoryPermission`), least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryPermission {
+    /// Nothing: not a collaborator, or GitHub could not say.
+    None,
+    /// Read.
+    Read,
+    /// Triage.
+    Triage,
+    /// Write.
+    Write,
+    /// Maintain.
+    Maintain,
+    /// Admin.
+    Admin,
+}
+
+impl RepositoryPermission {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "none" => Some(Self::None),
+            "read" => Some(Self::Read),
+            "triage" => Some(Self::Triage),
+            "write" => Some(Self::Write),
+            "maintain" => Some(Self::Maintain),
+            "admin" => Some(Self::Admin),
+            _ => None,
+        }
+    }
+
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Read => "read",
+            Self::Triage => "triage",
+            Self::Write => "write",
+            Self::Maintain => "maintain",
+            Self::Admin => "admin",
+        }
+    }
+
+    /// GitHub's answer for a collaborator, read: `role_name` carries the real role, where
+    /// `permission` reads "maintain" as "write" and "triage" as "read".
+    pub fn read(answer: &Value) -> Self {
+        let permission = Some(text(answer, "permission").to_lowercase())
+            .filter(|permission| !permission.is_empty())
+            .unwrap_or_else(|| "none".to_string());
+        let role_name = Some(text(answer, "role_name").to_lowercase())
+            .filter(|role| !role.is_empty())
+            .unwrap_or_else(|| permission.clone());
+        Self::from_name(&role_name)
+            .or_else(|| Self::from_name(&permission))
+            .unwrap_or(Self::None)
+    }
+
+    /// Whether it may command the App (`canCommandApp`): write, maintain and admin may.
+    pub fn can_command_app(self) -> bool {
+        matches!(self, Self::Write | Self::Maintain | Self::Admin)
+    }
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -470,6 +546,55 @@ mod tests {
             ),
             (3, 10, 2)
         );
+    }
+
+    #[test]
+    fn a_pull_request_from_another_repository_is_from_a_fork() {
+        let from = |full_name: Value| {
+            read_pull_request(
+                &json!({ "head": { "ref": "fix", "repo": { "full_name": full_name } } }),
+                1,
+            )
+            .is_from_fork("Acme", "web")
+        };
+        assert!(!from(json!("acme/Web")));
+        assert!(from(json!("someone/web")));
+        // A deleted fork's repository is answered as none.
+        assert!(from(Value::Null));
+        assert!(read_pull_request(&json!({ "head": { "repo": null } }), 1).is_from_fork("a", "b"));
+    }
+
+    #[test]
+    fn a_collaborators_role_is_read_before_the_permission_it_collapses_to() {
+        let read = |answer: Value| RepositoryPermission::read(&answer);
+        assert_eq!(
+            read(json!({ "permission": "write", "role_name": "maintain" })),
+            RepositoryPermission::Maintain
+        );
+        assert_eq!(
+            read(json!({ "permission": "read", "role_name": "triage" })),
+            RepositoryPermission::Triage
+        );
+        // A custom role is read as the permission GitHub collapses it to.
+        assert_eq!(
+            read(json!({ "permission": "write", "role_name": "release-manager" })),
+            RepositoryPermission::Write
+        );
+        assert_eq!(
+            read(json!({ "permission": "Admin" })),
+            RepositoryPermission::Admin
+        );
+        assert_eq!(read(json!({})), RepositoryPermission::None);
+        for (permission, may) in [
+            (RepositoryPermission::None, false),
+            (RepositoryPermission::Read, false),
+            (RepositoryPermission::Triage, false),
+            (RepositoryPermission::Write, true),
+            (RepositoryPermission::Maintain, true),
+            (RepositoryPermission::Admin, true),
+        ] {
+            assert_eq!(permission.can_command_app(), may, "{}", permission.as_str());
+        }
     }
 
     #[test]

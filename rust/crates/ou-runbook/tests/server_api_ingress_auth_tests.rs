@@ -7,13 +7,13 @@ use axum::{
     http::{header, HeaderMap, Method, Request, StatusCode},
     Router,
 };
-use chrono::{TimeDelta, Utc};
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, RegisteredKubernetesAiAgent, RegisteredResourceAiAgent, RegisteredRunner,
     RunbookExecutionEngine, RunbookServerState, RunnerCapabilitySet, RunnerConnectionStatus,
-    ServerSecurityConfig, WrongComponentKeyLimit,
+    ServerSecurityConfig,
 };
+use ou_security::{InMemoryRateLimitStore, ManualClock, WrongComponentKeyLimit};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -27,6 +27,7 @@ const RESOURCE_INVALID: &str = "This resource AI agent's id or key is not valid 
 
 struct Ingress {
     app: Router,
+    state: Arc<RunbookServerState>,
     runner_id: Uuid,
     k8s_agent_id: Uuid,
     resource_agent_id: Uuid,
@@ -37,11 +38,7 @@ impl Ingress {
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
         let state = Arc::new(RunbookServerState::with_security(
             Arc::new(engine),
-            ServerSecurityConfig {
-                wrong_key_max_attempts: 3,
-                wrong_key_lockout_secs: 90,
-                ..ServerSecurityConfig::default()
-            },
+            ServerSecurityConfig::default(),
         ));
         let project_id = Uuid::new_v4();
         let runner_id = Uuid::new_v4();
@@ -65,7 +62,7 @@ impl Ingress {
             id: k8s_agent_id,
             project_id,
             cluster_identifier: "eks-prod".to_string(),
-            key: "k8s-agent-key".to_string(),
+            key: ou_runbook::sha256_hex("k8s-agent-key"),
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: None,
             version: None,
@@ -77,13 +74,14 @@ impl Ingress {
             resource_type: "Host".to_string(),
             resource_identifier: "web-01".to_string(),
             resource_name: "web-01".to_string(),
-            key: "resource-agent-key".to_string(),
+            key: ou_runbook::sha256_hex("resource-agent-key"),
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: None,
             version: None,
         });
         Self {
-            app: build_router(state),
+            app: build_router(Arc::clone(&state)),
+            state,
             runner_id,
             k8s_agent_id,
             resource_agent_id,
@@ -97,11 +95,22 @@ async fn post(
     headers: &[(&str, &str)],
     body: Value,
 ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    post_from(app, "203.0.113.50", uri, headers, body).await
+}
+
+/// [`post`], from the client at `address` (the address the one trusted proxy wrote).
+async fn post_from(
+    app: &Router,
+    address: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
     let mut builder = Request::builder()
         .method(Method::POST)
         .uri(uri)
         .header("content-type", "application/json")
-        .header("x-forwarded-for", "203.0.113.50");
+        .header("x-forwarded-for", address);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
@@ -181,62 +190,108 @@ async fn a_runner_is_refused_with_400_and_what_was_wrong() -> TestResult {
     Ok(())
 }
 
+/// Node's `WrongComponentKeyLimit` for a Runner's key: ten different wrong keys from one
+/// address are answered as wrong keys, the eleventh is refused, and from then on every request
+/// that address sends for that Runner is refused, its right key too, until the window ends.
 #[tokio::test]
-async fn only_wrong_keys_for_a_runner_that_exists_lock_its_callers_out() -> TestResult {
+async fn the_eleventh_different_wrong_key_for_a_runner_is_refused_and_so_is_its_right_key(
+) -> TestResult {
     let ingress = Ingress::new();
     let app = &ingress.app;
     let invalid = refusal(StatusCode::BAD_REQUEST, "Invalid agentId or agentKey");
+    let over = refusal(StatusCode::TOO_MANY_REQUESTS, WRONG_AGENT_KEYS);
 
     // An id no Runner has lets nothing in, and is never counted.
     let unknown = Uuid::new_v4().to_string();
-    for _ in 0..5 {
+    for n in 0..15 {
+        let key = format!("guess-{n}");
         let (status, _, answer) = post(
             app,
             "/runner-ingest/heartbeat",
             &[],
-            json!({ "agentId": unknown, "agentKey": "guess" }),
+            json!({ "agentId": unknown, "agentKey": key }),
         )
         .await?;
         assert_eq!((status, answer["message"].clone()), invalid);
     }
 
-    // Wrong keys for a real Runner are, until its callers are refused.
+    // Ten different wrong keys for a real Runner are answered as wrong keys...
     let runner = ingress.runner_id.to_string();
-    for _ in 0..2 {
+    for n in 0..10 {
+        let key = format!("guess-{n}");
         let (status, _, answer) = post(
             app,
             "/runner-ingest/heartbeat",
             &[],
-            json!({ "agentId": runner, "agentKey": "guess" }),
+            json!({ "agentId": runner, "agentKey": key }),
         )
         .await?;
-        assert_eq!((status, answer["message"].clone()), invalid);
+        assert_eq!((status, answer["message"].clone()), invalid, "key {n}");
     }
+    // ...and the eleventh is refused.
     let (status, headers, answer) = post(
         app,
         "/runner-ingest/heartbeat",
         &[],
-        json!({ "agentId": runner, "agentKey": "guess-3" }),
+        json!({ "agentId": runner, "agentKey": "guess-10" }),
     )
     .await?;
-    assert_eq!(
-        (status, answer["message"].clone()),
-        refusal(StatusCode::TOO_MANY_REQUESTS, WRONG_AGENT_KEYS)
-    );
+    assert_eq!((status, answer["message"].clone()), over);
     assert!(headers.contains_key(header::RETRY_AFTER));
-    // Refused before the key is looked at, the right one included.
-    let (status, headers, answer) = post(
+    // Refused before the key is looked at, the right one included, in any spelling of the id.
+    for id in [runner.clone(), runner.to_uppercase()] {
+        let (status, headers, answer) = post(
+            app,
+            "/runner-ingest/heartbeat",
+            &[("x-agent-id", id.as_str()), ("x-agent-key", "runner-key")],
+            json!({}),
+        )
+        .await?;
+        assert_eq!((status, answer["message"].clone()), over);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+    }
+    // Another address is not: the Runner itself goes on.
+    let (status, _, _) = post_from(
+        app,
+        "198.51.100.20",
+        "/runner-ingest/heartbeat",
+        &[],
+        json!({ "agentId": runner, "agentKey": "runner-key" }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+/// A Runner that still polls with the key it had before a reset sends that one key however
+/// often it calls: it is answered as a wrong key every time, and let in the moment it has the
+/// right one, never locked out of it.
+#[tokio::test]
+async fn a_runner_that_kept_its_old_key_is_let_in_the_moment_it_has_the_right_one() -> TestResult {
+    let ingress = Ingress::new();
+    let app = &ingress.app;
+    let runner = ingress.runner_id.to_string();
+    for _ in 0..30 {
+        let (status, _, answer) = post(
+            app,
+            "/runner-ingest/heartbeat",
+            &[],
+            json!({ "agentId": runner, "agentKey": "the-key-before-the-reset" }),
+        )
+        .await?;
+        assert_eq!(
+            (status, answer["message"].clone()),
+            refusal(StatusCode::BAD_REQUEST, "Invalid agentId or agentKey")
+        );
+    }
+    let (status, _, _) = post(
         app,
         "/runner-ingest/heartbeat",
         &[],
         json!({ "agentId": runner, "agentKey": "runner-key" }),
     )
     .await?;
-    assert_eq!(
-        (status, answer["message"].clone()),
-        refusal(StatusCode::TOO_MANY_REQUESTS, WRONG_AGENT_KEYS)
-    );
-    assert!(headers.contains_key(header::RETRY_AFTER));
+    assert_eq!(status, StatusCode::OK);
     Ok(())
 }
 
@@ -282,6 +337,8 @@ async fn an_ai_agent_is_refused_with_401_and_never_locked_out() -> TestResult {
             json!({ "agentId": id, "agentKey": "guess-2" }),
             json!({ "agentId": id, "agentKey": "guess-3" }),
             json!({ "agentId": id, "agentKey": "guess-4" }),
+            // The key's stored hash is no key.
+            json!({ "agentId": id, "agentKey": ou_runbook::sha256_hex(key) }),
         ] {
             let (status, _, answer) = post(app, &uri, &[], body).await?;
             assert_eq!(
@@ -302,17 +359,42 @@ async fn an_ai_agent_is_refused_with_401_and_never_locked_out() -> TestResult {
     Ok(())
 }
 
+/// A refusal lasts until the end of the quarter of an hour the wrong keys were counted in;
+/// then the address is let in again with the right key.
 #[tokio::test]
-async fn a_lockout_runs_out_and_the_count_starts_over() -> TestResult {
-    let lockout = WrongComponentKeyLimit::default();
-    let (bucket, t0) = ("runner:203.0.113.50:7", Utc::now());
-    let at = |seconds: i64| t0 + TimeDelta::seconds(seconds);
-    assert_eq!(lockout.record_failure(bucket, 2, 60, t0), None);
-    assert_eq!(lockout.record_failure(bucket, 2, 60, at(1)), Some(60));
-    assert_eq!(lockout.check_locked(bucket, at(31)), Some(30));
-    // Run out: the caller is let in, and its wrong keys are counted afresh.
-    assert_eq!(lockout.check_locked(bucket, at(62)), None);
-    assert_eq!(lockout.record_failure(bucket, 2, 60, at(63)), None);
-    assert_eq!(lockout.check_locked(bucket, at(63)), None);
+async fn a_refusal_ends_with_its_window() -> TestResult {
+    let ingress = Ingress::new();
+    let clock = Arc::new(ManualClock::new(1_700_000_000_000));
+    ingress
+        .state
+        .set_wrong_component_keys(Arc::new(WrongComponentKeyLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(clock.clone())),
+            "test-signing-key",
+        )));
+    let app = &ingress.app;
+    let runner = ingress.runner_id.to_string();
+    for n in 0..11 {
+        let key = format!("guess-{n}");
+        post(
+            app,
+            "/runner-ingest/heartbeat",
+            &[],
+            json!({ "agentId": runner, "agentKey": key }),
+        )
+        .await?;
+    }
+    let right = json!({ "agentId": runner, "agentKey": "runner-key" });
+    let (status, headers, _) = post(app, "/runner-ingest/heartbeat", &[], right.clone()).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: u64 = headers
+        .get(header::RETRY_AFTER)
+        .ok_or("no Retry-After")?
+        .to_str()?
+        .parse()?;
+    assert!((1..=15 * 60).contains(&retry_after));
+
+    clock.advance_ms(retry_after * 1000);
+    let (status, _, _) = post(app, "/runner-ingest/heartbeat", &[], right).await?;
+    assert_eq!(status, StatusCode::OK);
     Ok(())
 }

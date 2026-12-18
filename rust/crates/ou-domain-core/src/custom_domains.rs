@@ -1,61 +1,23 @@
-//! Custom-domain DNS verification, RFC 1035 DNS wire client, `check-dns`
-//! verify-and-order workflow, per-domain / per-project / installation
-//! certificate order throttling, `CertificateOrderFailures` cache, and
-//! `CustomDomainCertificates` (#13944, #14163, #13889).
+//! What a custom domain's checks and certificates answer on the wire, the words of a DNS
+//! record's check, and the RFC 1035 DNS client they look records up with (#13944, #14163,
+//! #13889). The steps themselves are [`crate::custom_domain_certificates`]'.
 
-use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
-use crate::state::{
-    CoreDomainState, CustomDomainKind, CustomDomainRecord, DnsChecker, DnsVerificationOutcome,
-    DomainVerifier,
-};
+use crate::state::{DnsVerificationOutcome, DomainVerifier};
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::{DateTime, TimeZone, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use uuid::Uuid;
 
-// ============================================================================
-// Constants (matching Node's CertificateOrder, Budget, Failures & DnsCheck)
-// ============================================================================
-
-/// How often a person may trigger an on-demand certificate order per domain.
-pub const ON_DEMAND_ORDER_WINDOW_IN_MINUTES: u64 = 15;
-/// How many on-demand certificate orders one project may place per 15-minute window.
-pub const ON_DEMAND_ORDERS_PER_PROJECT_PER_WINDOW: u64 = 5;
-/// How many new-certificate orders the installation may place per 15-minute window.
-pub const INSTALLATION_NEW_CERT_ORDERS_PER_WINDOW: u64 = 12;
-/// How many days failed order records are retained in Valkey/cache.
-pub const FAILURE_KEEP_FOR_IN_DAYS: u64 = 7;
 /// Maximum CNAME hops followed during chain resolution (Node's `MAX_CNAME_HOPS`).
 pub const MAX_CNAME_HOPS: usize = 8;
 /// Maximum A/AAAA addresses shown when a CNAME is missing (Node's `MAX_ADDRESSES_SHOWN`).
 pub const MAX_ADDRESSES_SHOWN: usize = 4;
 /// Interval mentioned in Node's `verify-cname` refusal message.
 pub const CNAME_CHECK_RUN_INTERVAL_IN_MINUTES: u64 = 15;
-
-/// Cache key prefix matching Node's `GlobalCache("CustomDomainOnDemandCertificateOrder", domain)`.
-pub const ON_DEMAND_ORDER_KEY_PREFIX: &str = "CustomDomainOnDemandCertificateOrder-";
-/// Cache key prefix matching Node's `GlobalCache("CustomDomainCertificateOrderBudget", ...)`.
-pub const ORDER_BUDGET_KEY_PREFIX: &str = "CustomDomainCertificateOrderBudget-";
-/// On-demand budget name matching Node's `CertificateOrder.ON_DEMAND_ORDER_BUDGET`.
-pub const ON_DEMAND_ORDER_BUDGET: &str = "CustomDomainOnDemandOrders";
-/// Cache key prefix matching Node's `GlobalCache("LetsEncryptAccountOrderBudget", ...)`.
-pub const LETS_ENCRYPT_BUDGET_KEY_PREFIX: &str = "LetsEncryptAccountOrderBudget-";
-/// Cache key prefix matching Node's `GlobalCache("CustomDomainCertificateOrderFailure", domain)`.
-pub const ORDER_FAILURE_KEY_PREFIX: &str = "CustomDomainCertificateOrderFailure-";
-
-const ON_DEMAND_ORDERING_SENTINEL: &str = "ordering";
-
-/// Message returned when a project or installation exhausts its 15-minute certificate order budget.
-pub const ORDER_BUDGET_LIMIT_REACHED_MESSAGE: &str = "This installation has used up its new certificates from Let's Encrypt for the moment. Nothing was ordered: the certificate is ordered automatically shortly, or you can try again in 15 minutes.";
 
 /// Reserved IANA test domain suffixes matching Node's `Domain.TEST_DOMAIN_SUFFIXES`.
 const TEST_DOMAIN_SUFFIXES: &[&str] = &[".example.com", ".example.org", ".example.net", ".test"];
@@ -190,12 +152,18 @@ pub struct CustomDomainCertificateRow {
     pub last_order_failed_at: Option<String>,
 }
 
-/// Cached failed certificate order record (Node's `CertificateOrderFailure`).
+/// Cached failed certificate order record (Node's `CertificateOrderFailure`), as
+/// [`crate::custom_domain_certificates::orders::parse_failure`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateOrderFailure {
     /// Human-readable error message.
     pub error: String,
+    /// What OneUptime read in the failure
+    /// ([`crate::custom_domain_certificates::orders::CertificateOrderFailureCause`]); `None` for
+    /// a failure recorded without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     /// ISO-8601 timestamp of the latest failure.
     pub failed_at: String,
     /// ISO-8601 timestamp of the first failure in the streak.
@@ -203,15 +171,6 @@ pub struct CertificateOrderFailure {
     pub first_failed_at: Option<String>,
     /// Number of consecutive failures.
     pub failures: u32,
-}
-
-/// Outcome of claiming the 15-minute per-domain on-demand order window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OnDemandOrderClaim {
-    /// Whether this caller won the slot to place an order now.
-    pub may_order: bool,
-    /// Last order's failure message within this window, if any.
-    pub last_error: Option<String>,
 }
 
 // ============================================================================
@@ -238,8 +197,7 @@ pub fn is_test_domain(domain: &str) -> bool {
 
 /// Formats a Unix millisecond timestamp as an ISO-8601 UTC string with milliseconds.
 fn iso_now_from_ms(ms: i64) -> String {
-    Utc.timestamp_millis_opt(ms)
-        .single()
+    DateTime::from_timestamp_millis(ms)
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -448,141 +406,6 @@ impl LiveDnsResolver {
             values,
             failure: a.failure.or(aaaa.failure),
             error_code: a.error_code.or(aaaa.error_code),
-        }
-    }
-
-    /// Follows the CNAME chain of `name` up to `MAX_CNAME_HOPS`, matching
-    /// Node's `CustomDomainDnsCheck.followCnameChain`.
-    pub async fn follow_cname_chain(
-        &self,
-        name: &str,
-        expected_target: &str,
-    ) -> (Vec<String>, bool, Option<DnsLookupAnswer>) {
-        let target = normalize_dns_name(expected_target);
-        let mut chain = Vec::new();
-        let mut seen = HashSet::new();
-        let mut current = normalize_dns_name(name);
-        seen.insert(current.clone());
-        let mut first_hop_failure = None;
-
-        for hop in 0..MAX_CNAME_HOPS {
-            let answer = self.resolve_cname(&current).await;
-            if let Some(next_raw) = answer.values.first() {
-                let next = normalize_dns_name(next_raw);
-                if next.is_empty() {
-                    break;
-                }
-                chain.push(next.clone());
-                if !target.is_empty() && next == target {
-                    return (chain, true, None);
-                }
-                if !seen.insert(next.clone()) {
-                    // CNAME loop detected; stop cleanly.
-                    break;
-                }
-                current = next;
-            } else {
-                if hop == 0 {
-                    first_hop_failure = Some(answer);
-                }
-                break;
-            }
-        }
-
-        (chain, false, first_hop_failure)
-    }
-
-    /// Performs a full CNAME check returning Node's `DnsRecordCheck`.
-    pub async fn check_cname(
-        &self,
-        full_domain: &str,
-        expected_target: &str,
-        checked_at_ms: i64,
-    ) -> DnsRecordCheck {
-        let name = normalize_dns_name(full_domain);
-        let expected = normalize_dns_name(expected_target);
-        let checked_at = Some(iso_now_from_ms(checked_at_ms));
-
-        let (chain, reaches_target, first_hop_failure) =
-            self.follow_cname_chain(&name, &expected).await;
-
-        if reaches_target {
-            return DnsRecordCheck {
-                record_type: DnsRecordType::CNAME,
-                name,
-                expected_value: expected,
-                found_values: chain,
-                outcome: DnsRecordCheckOutcome::Found,
-                addresses: None,
-                reached_oneuptime: None,
-                http_status: None,
-                lookup_error: None,
-                checked_at,
-            };
-        }
-
-        if !chain.is_empty() {
-            return DnsRecordCheck {
-                record_type: DnsRecordType::CNAME,
-                name,
-                expected_value: expected,
-                found_values: chain,
-                outcome: DnsRecordCheckOutcome::WrongValue,
-                addresses: None,
-                reached_oneuptime: None,
-                http_status: None,
-                lookup_error: None,
-                checked_at,
-            };
-        }
-
-        if let Some(fail) = first_hop_failure {
-            match fail.failure {
-                Some(DnsLookupFailure::NameNotFound) => {
-                    return DnsRecordCheck {
-                        record_type: DnsRecordType::CNAME,
-                        name,
-                        expected_value: expected,
-                        found_values: Vec::new(),
-                        outcome: DnsRecordCheckOutcome::NameNotFound,
-                        addresses: None,
-                        reached_oneuptime: None,
-                        http_status: None,
-                        lookup_error: None,
-                        checked_at,
-                    };
-                }
-                Some(DnsLookupFailure::NoAnswer) => {
-                    return DnsRecordCheck {
-                        record_type: DnsRecordType::CNAME,
-                        name,
-                        expected_value: expected,
-                        found_values: Vec::new(),
-                        outcome: DnsRecordCheckOutcome::LookupFailed,
-                        addresses: None,
-                        reached_oneuptime: None,
-                        http_status: None,
-                        lookup_error: fail.error_code,
-                        checked_at,
-                    };
-                }
-                None => {}
-            }
-        }
-
-        let addrs = self.resolve_addresses(&name).await;
-        let shown: Vec<String> = addrs.values.into_iter().take(MAX_ADDRESSES_SHOWN).collect();
-        DnsRecordCheck {
-            record_type: DnsRecordType::CNAME,
-            name,
-            expected_value: expected,
-            found_values: Vec::new(),
-            outcome: DnsRecordCheckOutcome::NotFound,
-            addresses: (!shown.is_empty()).then_some(shown),
-            reached_oneuptime: None,
-            http_status: None,
-            lookup_error: None,
-            checked_at,
         }
     }
 
@@ -1008,23 +831,6 @@ impl LiveDomainVerifier {
 
 #[async_trait]
 impl DomainVerifier for LiveDomainVerifier {
-    async fn verify_cname(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError> {
-        let now_ms = Utc::now().timestamp_millis();
-        let check = self
-            .resolver
-            .check_cname(full_domain, expected_cname, now_ms)
-            .await;
-        Ok(DnsVerificationOutcome {
-            verified: check.is_found(),
-            observed_records: check.found_values.clone(),
-            message: describe_dns_record_check_in_english(&check),
-        })
-    }
-
     async fn verify_txt(
         &self,
         domain: &str,
@@ -1047,300 +853,8 @@ impl DomainVerifier for LiveDomainVerifier {
     }
 }
 
-/// Live `DnsChecker` backed by [`LiveDnsResolver`], returning Node's exact
-/// `DnsRecordCheck` JSON object.
-#[derive(Debug, Clone, Default)]
-pub struct LiveDnsChecker {
-    resolver: LiveDnsResolver,
-}
-
-impl LiveDnsChecker {
-    /// Creates a live DNS checker using `/etc/resolv.conf`.
-    pub fn new() -> Self {
-        Self {
-            resolver: LiveDnsResolver::from_system_resolv_conf(),
-        }
-    }
-
-    /// Creates a live DNS checker pinned to explicit nameservers.
-    pub fn with_nameservers(nameservers: Vec<SocketAddr>) -> Self {
-        Self {
-            resolver: LiveDnsResolver::with_nameservers(nameservers),
-        }
-    }
-}
-
-#[async_trait]
-impl DnsChecker for LiveDnsChecker {
-    async fn check_dns(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<Value, DomainError> {
-        let now_ms = Utc::now().timestamp_millis();
-        let check = self
-            .resolver
-            .check_cname(full_domain, expected_cname, now_ms)
-            .await;
-        serde_json::to_value(check)
-            .map_err(|err| DomainError::Internal(format!("serializing DnsRecordCheck: {err}")))
-    }
-}
-
-// ============================================================================
-// Certificate Order Throttling & Failure Store (Valkey / CacheBackend)
-// ============================================================================
-
-fn window_index(now_ms: i64) -> u64 {
-    let non_neg = u64::try_from(now_ms).unwrap_or(0);
-    non_neg / (ON_DEMAND_ORDER_WINDOW_IN_MINUTES * 60 * 1000)
-}
-
-/// Claims the 15-minute on-demand order window for `domain` (`SET NX EX 900`).
-pub async fn claim_on_demand_order(state: &CoreDomainState, domain: &str) -> OnDemandOrderClaim {
-    let key = format!("{ON_DEMAND_ORDER_KEY_PREFIX}{}", normalize_dns_name(domain));
-    let ttl = Duration::from_secs(ON_DEMAND_ORDER_WINDOW_IN_MINUTES * 60);
-    let Some(atomic) = state.atomic_cache.as_ref() else {
-        return OnDemandOrderClaim {
-            may_order: false,
-            last_error: None,
-        };
-    };
-
-    match atomic
-        .set_if_absent(&key, ON_DEMAND_ORDERING_SENTINEL.to_string(), ttl)
-        .await
-    {
-        Ok(true) => OnDemandOrderClaim {
-            may_order: true,
-            last_error: None,
-        },
-        Ok(false) => {
-            let last = match state.cache.as_ref() {
-                Some(cache) => cache.get(&key).await.ok().flatten(),
-                None => None,
-            };
-            let last_error =
-                last.filter(|val| !val.is_empty() && val != ON_DEMAND_ORDERING_SENTINEL);
-            OnDemandOrderClaim {
-                may_order: false,
-                last_error,
-            }
-        }
-        Err(_) => OnDemandOrderClaim {
-            may_order: false,
-            last_error: None,
-        },
-    }
-}
-
-/// Releases the 15-minute on-demand order claim only if it is still `"ordering"`.
-pub async fn release_on_demand_order(state: &CoreDomainState, domain: &str) {
-    let Some(atomic) = state.atomic_cache.as_ref() else {
-        return;
-    };
-    let key = format!("{ON_DEMAND_ORDER_KEY_PREFIX}{}", normalize_dns_name(domain));
-    let _ = atomic
-        .delete_if_value(&key, ON_DEMAND_ORDERING_SENTINEL)
-        .await;
-}
-
-/// Stores the failure error in the 15-minute per-domain on-demand window.
-pub async fn record_on_demand_order_failure(state: &CoreDomainState, domain: &str, error: &str) {
-    let Some(cache) = state.cache.as_ref() else {
-        return;
-    };
-    let key = format!("{ON_DEMAND_ORDER_KEY_PREFIX}{}", normalize_dns_name(domain));
-    let msg = if error.trim().is_empty() {
-        "We could not order an SSL certificate for this domain.".to_string()
-    } else {
-        error.trim().to_string()
-    };
-    let _ = cache
-        .set(
-            &key,
-            msg,
-            Duration::from_secs(ON_DEMAND_ORDER_WINDOW_IN_MINUTES * 60),
-        )
-        .await;
-}
-
-/// Consumes one slot from the project's 15-minute on-demand certificate budget
-/// (max `ON_DEMAND_ORDERS_PER_PROJECT_PER_WINDOW = 5`, Node's `takeOnDemandOrderSlot`).
-pub async fn take_project_on_demand_slot(state: &CoreDomainState, project_id: &str) -> bool {
-    let Some(atomic) = state.atomic_cache.as_ref() else {
-        return false;
-    };
-    let pid = if project_id.trim().is_empty() {
-        "unknown-project".to_string()
-    } else {
-        project_id.trim().to_ascii_lowercase()
-    };
-    let idx = window_index(state.now_ms());
-    let key = format!("{ORDER_BUDGET_KEY_PREFIX}{ON_DEMAND_ORDER_BUDGET}-{pid}-{idx}");
-    let ttl = Duration::from_secs(ON_DEMAND_ORDER_WINDOW_IN_MINUTES * 2 * 60);
-    match atomic.increment_with_expiry(&key, ttl).await {
-        Ok(taken) => taken <= ON_DEMAND_ORDERS_PER_PROJECT_PER_WINDOW,
-        Err(_) => false,
-    }
-}
-
-/// Consumes one slot from the installation's 15-minute new-certificate budget
-/// (max `INSTALLATION_NEW_CERT_ORDERS_PER_WINDOW = 12`).
-pub async fn take_installation_order_slot(state: &CoreDomainState) -> bool {
-    let Some(atomic) = state.atomic_cache.as_ref() else {
-        return false;
-    };
-    let idx = window_index(state.now_ms());
-    let key = format!("{LETS_ENCRYPT_BUDGET_KEY_PREFIX}window-{idx}");
-    let ttl = Duration::from_secs(ON_DEMAND_ORDER_WINDOW_IN_MINUTES * 2 * 60);
-    match atomic.increment_with_expiry(&key, ttl).await {
-        Ok(taken) => taken <= INSTALLATION_NEW_CERT_ORDERS_PER_WINDOW,
-        Err(_) => false,
-    }
-}
-
-/// Records a failed certificate order in Valkey/cache (`CertificateOrderFailures.record`).
-pub async fn record_certificate_order_failure(state: &CoreDomainState, domain: &str, error: &str) {
-    let Some(cache) = state.cache.as_ref() else {
-        return;
-    };
-    let name = normalize_dns_name(domain);
-    if name.is_empty() {
-        return;
-    }
-    let key = format!("{ORDER_FAILURE_KEY_PREFIX}{name}");
-    let now_iso = iso_now_from_ms(state.now_ms());
-    let prior: Option<CertificateOrderFailure> = cache
-        .get(&key)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok());
-
-    let entry = CertificateOrderFailure {
-        error: if error.trim().is_empty() {
-            "We could not order an SSL certificate for this domain.".to_string()
-        } else {
-            error.trim().to_string()
-        },
-        failed_at: now_iso.clone(),
-        first_failed_at: prior
-            .as_ref()
-            .and_then(|p| {
-                p.first_failed_at
-                    .clone()
-                    .or_else(|| Some(p.failed_at.clone()))
-            })
-            .or(Some(now_iso)),
-        failures: prior.map_or(1, |p| p.failures.saturating_add(1)),
-    };
-    if let Ok(serialized) = serde_json::to_string(&entry) {
-        let _ = cache
-            .set(
-                &key,
-                serialized,
-                Duration::from_secs(FAILURE_KEEP_FOR_IN_DAYS * 24 * 3600),
-            )
-            .await;
-    }
-}
-
-/// Clears any stored failed certificate order after an order succeeds.
-pub async fn clear_certificate_order_failure(state: &CoreDomainState, domain: &str) {
-    let Some(cache) = state.cache.as_ref() else {
-        return;
-    };
-    let name = normalize_dns_name(domain);
-    if name.is_empty() {
-        return;
-    }
-    let key = format!("{ORDER_FAILURE_KEY_PREFIX}{name}");
-    let _ = cache.delete(&key).await;
-}
-
-/// Reads recorded failed certificate orders for `domains` (by normalized name).
-pub async fn get_certificate_order_failures(
-    state: &CoreDomainState,
-    domains: &[String],
-) -> HashMap<String, CertificateOrderFailure> {
-    let mut out = HashMap::new();
-    let Some(cache) = state.cache.as_ref() else {
-        return out;
-    };
-    let mut seen = HashSet::new();
-    for raw in domains {
-        let name = normalize_dns_name(raw);
-        if name.is_empty() || !seen.insert(name.clone()) {
-            continue;
-        }
-        let key = format!("{ORDER_FAILURE_KEY_PREFIX}{name}");
-        if let Ok(Some(val)) = cache.get(&key).await {
-            if let Ok(failure) = serde_json::from_str::<CertificateOrderFailure>(&val) {
-                if !failure.error.trim().is_empty() {
-                    out.insert(name, failure);
-                }
-            }
-        }
-    }
-    out
-}
-
-// ============================================================================
-// High-Level Workflows (`check-dns`, `verify-cname`, `order-ssl`, `certificates`)
-// ============================================================================
-
-/// Builds a `DnsRecordCheck` from a `DnsChecker::check_dns` value (accepting
-/// both Node's `DnsRecordCheck` JSON produced by `LiveDnsChecker` and the
-/// compact `{ domain, expectedCname, found, records }` shape from
-/// `InMemoryDnsChecker`).
-pub fn dns_check_from_provider_value(
-    value: &Value,
-    full_domain: &str,
-    expected_cname: &str,
-    now_ms: i64,
-) -> DnsRecordCheck {
-    if let Ok(mut parsed) = serde_json::from_value::<DnsRecordCheck>(value.clone()) {
-        if parsed.checked_at.is_none() {
-            parsed.checked_at = Some(iso_now_from_ms(now_ms));
-        }
-        return parsed;
-    }
-    let found = value.get("found").and_then(Value::as_bool).unwrap_or(false);
-    let found_values: Vec<String> = value
-        .get("records")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(normalize_dns_name)
-                .collect()
-        })
-        .unwrap_or_default();
-    let outcome = if found {
-        DnsRecordCheckOutcome::Found
-    } else if !found_values.is_empty() {
-        DnsRecordCheckOutcome::WrongValue
-    } else {
-        DnsRecordCheckOutcome::NotFound
-    };
-    DnsRecordCheck {
-        record_type: DnsRecordType::CNAME,
-        name: normalize_dns_name(full_domain),
-        expected_value: normalize_dns_name(expected_cname),
-        found_values,
-        outcome,
-        addresses: None,
-        reached_oneuptime: None,
-        http_status: None,
-        lookup_error: None,
-        checked_at: Some(iso_now_from_ms(now_ms)),
-    }
-}
-
-/// Builds a `DnsRecordCheck` from a `DomainVerifier` outcome.
-pub fn dns_check_from_outcome(
-    record_type: DnsRecordType,
+/// Builds a TXT record's `DnsRecordCheck` from a `DomainVerifier` outcome.
+pub fn txt_check_from_outcome(
     name: &str,
     expected_value: &str,
     outcome: &DnsVerificationOutcome,
@@ -1354,12 +868,9 @@ pub fn dns_check_from_outcome(
         DnsRecordCheckOutcome::NotFound
     };
     DnsRecordCheck {
-        record_type,
+        record_type: DnsRecordType::TXT,
         name: normalize_dns_name(name),
-        expected_value: match record_type {
-            DnsRecordType::CNAME => normalize_dns_name(expected_value),
-            DnsRecordType::TXT => expected_value.trim().to_string(),
-        },
+        expected_value: expected_value.trim().to_string(),
         found_values: outcome.observed_records.clone(),
         outcome: check_outcome,
         addresses: None,
@@ -1370,413 +881,34 @@ pub fn dns_check_from_outcome(
     }
 }
 
-/// Runs Node's `CustomDomainOrders.orderOnceCnameIsVerified` after a domain's
-/// CNAME record is verified (called by both `check-dns` and `verify-cname`).
-///
-/// Never returns an HTTP error for certificate-order or throttling failures:
-/// reports `{ certificateStatus: "Issued" | "Issuing" | "Uploaded" | "Failed", certificateError? }`.
-pub async fn order_cert_once_cname_is_verified(
-    state: &CoreDomainState,
-    domain: &mut CustomDomainRecord,
-) -> Result<CustomDomainVerificationResult, DomainError> {
-    if domain.is_custom_certificate {
-        return Ok(CustomDomainVerificationResult {
-            certificate_status: CustomDomainCertificateStatus::Uploaded,
-            certificate_error: None,
-        });
-    }
-
-    let normalized = normalize_dns_name(&domain.full_domain);
-    let now_dt = Utc
-        .timestamp_millis_opt(state.now_ms())
-        .single()
-        .unwrap_or_else(Utc::now);
-
-    if let Ok(expiries) = state
-        .store
-        .get_acme_certificate_expiries(std::slice::from_ref(&normalized))
-        .await
-    {
-        if let Some(expires_at) = expiries.get(&normalized) {
-            if *expires_at > now_dt {
-                if !domain.is_ssl_provisioned {
-                    domain.is_ssl_provisioned = true;
-                    domain.certificate_status = "Active".to_string();
-                    let _ = state.store.upsert_custom_domain(domain.clone()).await;
-                }
-                return Ok(CustomDomainVerificationResult {
-                    certificate_status: CustomDomainCertificateStatus::Issued,
-                    certificate_error: None,
-                });
-            }
-        }
-    }
-
-    let claim = claim_on_demand_order(state, &normalized).await;
-    if !claim.may_order {
-        return Ok(match claim.last_error {
-            Some(err) => CustomDomainVerificationResult {
-                certificate_status: CustomDomainCertificateStatus::Failed,
-                certificate_error: Some(err),
-            },
-            None => CustomDomainVerificationResult {
-                certificate_status: CustomDomainCertificateStatus::Issuing,
-                certificate_error: None,
-            },
-        });
-    }
-
-    if !take_project_on_demand_slot(state, &domain.project_id).await
-        || !take_installation_order_slot(state).await
-    {
-        release_on_demand_order(state, &normalized).await;
-        return Ok(CustomDomainVerificationResult {
-            certificate_status: CustomDomainCertificateStatus::Issuing,
-            certificate_error: None,
-        });
-    }
-
-    match state
-        .ssl_orderer
-        .order_certificate(&domain.id, &domain.full_domain, true)
-        .await
-    {
-        Ok(ordered) => {
-            clear_certificate_order_failure(state, &normalized).await;
-            domain.is_ssl_provisioned = true;
-            domain.certificate_status = "Active".to_string();
-            let _ = state.store.upsert_custom_domain(domain.clone()).await;
-            let already_issued = ordered
-                .get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case("issued"));
-            Ok(CustomDomainVerificationResult {
-                certificate_status: if already_issued {
-                    CustomDomainCertificateStatus::Issued
-                } else {
-                    CustomDomainCertificateStatus::Issuing
-                },
-                certificate_error: None,
-            })
-        }
-        Err(err) => {
-            let msg = err.to_string();
-            record_on_demand_order_failure(state, &normalized, &msg).await;
-            record_certificate_order_failure(state, &normalized, &msg).await;
-            Ok(CustomDomainVerificationResult {
-                certificate_status: CustomDomainCertificateStatus::Failed,
-                certificate_error: Some(msg),
-            })
-        }
-    }
-}
-
-/// Runs Node's `CertificateOrder.orderOnDemand` for `GET /{kind}-domain/order-ssl/:id`.
-/// Enforces per-domain 15m window + per-project (5/15m) + installation (12/15m)
-/// budgets with HTTP 429 (`TooManyRequests`).
-pub async fn order_ssl_on_demand(
-    state: &CoreDomainState,
-    domain: &mut CustomDomainRecord,
-) -> Result<Value, DomainError> {
-    if domain.is_custom_certificate {
-        return Err(DomainError::BadData(
-            "This domain uses a custom uploaded certificate.".to_string(),
-        ));
-    }
-    if !domain.is_cname_verified {
-        return Err(DomainError::BadData(
-            "Verify the domain's CNAME record before ordering an SSL certificate.".to_string(),
-        ));
-    }
-
-    let normalized = normalize_dns_name(&domain.full_domain);
-    let claim = claim_on_demand_order(state, &normalized).await;
-    if !claim.may_order {
-        let msg = match claim.last_error {
-            Some(err) => format!(
-                "A certificate was ordered for this domain less than {ON_DEMAND_ORDER_WINDOW_IN_MINUTES} minutes ago, and the order failed: {err} Please try again later."
-            ),
-            None => format!(
-                "A certificate was ordered for this domain less than {ON_DEMAND_ORDER_WINDOW_IN_MINUTES} minutes ago. Please try again later."
-            ),
-        };
-        return Err(DomainError::TooManyRequests(msg));
-    }
-
-    if !take_project_on_demand_slot(state, &domain.project_id).await
-        || !take_installation_order_slot(state).await
-    {
-        release_on_demand_order(state, &normalized).await;
-        return Err(DomainError::TooManyRequests(
-            ORDER_BUDGET_LIMIT_REACHED_MESSAGE.to_string(),
-        ));
-    }
-
-    match state
-        .ssl_orderer
-        .order_certificate(&domain.id, &domain.full_domain, true)
-        .await
-    {
-        Ok(cert) => {
-            clear_certificate_order_failure(state, &normalized).await;
-            domain.is_ssl_provisioned = true;
-            domain.certificate_status = "Active".to_string();
-            state.store.upsert_custom_domain(domain.clone()).await?;
-            Ok(cert)
-        }
-        Err(err) => {
-            let msg = err.to_string();
-            record_on_demand_order_failure(state, &normalized, &msg).await;
-            record_certificate_order_failure(state, &normalized, &msg).await;
-            Err(err)
-        }
-    }
-}
-
-/// Builds Node's `CustomDomainCertificates.toJSON` payload (`{ domains: [...] }`)
-/// combining `AcmeCertificate.expiresAt` and Valkey `CertificateOrderFailures`.
-pub async fn build_certificates_response(
-    state: &CoreDomainState,
-    domains: &[CustomDomainRecord],
-) -> Result<Value, DomainError> {
-    let names: Vec<String> = domains
-        .iter()
-        .map(|d| normalize_dns_name(&d.full_domain))
-        .filter(|n| !n.is_empty())
-        .collect();
-
-    let expiries = state.store.get_acme_certificate_expiries(&names).await?;
-    let failures = get_certificate_order_failures(state, &names).await;
-
-    let rows: Vec<CustomDomainCertificateRow> = domains
-        .iter()
-        .filter(|d| !d.id.trim().is_empty() && !d.full_domain.trim().is_empty())
-        .map(|d| {
-            let norm = normalize_dns_name(&d.full_domain);
-            let expires_at = expiries
-                .get(&norm)
-                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-            let failure = failures.get(&norm);
-            CustomDomainCertificateRow {
-                domain_id: d.id.clone(),
-                expires_at,
-                last_order_error: failure.map(|f| f.error.clone()),
-                last_order_failed_at: failure.map(|f| f.failed_at.clone()),
-            }
-        })
-        .collect();
-
-    Ok(json!({ "domains": rows }))
-}
-
-// ============================================================================
-// PostgreSQL Helpers (Caller-Scoped RBAC + AcmeCertificate Batch Query)
-// ============================================================================
-
-const fn custom_domain_table_name(kind: CustomDomainKind) -> &'static str {
-    match kind {
-        CustomDomainKind::StatusPage => "StatusPageDomain",
-        CustomDomainKind::Dashboard => "DashboardDomain",
-        CustomDomainKind::Form => "FormDomain",
-    }
-}
-
-fn map_db_error(err: DbError) -> DomainError {
-    match err {
-        DbError::NotAuthenticated(m) => DomainError::NotAuthenticated(m),
-        DbError::NotAuthorized(m) | DbError::Forbidden(m) => DomainError::NotAuthorized(m),
-        DbError::PaymentRequired(m) => DomainError::PaymentRequired(m),
-        DbError::NotFound(m) | DbError::TenantNotFound(m) => DomainError::NotFound(m),
-        DbError::TooManyRequests(m) => DomainError::TooManyRequests(m),
-        DbError::ReauthenticationRequired { message, purpose } => DomainError::Refused {
-            message,
-            details: serde_json::Map::from_iter([
-                (
-                    crate::REFUSAL_CODE_FIELD.to_string(),
-                    Value::from("reauthentication_required"),
-                ),
-                ("reauthenticationPurpose".to_string(), Value::from(purpose)),
-            ]),
-        },
-        DbError::BadData(m)
-        | DbError::SsoRequired(m)
-        | DbError::Conflict(m)
-        | DbError::NameTaken { message: m, .. }
-        | DbError::ValueTaken { message: m, .. } => DomainError::BadData(m),
-        DbError::Database(m) | DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
-            DomainError::Internal(m)
-        }
-    }
-}
-
-fn extract_uuid_value(val: Option<&Value>) -> Option<String> {
-    let raw = match val? {
-        Value::String(s) => s.as_str(),
-        Value::Object(obj) => obj.get("value").and_then(Value::as_str)?,
-        _ => return None,
-    };
-    Uuid::parse_str(raw.trim()).ok().map(|u| u.to_string())
-}
-
-/// Lists custom domains for `parent_id` through `PgService::find_by` under the
-/// caller's `InteractionProps`, enforcing table, parent, label, owned, and
-/// team-block RBAC (Node's `CustomDomainRoutes` `/certificates/:parentId`, #14163).
-pub async fn list_custom_domains_for_parent_pg(
-    pool: &PgPool,
-    encryption_secret: &str,
-    previous_encryption_secret: Option<&str>,
-    billing_enabled: bool,
-    kind: CustomDomainKind,
-    parent_id: &str,
-    props: &InteractionProps,
-) -> Result<Vec<CustomDomainRecord>, DomainError> {
-    let table_name = custom_domain_table_name(kind);
-    let Some(table) = find_table(table_name) else {
-        return Ok(Vec::new());
-    };
-    let Ok(parent_uuid) = Uuid::parse_str(parent_id.trim()) else {
-        return Ok(Vec::new());
-    };
-    let parent_norm = parent_uuid.to_string();
-    let enriched = if let Some(tid) = props.tenant_id.as_deref() {
-        enrich_props_for_project(pool, props, tid).await?
-    } else {
-        props.clone()
-    };
-
-    let service = build_pg_service(
-        pool,
-        encryption_secret,
-        previous_encryption_secret,
-        billing_enabled,
-    );
-
-    let mut query = Map::new();
-    query.insert(
-        kind.parent_column().to_string(),
-        Value::String(parent_norm.clone()),
-    );
-
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    select.insert("fullDomain".to_string(), Value::Bool(true));
-
-    let found = service
-        .find_by(table, query, Some(&select), None, 0, 1000, &enriched, false)
-        .await
-        .map_err(map_db_error)?;
-
-    let authorized_ids: Vec<Uuid> = found
-        .rows
-        .iter()
-        .filter_map(|row| extract_uuid_value(row.get("_id")))
-        .filter_map(|id| Uuid::parse_str(&id).ok())
-        .collect();
-    if authorized_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Hydrate the already-authorized domain rows so parent-label-scoped callers
-    // (where `StatusPageDomain`/`DashboardDomain`/`FormDomain` inherits labels
-    // from its parent rather than carrying its own `labels` column) still get
-    // their `fullDomain` for `AcmeCertificate` & `CertificateOrderFailures` lookup.
-    let parent_col = kind.parent_column();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "projectId", "{parent_col}" AS "parentId", "fullDomain",
-           "cnameVerificationToken", "isCnameVerified", "isSslProvisioned",
-           "isCustomCertificate"
-           FROM "{table_name}"
-           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC, "_id""#
-    )))
-    .bind(&authorized_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| DomainError::Internal(format!("loading authorized {table_name} rows: {err}")))?;
-
-    let mut domains = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: Uuid = row
-            .try_get("_id")
-            .map_err(|err| DomainError::Internal(format!("reading {table_name}._id: {err}")))?;
-        let project_id: Option<Uuid> = row.try_get("projectId").map_err(|err| {
-            DomainError::Internal(format!("reading {table_name}.projectId: {err}"))
-        })?;
-        let full_domain: Option<String> = row.try_get("fullDomain").map_err(|err| {
-            DomainError::Internal(format!("reading {table_name}.fullDomain: {err}"))
-        })?;
-        domains.push(CustomDomainRecord {
-            id: id.to_string(),
-            kind,
-            project_id: project_id.map(|u| u.to_string()).unwrap_or_default(),
-            parent_id: parent_norm.clone(),
-            full_domain: full_domain.unwrap_or_default(),
-            cname_verification_token: row
-                .try_get::<Option<String>, _>("cnameVerificationToken")
-                .unwrap_or(None)
-                .unwrap_or_default(),
-            is_cname_verified: row
-                .try_get::<Option<bool>, _>("isCnameVerified")
-                .unwrap_or(None)
-                .unwrap_or(false),
-            is_ssl_provisioned: row
-                .try_get::<Option<bool>, _>("isSslProvisioned")
-                .unwrap_or(None)
-                .unwrap_or(false),
-            is_custom_certificate: row
-                .try_get::<Option<bool>, _>("isCustomCertificate")
-                .unwrap_or(None)
-                .unwrap_or(false),
-            label_ids: Vec::new(),
-            certificate_status: String::new(),
-        });
-    }
-    Ok(domains)
-}
-
-/// Batch-loads `AcmeCertificate.expiresAt` keyed by normalized lowercase domain name.
-pub async fn get_acme_certificate_expiries_pg(
-    pool: &PgPool,
-    domains: &[String],
-) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-    let names: Vec<String> = domains
-        .iter()
-        .map(|d| normalize_dns_name(d))
-        .filter(|d| !d.is_empty())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if names.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows = sqlx::query(
-        r#"SELECT LOWER("domain") AS "domain", "expiresAt"
-           FROM "AcmeCertificate"
-           WHERE LOWER("domain") = ANY($1)
-             AND "deletedAt" IS NULL
-             AND "expiresAt" IS NOT NULL"#,
-    )
-    .bind(&names)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| DomainError::Internal(format!("querying AcmeCertificate: {err}")))?;
-
-    let mut map = HashMap::new();
-    for row in rows {
-        let domain: String = row.try_get("domain").map_err(|err| {
-            DomainError::Internal(format!("reading AcmeCertificate.domain: {err}"))
-        })?;
-        let expires_at: DateTime<Utc> = row.try_get("expiresAt").map_err(|err| {
-            DomainError::Internal(format!("reading AcmeCertificate.expiresAt: {err}"))
-        })?;
-        map.insert(normalize_dns_name(&domain), expires_at);
-    }
-    Ok(map)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::custom_domain_certificates::reach::{check_cname, CnameCheckRequest, DomainReach};
+
+    /// Domains that answer no request: only their DNS tells where they point.
+    #[derive(Debug)]
+    struct NothingAnswers;
+
+    #[async_trait]
+    impl DomainReach for NothingAnswers {
+        async fn get(&self, _url: &str, _target_label: &str) -> Result<u16, String> {
+            Err("connect ECONNREFUSED".to_string())
+        }
+    }
+
+    /// The CNAME check of `domain`, looked up with `resolver`.
+    async fn cname_of(resolver: &LiveDnsResolver, domain: &str) -> DnsRecordCheck {
+        let request = CnameCheckRequest {
+            full_domain: domain,
+            expected_target: "statuspage.oneuptime.com.",
+            http_url: "http://domain/v",
+            https_url: "https://domain/v",
+            target_label: "Status page domain",
+            look_up_dns_even_when_reached: true,
+        };
+        check_cname(&NothingAnswers, resolver, &request, Utc::now()).await
+    }
 
     fn encode_name_wire(name: &str) -> Vec<u8> {
         let mut out = Vec::new();
@@ -1873,13 +1005,7 @@ mod tests {
         let resolver = LiveDnsResolver::with_nameservers(vec![addr]);
 
         // 1. Multi-hop CNAME chain reaches target.
-        let check = resolver
-            .check_cname(
-                "status.example.io.",
-                "statuspage.oneuptime.com.",
-                1_767_225_600_000,
-            )
-            .await;
+        let check = cname_of(&resolver, "status.example.io.").await;
         assert!(check.is_found());
         assert_eq!(check.outcome, DnsRecordCheckOutcome::Found);
         assert_eq!(
@@ -1888,36 +1014,18 @@ mod tests {
         );
 
         // 2. Wrong CNAME value.
-        let wrong = resolver
-            .check_cname(
-                "wrong.example.io",
-                "statuspage.oneuptime.com",
-                1_767_225_600_000,
-            )
-            .await;
+        let wrong = cname_of(&resolver, "wrong.example.io").await;
         assert!(!wrong.is_found());
         assert_eq!(wrong.outcome, DnsRecordCheckOutcome::WrongValue);
         assert_eq!(wrong.found_values, vec!["other.cdn.net"]);
 
         // 3. No CNAME, falls back to A record addresses.
-        let apex = resolver
-            .check_cname(
-                "apex.example.io",
-                "statuspage.oneuptime.com",
-                1_767_225_600_000,
-            )
-            .await;
+        let apex = cname_of(&resolver, "apex.example.io").await;
         assert_eq!(apex.outcome, DnsRecordCheckOutcome::NotFound);
         assert_eq!(apex.addresses, Some(vec!["203.0.113.10".to_string()]));
 
         // 4. NXDOMAIN -> NameNotFound.
-        let missing = resolver
-            .check_cname(
-                "missing.example.io",
-                "statuspage.oneuptime.com",
-                1_767_225_600_000,
-            )
-            .await;
+        let missing = cname_of(&resolver, "missing.example.io").await;
         assert_eq!(missing.outcome, DnsRecordCheckOutcome::NameNotFound);
 
         // 5. Multi-chunk TXT record matches concatenated value.

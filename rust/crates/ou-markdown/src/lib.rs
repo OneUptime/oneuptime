@@ -5,6 +5,7 @@
 
 pub mod email;
 pub mod escape;
+pub mod feed_lead;
 pub mod fit;
 pub mod guards;
 pub mod plain;
@@ -27,6 +28,7 @@ pub use escape::{
     FeedMarkdownBuilder, MarkdownArg, MarkdownText, NumberedListItem, SafeHtml, ValuePlace,
     WORD_JOINER, WORD_JOINER_STR,
 };
+pub use feed_lead::lead_with_author;
 pub use fit::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, fit_push_texts, fit_telegram_html,
     fit_telegram_message, fit_text_to_length, fit_texts_to_budget, fit_whatsapp_template_variables,
@@ -62,4 +64,4 @@ pub use guards::{
     SLOW_MARKDOWN_MAX_INLINE_WORK, SLOW_MARKDOWN_MAX_NESTING_DEPTH, SLOW_MARKDOWN_MIN_LENGTH,
     VIDEO_FILE_EXTENSIONS, VIEWER_SLOW_MARKDOWN_LIMITS,
 };
-pub use plain::convert_to_plain_text;
+pub use plain::{convert_to_plain_text, first_paragraphs};

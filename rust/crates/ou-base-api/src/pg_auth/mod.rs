@@ -21,7 +21,7 @@ mod standing;
 
 use crate::auth::{
     AuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, ResolvedApiKey,
-    SsoCheckStatus, UserSessionClaims,
+    SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims,
 };
 use crate::signing_key::token_signing_key;
 use async_trait::async_trait;
@@ -125,6 +125,9 @@ pub struct PgAuthResolver {
     api_key_permissions: Mutex<TtlCache<Vec<ou_db_pg::UserPermission>>>,
     generations: Mutex<TtlCache<String>>,
     last_seen_generations: Mutex<TtlCache<String>>,
+    /// How long a generation read from Valkey is gone by, in milliseconds
+    /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+    shared_read_ttl_ms: i64,
     last_used: Mutex<TtlCache<()>>,
     presented: Mutex<TtlCache<()>>,
     keys_stored_as_written: Mutex<Option<(bool, i64)>>,
@@ -136,6 +139,11 @@ pub struct PgAuthResolver {
     provider_standing: LoadingCache<sso::ProviderStanding>,
     global_trust: LoadingCache<sso::GlobalTrust>,
     global_attachments: LoadingCache<sso::Attachments>,
+}
+
+/// `duration` in whole milliseconds, as the caches here count time.
+fn duration_ms(duration: std::time::Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 impl std::fmt::Debug for PgAuthResolver {
@@ -187,6 +195,7 @@ impl PgAuthResolver {
             api_key_permissions: Mutex::new(TtlCache::new(10_000)),
             generations: Mutex::new(TtlCache::new(10_000)),
             last_seen_generations: Mutex::new(TtlCache::new(10_000)),
+            shared_read_ttl_ms: duration_ms(ou_cache::generations::shared_read_ttl()),
             last_used: Mutex::new(TtlCache::new(10_000)),
             presented: Mutex::new(TtlCache::new(10_000)),
             keys_stored_as_written: Mutex::new(None),
@@ -228,6 +237,14 @@ impl PgAuthResolver {
     /// Reads the time from `clock`.
     pub fn with_clock(mut self, clock: Arc<dyn AuthClock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Goes by a generation of API key permissions it read from Valkey for
+    /// `ttl`, rather than what the server set
+    /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+    pub fn with_shared_read_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.shared_read_ttl_ms = duration_ms(ttl);
         self
     }
 
@@ -412,6 +429,25 @@ impl AuthResolver for PgAuthResolver {
         headers: &HeaderMap,
     ) -> Result<SsoCheckStatus, DbError> {
         self.sso_status(user_id, project_id, headers).await
+    }
+
+    async fn sso_shown(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoShown, DbError> {
+        self.sign_in_shown(user_id, project_id, headers).await
+    }
+
+    async fn is_sso_satisfied_by(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        evidence: Option<&SsoEvidence>,
+    ) -> Result<bool, DbError> {
+        self.is_evidence_satisfied(user_id, project_id, evidence)
+            .await
     }
 
     async fn get_user_global_permissions(

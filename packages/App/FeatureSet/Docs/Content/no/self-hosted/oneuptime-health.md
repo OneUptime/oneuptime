@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey svarer ikke
 
-Valkey har køene for bakgrunnsjobbene og direkteoppdateringene. Så lenge den ikke svarer, stopper bakgrunnsjobber og direkteoppdateringer. Når køene kjører på en egen Valkey (`VALKEY_QUEUE_HOST`, eller `valkey.queue.enabled` i Helm-verdiene), sier funnet **Kø-Valkey**, og telemetriinntak og sondeoppdateringer stopper også. De vanlige årsakene: Containeren eller poden stoppet, den gikk tom for minne, eller passordet OneUptime kobler til med, er ikke Valkey sitt.
+Valkey holder OneUptimes cache, tellerne for hastighetsgrensene og låsene, og formidler sanntidsoppdateringene. Så lenge den ikke svarer, stopper sanntidsoppdateringene, og det samme gjør det som trenger en teller eller en lås. De vanlige årsakene: Containeren eller poden stoppet, den gikk tom for minne, eller passordet OneUptime kobler til med, er ikke Valkey sitt.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Den siste kommandoen svarer `PONG` når Valkey virker. Kjør `npm start` for å starte den igjen. Med din egen Valkey sjekker du at `VALKEY_HOST` og `VALKEY_QUEUE_HOST` i `config.env` peker på den, og at serveren når den.
+Den siste kommandoen svarer `PONG` når Valkey virker. Kjør `npm start` for å starte den igjen. Med din egen Valkey kontrollerer du at `VALKEY_HOST` i `config.env` peker på den, og at serveren kan nå den.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Det finnes en `my-oneuptime-valkey-queue-0`-pod bare med `valkey.queue.enabled`. `OOMKilled` i `kubectl describe pod`: Øk `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` for kø-Valkey), og kjør deretter `helm upgrade`.
+`OOMKilled` i `kubectl describe pod`: Øk `valkey.master.resources.limits.memory`, og kjør deretter `helm upgrade`.
 :::
 
 ## Tilstanden til PostgreSQL
@@ -172,7 +172,7 @@ Se hvilke containere som holder tilkoblinger, i hvilken tilstand, og spørringen
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Hvis OneUptime trenger flere tilkoblinger, setter du `DATABASE_MAX_OPEN_CONNECTIONS` i `config.env` høyere enn 20, standardverdien, og holder poolene til alle containerne innenfor `max_connections` i PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Kjør deretter `npm start`.
+Hvis OneUptime trenger flere tilkoblinger, setter du `DATABASE_MAX_OPEN_CONNECTIONS` i `config.env` høyere enn 50, standardverdien, og holder poolene til alle containerne innenfor `max_connections` i PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Kjør deretter `npm start`.
 @tab Kubernetes
 Se hvilke pods som holder tilkoblinger, i hvilken tilstand, og spørringene som har kjørt lengst:
 
@@ -406,7 +406,7 @@ Start replikaen, eller rett adressen dens, og kjør deretter `helm upgrade`. For
 
 ### PostgreSQL-øktinnstillinger
 
-OneUptime ber PostgreSQL om `lock_timeout` og `jit=off` når den kobler til. En connection pooler foran PostgreSQL, for eksempel din egen PgBouncer, fjernet dem, så en spørring kan vente på en lås i det uendelige.
+Med `DATABASE_LOCK_TIMEOUT_MS` og `DATABASE_DISABLE_JIT` satt ber OneUptime PostgreSQL om `lock_timeout` og `jit=off` når den kobler til. En connection pooler foran PostgreSQL, for eksempel din egen PgBouncer, fjernet dem, så en spørring kan vente på en lås i det uendelige.
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Øk `valkey.master.resources.limits.memory` (`maxmemory` i Valkey er en andel av den), eller sett `valkey.maxmemory`. For å holde køene atskilt fra hurtigbufferen setter du `valkey.queue.enabled: true`. Kjør deretter `helm upgrade`.
+Øk `valkey.master.resources.limits.memory` (`maxmemory` i Valkey er en andel av den), eller sett `valkey.maxmemory`. Kjør deretter `helm upgrade`.
 :::
 
 ### Valkey-nøkkelutkastelser
@@ -564,13 +564,9 @@ Et fullt volum: Øk `valkey.master.persistence.size`, og kjør deretter `helm up
 
 ### Valkey startet på nytt
 
-Valkey-instansen som holder OneUptimes køer, startet på nytt det siste døgnet: Containeren eller poden ble startet på nytt, drept på grunn av minnebruken eller flyttet til en annen node, eller serveren den kjører på, ble startet på nytt. Som standard lagrer Valkey ingenting på disk, så den kommer tilbake tom, og hver jobb som ventet i den, går tapt: varslinger som ennå ikke er sendt, for eksempel e-postene, SMS-ene og anropene for en hendelse som nettopp ble åpnet, kjøringer av arbeidsflyter, nye forsøk som venter på tur, og monitorresultater og telemetri som ennå ikke er behandlet. Planlagte jobber går ikke tapt: Hver OneUptime-server legger dem til igjen når Valkey er tilbake.
+Valkey ble startet på nytt det siste døgnet: containeren eller poden ble startet på nytt, stoppet på grunn av minnet eller flyttet til en annen node, eller serveren ble startet på nytt. Som standard lagrer Valkey ingenting på disk, så den kommer tom tilbake. Ingen jobb i kø går tapt, for køene til OneUptime er i PostgreSQL. Cachene, tellerne for hastighetsgrenser og låsene som Valkey holdt, lager OneUptime på nytt underveis, så løsningen er å finne ut hvorfor den startet på nytt.
 
-Funnet sier når Valkey startet på nytt, i et døgn etterpå. Når Valkey har en append-only-fil, sier det at jobbene i køen ble beholdt. Når Valkey mister det den holdt mens OneUptime kjører, registrerer OneUptime også hvilke køer som hadde jobber, og hvor mange, og funnet om tapt telemetri og kortet **Nedetid og tapt telemetri** nevner dem.
-
-Med køene på en egen Valkey (`VALKEY_QUEUE_HOST`, eller `valkey.queue.enabled` på Kubernetes) sjekkes hver Valkey under sitt eget funn: `valkey-restarted` for hoved-Valkey og `valkey-restarted-queue` for kø-Valkey. Hoved-Valkey holder da ingen jobber i kø, så når den kommer tilbake tom, sier funnet i stedet hva som gikk tapt: push-varslinger der OneUptime ennå ikke hadde sjekket leveringen, låsene som hindrer to servere i å gjøre det samme arbeidet samtidig, tellere som den for feil tofaktorkoder, og hurtigbuffere. OneUptime lager dem på nytt etter hvert, så løsningen er å finne ut hvorfor den startet på nytt. Kø-Valkey beholder jobbene sine bare med en egen append-only-fil, som nedenfor.
-
-Å beholde jobbene har en kostnad: Valkey skriver hver endring til disk, i en append-only-fil som synkroniseres hvert sekund, noe som tar diskplass og gir litt forsinkelse på en treg disk. På Kubernetes settes også minnegrensen lavere, for å gi plass til å skrive filen på nytt.
+Valkey kan beholde det den holder over en omstart, men det har en pris: den skriver hver endring til disk, i en append-only-fil som synkroniseres hvert sekund, noe som tar diskplass og gir litt forsinkelse på en treg disk. På Kubernetes settes også minnegrensen lavere, for å gi plass til å skrive filen på nytt.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-For å beholde jobbene i køen gjennom en omstart setter du `VALKEY_APPEND_ONLY=yes` i `config.env`, og kjører deretter `npm start`. Valkey starter på nytt én gang for å slå det på, og den omstarten beholder ikke det den holdt.
-
-For en egen kø-Valkey (`VALKEY_QUEUE_HOST`) setter du i stedet `appendonly yes` i konfigurasjonen dens: `VALKEY_APPEND_ONLY` gjelder bare den Valkey som Docker Compose kjører.
+For å beholde det Valkey holder over en omstart setter du `VALKEY_APPEND_ONLY=yes` i `config.env`, og kjører deretter `npm start`. Valkey starter på nytt én gang for å slå det på, og den omstarten beholder ikke det den holdt.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-For å beholde jobbene i køen gjennom en omstart kjører du køene på en egen Valkey som lagres på disk (`valkey.queue.enabled: true`), eller setter `valkey.master.persistence.enabled: true`, på en rask disk, og kjører deretter `helm upgrade`. Kubernetes lar ikke en oppgradering legge til et volum i StatefulSetet til Valkey, så slett StatefulSetet før det, og la poden kjøre videre: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Kø-Valkey (`valkey.queue.enabled`) har en append-only-fil med mindre `valkey.queue.master.persistence.enabled` er `false`: sett den til `true` og kjør `helm upgrade`, etter at du har slettet StatefulSet-en dens på samme måte (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). For en egen kø-Valkey (`externalValkey.queue`) setter du `appendonly yes` i konfigurasjonen dens.
+For å beholde det Valkey holder over en omstart setter du `valkey.master.persistence.enabled: true`, på en rask disk, og kjører deretter `helm upgrade`. Kubernetes lar ikke en oppgradering legge til et volum i StatefulSetet til Valkey, så slett StatefulSetet før det, og la poden kjøre videre: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Tilstanden til ClickHouse
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetri avvist
 
-OneUptime avviser telemetri den ikke holder tritt med, og ber avsenderne prøve igjen senere. Den avviser telemetrien til alle prosjekter så lenge kø-Valkey bruker mer enn `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` av minnet sitt, og én type telemetri fra ett prosjekt så lenge mer enn `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batcher av den venter. Monitorene fortsetter å sjekke uansett.
+OneUptime avviser telemetri den ikke holder tritt med, og ber avsenderne prøve igjen senere. Den avviser telemetrien til alle prosjekter så lenge Valkey bruker mer enn `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` av minnet sitt, og én type telemetri fra ett prosjekt så lenge mer enn `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batcher av den venter. Monitorene fortsetter å sjekke uansett.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-For alle prosjekter: Øk `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` for en egen kø-Valkey), og finn deretter ut hvorfor køen holder så mye: workere som henger etter, eller ClickHouse som avviser det de lagrer. For ett prosjekt: Sett budsjettene på siden **Inntaksbudsjetter** for prosjektet, eller øk `telemetry.projectQueueLimit`. Kjør deretter `helm upgrade`.
+For alle prosjekter: Øk `valkey.master.resources.limits.memory`, og finn deretter ut hvorfor køen holder så mye: workere som henger etter, eller ClickHouse som avviser det de lagrer. For ett prosjekt: Sett budsjettene på siden **Inntaksbudsjetter** for prosjektet, eller øk `telemetry.projectQueueLimit`. Kjør deretter `helm upgrade`.
 :::
 
 ### Klokkene er uenige
