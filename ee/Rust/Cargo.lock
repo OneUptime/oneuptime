@@ -3249,6 +3249,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "ou-kubernetes",
+ "ou-markdown",
  "serde",
  "serde_json",
 ]

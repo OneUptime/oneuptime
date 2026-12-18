@@ -3539,6 +3539,7 @@ dependencies = [
  "chrono",
  "flate2",
  "ou-kubernetes",
+ "ou-markdown",
  "serde",
  "serde_json",
 ]
