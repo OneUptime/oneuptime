@@ -34,8 +34,8 @@ use uuid::Uuid;
 
 use super::exception_text::{join_lines, line, plain};
 use super::{
-    clickhouse_time, DetectorContext, InsightCandidate, InsightDetector, PROFILE_HOTSPOT,
-    SEVERITY_HIGH, SEVERITY_MEDIUM,
+    clickhouse_time, restricted_service_ids, DetectorContext, InsightCandidate, InsightDetector,
+    PROFILE_HOTSPOT, SEVERITY_HIGH, SEVERITY_MEDIUM,
 };
 use crate::code_fix::profile_evidence::{
     format_share, read_function, resolve_kind, share_of, with_commas, Neighbour, ProfileCategory,
@@ -75,9 +75,6 @@ pub const PROFILE_INSIGHT_FINGERPRINT_PREFIX: &str = "profile-hotspot";
 /// The kinds of profile slow code is looked for in: time (`PROFILE_INSIGHT_CATEGORIES`).
 const PROFILE_INSIGHT_CATEGORIES: [ProfileCategory; 2] =
     [ProfileCategory::Cpu, ProfileCategory::Wall];
-
-/// The company AI tools whose conversations a connection imports (`isCompanyToolProvider`).
-const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
 
 /// What a look reads of one function, as the gates read it (`ProfileInsightReading`).
 #[derive(Debug, Clone, PartialEq)]
@@ -681,40 +678,6 @@ pub fn build_candidate(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProfileHotspotDetector;
 
-/// The services of the project whose company AI tool's conversations only owners and admins
-/// read (`LlmConversationPrivacy.getRestrictedServiceIds`): a deleted connection's too.
-async fn restricted_services(ctx: &DetectorContext<'_>) -> Result<HashSet<String>, String> {
-    let rows = sqlx::query(
-        r#"SELECT "serviceId", "provider", "conversationReaders"
-             FROM "LlmObservabilityConnection"
-            WHERE "projectId" = $1 AND "serviceId" IS NOT NULL"#,
-    )
-    .bind(ctx.project_id)
-    .fetch_all(ctx.pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut restricted = HashSet::new();
-    for row in &rows {
-        let service: Option<Uuid> = row
-            .try_get("serviceId")
-            .map_err(|error| error.to_string())?;
-        let provider: Option<String> =
-            row.try_get("provider").map_err(|error| error.to_string())?;
-        let readers: Option<String> = row
-            .try_get("conversationReaders")
-            .map_err(|error| error.to_string())?;
-        if let Some(service) = service {
-            let is_tool = provider
-                .as_deref()
-                .is_some_and(|provider| COMPANY_TOOL_PROVIDERS.contains(&provider));
-            if is_tool && readers.as_deref() != Some("everyone") {
-                restricted.insert(service.to_string());
-            }
-        }
-    }
-    Ok(restricted)
-}
-
 /// The project's profiled resources in the hour, busiest first (`getServiceActivity`).
 async fn service_activity(
     ctx: &DetectorContext<'_>,
@@ -801,7 +764,7 @@ impl InsightDetector for ProfileHotspotDetector {
             return Ok(Vec::new());
         };
         let (window, baseline) = insight_windows(ctx.now);
-        let excluded = restricted_services(ctx).await?;
+        let excluded = restricted_service_ids(ctx.pool, ctx.project_id).await?;
         let activity = service_activity(ctx, window, &excluded).await?;
         let service_ids = pick_services(&activity, &excluded);
         if service_ids.is_empty() {
