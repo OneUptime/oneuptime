@@ -1,6 +1,8 @@
-//! The closed-loop tools of Node's MCP server (`ClosedLoopTools`) that this server runs (#14465):
-//! `record_deployment`, which records a deployment or another change as a change event of the
-//! caller's project - the marker deploy regressions and incidents are lined up against.
+//! The closed-loop tools of Node's MCP server (`ClosedLoopTools`) that this server runs (#14465,
+//! #14784): `record_deployment`, which records a deployment or another change as a change event
+//! of the caller's project - the marker deploy regressions and incidents are lined up against -
+//! and `list_ai_insights`, which lists OneUptime AI's insights as far as the caller may read them
+//! and the AI runs that triaged and fixed them.
 //!
 //! As in Node, a tool runs as its caller - a project's API key, or a client signed in to a
 //! project with read and write access - and in that project alone: never as the Master API Key,
@@ -28,9 +30,10 @@ use ou_db_ch::change_events::{
     RESERVED_CHANGE_ATTRIBUTE_PREFIX,
 };
 use ou_db_ch::format_clickhouse_datetime64;
-use ou_db_pg::{find_table, PgService};
+use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader};
+use ou_db_pg::{find_table, CountBy, DbError, FindBy, PgRow, PgService, ScopePredicate};
 use ou_sandbox::js::date as js_date;
-use ou_sandbox::js::utf16::utf16_slice;
+use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -66,6 +69,13 @@ const FAMILY: ToolFamily = ToolFamily {
     tools: "closed-loop MCP tools",
     subject: "Closed-loop MCP tools",
     makes_changes: true,
+};
+
+/// The same, for a closed-loop tool that reads (`resolveClosedLoopContext(credential, "read")`):
+/// a read-only credential runs it too.
+const READ_FAMILY: ToolFamily = ToolFamily {
+    makes_changes: false,
+    ..FAMILY
 };
 
 /// The arguments `record_deployment` takes: its input schema's properties (`assertAllowedKeys`).
@@ -123,7 +133,7 @@ const MS_PER_MINUTE: f64 = 60_000.0;
 
 /// Whether `name` is a closed-loop tool this server runs.
 pub fn is_closed_loop_tool(name: &str) -> bool {
-    name == RECORD_DEPLOYMENT_TOOL_NAME
+    matches!(name, RECORD_DEPLOYMENT_TOOL_NAME | LIST_AI_INSIGHTS_TOOL_NAME)
 }
 
 /// The closed-loop tools this server offers, as Node's `CLOSED_LOOP_TOOL_SPECS` describe them.
@@ -141,6 +151,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
             open_world_hint: false,
         },
         access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
+    }, McpToolDescriptor {
+        name: LIST_AI_INSIGHTS_TOOL_NAME.to_owned(),
+        description: "List proactive AI Insights findings (deploy regressions, exceptions, latency, drift) or fetch one insight by insightId with evidence and triage summary.".to_owned(),
+        input_schema: list_ai_insights_input_schema(),
+        // `readOnlyToolAnnotations({ idempotent: true })`.
+        annotations: ToolAnnotations {
+            title: "List AI Insights".to_owned(),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
         operation: McpOperation::Custom,
         table_name: None,
         crud_api_path: None,
@@ -210,10 +239,11 @@ impl ClosedLoopTools<'_> {
         ctx: &ToolExecutionContext,
         arguments: &Map<String, Value>,
     ) -> Option<Result<Value, McpToolFailure>> {
-        if !is_closed_loop_tool(tool_name) {
-            return None;
+        match tool_name {
+            RECORD_DEPLOYMENT_TOOL_NAME => Some(self.record_deployment(ctx, arguments).await),
+            LIST_AI_INSIGHTS_TOOL_NAME => Some(self.list_ai_insights(ctx, arguments).await),
+            _ => None,
         }
-        Some(self.record_deployment(ctx, arguments).await)
     }
 
     /// `record_deployment` (`handleRecordDeployment`).
@@ -349,6 +379,457 @@ impl ClosedLoopTools<'_> {
             "serviceMatched": service.is_some(),
             "attributes": attributes,
             "redactionCount": title.redaction_count,
+            "citation": citation,
+        }))
+    }
+}
+
+// ============================================================================
+// `list_ai_insights` (`handleListAiInsights`)
+// ============================================================================
+
+/// `list_ai_insights`: lists OneUptime AI's insights, or reads one with its evidence.
+pub const LIST_AI_INSIGHTS_TOOL_NAME: &str = "list_ai_insights";
+
+/// The arguments `list_ai_insights` takes: its input schema's properties.
+const LIST_AI_INSIGHTS_ARGUMENTS: [&str; 9] = [
+    "insightId",
+    "status",
+    "severity",
+    "insightType",
+    "humanVerdict",
+    "serviceId",
+    "lookbackDays",
+    "limit",
+    "skip",
+];
+
+/// How many rows a list reads when none is asked, and at most, and how far it pages
+/// (`DEFAULT_LIST_LIMIT`, `MAX_LIST_LIMIT`, `MAX_LIST_SKIP`).
+const DEFAULT_LIST_LIMIT: i64 = 20;
+const MAX_LIST_LIMIT: i64 = 50;
+const MAX_LIST_SKIP: i64 = 1000;
+
+/// How long a markdown field, a summary in a list and a JSON value may be
+/// (`MAX_MARKDOWN_FIELD_LENGTH`, `MAX_SUMMARY_SNIPPET_LENGTH`, `MAX_PLAN_JSON_LENGTH`).
+const MAX_MARKDOWN_FIELD_LENGTH: usize = 8000;
+const MAX_SUMMARY_SNIPPET_LENGTH: usize = 600;
+const MAX_PLAN_JSON_LENGTH: usize = 8000;
+
+/// `AIInsightStatus`, `AIInsightSeverity`, `AIInsightType` and `AIInsightHumanVerdict`, in
+/// Node's order.
+const INSIGHT_STATUSES: [&str; 5] = [
+    "Detected",
+    "ActionRequired",
+    "FixOpened",
+    "Resolved",
+    "Dismissed",
+];
+const INSIGHT_SEVERITIES: [&str; 3] = ["High", "Medium", "Low"];
+const INSIGHT_TYPES: [&str; 26] = [
+    "NewException",
+    "ExceptionSpike",
+    "ErrorLogSpike",
+    "TraceLatencyRegression",
+    "MetricDrift",
+    "DataDrift",
+    "DeployRegression",
+    "FeatureFlagRegression",
+    "ProfileHotspot",
+    "TraceSlowOperation",
+    "TraceFailingOperation",
+    "TraceMissingTracing",
+    "ExceptionMissingStackTrace",
+    "LogErrorPattern",
+    "LogMissingLogging",
+    "LogNoisyPattern",
+    "MetricHighCardinality",
+    "MetricHistogramBuckets",
+    "MetricMissingMetrics",
+    "MetricMissingRequestMetrics",
+    "LlmBadAnswerSpike",
+    "LlmToolLoop",
+    "LlmCostRegression",
+    "RumFrustrationSpike",
+    "RumWebVitalsRegression",
+    "ProductFunnelDrop",
+];
+const INSIGHT_VERDICTS: [&str; 2] = ["Confirmed", "Dismissed"];
+
+/// The columns an insight's AI runs are named by: its triage's and its fix's.
+const INSIGHT_RUN_KEYS: [&str; 2] = ["triageAiRunId", "fixAiRunId"];
+
+fn list_ai_insights_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "insightId": { "type": "string", "description": "Insight UUID for full detail." },
+            "status": { "type": "string", "enum": INSIGHT_STATUSES },
+            "severity": { "type": "string", "enum": INSIGHT_SEVERITIES },
+            "insightType": { "type": "string", "enum": INSIGHT_TYPES },
+            "humanVerdict": { "type": "string", "enum": INSIGHT_VERDICTS },
+            "serviceId": { "type": "string", "description": "Service UUID." },
+            "lookbackDays": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 90,
+                "description": "Lookback days (default 30).",
+            },
+            "limit": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": MAX_LIST_LIMIT,
+                "description": "Max results (default 20).",
+            },
+            "skip": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": MAX_LIST_SKIP,
+                "description": "Pagination offset.",
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// A whole number between `min` and `max`, `default` when none is sent (`readBoundedInt`).
+fn read_bounded_int(
+    raw: Option<&Value>,
+    default: i64,
+    min: i64,
+    max: i64,
+) -> Result<i64, McpToolFailure> {
+    let number = match raw {
+        None | Some(Value::Null) => return Ok(default),
+        Some(Value::Number(number)) => number.as_f64().filter(|number| number.is_finite()),
+        Some(_) => None,
+    }
+    .ok_or_else(|| refusal(400, "Numeric pagination parameter is invalid."))?;
+    Ok((number.floor() as i64).clamp(min, max))
+}
+
+/// Text redacted, and held to `max` characters with an ellipsis (`redactText`).
+struct Redacted {
+    text: String,
+    count: usize,
+    is_cut: bool,
+}
+
+fn redact_text(raw: Option<&str>, max: Option<usize>) -> Redacted {
+    let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+        return Redacted {
+            text: String::new(),
+            count: 0,
+            is_cut: false,
+        };
+    };
+    let redacted =
+        ToolResultSerializer::redact_and_omit_embedded_data(raw, RedactionOptions::default());
+    match max.filter(|max| utf16_len(&redacted.text) > *max) {
+        Some(max) => Redacted {
+            text: format!(
+                "{}\u{2026}",
+                utf16_slice(&redacted.text, 0, max - 1).trim_end()
+            ),
+            count: redacted.redaction_count,
+            is_cut: true,
+        },
+        None => Redacted {
+            text: redacted.text,
+            count: redacted.redaction_count,
+            is_cut: false,
+        },
+    }
+}
+
+/// A JSON value redacted, and held to `max` characters as text (`redactOptionalJson`).
+fn redact_optional_json(value: Option<&Value>, max: usize) -> (Option<Value>, usize, bool) {
+    let Some(value) = value.filter(|value| value.is_object() || value.is_array()) else {
+        return (None, 0, false);
+    };
+    let pass = ToolResultSerializer::redact_and_omit_embedded_data(
+        &value.to_string(),
+        RedactionOptions::default(),
+    );
+    if utf16_len(&pass.text) > max {
+        let cut = format!("{}\u{2026}", utf16_slice(&pass.text, 0, max - 1).trim_end());
+        return (Some(json!(cut)), pass.redaction_count, true);
+    }
+    let parsed = serde_json::from_str(&pass.text).unwrap_or_else(|_| json!(pass.text));
+    (Some(parsed), pass.redaction_count, false)
+}
+
+/// A row's moment as `toISOString` writes it; `null` when it has none.
+fn iso_of(row: &PgRow, column: &str) -> Value {
+    let raw = match row.get(column) {
+        Some(Value::Object(wrapped)) => wrapped.get("value"),
+        other => other,
+    };
+    raw.and_then(Value::as_str)
+        .map(js_date::parse)
+        .and_then(js_date::iso_string)
+        .map_or(Value::Null, Value::String)
+}
+
+/// A row's text; `null` when it has none, or an empty one (`value || null`).
+fn text_or_null(row: &PgRow, column: &str) -> Value {
+    match row.get(column) {
+        Some(Value::String(text)) if !text.is_empty() => json!(text),
+        Some(Value::Object(wrapped)) => wrapped
+            .get("value")
+            .filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+            .cloned()
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+impl ClosedLoopTools<'_> {
+    /// `list_ai_insights` (`handleListAiInsights`): the insights last seen in a window, the
+    /// latest first, or one with its evidence - as the caller may read them, and none whose
+    /// triage or fix is an AI run the caller may not read (`AIRunOutputReadFilter`).
+    async fn list_ai_insights(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            LIST_AI_INSIGHTS_TOOL_NAME,
+            &LIST_AI_INSIGHTS_ARGUMENTS,
+            arguments,
+        )?;
+        let Some(auth) = self.auth else {
+            return Err(McpToolFailure::from(not_run_message(
+                LIST_AI_INSIGHTS_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, READ_FAMILY).await?;
+
+        let insight_id = read_optional_uuid(arguments, "insightId")?;
+        let status = read_optional_enum(arguments, "status", &INSIGHT_STATUSES)?;
+        let severity = read_optional_enum(arguments, "severity", &INSIGHT_SEVERITIES)?;
+        let insight_type = read_optional_enum(arguments, "insightType", &INSIGHT_TYPES)?;
+        let verdict = read_optional_enum(arguments, "humanVerdict", &INSIGHT_VERDICTS)?;
+        let service_id = read_optional_uuid(arguments, "serviceId")?;
+        let lookback_days = read_bounded_int(arguments.get("lookbackDays"), 30, 1, 90)?;
+        let limit = read_bounded_int(
+            arguments.get("limit"),
+            DEFAULT_LIST_LIMIT,
+            1,
+            MAX_LIST_LIMIT,
+        )?;
+        let skip = read_bounded_int(arguments.get("skip"), 0, 0, MAX_LIST_SKIP)?;
+
+        let mut query = Map::from_iter([("projectId".to_owned(), json!(caller.project_id))]);
+        match insight_id {
+            Some(id) => {
+                query.insert("_id".to_owned(), json!(id.to_string()));
+            }
+            None => {
+                let end = Utc::now();
+                let start = end - chrono::Duration::days(lookback_days);
+                query.insert(
+                    "lastSeenAt".to_owned(),
+                    json!({
+                        "_type": "InBetween",
+                        "startValue": { "_type": "DateTime", "value": start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) },
+                        "endValue": { "_type": "DateTime", "value": end.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) },
+                    }),
+                );
+            }
+        }
+        for (column, value) in [
+            ("status", status),
+            ("severity", severity),
+            ("insightType", insight_type),
+            ("humanVerdict", verdict),
+        ] {
+            if let Some(value) = value {
+                query.insert(column.to_owned(), json!(value));
+            }
+        }
+        if let Some(service) = service_id {
+            query.insert("telemetryServiceId".to_owned(), json!(service.to_string()));
+        }
+
+        // Besides the insight's own permissions, the AI runs that triaged or fixed it are read
+        // only by whoever may read them (`AIRunOutputReadFilter.applyToRunKey`).
+        let reader = AiRunReader::of(&caller.props);
+        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
+            true => Vec::new(),
+            false => INSIGHT_RUN_KEYS
+                .iter()
+                .map(|column| {
+                    ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
+                        column: (*column).to_owned(),
+                        reader: reader.clone(),
+                    })
+                })
+                .collect(),
+        };
+        let table = find_table("AIInsight")
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let mut select: Map<String, Value> = [
+            "_id",
+            "insightType",
+            "status",
+            "severity",
+            "classification",
+            "title",
+            "serviceName",
+            "telemetryServiceId",
+            "telemetryExceptionId",
+            "traceId",
+            "metricName",
+            "occurrenceCount",
+            "firstSeenAt",
+            "lastSeenAt",
+            "triageAiRunId",
+            "fixAiRunId",
+            "triageSummaryMarkdown",
+            "triageCompletedAt",
+            "humanVerdict",
+            "humanVerdictAt",
+        ]
+        .into_iter()
+        .map(|column| (column.to_owned(), json!(true)))
+        .collect();
+        if insight_id.is_some() {
+            select.insert("detailMarkdown".to_owned(), json!(true));
+            select.insert("evidence".to_owned(), json!(true));
+        }
+        let (effective_skip, effective_limit) = match insight_id {
+            Some(_) => (0, 1),
+            None => (skip, limit),
+        };
+        let mut find = FindBy::new(query.clone(), caller.props.clone());
+        find.select = Some(select);
+        find.sort = Some(Map::from_iter([("lastSeenAt".to_owned(), json!("DESC"))]));
+        find.skip = u64::try_from(effective_skip).unwrap_or(0);
+        find.limit = u32::try_from(effective_limit).unwrap_or(1);
+        find.narrowed_by = narrowing.clone();
+        let mut count = CountBy::new(query, caller.props.clone());
+        count.narrowed_by = narrowing;
+        let (found, counted) = futures::join!(
+            self.service.find_with(table, find),
+            self.service.count_with(table, count, None, false),
+        );
+        let failed = |error: DbError| redacted_refusal(status_of(&error), &error.to_string());
+        let rows = found.map_err(failed)?.rows;
+        let total = counted.map_err(failed)?.count;
+
+        let mut redaction_count = 0;
+        let mut is_truncated = false;
+        let insights: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                let id = ou_db_pg::relation_id::read(row.get("_id").unwrap_or(&Value::Null))
+                    .unwrap_or_default();
+                let text = |column: &str| row.get(column).and_then(Value::as_str);
+                let title = redact_text(text("title"), None);
+                let service = redact_text(text("serviceName"), None);
+                let metric = redact_text(text("metricName"), None);
+                let triage = redact_text(
+                    text("triageSummaryMarkdown"),
+                    Some(match insight_id {
+                        Some(_) => MAX_MARKDOWN_FIELD_LENGTH,
+                        None => MAX_SUMMARY_SNIPPET_LENGTH,
+                    }),
+                );
+                redaction_count += title.count + service.count + metric.count + triage.count;
+                is_truncated |= triage.is_cut;
+                let or_null = |text: String| match text.is_empty() {
+                    true => Value::Null,
+                    false => json!(text),
+                };
+                let id_of = |column: &str| {
+                    row.get(column)
+                        .and_then(ou_db_pg::relation_id::read)
+                        .map_or(Value::Null, Value::String)
+                };
+                let mut item = Map::from_iter([
+                    ("id".to_owned(), json!(id)),
+                    ("title".to_owned(), json!(title.text)),
+                    ("insightType".to_owned(), text_or_null(row, "insightType")),
+                    ("status".to_owned(), text_or_null(row, "status")),
+                    ("severity".to_owned(), text_or_null(row, "severity")),
+                    ("classification".to_owned(), text_or_null(row, "classification")),
+                    ("humanVerdict".to_owned(), text_or_null(row, "humanVerdict")),
+                    ("humanVerdictAt".to_owned(), iso_of(row, "humanVerdictAt")),
+                    ("serviceId".to_owned(), id_of("telemetryServiceId")),
+                    ("serviceName".to_owned(), or_null(service.text)),
+                    ("telemetryExceptionId".to_owned(), id_of("telemetryExceptionId")),
+                    ("traceId".to_owned(), text_or_null(row, "traceId")),
+                    ("metricName".to_owned(), or_null(metric.text)),
+                    (
+                        "occurrenceCount".to_owned(),
+                        row.get("occurrenceCount")
+                            .filter(|count| !count.is_null())
+                            .cloned()
+                            .unwrap_or(json!(1)),
+                    ),
+                    ("firstSeenAt".to_owned(), iso_of(row, "firstSeenAt")),
+                    ("lastSeenAt".to_owned(), iso_of(row, "lastSeenAt")),
+                    ("triageAiRunId".to_owned(), id_of("triageAiRunId")),
+                    ("fixAiRunId".to_owned(), id_of("fixAiRunId")),
+                    ("triageCompletedAt".to_owned(), iso_of(row, "triageCompletedAt")),
+                ]);
+                if !triage.text.is_empty() {
+                    item.insert("triageSummary".to_owned(), json!(triage.text));
+                }
+                if insight_id.is_some() {
+                    let detail = redact_text(text("detailMarkdown"), Some(MAX_MARKDOWN_FIELD_LENGTH));
+                    redaction_count += detail.count;
+                    is_truncated |= detail.is_cut;
+                    if !detail.text.is_empty() {
+                        item.insert("detailMarkdown".to_owned(), json!(detail.text));
+                    }
+                    let (evidence, count, is_cut) =
+                        redact_optional_json(row.get("evidence"), MAX_PLAN_JSON_LENGTH);
+                    redaction_count += count;
+                    is_truncated |= is_cut;
+                    if let Some(evidence) = evidence {
+                        item.insert("evidence".to_owned(), evidence);
+                    }
+                }
+                if !id.is_empty() {
+                    let sub_path = format!("ai/insights/{}", encode_uri_component(&id));
+                    if let Some(url) =
+                        dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path)
+                    {
+                        item.insert("url".to_owned(), json!(url));
+                    }
+                }
+                Value::Object(item)
+            })
+            .collect();
+
+        let returned = insights.len();
+        let sub_path = match insight_id {
+            Some(id) => format!("ai/insights/{}", encode_uri_component(&id.to_string())),
+            None => "ai/insights".to_owned(),
+        };
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(match insight_id {
+                Some(id) => format!("AI Insight {id}"),
+                None => format!("AI Insights ({returned} of {total})"),
+            }),
+        )]);
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        Ok(json!({
+            "success": true,
+            "tool": LIST_AI_INSIGHTS_TOOL_NAME,
+            "returnedCount": returned,
+            "totalCount": total,
+            "skip": effective_skip,
+            "limit": effective_limit,
+            "hasMore": (effective_skip as u64) + (returned as u64) < total,
+            "isTruncated": is_truncated,
+            "redactionCount": redaction_count,
+            "insights": insights,
             "citation": citation,
         }))
     }
@@ -922,5 +1403,87 @@ mod tests {
         assert_eq!(dashboard_url(None, "p-1", "metrics"), None);
         assert_eq!(encode_uri_component("a b/c?d"), "a%20b%2Fc%3Fd");
         assert_eq!(encode_uri_component("-_.!~*'()"), "-_.!~*'()");
+    }
+
+    #[test]
+    fn the_insight_types_are_every_one_node_files() {
+        let mut ours = INSIGHT_TYPES.to_vec();
+        ours.sort_unstable();
+        let mut theirs: Vec<&str> = ou_ai::insight_scan::PORTED_INSIGHT_TYPES
+            .iter()
+            .chain(ou_ai::insight_scan::NOT_PORTED_INSIGHT_TYPES.iter())
+            .copied()
+            .collect();
+        theirs.sort_unstable();
+        assert_eq!(ours, theirs);
+        let schema = list_ai_insights_input_schema();
+        assert_eq!(schema["properties"]["insightType"]["enum"], json!(INSIGHT_TYPES));
+        let named: Vec<&str> = schema["properties"]
+            .as_object()
+            .map(|properties| properties.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        let mut allowed = LIST_AI_INSIGHTS_ARGUMENTS.to_vec();
+        allowed.sort_unstable();
+        let mut named = named;
+        named.sort_unstable();
+        assert_eq!(named, allowed);
+    }
+
+    #[test]
+    fn a_page_is_read_as_read_bounded_int_reads_it() {
+        let read = |value: Value| read_bounded_int(Some(&value), 20, 1, 50).map_err(|_| ());
+        assert_eq!(read_bounded_int(None, 20, 1, 50).ok(), Some(20));
+        assert_eq!(read(Value::Null), Ok(20));
+        assert_eq!(read(json!(7.9)), Ok(7));
+        assert_eq!(read(json!(0)), Ok(1));
+        assert_eq!(read(json!(500)), Ok(50));
+        assert_eq!(read(json!(-3.5)), Ok(1));
+        assert_eq!(read(json!("7")), Err(()));
+        assert_eq!(read(json!(true)), Err(()));
+    }
+
+    #[test]
+    fn text_is_redacted_and_held_to_its_length() {
+        let nothing = redact_text(None, Some(10));
+        assert_eq!((nothing.text.as_str(), nothing.count, nothing.is_cut), ("", 0, false));
+        assert_eq!(redact_text(Some(""), None).text, "");
+        let kept = redact_text(Some("short"), Some(10));
+        assert_eq!((kept.text.as_str(), kept.is_cut), ("short", false));
+        // Cut to one fewer than the most, its trailing space dropped, and an ellipsis.
+        let cut = redact_text(Some("abcd efghij"), Some(6));
+        assert_eq!((cut.text.as_str(), cut.is_cut), ("abcd\u{2026}", true));
+        let secret = redact_text(Some("Authorization: Bearer abcdefghijklmnop0123"), None);
+        assert_eq!(secret.text, "Authorization: Bearer [redacted-token]");
+        assert_eq!(secret.count, 1);
+    }
+
+    #[test]
+    fn evidence_is_redacted_and_kept_as_json_or_cut_as_text() {
+        let value = json!({ "count": 42, "service": "checkout" });
+        assert_eq!(
+            redact_optional_json(Some(&value), 8000),
+            (Some(value.clone()), 0, false)
+        );
+        assert_eq!(redact_optional_json(None, 8000), (None, 0, false));
+        assert_eq!(redact_optional_json(Some(&json!("text")), 8000), (None, 0, false));
+        let (cut, _, is_cut) = redact_optional_json(Some(&value), 10);
+        assert_eq!((cut, is_cut), (Some(json!("{\"count\":\u{2026}")), true));
+    }
+
+    #[test]
+    fn a_moment_is_written_as_to_iso_string_writes_it() {
+        let row = arguments(json!({
+            "plain": "2026-01-02T03:04:05Z",
+            "wrapped": { "_type": "DateTime", "value": "2026-01-02T03:04:05.678+00:00" },
+            "postgres": "2026-01-02T03:04:05.678+00:00",
+            "nothing": null,
+            "garbage": "soon",
+        }));
+        assert_eq!(iso_of(&row, "plain"), json!("2026-01-02T03:04:05.000Z"));
+        assert_eq!(iso_of(&row, "nothing"), Value::Null);
+        assert_eq!(iso_of(&row, "garbage"), Value::Null);
+        assert_eq!(iso_of(&row, "missing"), Value::Null);
+        assert_eq!(iso_of(&row, "wrapped"), json!("2026-01-02T03:04:05.678Z"));
+        assert_eq!(iso_of(&row, "postgres"), json!("2026-01-02T03:04:05.678Z"));
     }
 }

@@ -370,7 +370,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "add_monitors_to_status_page",
     "who_is_told",
     // Closed loop (ClosedLoopTools)
-    "list_ai_insights",
     "list_code_tasks",
     "list_auto_remediation_suggestions",
     "get_ai_outcomes",
@@ -439,7 +438,9 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         return held;
     }
     match toolset {
-        "sre" => name.starts_with("sre_") || name == "get_ai_investigation",
+        "sre" => {
+            name.starts_with("sre_") || matches!(name, "get_ai_investigation" | "list_ai_insights")
+        }
         "closed-loop" => matches!(
             name,
             "get_ai_investigation"
@@ -490,7 +491,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                     | "ServiceLevelObjective"
                     | "TelemetryException"
                     | "Host"
-            ) || name == "record_deployment"
+            ) || matches!(name, "record_deployment" | "list_ai_insights")
         }
         "on-call" => {
             table.starts_with("OnCallDuty")
