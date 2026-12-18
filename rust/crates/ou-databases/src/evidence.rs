@@ -3,7 +3,7 @@
 //! `DatabaseServerService.ts`): a person's choice stands, a fork refines the engine it forks
 //! on evidence at least as strong, and anything else changes it only on stronger evidence.
 
-use super::endpoint::{server_display_name, DatabaseEndpoint, Named};
+use super::endpoint::{parse_endpoint, server_display_name, DatabaseEndpoint, Named};
 use super::system::{more_specific, normalize};
 use super::text::{first_units, trim};
 
@@ -191,9 +191,119 @@ pub fn rename_for(row: &NameSource<'_>, new_system: &str) -> Option<String> {
     (renamed != trim(row.name.unwrap_or(""))).then_some(renamed)
 }
 
+/// `hasDiscoveryGeneratedName`: whether the row still carries the name discovery generated for
+/// it and its engine; a name no generated form makes is one a person chose.
+pub fn has_generated_name(row: &NameSource<'_>) -> bool {
+    row.db_system
+        .filter(|system| !system.is_empty())
+        .is_some_and(|system| generated_name(row, system, system).is_some())
+}
+
+/// A row the client-socket sweep reads (`ClientSocketDatabaseServerRow`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClientSocketRow<'a> {
+    /// Its name.
+    pub name: Option<&'a str>,
+    /// Its engine.
+    pub db_system: Option<&'a str>,
+    /// Its address.
+    pub server_address: Option<&'a str>,
+    /// Its port.
+    pub server_port: Option<i64>,
+    /// Every live endpoint it owns, formatted.
+    pub endpoints: &'a [String],
+}
+
+/// `isClientSocketDatabaseServerRow`: whether a row application traces made names nothing but
+/// the client end of a connection - it keeps the name discovery gave it, and its own address
+/// and port, and every endpoint it owns, are client sockets of its engine. An endpoint that
+/// does not read, or a row with no address, is never one.
+pub fn is_client_socket_row(row: &ClientSocketRow<'_>) -> bool {
+    let db_system = trim(row.db_system.unwrap_or(""));
+    let server_address = trim(row.server_address.unwrap_or(""));
+    let Some(server_port) = row.server_port else {
+        return false;
+    };
+    if db_system.is_empty() || server_address.is_empty() {
+        return false;
+    }
+    let named = NameSource {
+        name: row.name,
+        db_system: Some(db_system),
+        server_address: Some(server_address),
+        server_port: Some(server_port),
+        ..NameSource::default()
+    };
+    if !has_generated_name(&named) {
+        return false;
+    }
+    let Ok(port) = u16::try_from(server_port) else {
+        return false;
+    };
+    let mut endpoints = vec![DatabaseEndpoint {
+        host: server_address.to_string(),
+        port: Some(port),
+        kubernetes_cluster_name: None,
+    }];
+    for value in row.endpoints {
+        let Some(endpoint) = parse_endpoint(value, db_system, None, None) else {
+            return false;
+        };
+        endpoints.push(endpoint);
+    }
+    endpoints
+        .iter()
+        .all(|endpoint| endpoint.is_client_socket(db_system))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_named_by_discovery_and_reached_only_on_client_sockets_is_one_of_a_client() {
+        let endpoints = vec!["10.0.0.5:40123".to_string()];
+        let row = ClientSocketRow {
+            name: Some("PostgreSQL 10.0.0.5:40123"),
+            db_system: Some("postgresql"),
+            server_address: Some("10.0.0.5"),
+            server_port: Some(40123),
+            endpoints: &endpoints,
+        };
+        assert!(is_client_socket_row(&row));
+        // Renamed: somebody looked after it.
+        assert!(!is_client_socket_row(&ClientSocketRow {
+            name: Some("Orders"),
+            ..row
+        }));
+        // An endpoint on a server's port: a real database.
+        let served = vec![
+            "10.0.0.5:40123".to_string(),
+            "db.example.com:5432".to_string(),
+        ];
+        assert!(!is_client_socket_row(&ClientSocketRow {
+            endpoints: &served,
+            ..row
+        }));
+        // Db2's own port is in the range, and is no client's.
+        let db2 = ClientSocketRow {
+            name: Some("IBM Db2 db2.example.com:50000"),
+            db_system: Some("ibm.db2"),
+            server_address: Some("db2.example.com"),
+            server_port: Some(50000),
+            endpoints: &[],
+        };
+        assert!(!is_client_socket_row(&db2));
+        let unreadable = vec!["".to_string()];
+        assert!(!is_client_socket_row(&ClientSocketRow {
+            endpoints: &unreadable,
+            ..row
+        }));
+        assert!(!is_client_socket_row(&ClientSocketRow {
+            server_address: None,
+            ..row
+        }));
+    }
 
     #[test]
     fn a_stored_word_and_a_source_name_their_evidence() {

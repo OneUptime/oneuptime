@@ -318,11 +318,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    partial(
-        "DatabaseServer:CleanupStaleResources",
-        14440,
-        "Disconnects and archives stale database servers, without Node's guards for untouched rows and quiet parents, and keeps client-socket servers Node deleted.",
-    ),
     not_run(
         "DatabaseServer:DiscoverContainerDatabases",
         14440,
@@ -387,11 +382,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Measurement:Backfill",
         14513,
         "Computes measurement values, but stores statuses Node does not have, so the dashboard shows them as pending, and never marks a value invalid.",
-    ),
-    partial(
-        "MessageQueue:CleanupStaleResources",
-        14440,
-        "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
     ),
     partial(
         "MicrosoftTeams:SyncReactionNotes",
