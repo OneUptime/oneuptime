@@ -651,6 +651,21 @@ fn where_the_sweep_is_reads_back_as_it_was_written_and_nothing_else_reads_as_any
 // The job against real PostgreSQL and ClickHouse
 // ============================================================================
 
+/// A project, as the exceptions' timelines need one.
+async fn project_row(pool: &PgPool) -> Result<Uuid, AnyError> {
+    let project = Uuid::new_v4();
+    write_unchecked(
+        pool,
+        &format!(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ('{project}', NOW(), NOW(), 1, 'Exceptions', 'exceptions-{}')"#,
+            &project.simple().to_string()[..8]
+        ),
+    )
+    .await?;
+    Ok(project)
+}
+
 /// A `TelemetryException` row as the ingest leaves it.
 #[allow(clippy::too_many_arguments)]
 async fn exception_row(
@@ -821,7 +836,7 @@ async fn the_job_merges_back_a_duplicate_from_postgres_and_clickhouse_once() -> 
         .all(|entry| entry.job != MERGE_BACK_SPLITS_JOB_NAME));
     mid_sweep(&pool).await?;
 
-    let project = Uuid::new_v4();
+    let project = project_row(&pool).await?;
     let service = Uuid::new_v4();
     let secret = deps.service.encryption_secret().to_string();
     let text = frames_text("cart");
@@ -920,7 +935,7 @@ async fn the_job_leaves_what_it_cannot_prove_and_what_a_person_decided() -> Test
     let deps = deps(&pool).with_clickhouse(clickhouse.clone());
     mid_sweep(&pool).await?;
     let secret = deps.service.encryption_secret().to_string();
-    let project = Uuid::new_v4();
+    let project = project_row(&pool).await?;
     let service = Uuid::new_v4();
     let fingerprints_of = |text: &ExceptionContent| {
         compute_occurrence_fingerprints(
@@ -1048,7 +1063,7 @@ async fn the_job_merges_into_where_the_original_was_merged_since() -> TestResult
     let deps = deps(&pool).with_clickhouse(clickhouse.clone());
     mid_sweep(&pool).await?;
     let secret = deps.service.encryption_secret().to_string();
-    let project = Uuid::new_v4();
+    let project = project_row(&pool).await?;
     let service = Uuid::new_v4();
 
     let text = frames_text("profile");
@@ -1116,7 +1131,7 @@ async fn the_job_does_nothing_on_an_install_that_was_swept() -> TestResult {
     let deps = deps(&pool);
     // A new install records the sweep done, as Node's did: there is nothing to merge back.
     assert!(is_swept(&pool).await?);
-    let project = Uuid::new_v4();
+    let project = project_row(&pool).await?;
     let service = Uuid::new_v4();
     let text = frames_text("cart");
     let fps = compute_occurrence_fingerprints(
