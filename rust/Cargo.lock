@@ -3266,6 +3266,9 @@ dependencies = [
 [[package]]
 name = "ou-message-queues"
 version = "18.8.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "ou-model-hooks"
