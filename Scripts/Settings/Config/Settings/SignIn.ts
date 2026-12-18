@@ -424,6 +424,22 @@ const SignInSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT",
+      type: SettingType.Integer,
+      description:
+        "The invitations to private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now.",
+      defaultValue: "50",
+      min: 1,
+    },
+    {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT",
+      type: SettingType.Integer,
+      description:
+        "The invitations to its private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
+      defaultValue: "10",
+      min: 1,
+    },
+    {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT",
       type: SettingType.String,
     },

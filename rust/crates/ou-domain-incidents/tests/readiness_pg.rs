@@ -1,11 +1,13 @@
 //! `OnCallDutyPolicy:WeeklyReadinessDigest` as the server runs it, over Node's tables: the
 //! owners of a project are emailed who is on call and cannot be paged as its policies assume,
-//! and why, in the words the Readiness page says it in; and nothing once nobody is.
+//! and why, in the words the Readiness page says it in; and nothing once nobody is. A custom
+//! channel reaches somebody only while the license includes custom channels.
 
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
@@ -89,6 +91,51 @@ fn deps(pool: &PgPool, mailbox: &Mailbox) -> ExecutorDeps {
         ("HOST", "app.example.com"),
     ])))
     .with_mail_service(mail)
+}
+
+/// An Enterprise server whose license includes custom channels.
+#[derive(Debug)]
+struct CustomChannelsLicensed;
+
+impl EnterpriseFeatures for CustomChannelsLicensed {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "custom-notification-channels"
+    }
+}
+
+/// The server's email server, which the digest goes out through.
+async fn email_server(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Runs the digest job as the worker does, with `deps`.
+async fn run_digest(deps: &ExecutorDeps) -> TestResult {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_incidents::register_executors(&mut registry, deps);
+    let spec = find_job_spec(WEEKLY_READINESS_DIGEST, false).ok_or("the job's spec")?;
+    let context = WorkerJobContext::new(
+        WEEKLY_READINESS_DIGEST,
+        spec.queue,
+        json!({}),
+        JobDeadline::none(),
+    );
+    registry.resolve(spec).execute(spec, &context).await?;
+    Ok(())
 }
 
 /// A project, with one severity and one policy of one level.
@@ -379,22 +426,7 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
         .await?
         .is_some_and(|gus| gus.status == Status::NotReachable && gus.reached_via.is_empty()));
 
-    // The server's email server, which the digest goes out through.
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
-           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
-    )
-    .bind(Uuid::nil())
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
-               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
-           WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(&pool)
-    .await?;
+    email_server(&pool).await?;
     let mailbox = Mailbox::default();
     let deps = deps(&pool, &mailbox);
     let mut registry = DomainExecutorRegistry::ported_only();
@@ -453,5 +485,140 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
         .await?;
     registry.resolve(spec).execute(spec, &context).await?;
     assert!(mailbox.0.lock().is_empty());
+    Ok(())
+}
+
+/// Somebody on call whose only way to be reached is a custom channel: reachable while the license
+/// includes custom channels, and otherwise not - on the Readiness page and in the weekly digest,
+/// as no page reaches the channel then (Node's `OnCallReadinessService.loadCustomChannels`,
+/// through `getChannelsThatAreOn`, which read none while custom channels were not active).
+#[tokio::test]
+async fn a_custom_channel_reaches_somebody_only_while_the_license_includes_custom_channels(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    let owners = project
+        .row("Team", json!({ "name": "Owners", "slug": "owners" }))
+        .await?;
+    project
+        .row(
+            "TeamPermission",
+            json!({ "teamId": owners, "permission": "ProjectOwner", "scope": "All" }),
+        )
+        .await?;
+    let olga = project.account("Olga").await?;
+    project
+        .row(
+            "TeamMember",
+            json!({ "teamId": owners, "userId": olga, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+    email_server(&pool).await?;
+
+    // The server's admin set up a channel that pages everyone; Cy has nothing else, and pages
+    // for the severity go to it by her rules.
+    let relay = written(
+        &pool,
+        "CustomNotificationChannel",
+        json!({
+            "name": "Ops Relay", "secret": "relay-secret", "webhookUrl": "https://relay.acme.test/page",
+            "isEnabled": true, "pageEveryoneByDefault": true,
+        }),
+    )
+    .await?;
+    let cy = project.person("Cy", true).await?;
+    for rule_type in [
+        "When incident on-call policy is executed",
+        "When incident episode on-call policy is executed",
+    ] {
+        let rule = json!({
+            "userId": cy, "ruleType": rule_type, "incidentSeverityId": project.severity,
+            "customNotificationChannelId": relay, "notifyAfterMinutes": 0,
+        });
+        project.row("UserNotificationRule", rule).await?;
+    }
+    project.on_call(cy).await?;
+
+    let project_id = project.id.to_string();
+    let policy = project.policy.to_string();
+    let now = Utc::now();
+    let said = |readiness: &ou_domain_incidents::readiness::ReadinessSummary| {
+        readiness
+            .people
+            .iter()
+            .map(|person| {
+                let methods: Vec<String> = person
+                    .methods
+                    .iter()
+                    .map(|method| format!("{} {}", method.method_type, method.masked_identifier))
+                    .collect();
+                (
+                    person.user_name.clone(),
+                    person.status,
+                    methods,
+                    person.reasons.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Licensed: the channel reaches her.
+    let licensed = PgOnCallStore::new(pool.clone(), String::new(), None)
+        .with_enterprise_features(Arc::new(CustomChannelsLicensed));
+    let readiness = summary(&licensed, &project_id, Some(&policy), now).await?;
+    assert_eq!(
+        said(&readiness),
+        [(
+            "Cy".to_string(),
+            Status::Ready,
+            vec!["Custom Channel Ops Relay".to_string()],
+            Vec::<String>::new(),
+        )]
+    );
+
+    // Without a license that includes custom channels - and on the Community Edition, the
+    // store's own answer - nothing reaches her.
+    let unlicensed = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let readiness = summary(&unlicensed, &project_id, Some(&policy), now).await?;
+    assert_eq!(
+        said(&readiness),
+        [(
+            "Cy".to_string(),
+            Status::NotReachable,
+            Vec::new(),
+            vec![
+                "No verified notification method - cannot be paged".to_string(),
+                "Ask this user to add and verify a notification method in User Settings > Notification Methods".to_string(),
+            ],
+        )]
+    );
+    let cy_alone = of_member(&unlicensed, &project_id, &cy.to_string(), now)
+        .await?
+        .ok_or("Cy's readiness")?;
+    assert_eq!(cy_alone.status, Status::NotReachable);
+    assert!(cy_alone.methods.is_empty(), "{:?}", cy_alone.methods);
+
+    // The weekly digest, as the worker runs it: nothing to tell the owners while the license
+    // includes custom channels; that Cy cannot be paged while it does not.
+    let mailbox = Mailbox::default();
+    run_digest(&deps(&pool, &mailbox).with_enterprise_features(Arc::new(CustomChannelsLicensed)))
+        .await?;
+    assert!(mailbox.0.lock().is_empty(), "{:?}", mailbox.0.lock());
+    run_digest(&deps(&pool, &mailbox)).await?;
+    let sent = std::mem::take(&mut *mailbox.0.lock());
+    let [email] = sent.as_slice() else {
+        return Err(format!("one email, to the owner: {sent:?}").into());
+    };
+    assert_eq!(email.to, "olga@acme.test");
+    assert_eq!(
+        email.subject,
+        "[Action Required] 1 on-call responder in Acme cannot be paged"
+    );
+    for part in [
+        "<b>Cannot be paged at all (1)</b>",
+        "<b>Cy</b> (cy@acme.test) &mdash; No verified notification method - cannot be paged;",
+    ] {
+        assert!(email.html.contains(part), "{part} is not in {}", email.html);
+    }
     Ok(())
 }

@@ -37,6 +37,7 @@ pub mod discovered_inventory;
 pub mod discovery_imports;
 pub mod discovery_scans;
 pub mod openstack;
+pub mod openstack_capacity;
 pub mod packet_capture;
 pub mod site_rollups;
 pub mod xcp_ng_token_expiry;

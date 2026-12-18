@@ -1,8 +1,6 @@
 //! Live OpenStack background jobs overriding the destructive stubs in
 //! `ou-workers/src/executors/domain_jobs.rs` (`#14467` Finding 5):
-//! - `OpenStack:RefreshCapacity`: builds the full `OpenStackCapacitySnapshot` JSON shape
-//!   expected by `OpenStackCapacityView.ts` (`cloud`, `regions`, `zones`, `aggregates`,
-//!   `flavors`, `pools`, `forecasts`, `mismatches`, `hostsNotCounted`, `bareMetalClasses`).
+//! - `OpenStack:RefreshCapacity`: Node's capacity refresh, in [`super::openstack_capacity`].
 //! - `OpenStack:RefreshUsage`: computes real usage hours and estimated spend per OpenStack
 //!   project inside a single CAS transaction — NEVER advancing `usageReadAt` without
 //!   counting usage.
@@ -10,6 +8,7 @@
 //!   times out stuck `Sending` rows (>15m), claims due `Pending` deliveries atomically,
 //!   verifies armed notices, and delivers emails / SSRF-checked webhooks with retry backoff.
 
+use super::openstack_capacity::{run_openstack_refresh_capacity, CapacityStores};
 use crate::cloud_parity::validate_outbound_http_url;
 use crate::openstack_notices::{is_notice_armed, NoticeAddress};
 use async_trait::async_trait;
@@ -29,456 +28,18 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Catalog job names overridden by this module.
-pub const OPENSTACK_REFRESH_CAPACITY_JOB: &str = "OpenStack:RefreshCapacity";
+pub use super::openstack_capacity::OPENSTACK_REFRESH_CAPACITY_JOB;
 /// Catalog job name for OpenStack project usage & budget refresh.
 pub const OPENSTACK_REFRESH_USAGE_JOB: &str = "OpenStack:RefreshUsage";
 /// Catalog job name for OpenStack project notice delivery.
 pub const OPENSTACK_SEND_NOTICES_JOB: &str = "OpenStack:SendProjectNotices";
 
-const MAX_AGGREGATES: usize = 100;
-const MAX_FLAVORS: usize = 200;
-const MAX_HOSTS_NOT_COUNTED: usize = 50;
-const MAX_BARE_METAL_CLASSES: usize = 100;
 const MAX_DELIVERY_BATCH: i64 = 200;
 const MAX_DELIVERY_ATTEMPTS: i32 = 3;
 const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 fn iso(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-#[derive(Default)]
-struct RollupAcc {
-    host_count: i64,
-    lost_host_count: i64,
-    disabled_host_count: i64,
-    vcpu_cap: i64,
-    vcpu_alloc: i64,
-    mem_cap: i64,
-    mem_alloc: i64,
-    disk_cap: i64,
-    disk_alloc: i64,
-    instances: i64,
-}
-
-impl RollupAcc {
-    fn to_rollup_json(&self, scope: &str, name: &str, region_name: Option<&str>) -> Value {
-        let pct = |alloc: i64, cap: i64| -> Option<f64> {
-            if cap > 0 {
-                Some(((alloc as f64 / cap as f64) * 10000.0).round() / 100.0)
-            } else {
-                None
-            }
-        };
-        json!({
-            "scope": scope,
-            "name": name,
-            "regionName": region_name,
-            "hostCount": self.host_count,
-            "lostHostCount": self.lost_host_count,
-            "disabledHostCount": self.disabled_host_count,
-            "instanceCount": self.instances,
-            "resources": [
-                {
-                    "kind": "vcpu",
-                    "capacity": self.vcpu_cap,
-                    "allocated": self.vcpu_alloc,
-                    "free": (self.vcpu_cap - self.vcpu_alloc).max(0),
-                    "percentUsed": pct(self.vcpu_alloc, self.vcpu_cap),
-                },
-                {
-                    "kind": "memoryBytes",
-                    "capacity": self.mem_cap,
-                    "allocated": self.mem_alloc,
-                    "free": (self.mem_cap - self.mem_alloc).max(0),
-                    "percentUsed": pct(self.mem_alloc, self.mem_cap),
-                },
-                {
-                    "kind": "diskBytes",
-                    "capacity": self.disk_cap,
-                    "allocated": self.disk_alloc,
-                    "free": (self.disk_cap - self.disk_alloc).max(0),
-                    "percentUsed": pct(self.disk_alloc, self.disk_cap),
-                },
-            ],
-        })
-    }
-}
-
-/// Builds the full `OpenStackCapacitySnapshot` JSON object for one cloud from its stored
-/// `OpenStackResource` inventory rows.
-pub async fn build_openstack_capacity_snapshot(
-    pool: &PgPool,
-    cloud_id: Uuid,
-    previous_snapshot: Option<&Value>,
-    now: DateTime<Utc>,
-) -> Result<Value, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "kind", "externalId", "name", "regionName", "availabilityZone",
-                  "status", "adminState", "disabledReason",
-                  "vcpuCapacity", "vcpuAllocated",
-                  "memoryCapacityBytes", "memoryAllocatedBytes",
-                  "diskCapacityBytes", "diskAllocatedBytes",
-                  "instanceCount", "facts"
-           FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1
-             AND "deletedAt" IS NULL
-             AND "kind" IN ('Hypervisor', 'Flavor', 'Instance', 'StoragePool', 'Network', 'BareMetalNode')"#,
-    )
-    .bind(cloud_id)
-    .fetch_all(pool)
-    .await?;
-
-    let mut cloud_acc = RollupAcc::default();
-    let mut regions_map: BTreeMap<String, RollupAcc> = BTreeMap::new();
-    let mut zones_map: BTreeMap<(String, String), RollupAcc> = BTreeMap::new();
-    let mut aggregates_map: BTreeMap<(String, String), RollupAcc> = BTreeMap::new();
-    let mut hosts_not_counted: Vec<Value> = Vec::new();
-    let mut flavors_raw: Vec<(String, String, i64, i64, i64)> = Vec::new();
-    let mut flavor_usage: HashMap<String, i64> = HashMap::new();
-    let mut pools: Vec<Value> = Vec::new();
-    let mut bm_classes: BTreeMap<String, (i64, i64, i64, i64, i64)> = BTreeMap::new();
-
-    for row in &rows {
-        let kind: String = row.try_get("kind").unwrap_or_default();
-        let ext_id: String = row.try_get("externalId").unwrap_or_default();
-        let name: String = row
-            .try_get::<Option<String>, _>("name")
-            .unwrap_or(None)
-            .unwrap_or_else(|| ext_id.clone());
-        let region: String = row
-            .try_get::<Option<String>, _>("regionName")
-            .unwrap_or(None)
-            .unwrap_or_else(|| "default".to_string());
-        let az: String = row
-            .try_get::<Option<String>, _>("availabilityZone")
-            .unwrap_or(None)
-            .unwrap_or_else(|| "nova".to_string());
-        let status: String = row
-            .try_get::<Option<String>, _>("status")
-            .unwrap_or(None)
-            .unwrap_or_default();
-        let admin_state: String = row
-            .try_get::<Option<String>, _>("adminState")
-            .unwrap_or(None)
-            .unwrap_or_default();
-        let disabled_reason: Option<String> = row.try_get("disabledReason").unwrap_or(None);
-        let vcpu_cap = i64::from(
-            row.try_get::<Option<i32>, _>("vcpuCapacity")
-                .unwrap_or(None)
-                .unwrap_or(0),
-        );
-        let vcpu_alloc = i64::from(
-            row.try_get::<Option<i32>, _>("vcpuAllocated")
-                .unwrap_or(None)
-                .unwrap_or(0),
-        );
-        let mem_cap = row
-            .try_get::<Option<i64>, _>("memoryCapacityBytes")
-            .unwrap_or(None)
-            .unwrap_or(0);
-        let mem_alloc = row
-            .try_get::<Option<i64>, _>("memoryAllocatedBytes")
-            .unwrap_or(None)
-            .unwrap_or(0);
-        let disk_cap = row
-            .try_get::<Option<i64>, _>("diskCapacityBytes")
-            .unwrap_or(None)
-            .unwrap_or(0);
-        let disk_alloc = row
-            .try_get::<Option<i64>, _>("diskAllocatedBytes")
-            .unwrap_or(None)
-            .unwrap_or(0);
-        let inst_count = i64::from(
-            row.try_get::<Option<i32>, _>("instanceCount")
-                .unwrap_or(None)
-                .unwrap_or(0),
-        );
-        let facts: Value = row
-            .try_get::<Option<Value>, _>("facts")
-            .unwrap_or(None)
-            .unwrap_or(Value::Null);
-
-        match kind.as_str() {
-            "Hypervisor" => {
-                let is_down =
-                    status.eq_ignore_ascii_case("down") || status.eq_ignore_ascii_case("error");
-                let is_disabled = admin_state.eq_ignore_ascii_case("disabled");
-                let apply = |acc: &mut RollupAcc| {
-                    if is_down {
-                        acc.lost_host_count += 1;
-                    } else if is_disabled {
-                        acc.disabled_host_count += 1;
-                    } else {
-                        acc.host_count += 1;
-                        acc.vcpu_cap += vcpu_cap;
-                        acc.vcpu_alloc += vcpu_alloc;
-                        acc.mem_cap += mem_cap;
-                        acc.mem_alloc += mem_alloc;
-                        acc.disk_cap += disk_cap;
-                        acc.disk_alloc += disk_alloc;
-                        acc.instances += inst_count;
-                    }
-                };
-                apply(&mut cloud_acc);
-                apply(regions_map.entry(region.clone()).or_default());
-                apply(zones_map.entry((region.clone(), az.clone())).or_default());
-
-                if is_down || is_disabled {
-                    hosts_not_counted.push(json!({
-                        "externalId": ext_id,
-                        "name": name,
-                        "regionName": region,
-                        "availabilityZone": az,
-                        "reason": if is_down { "down" } else { "disabled" },
-                        "disabledReason": disabled_reason,
-                    }));
-                }
-
-                if let Some(aggs) = facts.get("aggregates").and_then(Value::as_array) {
-                    for agg in aggs.iter().filter_map(Value::as_str) {
-                        if !agg.trim().is_empty() {
-                            apply(
-                                aggregates_map
-                                    .entry((region.clone(), agg.trim().to_string()))
-                                    .or_default(),
-                            );
-                        }
-                    }
-                }
-            }
-            "Flavor" => {
-                let vcpus = facts
-                    .get("vcpus")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(vcpu_cap);
-                let ram_mb = facts
-                    .get("ramMb")
-                    .or_else(|| facts.get("ram"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(mem_cap / (1024 * 1024));
-                let disk_gb = facts
-                    .get("diskGb")
-                    .or_else(|| facts.get("disk"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(disk_cap / (1024 * 1024 * 1024));
-                flavors_raw.push((ext_id, name, vcpus, ram_mb, disk_gb));
-            }
-            "Instance" => {
-                if let Some(fid) = facts
-                    .get("flavorId")
-                    .or_else(|| facts.get("flavorName"))
-                    .and_then(Value::as_str)
-                {
-                    *flavor_usage.entry(fid.to_string()).or_insert(0) += 1;
-                }
-            }
-            "StoragePool" => {
-                let pct = if disk_cap > 0 {
-                    Some(((disk_alloc as f64 / disk_cap as f64) * 10000.0).round() / 100.0)
-                } else {
-                    None
-                };
-                pools.push(json!({
-                    "kind": "storage-pool",
-                    "externalId": ext_id,
-                    "name": name,
-                    "regionName": region,
-                    "capacityBytes": disk_cap,
-                    "allocatedBytes": disk_alloc,
-                    "freeBytes": (disk_cap - disk_alloc).max(0),
-                    "percentUsed": pct,
-                }));
-            }
-            "BareMetalNode" => {
-                let cls = facts
-                    .get("resourceClass")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("unclassified")
-                    .to_string();
-                let entry = bm_classes.entry(cls).or_insert((0, 0, 0, 0, 0));
-                entry.0 += 1; // total
-                let st_lower = status.to_ascii_lowercase();
-                if st_lower == "available" {
-                    entry.1 += 1;
-                } else if st_lower == "active" {
-                    entry.2 += 1;
-                } else if st_lower.contains("fail") || st_lower == "error" {
-                    entry.3 += 1;
-                }
-                if admin_state.eq_ignore_ascii_case("maintenance")
-                    || facts.get("maintenance") == Some(&Value::Bool(true))
-                {
-                    entry.4 += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let regions: Vec<Value> = regions_map
-        .iter()
-        .map(|(reg, acc)| acc.to_rollup_json("region", reg, Some(reg)))
-        .collect();
-
-    let zones: Vec<Value> = zones_map
-        .iter()
-        .map(|((reg, az), acc)| {
-            let mut obj = acc.to_rollup_json("zone", az, Some(reg));
-            if let Some(m) = obj.as_object_mut() {
-                m.insert("availabilityZone".to_string(), json!(az));
-                m.insert("headroom".to_string(), json!({}));
-                m.insert("overcommit".to_string(), json!({}));
-            }
-            obj
-        })
-        .collect();
-
-    let aggregates_total = aggregates_map.len();
-    let aggregates: Vec<Value> = aggregates_map
-        .iter()
-        .take(MAX_AGGREGATES)
-        .map(|((reg, agg), acc)| acc.to_rollup_json("aggregate", agg, Some(reg)))
-        .collect();
-    let aggregates_left_out = aggregates_total.saturating_sub(aggregates.len());
-
-    let flavors_total = flavors_raw.len();
-    let flavors: Vec<Value> = flavors_raw
-        .into_iter()
-        .take(MAX_FLAVORS)
-        .map(|(ext_id, name, vcpus, ram_mb, disk_gb)| {
-            let active = flavor_usage
-                .get(&ext_id)
-                .copied()
-                .or_else(|| flavor_usage.get(&name).copied())
-                .unwrap_or(0);
-            let free_vcpu = (cloud_acc.vcpu_cap - cloud_acc.vcpu_alloc).max(0);
-            let free_mem_mb = (cloud_acc.mem_cap - cloud_acc.mem_alloc).max(0) / (1024 * 1024);
-            let fit_vcpu = if vcpus > 0 {
-                free_vcpu / vcpus
-            } else {
-                i64::MAX
-            };
-            let fit_ram = if ram_mb > 0 {
-                free_mem_mb / ram_mb
-            } else {
-                i64::MAX
-            };
-            let can_fit = if fit_vcpu == i64::MAX && fit_ram == i64::MAX {
-                0
-            } else {
-                fit_vcpu.min(fit_ram).max(0)
-            };
-            json!({
-                "externalId": ext_id,
-                "name": name,
-                "vcpus": vcpus,
-                "ramMb": ram_mb,
-                "diskGb": disk_gb,
-                "activeInstances": active,
-                "fitsInCloud": can_fit,
-            })
-        })
-        .collect();
-    let flavors_left_out = flavors_total.saturating_sub(flavors.len());
-
-    let hosts_not_counted_total = hosts_not_counted.len();
-    hosts_not_counted.truncate(MAX_HOSTS_NOT_COUNTED);
-    let hosts_not_counted_left_out =
-        hosts_not_counted_total.saturating_sub(hosts_not_counted.len());
-
-    let bare_metal_classes: Vec<Value> = bm_classes
-        .into_iter()
-        .take(MAX_BARE_METAL_CLASSES)
-        .map(|(cls, (total, avail, active, failed, maint))| {
-            json!({
-                "resourceClass": cls,
-                "totalCount": total,
-                "availableCount": avail,
-                "activeCount": active,
-                "failedCount": failed,
-                "maintenanceCount": maint,
-            })
-        })
-        .collect();
-
-    // Preserve previous forecasts & mismatches if present and valid arrays.
-    let prev_forecasts = previous_snapshot
-        .and_then(|s| s.get("forecasts"))
-        .filter(|v| v.is_array())
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let prev_forecasts_at = previous_snapshot
-        .and_then(|s| s.get("forecastsReadAt"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let prev_mismatches = previous_snapshot
-        .and_then(|s| s.get("mismatches"))
-        .filter(|v| v.is_array())
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let prev_mismatches_at = previous_snapshot
-        .and_then(|s| s.get("mismatchesCheckedAt"))
-        .cloned()
-        .unwrap_or(Value::Null);
-
-    Ok(json!({
-        "generatedAt": iso(now),
-        "cloud": cloud_acc.to_rollup_json("cloud", "", None),
-        "regions": regions,
-        "zones": zones,
-        "aggregates": aggregates,
-        "aggregatesLeftOut": aggregates_left_out,
-        "flavors": flavors,
-        "flavorsLeftOut": flavors_left_out,
-        "pools": pools,
-        "forecasts": prev_forecasts,
-        "forecastsReadAt": prev_forecasts_at,
-        "mismatches": prev_mismatches,
-        "mismatchesCheckedAt": prev_mismatches_at,
-        "hostsNotCounted": hosts_not_counted,
-        "hostsNotCountedLeftOut": hosts_not_counted_left_out,
-        "bareMetalClasses": bare_metal_classes,
-    }))
-}
-
-/// Runs `OpenStack:RefreshCapacity` across all connected clouds.
-pub async fn run_openstack_refresh_capacity(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-) -> Result<u64, sqlx::Error> {
-    let clouds = sqlx::query(
-        r#"SELECT "_id", "capacitySnapshot"
-           FROM "OpenStackCloud"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isArchived", FALSE) = FALSE
-             AND "otelCollectorStatus" = 'connected'
-           ORDER BY "_id" ASC"#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    let mut refreshed = 0u64;
-    for row in clouds {
-        let cloud_id: Uuid = row.try_get("_id")?;
-        let prev: Option<Value> = row.try_get("capacitySnapshot").unwrap_or(None);
-        let snapshot =
-            build_openstack_capacity_snapshot(pool, cloud_id, prev.as_ref(), now).await?;
-        sqlx::query(
-            r#"UPDATE "OpenStackCloud"
-               SET "capacitySnapshot" = $2, "updatedAt" = $3
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(cloud_id)
-        .bind(snapshot)
-        .bind(now)
-        .execute(pool)
-        .await?;
-        refreshed += 1;
-    }
-    Ok(refreshed)
 }
 
 #[derive(Default)]
@@ -1288,17 +849,23 @@ impl DomainJobExecutor for OpenStackJobsExecutor {
     async fn execute(
         &self,
         spec: &'static JobSpec,
-        _ctx: &WorkerJobContext,
+        ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let now = Utc::now();
         match spec.name {
             OPENSTACK_REFRESH_CAPACITY_JOB => {
-                let n = run_openstack_refresh_capacity(&self.deps.pool, now)
+                let stores = CapacityStores {
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    importer: self.deps.telemetry_importer.as_deref(),
+                    cache: self.deps.cache.as_ref(),
+                };
+                let run = run_openstack_refresh_capacity(stores, &ctx.deadline, now)
                     .await
                     .map_err(failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Refreshed OpenStack capacity snapshot for {n} cloud(s)."),
+                    records_processed: run.refreshed,
+                    summary: run.summary(),
                 })
             }
             OPENSTACK_REFRESH_USAGE_JOB => {

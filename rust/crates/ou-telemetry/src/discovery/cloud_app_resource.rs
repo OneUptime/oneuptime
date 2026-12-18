@@ -480,6 +480,40 @@ impl ServiceIdentity {
     }
 }
 
+/// `CloudAppService.findProjectIdsWithPlatformResourceApps`: the projects that hold an app of
+/// a platform whose apps run as a resource a cloud connection reads, for the hourly link.
+pub async fn project_ids_with_platform_resource_apps(
+    pool: &PgPool,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let projects: Vec<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "projectId" FROM "CloudApp"
+           WHERE "cloudPlatform" = ANY($1) AND "deletedAt" IS NULL"#,
+    )
+    .bind(PLATFORMS_WITH_RESOURCE.to_vec())
+    .fetch_all(pool)
+    .await?;
+    Ok(projects.into_iter().flatten().collect())
+}
+
+/// `CloudAppService.linkPlatformResourcesSafely`: [`link_platform_resources`] where a failure
+/// must not fail what called it - an ingest batch, a cloud connection's read, the hourly
+/// sweep. It is logged, and the next sweep links again. How many changed.
+pub async fn link_platform_resources_safely(
+    pool: &PgPool,
+    project_id: Uuid,
+    app_ids: Option<&[Uuid]>,
+) -> usize {
+    match link_platform_resources(pool, project_id, app_ids).await {
+        Ok(changed) => changed,
+        Err(error) => {
+            tracing::error!(
+                "CloudApp: could not tie the apps of project {project_id} to the cloud resources they run as: {error}"
+            );
+            0
+        }
+    }
+}
+
 /// `CloudAppService.linkPlatformResources`: ties the project's apps - all of them, or the
 /// ones named - to the resources they run as, and unties one that runs as none now. How
 /// many changed.

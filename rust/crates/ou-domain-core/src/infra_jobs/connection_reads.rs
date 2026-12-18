@@ -43,6 +43,7 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::finding_alerts::server_url;
@@ -516,6 +517,9 @@ pub async fn read_single_cloud_connection(
     let next_pull = next_pull_after_outcome(now, interval_min, &status, failure_kind.as_deref());
 
     if matches!(status.as_str(), "pass" | "warn") {
+        // The project's apps tied to the cloud resources they run as again, as after every read
+        // (#10407). Never fails the read.
+        link_platform_resources_safely(pool, project_id, None).await;
         warnings.truncate(SUMMARY_WARNINGS);
         let summary = json!({
             "status": if status == "warn" { "partial" } else { "success" },
@@ -867,6 +871,12 @@ async fn read_resources_connection(
             return Ok(());
         }
     };
+
+    // The project's apps tied to the cloud resources they run as again (#10407): an App Service
+    // site or slot or a Container App an Azure read listed, an App Runner or ECS service an AWS
+    // one did, is matched, and one it archived - gone from its account, or moved - lets its app
+    // go. Never fails the read: the hourly sweep links again.
+    link_platform_resources_safely(pool, connection.project_id, None).await;
 
     let status = if read.complete && !synced.has_more {
         "success"

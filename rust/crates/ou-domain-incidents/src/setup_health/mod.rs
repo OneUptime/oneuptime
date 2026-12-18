@@ -8,10 +8,7 @@
 //!
 //! A project's findings are worked out from its records ([`facts`]) and its monitors' chains
 //! ([`crate::who_is_told`]) by Node's rules ([`model`]), kept a minute and shared by whoever
-//! asks meanwhile ([`service`]). What an owner or label rule inherits from a host, a cluster or
-//! a service is not worked out here yet: in a project with such a rule, an answer the chains
-//! would change is refused ([`NOT_SERVED_INHERITED_RESOURCES`]) rather than given without it,
-//! which could say that nothing is wrong where something is.
+//! asks meanwhile ([`service`]).
 
 mod facts;
 pub mod model;
@@ -38,11 +35,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// What an answer the chains would change is refused with while an owner or label rule
-/// inherits from a resource other than the monitor: what it inherits is not worked out here
-/// yet.
-pub const NOT_SERVED_INHERITED_RESOURCES: &str = "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
 
 /// What Setup Health reads of the server it runs on, set when the server starts
 /// ([`SetupHealthHub::configure`]).
