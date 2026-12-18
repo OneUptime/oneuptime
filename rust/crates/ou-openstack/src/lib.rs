@@ -18,10 +18,19 @@
 //! - [`waste`]: what could be reclaimed (`OpenStackWaste.ts`).
 //! - [`usage_refresh`]: what `OpenStack:RefreshUsage` works out of one cloud from what it read
 //!   (`OpenStackUsageRefresh.ts`); the reads and the save are the job's.
+//! - [`blast_radius`]: what a failed part takes with it, and whose it is (`OpenStackBlastRadius.ts`).
+//! - [`project_notice`]: who a part's project notices tell, and why the rest are not
+//!   (`OpenStackProjectNotice.ts`, and what `OpenStackProjectNotices` writes of it).
+//! - [`status_page_service`]: which status page service a part is in, and how a project calls it
+//!   (`OpenStackStatusPageService.ts`).
+//! - [`maintenance_part`]: the hosts and zones a maintenance event is on (`OpenStackMaintenancePart.ts`).
+//! - [`alert_context`]: which part a monitor's series is about (`OpenStackAlertContext.ts`).
 //!
 //! Pure: no store is read or written here, so each answer is held to what Node's own code
 //! answered for the same input (`tests/node_parity.rs`).
 
+pub mod alert_context;
+pub mod blast_radius;
 pub mod capacity;
 pub mod capacity_refresh;
 pub mod capacity_series;
@@ -29,8 +38,11 @@ pub mod capacity_snapshot;
 pub mod forecast;
 pub mod health_rules;
 pub mod js;
+pub mod maintenance_part;
 pub mod price_list;
+pub mod project_notice;
 pub mod spend;
+pub mod status_page_service;
 pub mod usage;
 pub mod usage_refresh;
 pub mod waste;
