@@ -354,7 +354,7 @@ This release records the tables of HTTP requests, background jobs and queues, sc
 
 ### बैकग्राउंड जॉब और क्यू
 
-वे जॉब जिन्हें OneUptime PostgreSQL में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब। This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+वे जॉब जिन्हें OneUptime PostgreSQL में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

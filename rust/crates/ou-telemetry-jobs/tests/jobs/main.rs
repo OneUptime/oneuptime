@@ -5,6 +5,7 @@ mod common;
 mod database_cleanup;
 mod database_discovery;
 mod measurement_backfill;
+mod merge_back_splits;
 mod message_queue_discovery;
 mod registry;
 mod rum_erasure;

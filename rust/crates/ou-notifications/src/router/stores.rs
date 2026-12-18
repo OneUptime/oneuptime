@@ -344,6 +344,23 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         error_code: Option<&str>,
     ) -> Result<(), DbError>;
 
+    /// [`Self::update_sms_log_status`], only while the log still says `from`, in the same
+    /// statement: whether this write moved it. Of two callbacks for one SMS at once, one
+    /// writes and the other stops, so its final status is counted once.
+    async fn move_sms_log_status(
+        &self,
+        sms_log_id: &str,
+        from: Option<&str>,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let _ = from;
+        self.update_sms_log_status(sms_log_id, status, status_message, error_code)
+            .await
+            .map(|()| true)
+    }
+
     async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError>;
 
     async fn find_call_log_for_callback(
@@ -987,6 +1004,37 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    async fn move_sms_log_status(
+        &self,
+        sms_log_id: &str,
+        from: Option<&str>,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let uuid = parse_uuid(sms_log_id)?;
+        let moved = sqlx::query(
+            r#"
+            UPDATE "SmsLog"
+            SET "status" = $2,
+                "statusMessage" = COALESCE($3, "statusMessage"),
+                "errorCode" = COALESCE($4, "errorCode"),
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+              AND "status" IS NOT DISTINCT FROM $5
+            "#,
+        )
+        .bind(uuid)
+        .bind(status)
+        .bind(status_message)
+        .bind(error_code)
+        .bind(from)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(moved.rows_affected() == 1)
     }
 
     async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError> {
@@ -2355,7 +2403,7 @@ impl NotificationDataStore for PgNotificationDataStore {
               AND "providerMessageId" = ANY($1)
               AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
               AND COALESCE("status", '') = ANY($5)
-            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId"
+            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId"
             "#,
         )
         .bind(&normalized_ids)
@@ -2369,6 +2417,18 @@ impl NotificationDataStore for PgNotificationDataStore {
 
         let count = updated_rows.len() as u64;
         for row in &updated_rows {
+            // How the mail service said it ended, for OneUptime Health > Delivery: counted as an
+            // email of the server's own settings, as only theirs keep the mail service's id,
+            // once, by the event that moved its log (`EmailEventRecorder.count`).
+            crate::delivery_reports::count_email_event(
+                kind == EmailDeliveryEventKind::Delivered,
+                kind == EmailDeliveryEventKind::Spam,
+                row.get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                    .is_some(),
+                row.get::<Option<Uuid>, _>("projectId")
+                    .map(|id| id.to_string()),
+                crate::delivery_reports::bounce_reason(code, detail),
+            );
             if kind == EmailDeliveryEventKind::Bounced {
                 if let Some(tid) = row.get::<Option<Uuid>, _>("userOnCallLogTimelineId") {
                     let _ = self
