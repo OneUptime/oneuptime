@@ -4078,7 +4078,11 @@ fn a_phone_number_rule_hides_what_data_security_calls_a_phone_number() {
         "call 5551234567 now",
         "ref 1234-567890-1234",
     ] {
-        assert_own_matches_hidden(BuiltInFinder::PhoneNumber, PHONE_NUMBER_PATTERN_SOURCE, text);
+        assert_own_matches_hidden(
+            BuiltInFinder::PhoneNumber,
+            PHONE_NUMBER_PATTERN_SOURCE,
+            text,
+        );
     }
     for text in ["order 0201234567", "tel 0201234567"] {
         assert_eq!(

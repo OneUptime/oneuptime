@@ -119,7 +119,11 @@ pub fn every_pattern_compiles() -> bool {
 /// which are the bytes of a text of ASCII alone.
 fn own_matches(pattern: &BuiltInPattern, text: JsStr<'_>) -> Vec<TextRange> {
     if text.is_ascii() {
-        let bytes: Vec<u8> = text.units().iter().filter_map(|&unit| u8::try_from(unit).ok()).collect();
+        let bytes: Vec<u8> = text
+            .units()
+            .iter()
+            .filter_map(|&unit| u8::try_from(unit).ok())
+            .collect();
         return pattern
             .ascii
             .as_ref()
