@@ -14,13 +14,14 @@
 //!
 //! Secrets never leave a connector: not in an error, a check or a log line ([`redaction`]).
 
+pub mod alert_closing;
 pub mod aws_security_hub;
 pub mod catalog;
 pub mod cloudflare;
 pub mod crowdsec;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
-mod google;
+pub mod google;
 pub mod google_secops;
 pub mod google_workspace;
 mod microsoft;

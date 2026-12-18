@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-http-kit.workspace = true
@@ -29,7 +30,11 @@ axum.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+# The test ClickHouse, for the steps that read threat intel and security events.
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# The incident hooks, which number an incident a step declares.
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 # A CA made as the tests run, for the CA certificate a Send Webhook step holds.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true

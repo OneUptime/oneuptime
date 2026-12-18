@@ -18,6 +18,7 @@ pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
 pub mod scanner;
+pub mod stack_traces;
 pub mod store;
 
 use async_trait::async_trait;
@@ -36,14 +37,21 @@ pub const NEW_EXCEPTION: &str = "NewException";
 pub const EXCEPTION_SPIKE: &str = "ExceptionSpike";
 /// `AIInsightType.ErrorLogSpike`.
 pub const ERROR_LOG_SPIKE: &str = "ErrorLogSpike";
+/// `AIInsightType.ExceptionMissingStackTrace`.
+pub const EXCEPTION_MISSING_STACK_TRACE: &str = "ExceptionMissingStackTrace";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 3] = [NEW_EXCEPTION, EXCEPTION_SPIKE, ERROR_LOG_SPIKE];
+pub const PORTED_INSIGHT_TYPES: [&str; 4] = [
+    NEW_EXCEPTION,
+    EXCEPTION_SPIKE,
+    ERROR_LOG_SPIKE,
+    EXCEPTION_MISSING_STACK_TRACE,
+];
 
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 22] = [
     "TraceLatencyRegression",
     "DeployRegression",
     "LlmBadAnswerSpike",
@@ -59,7 +67,6 @@ pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
     "TraceFailingOperation",
     "TraceSlowOperation",
     "TraceMissingTracing",
-    "ExceptionMissingStackTrace",
     "LogErrorPattern",
     "LogMissingLogging",
     "LogNoisyPattern",
@@ -73,6 +80,8 @@ pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
 pub const SEVERITY_HIGH: &str = "High";
 /// `AIInsightSeverity.Medium`.
 pub const SEVERITY_MEDIUM: &str = "Medium";
+/// `AIInsightSeverity.Low`.
+pub const SEVERITY_LOW: &str = "Low";
 
 /// One finding a detector hands the store (Node's `InsightCandidate`).
 #[derive(Debug, Clone, PartialEq)]

@@ -7,7 +7,8 @@
 //! - `POST /ai-insight/deploy-regression-revert`: Node opened a revert pull request
 //!   (`DeployRegressionResponder`); this server cannot, so it refuses and changes nothing.
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
-//!   OpenAI or Anthropic organization's admin key reads its last days of usage and cost
+//!   OpenAI or Anthropic organization's admin key, an Azure subscription's app registration or
+//!   a Google Cloud project's service account, reads its last days of usage
 //!   ([`crate::llm_connections`]); a test of another provider is refused, naming it.
 //! - `POST /llm-observability-connection/{id}/read-now`: a read of the connection is queued now
 //!   ([`crate::llm_connections::read`]), after the caller is checked as Node checks them.

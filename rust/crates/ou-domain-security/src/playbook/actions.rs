@@ -2,11 +2,12 @@
 //! itself on the case's own project: each record it names is looked up within that project.
 //!
 //! This server takes the steps that change the case - assign it, set its priority or status, add
-//! a note, labels or tasks - the steps that tell people ([`super::notify`]: email, Slack and
-//! Microsoft Teams), those that hand the case on ([`super::automate`]: a webhook, a workflow), and
-//! the Stop step ([`super::engine`]). Any other step fails, saying this server does not take it
-//! yet, and stops the run unless it carries on past a failure: nothing says it contained or
-//! escalated what it did not.
+//! a note, labels or tasks - those that look into it ([`super::investigate`]: threat intel, entity
+//! activity), the one that declares an incident for it ([`super::escalate`]), the steps that tell
+//! people ([`super::notify`]: email, Slack and Microsoft Teams), those that hand the case on
+//! ([`super::automate`]: a webhook, a workflow), and the Stop step ([`super::engine`]). Any other
+//! step fails, saying this server does not take it yet, and stops the run unless it carries on
+//! past a failure: nothing says it contained or escalated what it did not.
 
 use super::action::PlaybookAction;
 use super::engine::{Run, EVENT_PLAYBOOK_STEP};
@@ -48,6 +49,9 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::AddCaseNote
             | PlaybookAction::AddCaseLabels
             | PlaybookAction::AddCaseTasks
+            | PlaybookAction::CheckThreatIntel
+            | PlaybookAction::LookUpEntityActivity
+            | PlaybookAction::DeclareIncident
             | PlaybookAction::EmailPeople
             | PlaybookAction::PostToSlack
             | PlaybookAction::PostToMicrosoftTeams
@@ -139,7 +143,7 @@ impl Outcome {
     }
 
     /// Its change to the case is on the timeline already.
-    fn written(self) -> Self {
+    pub(super) fn written(self) -> Self {
         Self {
             has_written_own_line: true,
             ..self
@@ -183,6 +187,8 @@ pub struct CaseRow {
     pub assigned_to_user_id: Option<Uuid>,
     /// The team it is assigned to.
     pub assigned_to_team_id: Option<Uuid>,
+    /// The incident declared for it.
+    pub incident_id: Option<Uuid>,
     /// Its MITRE ATT&CK tactics.
     pub mitre_tactics: Vec<String>,
     /// Its MITRE ATT&CK techniques.
@@ -218,7 +224,7 @@ pub async fn read_case(
         r#"SELECT "caseNumberWithPrefix", "title", "description", "source",
                   "securityCaseStatusId", "securityCasePriorityId", "entities",
                   "detectionCount"::bigint AS "detections", "assignedToUserId", "assignedToTeamId",
-                  "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt"
+                  "incidentId", "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt"
            FROM "SecurityCase" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(case_id)
@@ -259,6 +265,7 @@ pub async fn read_case(
                 .unwrap_or(0),
             assigned_to_user_id: id("assignedToUserId"),
             assigned_to_team_id: id("assignedToTeamId"),
+            incident_id: id("incidentId"),
             mitre_tactics: texts_of(json("mitreTactics")),
             mitre_techniques: texts_of(json("mitreTechniques")),
             first_detected_at: date("firstDetectedAt"),
@@ -276,6 +283,9 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         PlaybookAction::AddCaseNote => context.add_note().await,
         PlaybookAction::AddCaseLabels => context.add_labels().await,
         PlaybookAction::AddCaseTasks => context.add_tasks().await,
+        PlaybookAction::CheckThreatIntel => context.check_threat_intel().await,
+        PlaybookAction::LookUpEntityActivity => context.look_up_entity_activity().await,
+        PlaybookAction::DeclareIncident => context.declare_incident().await,
         PlaybookAction::EmailPeople => context.email_people().await,
         PlaybookAction::PostToSlack => context.post_to_channel(WorkspaceType::Slack).await,
         PlaybookAction::PostToMicrosoftTeams => {
@@ -297,7 +307,7 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
 impl StepContext<'_> {
     /// Changes the case through its hooks, which say so on its timeline, credited to the playbook,
     /// or to OneUptime AI for a step it took (`updateCase`).
-    async fn update_case(&self, data: Map<String, Value>) -> Result<(), String> {
+    pub(super) async fn update_case(&self, data: Map<String, Value>) -> Result<(), String> {
         let mut update = UpdateBy::by_id(self.case.id, data, InteractionProps::root());
         if self.run.is_ai() {
             update

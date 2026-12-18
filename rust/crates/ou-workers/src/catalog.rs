@@ -525,10 +525,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
 /// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
-/// the projects' OpenAI and Anthropic accounts with its connectors, `ou_domain_core`'s cloud
-/// budgets and commitments raise alerts from the costs read, its cloud cost reports read
-/// each reader's costs from ClickHouse, its cloud cost views get a group per value of their
-/// tag or per owner team, its cloud savings make changes in customers' clouds
+/// the projects' OpenAI, Anthropic, Azure OpenAI and Vertex AI accounts with its connectors,
+/// `ou_domain_core`'s cloud budgets and commitments raise alerts from the costs read, its cloud
+/// cost reports read each reader's costs from ClickHouse, its cloud cost views get a group per
+/// value of their tag or per owner team, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), its cloud tag watch catches the resources missing a required
 /// tag and tells their people, it publishes the telemetry ingestion budgets as metrics, its
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their
@@ -542,7 +542,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
-/// to and follows the pull requests linked to security cases on their code hosts,
+/// to, follows the pull requests linked to security cases on their code hosts, and, for Data
+/// Security, finds each project's data stores, evaluates them, groups their issues and tells
+/// their owners (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
@@ -577,6 +579,12 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DataSecurity:Discover",
+    "DataSecurity:DiscoverProject",
+    "DataSecurity:EvaluateAll",
+    "DataSecurity:EvaluateProject",
+    "DataSecurity:GroupIssues",
+    "DataSecurity:NotifyOwners",
     "DeviceManagementConnection:Read",
     "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",

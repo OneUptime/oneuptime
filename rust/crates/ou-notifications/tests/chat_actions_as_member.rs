@@ -560,8 +560,11 @@ async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incid
     Ok(())
 }
 
+/// A playbook step's button whose value this installation did not sign decides nothing, for
+/// anybody: the run's own decision is reached only with a signed value (the decision itself is
+/// tested where the Security product makes it, `ou-domain-platform`).
 #[tokio::test]
-async fn a_playbook_step_is_not_decided_from_slack() -> TestResult {
+async fn a_playbook_button_this_installation_did_not_sign_decides_nothing() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -571,11 +574,17 @@ async fn a_playbook_step_is_not_decided_from_slack() -> TestResult {
 
     let value = json!({ "runId": Uuid::new_v4().to_string(), "stepIndex": 0 }).to_string();
     for person in [RESPONDER, STRANGER] {
-        let answer = press(&app, person, "ApproveSecurityPlaybookStep", &value).await?;
-        assert_eq!(
-            message(&answer),
-            "Nothing was changed: approving or rejecting a playbook step from chat is not available on this server yet. Open the case in OneUptime to approve or reject it."
-        );
+        for action in [
+            "ApproveSecurityPlaybookStep",
+            "ViewApproveSomeSecurityPlaybookStep",
+            "RejectSecurityPlaybookStep",
+        ] {
+            let answer = press(&app, person, action, &value).await?;
+            assert_eq!(
+                message(&answer),
+                "This button does not name an approval OneUptime can check, so nothing was done. Open the case in OneUptime to decide there."
+            );
+        }
     }
     Ok(())
 }
@@ -1005,7 +1014,13 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
         &json!({ "runId": Uuid::new_v4().to_string() }).to_string(),
     )
     .await?;
-    assert!(playbook.contains("Nothing was changed"), "{playbook}");
+    // A value this installation did not sign decides nothing, whoever presses it.
+    assert!(
+        playbook.contains(
+            "This button does not name an approval OneUptime can check, so nothing was done."
+        ),
+        "{playbook}"
+    );
     assert_eq!(timeline(&world.pool, world.incident).await?, vec![]);
 
     let responder = teams_press(

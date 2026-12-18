@@ -720,15 +720,29 @@ impl CodeFixBackendClient {
         messages: &[LlmMessage],
         tools: &[LlmToolDefinition],
     ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        self.llm_completion_within(task_id, messages, tools, None)
+            .await
+    }
+
+    /// [`Self::llm_completion`], asking the model to write at most `max_tokens` (`maxTokens`):
+    /// the server's most when none.
+    pub async fn llm_completion_within(
+        &self,
+        task_id: &str,
+        messages: &[LlmMessage],
+        tools: &[LlmToolDefinition],
+        max_tokens: Option<u64>,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        let mut body = json!({
+            "taskId": task_id,
+            "messages": messages,
+            "tools": tools,
+        });
+        if let (Some(max_tokens), Some(fields)) = (max_tokens, body.as_object_mut()) {
+            fields.insert("maxTokens".to_string(), json!(max_tokens));
+        }
         let val = self
-            .post_endpoint(
-                "/api/ai-agent-data/llm-completion",
-                json!({
-                    "taskId": task_id,
-                    "messages": messages,
-                    "tools": tools,
-                }),
-            )
+            .post_endpoint("/api/ai-agent-data/llm-completion", body)
             .await?;
         serde_json::from_value(val).map_err(backend_failure("invalid llm-completion response"))
     }
@@ -3319,6 +3333,72 @@ pub struct LlmCompletionResponse {
     /// (Node's `CodeAgentRunLimits`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Value>,
+    /// How many tokens one request to the model may hold, prompt and answer together, when the
+    /// server can tell (`contextWindowTokens`, Node's `LLMContextWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+}
+
+/// The size a conversation is kept under when the server cannot tell the model's window
+/// (Node's `DEFAULT_MAX_CONTEXT_CHARS`).
+pub const DEFAULT_MAX_CONTEXT_CHARS: usize = 300_000;
+/// The least a conversation is kept under (`MIN_CONTEXT_CHARS`).
+pub const MIN_CONTEXT_CHARS: usize = 24_000;
+/// The most a conversation is kept under, however large the window
+/// (`MAX_CODE_AGENT_CONTEXT_CHARS`): every call sends all of it again, so past this a long task
+/// costs more with each call than a re-read saves. Twice the default, about 200,000 tokens.
+pub const MAX_CODE_AGENT_CONTEXT_CHARS: usize = 2 * DEFAULT_MAX_CONTEXT_CHARS;
+/// About how many characters a token holds, counted low: code and JSON hold fewer than prose
+/// (`CHARS_PER_TOKEN`).
+pub const CHARS_PER_TOKEN: u64 = 3;
+/// The share of what is left of the window, once the answer has its room, that the
+/// conversation and the tool definitions may fill: the rest is room for a count of characters
+/// that was off (`CONTEXT_WINDOW_SHARE`).
+pub const CONTEXT_WINDOW_SHARE: f64 = 0.85;
+/// The most one model call may write: the server's own most (`MAX_ANSWER_TOKENS`).
+pub const MAX_ANSWER_TOKENS: u64 = 16_384;
+/// The least room a small window keeps for the answer (`MIN_ANSWER_TOKENS`).
+pub const MIN_ANSWER_TOKENS: u64 = 1_024;
+
+/// The most tokens one call asks the model to write (`getAnswerTokensForWindow`):
+/// [`MAX_ANSWER_TOKENS`], or a quarter of a window too small to keep that much room, so the
+/// prompt still has three quarters of it.
+pub fn answer_tokens_for_window(context_window_tokens: u64) -> u64 {
+    (context_window_tokens / 4).clamp(MIN_ANSWER_TOKENS, MAX_ANSWER_TOKENS)
+}
+
+/// The size to keep a conversation under for a model whose window holds
+/// `context_window_tokens` (`getContextSizeForWindow`): the window less the room for the
+/// answer, in characters, a share of it, less what the tool definitions take - never under
+/// [`MIN_CONTEXT_CHARS`], never over [`MAX_CODE_AGENT_CONTEXT_CHARS`].
+pub fn context_chars_for_window(context_window_tokens: u64, tool_definition_chars: usize) -> usize {
+    let answer_tokens = answer_tokens_for_window(context_window_tokens);
+    let prompt_chars = context_window_tokens
+        .saturating_sub(answer_tokens)
+        .saturating_mul(CHARS_PER_TOKEN);
+    let shared = (prompt_chars as f64 * CONTEXT_WINDOW_SHARE).floor();
+    let chars = shared - tool_definition_chars as f64;
+    if chars <= MIN_CONTEXT_CHARS as f64 {
+        MIN_CONTEXT_CHARS
+    } else if chars >= MAX_CODE_AGENT_CONTEXT_CHARS as f64 {
+        MAX_CODE_AGENT_CONTEXT_CHARS
+    } else {
+        // Between the two bounds, so a whole number that fits.
+        chars as usize
+    }
+}
+
+/// `number` with a comma between each three digits, as `toLocaleString("en-US")` writes it.
+fn with_thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut written = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            written.push(',');
+        }
+        written.push(digit);
+    }
+    written
 }
 
 /// Server-mediated transport trait for `InHouseCodeAgent`.
@@ -3332,6 +3412,20 @@ pub trait CodeAgentServer: Send + Sync + std::fmt::Debug {
         messages: &[LlmMessage],
         tools: &[LlmToolDefinition],
     ) -> Result<LlmCompletionResponse, CodeAgentError>;
+
+    /// [`Self::llm_completion`], asking the model to write at most `max_tokens` (`maxTokens`):
+    /// a small window's room for the answer (Node's `getAnswerTokens`), the server's most when
+    /// none.
+    async fn llm_completion_within(
+        &self,
+        task_id: &str,
+        messages: &[LlmMessage],
+        tools: &[LlmToolDefinition],
+        max_tokens: Option<u64>,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        let _ = max_tokens;
+        self.llm_completion(task_id, messages, tools).await
+    }
 
     /// Executes a server-side read-only production telemetry tool.
     async fn run_telemetry_tool(
@@ -3357,6 +3451,17 @@ impl CodeAgentServer for CodeFixBackendClient {
         tools: &[LlmToolDefinition],
     ) -> Result<LlmCompletionResponse, CodeAgentError> {
         CodeFixBackendClient::llm_completion(self, task_id, messages, tools).await
+    }
+
+    async fn llm_completion_within(
+        &self,
+        task_id: &str,
+        messages: &[LlmMessage],
+        tools: &[LlmToolDefinition],
+        max_tokens: Option<u64>,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        CodeFixBackendClient::llm_completion_within(self, task_id, messages, tools, max_tokens)
+            .await
     }
 
     async fn run_telemetry_tool(
@@ -3921,6 +4026,10 @@ pub struct InHouseCodeAgent {
 /// calls it has made: one task's, across its first run and its repairs.
 #[derive(Debug, Default)]
 struct AgentRunState {
+    /// The model's context window in tokens, as the server last said it (none until it has, or
+    /// when it cannot tell), and the size the conversation is kept under for it.
+    context_window_tokens: Option<u64>,
+    context_chars: Option<usize>,
     limits: CodeAgentRunLimits,
     started: Option<Instant>,
     deadline: Option<Instant>,
@@ -3942,7 +4051,7 @@ impl InHouseCodeAgent {
             // No cap on turns, as Node: the run's time limit and the limits the server
             // says with each answer end it.
             max_turns: usize::MAX,
-            max_context_chars: 120_000,
+            max_context_chars: DEFAULT_MAX_CONTEXT_CHARS,
             task_log: None,
             run: std::sync::Mutex::new(AgentRunState::default()),
         }
@@ -3981,6 +4090,50 @@ impl InHouseCodeAgent {
             run.deadline = started.checked_add(Duration::from_secs(minutes.saturating_mul(60)));
         }
         run.limits = limits;
+    }
+
+    /// Sizes the conversation to the model's context window, as the server said it with its
+    /// latest answer (`applyContextWindow`): what the window holds, less the answer's room and
+    /// what the tool definitions take ([`context_chars_for_window`]) - or the default when it
+    /// cannot tell. Said in the run's log when the window is new.
+    fn apply_context_window(
+        &self,
+        context_window_tokens: Option<u64>,
+        tool_definition_chars: usize,
+    ) {
+        let tokens = context_window_tokens.filter(|tokens| *tokens > 0);
+        let mut run = self.run_state();
+        let is_new = tokens.is_some() && tokens != run.context_window_tokens;
+        run.context_window_tokens = tokens;
+        run.context_chars =
+            tokens.map(|tokens| context_chars_for_window(tokens, tool_definition_chars));
+        let chars = run.context_chars.unwrap_or(self.max_context_chars);
+        drop(run);
+        if let (true, Some(tokens)) = (is_new, tokens) {
+            self.log_info(&format!(
+                "The model takes {} tokens in one request: the conversation is kept under {} characters.",
+                with_thousands(tokens),
+                with_thousands(u64::try_from(chars).unwrap_or(u64::MAX))
+            ));
+        }
+    }
+
+    /// The size the conversation is kept under: the model's window's, once the server has said
+    /// it, else the default.
+    fn context_chars(&self) -> usize {
+        self.run_state()
+            .context_chars
+            .unwrap_or(self.max_context_chars)
+    }
+
+    /// How many tokens a call asks the model to write (`getAnswerTokens`): fewer than the
+    /// server's most only for a window too small to keep that much room for the answer, so the
+    /// prompt fits beside it; none - the server's most - otherwise.
+    fn answer_tokens(&self) -> Option<u64> {
+        self.run_state()
+            .context_window_tokens
+            .map(answer_tokens_for_window)
+            .filter(|tokens| *tokens < MAX_ANSWER_TOKENS)
     }
 
     fn log_info(&self, message: &str) {
@@ -4303,9 +4456,10 @@ impl InHouseCodeAgent {
                     messages.push(message("user", limits.wind_down_instruction(stop.reason)));
                     let reply = self
                         .server
-                        .llm_completion(&ctx.task_id, &messages, &[])
+                        .llm_completion_within(&ctx.task_id, &messages, &[], self.answer_tokens())
                         .await?;
                     self.note_limits(reply.limits.as_ref());
+                    self.apply_context_window(reply.context_window_tokens, 0);
                     final_summary = self.redactor.redact(&reply.content, &[]);
                     turns += 1;
                 }
@@ -4324,8 +4478,7 @@ impl InHouseCodeAgent {
                 can_run_cmds.then_some(max_seconds),
                 handler.allows_ask_question,
             );
-            if compact_messages(&mut messages, self.max_context_chars)
-                && !tools_rt.plan().is_empty()
+            if compact_messages(&mut messages, self.context_chars()) && !tools_rt.plan().is_empty()
             {
                 // As Node: the plan stays in front of the model when older turns are left out.
                 messages.push(message(
@@ -4339,9 +4492,13 @@ impl InHouseCodeAgent {
 
             let reply = self
                 .server
-                .llm_completion(&ctx.task_id, &messages, &tool_defs)
+                .llm_completion_within(&ctx.task_id, &messages, &tool_defs, self.answer_tokens())
                 .await?;
             self.note_limits(reply.limits.as_ref());
+            // What the tool definitions take of a request, in characters.
+            let tool_definition_chars =
+                serde_json::to_string(&tool_defs).map_or(0, |json| json.len());
+            self.apply_context_window(reply.context_window_tokens, tool_definition_chars);
             final_summary = self.redactor.redact(&reply.content, &[]);
 
             messages.push(LlmMessage {
@@ -4522,5 +4679,60 @@ impl InHouseCodeAgent {
             pull_request_url,
             changed_files,
         })
+    }
+}
+
+#[cfg(test)]
+mod context_window_tests {
+    use super::*;
+
+    const TOOLS: usize = 12_000;
+
+    #[test]
+    fn the_answers_room_is_the_servers_most_or_a_quarter_of_a_small_window() {
+        assert_eq!(answer_tokens_for_window(1_000_000), 16_384);
+        assert_eq!(answer_tokens_for_window(200_000), 16_384);
+        assert_eq!(answer_tokens_for_window(65_536), 16_384);
+        assert_eq!(answer_tokens_for_window(32_000), 8_000);
+        assert_eq!(answer_tokens_for_window(8_000), 2_000);
+        assert_eq!(answer_tokens_for_window(2_048), 1_024);
+    }
+
+    #[test]
+    fn a_32000_token_window_holds_the_conversation_and_the_tools_beside_the_answer() {
+        let chars = context_chars_for_window(32_000, TOOLS);
+        assert_eq!(
+            chars,
+            ((32_000 - 8_000) as f64 * 3.0 * 0.85).floor() as usize - TOOLS
+        );
+        assert!((chars + TOOLS) as u64 / CHARS_PER_TOKEN + 8_000 <= 32_000);
+    }
+
+    #[test]
+    fn a_window_keeps_less_or_more_than_the_default_as_it_holds() {
+        // A 128,000-token window keeps less than the default, which could overflow it.
+        let chars = context_chars_for_window(128_000, TOOLS);
+        assert!(chars < DEFAULT_MAX_CONTEXT_CHARS);
+        assert!((chars + TOOLS) as u64 / CHARS_PER_TOKEN + 16_384 <= 128_000);
+        // A 200,000-token window keeps more.
+        assert!(context_chars_for_window(200_000, TOOLS) > DEFAULT_MAX_CONTEXT_CHARS);
+        // A 1,000,000-token window keeps up to the ceiling, twice the default.
+        assert_eq!(MAX_CODE_AGENT_CONTEXT_CHARS, 2 * DEFAULT_MAX_CONTEXT_CHARS);
+        assert_eq!(
+            context_chars_for_window(1_000_000, TOOLS),
+            MAX_CODE_AGENT_CONTEXT_CHARS
+        );
+        // A window too small for the tools alone is held to the floor.
+        assert_eq!(context_chars_for_window(4_096, TOOLS), MIN_CONTEXT_CHARS);
+        // The tool definitions take their room: more of them, a smaller conversation.
+        assert!(context_chars_for_window(64_000, 25_000) < context_chars_for_window(64_000, 5_000));
+    }
+
+    #[test]
+    fn a_number_is_written_with_its_thousands() {
+        assert_eq!(with_thousands(0), "0");
+        assert_eq!(with_thousands(999), "999");
+        assert_eq!(with_thousands(32_000), "32,000");
+        assert_eq!(with_thousands(1_047_576), "1,047,576");
     }
 }

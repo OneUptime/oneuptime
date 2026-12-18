@@ -1947,10 +1947,17 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityCases:CloseSourceAlerts" => Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: "Checked closed security cases for source alert closure".to_string(),
-            }),
+            "SecurityCases:CloseSourceAlerts" => {
+                // A closed case's alerts, closed where they came from (`SecurityCaseSourceAlerts`).
+                let summary = SecurityConnections::new(self.deps.clone())
+                    .close_source_alerts(&ctx.payload, ctx.is_last_attempt())
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: 1,
+                    summary,
+                })
+            }
             "SecurityBlocklist:CheckFeedsAreRead" => {
                 let mail = self.deps.effective_mail_service();
                 let checked = crate::security_blocklist_feed_health::check_feeds(

@@ -98,13 +98,6 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-channel-members/:recordType/:recordId/add",
-        ],
-        issue: 14411,
-    },
-    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
@@ -357,13 +350,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading who is in a record's channels is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/workspace-channel-members/:recordType/:recordId",
-        ],
-        issue: 14411,
-    },
-    NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",
@@ -492,7 +478,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules or owners changed.",
+        missing: "Said in Node's words, and posted in the Slack, Microsoft Teams, Mattermost and Matrix channels its rules opened, who was added to or removed from its escalation rules.",
     },
     NotPortedHook {
         table: "OpenStackCloud",

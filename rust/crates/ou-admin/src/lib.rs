@@ -33,6 +33,7 @@ pub mod admin_health_routes;
 pub mod admin_log_level;
 pub mod admin_self_monitoring;
 pub mod answers;
+pub mod capacity_plan;
 pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
@@ -53,6 +54,8 @@ pub mod health_findings;
 pub mod health_history;
 pub mod host_checks;
 pub mod ingress_certificates;
+pub mod instance_capacity;
+pub mod instance_capacity_read;
 pub mod instance_changes;
 pub mod instance_health_log;
 pub mod master_admin_auth;
@@ -192,6 +195,17 @@ pub struct HealthSettings {
     /// `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: the share of Valkey's
     /// memory from which this server refuses telemetry; 0 turns it off.
     pub telemetry_refused_from_percent: u64,
+    /// `DISABLE_QUEUE_WORKERS=true`, or `RECEIVES_INGRESS_TRAFFIC=false`:
+    /// workers apart from the app run the background jobs, which the
+    /// Capacity page's Workers setting is worded for (`readQueueJobsRunBy`).
+    pub are_queue_workers_off: bool,
+    /// The critical queues this install leaves to critical workers of their
+    /// own (`WORKER_QUEUES=-critical`, #12914): the Capacity page words their
+    /// Workers setting as the critical workers'.
+    pub critical_worker_queues: Vec<String>,
+    /// How the server was installed, as the Capacity plan reads it: what the
+    /// Helm chart told the app, or how `npm start` ran it (#12915).
+    pub plan_install: capacity_plan::PlanInstall,
 }
 
 /// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
@@ -214,6 +228,9 @@ impl Default for HealthSettings {
             postgres_health: postgres_health::PostgresHealthSettings::default(),
             clickhouse_cluster: DEFAULT_CLICKHOUSE_CLUSTER.to_string(),
             telemetry_refused_from_percent: valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
+            are_queue_workers_off: false,
+            critical_worker_queues: Vec::new(),
+            plan_install: capacity_plan::PlanInstall::default(),
         }
     }
 }
@@ -251,6 +268,19 @@ impl HealthSettings {
                 .get("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT")
                 .and_then(|percent| percent.trim().parse().ok())
                 .unwrap_or(valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT),
+            are_queue_workers_off: env.parse_bool(
+                "DISABLE_QUEUE_WORKERS",
+                false,
+                true,
+                &mut warnings,
+            ) || !env.parse_switch(
+                "RECEIVES_INGRESS_TRAFFIC",
+                true,
+                false,
+                &mut warnings,
+            ),
+            critical_worker_queues: capacity_plan::left_to_critical_workers(env),
+            plan_install: capacity_plan::PlanInstall::from_env(env),
         }
     }
 }

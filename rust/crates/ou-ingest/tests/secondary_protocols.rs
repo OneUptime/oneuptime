@@ -3555,3 +3555,97 @@ async fn syslog_lines_in_any_language_are_logged() -> TestResult {
     assert_eq!(logged, messages);
     Ok(())
 }
+
+/// A secondary route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`): with no key, a key nobody holds or a key switched off, the
+/// request is refused in the guard's words while its body - larger than any route takes - is
+/// still unread; with the project's key the route reads the body, and refuses it as too large.
+#[tokio::test]
+async fn a_secondary_route_reads_no_body_before_its_key_is_accepted() -> TestResult {
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-open", "proj-1", "open-key"));
+    let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
+    off.enabled = false;
+    store.upsert_key(off);
+    let app = secondary::router(state);
+    let oversized = Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
+    let header = |key: &str| ("x-oneuptime-token".to_string(), key.to_string());
+    let bearer = |key: &str| ("authorization".to_string(), format!("Bearer {key}"));
+    let routes: Vec<(String, Credential)> = vec![
+        ("/fluentd/v1/logs".into(), Box::new(move |key| header(key))),
+        (
+            "/telemetry/syslog/v1/logs".into(),
+            Box::new(move |key| header(key)),
+        ),
+        (
+            "/change-events/v1/ingest".into(),
+            Box::new(move |key| header(key)),
+        ),
+        ("/dbt/v1/artifacts".into(), Box::new(move |key| bearer(key))),
+        ("/opamp/v1".into(), Box::new(move |key| header(key))),
+        (
+            "/android-agent/v1/log-sessions".into(),
+            Box::new(move |key| header(key)),
+        ),
+    ];
+    for (path, credential) in &routes {
+        let cases: [(Option<&str>, StatusCode, &str); 4] = [
+            (None, StatusCode::UNAUTHORIZED, SECONDARY_MISSING),
+            (
+                Some("nobody-holds-this-key"),
+                StatusCode::UNAUTHORIZED,
+                SECONDARY_INVALID,
+            ),
+            (
+                Some("off-key"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                SECONDARY_DISABLED,
+            ),
+            (Some("open-key"), StatusCode::PAYLOAD_TOO_LARGE, ""),
+        ];
+        for (key, status, message) in cases {
+            let mut req = Request::builder().method(Method::POST).uri(path.as_str());
+            if let Some(key) = key {
+                let (name, value) = credential(key);
+                req = req.header(name, value);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(oversized.clone()))?)
+                .await?;
+            let got = resp.status();
+            let body = resp.into_body().collect().await?.to_bytes();
+            assert_eq!(
+                got,
+                status,
+                "{path} {key:?}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            if !message.is_empty() {
+                let answer: Value = serde_json::from_slice(&body)?;
+                assert_eq!(answer["message"], message, "{path} {key:?}");
+            }
+        }
+    }
+    // An Airbyte webhook's key is in its URL.
+    for (key, status) in [
+        ("nobody-holds-this-key", StatusCode::UNAUTHORIZED),
+        ("off-key", StatusCode::UNPROCESSABLE_ENTITY),
+        ("open-key", StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/airbyte/v1/webhook/{key}"))
+            .body(Body::from(oversized.clone()))?;
+        let got = app.clone().oneshot(req).await?.status();
+        assert_eq!(got, status, "airbyte {key}");
+    }
+    Ok(())
+}
+
+const SECONDARY_MISSING: &str = ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE;
+const SECONDARY_INVALID: &str = ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE;
+const SECONDARY_DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
+
+/// How a route's client sends a key: the header it names and its value.
+type Credential = Box<dyn Fn(&str) -> (String, String)>;

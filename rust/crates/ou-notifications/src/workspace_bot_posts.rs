@@ -664,6 +664,7 @@ fn is_mattermost_channel_name(value: &str) -> bool {
 /// answered, and the words a person reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServerError {
+    /// Its HTTP status; none when it did not answer, or was not called.
     pub(crate) status: Option<u16>,
     /// Mattermost's error id, Matrix's `errcode`.
     pub(crate) code: String,
@@ -773,6 +774,16 @@ impl WorkspaceBotPosts {
     /// The Slack client posted through.
     pub fn slack_client(&self) -> &SlackClient {
         &self.slack
+    }
+
+    /// The HTTP client the workspaces are called with: no redirect is followed.
+    pub(crate) fn http(&self) -> &Client {
+        &self.http
+    }
+
+    /// What reads and writes as OneUptime, decrypting the connections' tokens.
+    pub(crate) fn service(&self) -> &Arc<PgService> {
+        &self.service
     }
 
     /// The Microsoft Teams client posted through.

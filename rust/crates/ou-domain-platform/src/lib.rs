@@ -71,10 +71,12 @@ mod security_event_scope;
 mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
+pub mod security_playbook_decision;
 pub mod security_protected_entities;
 pub mod security_sensitive_files;
 pub mod security_signals;
 pub mod security_telemetry_scan;
+pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
 pub mod security_value_match;
 mod served_route;
@@ -705,8 +707,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let data_stores: Arc<dyn DomainJobExecutor> =
         Arc::new(data_observability::store_scanner::DataStoreScannerExecutor::new(deps.clone()));
     for job_name in [
-        "DataSecurity:ScanDueStores",
-        "DataSecurity:ScanStore",
         "DataSecurity:ScanTelemetry",
         "DataSecurity:ScanProjectTelemetry",
         "DataSecurity:ReadDueConnections",

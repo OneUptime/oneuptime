@@ -129,11 +129,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
     partial(
-        "Backup:RunBackups",
-        14512,
-        "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
-    ),
-    partial(
         "Cloud:CleanupStaleResources",
         14927,
         "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
@@ -256,7 +251,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:ScanDueStores",
         14516,
-        "Scans PostgreSQL, MySQL and ClickHouse stores in place with its own classifiers and fails every other kind; Node queued scans of nine kinds of store.",
+        "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
     ),
     not_run(
         "DataSecurity:ScanProjectTelemetry",
@@ -304,14 +299,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
     ),
     partial(
-        "InstanceHealth:WeeklyHealthDigest",
-        14998,
-        "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
-    ),
-    partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads OpenAI and Anthropic accounts' usage and cost into telemetry; an Azure OpenAI and Microsoft Foundry, Amazon Bedrock, Google Vertex AI, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
+        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, and Google Vertex AI accounts' usage and cost into telemetry; an Amazon Bedrock, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -387,11 +377,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    not_run(
-        "SecurityCases:CloseSourceAlerts",
-        14511,
-        "Closed a closed case's alerts in the connected product, such as Google SecOps, with the verdict and a note; nothing here does.",
     ),
     partial(
         "SecurityCases:FollowLinkedPullRequests",
@@ -471,7 +456,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, data store owners, status page announcements, runbooks, threat intel, entity activity, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, declare an incident (not yet linked to the hosts, clusters and services the case names), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), data store owners, status page announcements, runbooks, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
@@ -491,7 +476,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
         14440,
-        "Builds the service map's edges and finds the database servers services call from their spans; Node also found the message queues services use, with their edges.",
+        "Builds the service map's edges and finds the database servers and message queues services use; Node keyed and described the edges' database and remote service nodes as ServiceDependencyDiscovery does (db.system.name, db.namespace, peer.service), where the edges here key them their own way.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
@@ -507,11 +492,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "XcpNg:WarnExpiringApiTokens",
-        14440,
-        "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
     ),
 ];
 

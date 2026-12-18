@@ -8,9 +8,10 @@
 
 use crate::otlp_codec::{
     compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
-    SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
+    SpanItemV3,
 };
 use crate::scrub_built_in_patterns::{does_key_name, utf16_ranges_to_bytes, BuiltInFinder};
+use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
 use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
 use hmac::{Hmac, Mac};
@@ -32,6 +33,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
@@ -900,12 +902,15 @@ impl ScrubRuleStore for InMemoryScrubRuleStore {
 }
 
 /// Sidecar records accumulated during scrubbing of a batch.
+///
+/// A Hash rule keeps nothing of what it hid. Node kept a hidden address or user beside its token
+/// in Security Events' vaults (`SecurityAddressVaultV1`, `SecurityUserVaultV1`) only for its
+/// scans to look tokens up, only when Security Events reads the project's logs or traces, and
+/// never for a person erased on request (`SecurityAddressVaultWriter`,
+/// `SecurityUserVaultWriter`). Nothing here looks a token up, so nothing is kept: a scan that
+/// comes to read the vaults brings those writers, with their conditions.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScrubSidecars {
-    /// Hashed IP addresses for `SecurityAddressVaultV1`.
-    pub address_vault: Vec<SecurityAddressVaultV1>,
-    /// Hashed user values for `SecurityUserVaultV1`.
-    pub user_vault: Vec<SecurityUserVaultV1>,
     /// Per-rule value change counts for `ScrubRuleValueCountV1`.
     pub value_counts: Vec<ScrubRuleValueCountV1>,
 }
@@ -922,6 +927,12 @@ pub struct CompiledScrubRule {
     /// The attributes the rule names: those a Named Attributes rule hides,
     /// or the only ones a pattern rule reads (none: it reads every one).
     pub keys: ScrubRuleKeyMatcher,
+    /// A Custom Regex rule's pattern with a look-ahead or a look-behind, which the linear-time
+    /// matcher has not and Node's `LinearRegExp` ran (see [`LookAroundScrubPattern`]).
+    pub look_around: Option<LookAroundScrubPattern>,
+    /// A Custom Regex rule whose pattern no matcher here runs: it hides every value it reads
+    /// whole, rather than letting through what it was saved to hide.
+    pub hides_whole_values: bool,
 }
 
 /// A rule's keys, compiled once for every attribute a record holds
@@ -1037,6 +1048,8 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                         rule,
                         regex: None,
                         keys,
+                        look_around: None,
+                        hides_whole_values: false,
                     });
                 }
                 continue;
@@ -1059,16 +1072,144 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                 }
                 // One that matches empty text still scrubs: the API refuses
                 // to save it, but ingest scrubs with one saved before.
-                let Ok(re) = Regex::new(pat) else {
-                    continue;
-                };
-                Some(re)
+                match Regex::new(pat) {
+                    Ok(re) => Some(re),
+                    Err(_) => {
+                        // A look-ahead or a look-behind, which Node's LinearRegExp ran and
+                        // the linear-time matcher has not, runs on the bounded backtracking
+                        // matcher. A pattern neither runs hides each value it reads whole.
+                        let look_around =
+                            compile_look_around_scrub_pattern(pat).map(LookAroundScrubPattern::new);
+                        let hides_whole_values = look_around.is_none();
+                        out.push(CompiledScrubRule {
+                            rule,
+                            regex: None,
+                            keys,
+                            look_around,
+                            hides_whole_values,
+                        });
+                        continue;
+                    }
+                }
             }
         };
 
-        out.push(CompiledScrubRule { rule, regex, keys });
+        out.push(CompiledScrubRule {
+            rule,
+            regex,
+            keys,
+            look_around: None,
+            hides_whole_values: false,
+        });
     }
     out
+}
+
+/// How many steps one search of a look-around scrub pattern may backtrack: past it the value
+/// is hidden whole, as Node hid a value its `LinearRegExp` could not finish reading
+/// (`PatternWorkLimitError`: "a scrub rule scrubs the whole value").
+pub const LOOK_AROUND_SCRUB_BACKTRACK_LIMIT: usize = 100_000;
+
+/// How many searches of one compiled look-around pattern may run past their limit: after them
+/// the pattern hides every value it reads whole without being run again, so one pattern takes
+/// a batch's work no further (Node's `PatternWork` allowance for a batch).
+pub const LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH: u32 = 8;
+
+/// A Custom Regex rule's pattern with a look-ahead or a look-behind, compiled for one batch of
+/// records: run by a backtracking matcher held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a
+/// search and [`LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH`] searches past it.
+#[derive(Debug)]
+pub struct LookAroundScrubPattern {
+    regex: fancy_regex::Regex,
+    overruns: AtomicU32,
+}
+
+impl LookAroundScrubPattern {
+    /// The pattern, with none of its batch's work spent.
+    pub fn new(regex: fancy_regex::Regex) -> Self {
+        Self {
+            regex,
+            overruns: AtomicU32::new(0),
+        }
+    }
+
+    /// Every match in `input`, as a global JavaScript pattern finds them (see
+    /// [`js_global_matches`]), the text before each search read by its look-behinds. The whole
+    /// value when a search cannot be finished within its limit, and once the batch's overruns
+    /// are spent.
+    fn ranges(&self, input: &str) -> Vec<(usize, usize)> {
+        if self.overruns.load(Ordering::Relaxed) >= LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH {
+            return whole_value_range(input);
+        }
+        let mut ranges = Vec::new();
+        let mut from = 0usize;
+        while from <= input.len() {
+            match self.regex.find_from_pos(input, from) {
+                Ok(Some(m)) => {
+                    let (start, end) = (m.start(), m.end());
+                    ranges.push((start, end));
+                    from = if start == end {
+                        match input[end..].chars().next() {
+                            Some(c) => end + c.len_utf8(),
+                            None => break,
+                        }
+                    } else {
+                        end
+                    };
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    self.overruns.fetch_add(1, Ordering::Relaxed);
+                    return whole_value_range(input);
+                }
+            }
+        }
+        ranges
+    }
+}
+
+/// A Custom Regex pattern that the linear-time matcher cannot compile, compiled for the matcher
+/// that runs look-aheads and look-behinds (JavaScript's `(?=`, `(?!`, `(?<=`, `(?<!`, as Node's
+/// `LinearRegExp` ran them), held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a search.
+/// `None` for one that does not compile there either, and for one that refers back to what a
+/// group matched (`\1`, `\k<name>`), which Node's matcher refused as well.
+pub fn compile_look_around_scrub_pattern(pattern: &str) -> Option<fancy_regex::Regex> {
+    if refers_back_to_a_group(pattern) {
+        return None;
+    }
+    fancy_regex::RegexBuilder::new(pattern)
+        .backtrack_limit(LOOK_AROUND_SCRUB_BACKTRACK_LIMIT)
+        .build()
+        .ok()
+}
+
+/// Whether a pattern refers back to what an earlier group matched (`\1` to `\9`, `\k<name>`)
+/// outside a character class: Node's `LinearRegExp` refused such a pattern (`BackReference`).
+pub fn refers_back_to_a_group(pattern: &str) -> bool {
+    let mut chars = pattern.chars().peekable();
+    let mut in_class = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('1'..='9') if !in_class => return true,
+                Some('k') if !in_class && chars.peek() == Some(&'<') => return true,
+                _ => {}
+            },
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The whole of `input` as one range: none for an empty value.
+fn whole_value_range(input: &str) -> Vec<(usize, usize)> {
+    if input.is_empty() {
+        Vec::new()
+    } else {
+        vec![(0, input.len())]
+    }
 }
 
 /// Whether an address is written plainly - ASCII, no escape - and so reads as it is written
@@ -1261,29 +1402,13 @@ pub fn scrub_mask_value(value: &str, pattern_type: ScrubPatternType) -> String {
     }
 }
 
-fn apply_scrub_action(
-    matched: &str,
-    rule: &ScrubRule,
-    project_id: &str,
-    secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
-) -> String {
+fn apply_scrub_action(matched: &str, rule: &ScrubRule, project_id: &str, secret: &str) -> String {
     match rule.scrub_action {
         ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
         ScrubActionType::Mask => scrub_mask_value(matched, rule.pattern_type),
         ScrubActionType::Hash => {
             if rule.pattern_type == ScrubPatternType::IpAddress {
-                let canonical = canonicalize_ip(matched);
-                let token = scrub_hash_token(secret, project_id, &canonical);
-                sidecars.address_vault.push(SecurityAddressVaultV1 {
-                    project_id: project_id.to_string(),
-                    token: token.clone(),
-                    address: canonical,
-                    first_seen_at: now_str.to_string(),
-                    last_seen_at: now_str.to_string(),
-                });
-                token
+                scrub_hash_token(secret, project_id, &canonicalize_ip(matched))
             } else {
                 scrub_hash_token(
                     secret,
@@ -1346,12 +1471,18 @@ fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)
     if let Some(finder) = built_in_finder(compiled.rule.pattern_type) {
         return finder.find(input, false);
     }
-    compiled
-        .regex
-        .iter()
-        .flat_map(|re| js_global_matches(re, input))
-        .map(|m| (m.start(), m.end()))
-        .collect()
+    if compiled.hides_whole_values {
+        return whole_value_range(input);
+    }
+    match compiled.look_around.as_ref() {
+        Some(pattern) => pattern.ranges(input),
+        None => compiled
+            .regex
+            .iter()
+            .flat_map(|re| js_global_matches(re, input))
+            .map(|m| (m.start(), m.end()))
+            .collect(),
+    }
 }
 
 /// Whether a rule finds what it hides in `text`, as ingest finds it when it scrubs a value
@@ -1624,8 +1755,6 @@ fn scrub_value_under_key(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
     let FoundUnderKey { ranges, numbers } = found_under_key(input, key, held, compiled);
     if ranges.is_empty() {
@@ -1646,8 +1775,6 @@ fn scrub_value_under_key(
                 &compiled.rule,
                 project_id,
                 secret,
-                now_str,
-                sidecars,
             ));
             last = end;
             count += 1;
@@ -1665,8 +1792,6 @@ fn scrub_value_under_key(
                 &compiled.rule,
                 project_id,
                 secret,
-                now_str,
-                sidecars,
             ));
             in_number = end;
             count += 1;
@@ -1684,8 +1809,6 @@ fn scrub_value_under_key(
             &compiled.rule,
             project_id,
             secret,
-            now_str,
-            sidecars,
         ));
         last = end;
         count += 1;
@@ -1708,8 +1831,6 @@ fn scrub_string_with_rule(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
     let matched_ranges = scrub_ranges(input, compiled);
 
@@ -1725,14 +1846,7 @@ fn scrub_string_with_rule(
             continue;
         }
         out.push_str(&input[last..start]);
-        let rep = apply_scrub_action(
-            &input[start..end],
-            &compiled.rule,
-            project_id,
-            secret,
-            now_str,
-            sidecars,
-        );
+        let rep = apply_scrub_action(&input[start..end], &compiled.rule, project_id, secret);
         out.push_str(&rep);
         last = end;
         count += 1;
@@ -1742,18 +1856,6 @@ fn scrub_string_with_rule(
     }
     out.push_str(&input[last..]);
     (out, count)
-}
-
-fn is_user_vault_attr(key: &str) -> bool {
-    matches!(
-        key,
-        "user.id"
-            | "enduser.id"
-            | "user.email"
-            | "user.name"
-            | "resource.user.id"
-            | "resource.user.email"
-    )
 }
 
 fn truncate_hour_str(dt: DateTime<Utc>) -> String {
@@ -1861,7 +1963,7 @@ impl LogScrubRuleService {
         Ok(compile_scrub_rules(rules))
     }
 
-    /// Scrubs a `LogItemV3` in place and records vault & value-count sidecars.
+    /// Scrubs a `LogItemV3` in place and records value-count sidecars.
     pub fn scrub_log(
         log: &mut LogItemV3,
         rules: &[CompiledScrubRule],
@@ -1872,7 +1974,6 @@ impl LogScrubRuleService {
         if rules.is_empty() {
             return;
         }
-        let now_str = format_ch_datetime(now);
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = log
             .attributes
@@ -1881,6 +1982,28 @@ impl LogScrubRuleService {
             .unwrap_or_default();
         // The attributes holding the log's own session id, which its column keeps (#8924).
         let correlation_keys = correlation_id_attribute_keys(&log.attributes, &log.session_id, "");
+
+        // The Sensitive Attribute Keys rules read the keys of a body that is the JSON text of a
+        // list or a map before any rule changes its text, whatever their scope says (#6513): every
+        // text under a key that looks secret is hidden, inside a JSON text a string of it holds
+        // too (#8993).
+        for compiled in
+            rules.iter().filter(|compiled| {
+                compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys
+                    && compiled.rule.service_id.as_ref().is_none_or(|service| {
+                        service.is_empty() || service == &log.primary_entity_id
+                    })
+            })
+        {
+            if let Some(body) = log.body.as_mut() {
+                let (scrubbed, n) =
+                    hide_json_secrets(body, compiled, &log.project_id, encryption_secret);
+                if n > 0 {
+                    *body = scrubbed;
+                    record_value_count(&mut counts, &compiled.rule.id, n);
+                }
+            }
+        }
 
         for compiled in rules {
             if let Some(svc_scope) = &compiled.rule.service_id {
@@ -1902,14 +2025,8 @@ impl LogScrubRuleService {
                 )
             {
                 if let Some(body) = log.body.as_mut() {
-                    let (scrubbed, n) = scrub_string_with_rule(
-                        body,
-                        compiled,
-                        &log.project_id,
-                        encryption_secret,
-                        &now_str,
-                        sidecars,
-                    );
+                    let (scrubbed, n) =
+                        scrub_string_with_rule(body, compiled, &log.project_id, encryption_secret);
                     if n > 0 {
                         *body = scrubbed;
                         record_value_count(&mut counts, &compiled.rule.id, n);
@@ -1928,7 +2045,6 @@ impl LogScrubRuleService {
                     if is_key_targeted && correlation_keys.contains(k.as_str()) {
                         continue;
                     }
-                    let before = v.clone();
                     let changed_n: u64 = if compiled.rule.pattern_type
                         == ScrubPatternType::NamedKeys
                     {
@@ -1938,8 +2054,6 @@ impl LogScrubRuleService {
                                 &compiled.rule,
                                 &log.project_id,
                                 encryption_secret,
-                                &now_str,
-                                sidecars,
                             );
                             1
                         } else {
@@ -1953,12 +2067,16 @@ impl LogScrubRuleService {
                                 &compiled.rule,
                                 &log.project_id,
                                 encryption_secret,
-                                &now_str,
-                                sidecars,
                             );
                             1
                         } else {
-                            0
+                            // The secrets under the keys of a JSON text it holds (#8993).
+                            let (scrubbed, n) =
+                                hide_json_secrets(v, compiled, &log.project_id, encryption_secret);
+                            if n > 0 {
+                                *v = scrubbed;
+                            }
+                            n
                         }
                     } else {
                         if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
@@ -1971,8 +2089,6 @@ impl LogScrubRuleService {
                             compiled,
                             &log.project_id,
                             encryption_secret,
-                            &now_str,
-                            sidecars,
                         );
                         if n > 0 {
                             *v = scrubbed;
@@ -1982,18 +2098,6 @@ impl LogScrubRuleService {
 
                     if changed_n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, changed_n);
-                        if is_user_vault_attr(k)
-                            && compiled.rule.scrub_action == ScrubActionType::Hash
-                            && v.starts_with("[HASHED:")
-                        {
-                            sidecars.user_vault.push(SecurityUserVaultV1 {
-                                project_id: log.project_id.clone(),
-                                token: v.clone(),
-                                user_value: before,
-                                first_seen_at: now_str.clone(),
-                                last_seen_at: now_str.clone(),
-                            });
-                        }
                     }
                 }
             }
@@ -2036,7 +2140,6 @@ impl TraceScrubRuleService {
         if rules.is_empty() {
             return;
         }
-        let now_str = format_ch_datetime(now);
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = span
             .attributes
@@ -2066,15 +2169,9 @@ impl TraceScrubRuleService {
                 compiled.rule.pattern_type,
                 ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
             );
-            let mut scrub_text = |text: &mut String, sidecars: &mut ScrubSidecars| {
-                let (scrubbed, n) = scrub_string_with_rule(
-                    text,
-                    compiled,
-                    &span.project_id,
-                    encryption_secret,
-                    &now_str,
-                    sidecars,
-                );
+            let mut scrub_text = |text: &mut String| {
+                let (scrubbed, n) =
+                    scrub_string_with_rule(text, compiled, &span.project_id, encryption_secret);
                 if n > 0 {
                     *text = scrubbed;
                     record_value_count(&mut counts, &compiled.rule.id, n);
@@ -2084,14 +2181,14 @@ impl TraceScrubRuleService {
             // Span name
             if reads.name && reads_text {
                 if let Some(name) = span.name.as_mut() {
-                    scrub_text(name, sidecars);
+                    scrub_text(name);
                 }
             }
 
             // The status message: free text a span sets on itself, which only All reaches.
             if reads.all && reads_text {
                 if let Some(message) = span.status_message.as_mut().filter(|m| !m.is_empty()) {
-                    scrub_text(message, sidecars);
+                    scrub_text(message);
                 }
             }
 
@@ -2099,7 +2196,7 @@ impl TraceScrubRuleService {
             if reads.all && reads_text {
                 for ev in &mut span.events {
                     if let Some(serde_json::Value::String(name)) = ev.get_mut("name") {
-                        scrub_text(name, sidecars);
+                        scrub_text(name);
                     }
                 }
             }
@@ -2110,7 +2207,6 @@ impl TraceScrubRuleService {
                     if !reads_text && correlation_keys.contains(k.as_str()) {
                         continue;
                     }
-                    let before = v.clone();
                     let n = scrub_kv_value(
                         k,
                         k,
@@ -2119,23 +2215,9 @@ impl TraceScrubRuleService {
                         compiled,
                         &span.project_id,
                         encryption_secret,
-                        &now_str,
-                        sidecars,
                     );
                     if n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, n);
-                        if is_user_vault_attr(k)
-                            && compiled.rule.scrub_action == ScrubActionType::Hash
-                            && v.starts_with("[HASHED:")
-                        {
-                            sidecars.user_vault.push(SecurityUserVaultV1 {
-                                project_id: span.project_id.clone(),
-                                token: v.clone(),
-                                user_value: before,
-                                first_seen_at: now_str.clone(),
-                                last_seen_at: now_str.clone(),
-                            });
-                        }
                     }
                 }
             }
@@ -2207,6 +2289,24 @@ impl TraceScrubRuleService {
                             {
                                 Some(sensitive_key_numbers(k, val))
                             }
+                            // A list or a map under a key that names no secret: the texts under
+                            // the secret keys inside it (#8993), read as its JSON text.
+                            ScrubPatternType::SensitiveKeys if nested => {
+                                let (scrubbed, n) = hide_json_secrets(
+                                    &val.to_string(),
+                                    compiled,
+                                    &span.project_id,
+                                    encryption_secret,
+                                );
+                                if let Some(read) = (n > 0)
+                                    .then(|| serde_json::from_str(&scrubbed).ok())
+                                    .flatten()
+                                {
+                                    *val = read;
+                                    record_value_count(&mut counts, &compiled.rule.id, n);
+                                }
+                                None
+                            }
                             _ => None,
                         };
                         if let Some(numbers) = numbers {
@@ -2216,8 +2316,6 @@ impl TraceScrubRuleService {
                                 &compiled.rule,
                                 &span.project_id,
                                 encryption_secret,
-                                &now_str,
-                                sidecars,
                             );
                             if n > 0 {
                                 record_value_count(&mut counts, &compiled.rule.id, n);
@@ -2245,8 +2343,6 @@ impl TraceScrubRuleService {
                         compiled,
                         &span.project_id,
                         encryption_secret,
-                        &now_str,
-                        sidecars,
                     );
                     if n > 0 {
                         // A list or a map keeps its shape: what the rule hides is replaced in its
@@ -2303,6 +2399,25 @@ impl SpanFieldsRead {
             events: all || fields == ScrubFieldsTarget::Events,
         }
     }
+}
+
+/// What a Sensitive Attribute Keys rule hides of a text no secret key names - an attribute's
+/// value, an event's text, a log body - and how many texts it hid: when the text is the JSON text
+/// of a list or a map, the texts under each key inside it that names a secret, a key inside an OTLP
+/// `{key, value}` pair naming its value, and the JSON texts its strings hold read the same way
+/// (`hideUnderSensitiveKeys`, #8993, #6513). Any other text is kept as it is.
+fn hide_json_secrets(
+    text: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> (String, u64) {
+    let is_sensitive_key = |key: &str| compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
+    let mut hide_text = |text: &str| apply_scrub_action(text, &compiled.rule, project_id, secret);
+    let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text);
+    let scrubbed = hide_under_sensitive_keys(text, &mut rule);
+    let hidden = rule.hidden();
+    (scrubbed, hidden)
 }
 
 /// Which numbers of a value a rule of keys hides.
@@ -2400,12 +2515,10 @@ fn hide_texts_of_value(
     rule: &ScrubRule,
     project_id: &str,
     secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
 ) -> u64 {
     match value {
         serde_json::Value::String(text) if !text.is_empty() => {
-            *text = apply_scrub_action(text, rule, project_id, secret, now_str, sidecars);
+            *text = apply_scrub_action(text, rule, project_id, secret);
             1
         }
         serde_json::Value::Number(number) => {
@@ -2417,22 +2530,17 @@ fn hide_texts_of_value(
             if !hides {
                 return 0;
             }
-            *value = serde_json::Value::String(apply_scrub_action(
-                &written, rule, project_id, secret, now_str, sidecars,
-            ));
+            *value =
+                serde_json::Value::String(apply_scrub_action(&written, rule, project_id, secret));
             1
         }
         serde_json::Value::Array(items) => items
             .iter_mut()
-            .map(|item| {
-                hide_texts_of_value(item, numbers, rule, project_id, secret, now_str, sidecars)
-            })
+            .map(|item| hide_texts_of_value(item, numbers, rule, project_id, secret))
             .sum(),
         serde_json::Value::Object(map) => map
             .values_mut()
-            .map(|item| {
-                hide_texts_of_value(item, numbers, rule, project_id, secret, now_str, sidecars)
-            })
+            .map(|item| hide_texts_of_value(item, numbers, rule, project_id, secret))
             .sum(),
         _ => 0,
     }
@@ -2451,8 +2559,6 @@ fn scrub_kv_value(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    now_str: &str,
-    sidecars: &mut ScrubSidecars,
 ) -> u64 {
     if v.is_empty() {
         return 0;
@@ -2460,7 +2566,7 @@ fn scrub_kv_value(
     match compiled.rule.pattern_type {
         ScrubPatternType::NamedKeys => {
             if compiled.keys.matches(k) {
-                *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
+                *v = apply_scrub_action(v, &compiled.rule, project_id, secret);
                 1
             } else {
                 0
@@ -2468,26 +2574,23 @@ fn scrub_kv_value(
         }
         ScrubPatternType::SensitiveKeys => {
             if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) {
-                *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
+                *v = apply_scrub_action(v, &compiled.rule, project_id, secret);
                 1
             } else {
-                0
+                // The secrets under the keys of a JSON text it holds (#8993).
+                let (scrubbed, n) = hide_json_secrets(v, compiled, project_id, secret);
+                if n > 0 {
+                    *v = scrubbed;
+                }
+                n
             }
         }
         _ => {
             if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                 return 0;
             }
-            let (scrubbed, n) = scrub_value_under_key(
-                v,
-                Some(read_under),
-                held,
-                compiled,
-                project_id,
-                secret,
-                now_str,
-                sidecars,
-            );
+            let (scrubbed, n) =
+                scrub_value_under_key(v, Some(read_under), held, compiled, project_id, secret);
             if n > 0 {
                 *v = scrubbed;
             }

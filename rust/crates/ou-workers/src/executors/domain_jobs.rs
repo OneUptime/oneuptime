@@ -1579,28 +1579,11 @@ pub async fn run_security_cases_job(
             }
             Ok(sent_projects)
         }
-        _ => {
-            // CloseSourceAlerts: record closed cases whose source alerts were reconciled.
-            let res = sqlx::query(
-                r#"UPDATE "SecurityCase"
-                   SET "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "SecurityCase"
-                       WHERE "deletedAt" IS NULL
-                         AND "closedAt" IS NOT NULL
-                         AND "closedAt" >= $2
-                         AND "source" IS NOT NULL
-                       ORDER BY "closedAt" DESC
-                       LIMIT 50
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(5))
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Closing a closed case's alerts where they came from is the security connections' work
+        // (ou_domain_platform's), which the server registers over this executor.
+        _ => Err(HandlerError::Failed(format!(
+            "{job_name} is run by the security connections (ou_domain_platform), which this process did not register."
+        ))),
     }
 }
 

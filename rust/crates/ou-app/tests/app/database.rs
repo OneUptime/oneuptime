@@ -68,6 +68,11 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
     )?;
+    ou_domain_security::register_model_hooks(
+        &mut each_crates,
+        None,
+        Arc::new(ou_db_pg::NotPortedWorkspaceMessaging),
+    )?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
     ou_auth::sso_provider_writes::register_sign_in_rule_announcements(
         &mut each_crates,
@@ -81,7 +86,8 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     // the files', projects' and saved views' and the workflow variables' hooks
     // are Node's too: a person's AI conversations and runs' events are theirs,
     // a chat link is read only as signing in wrote it, and a person's saved
-    // views are theirs but those shared with the project.
+    // views are theirs but those shared with the project. Creating a security playbook run
+    // starts one, as Node's service did: a playbook runs on a case once at a time.
     let tables = app.table_names();
     for table in [
         "IncidentMember",
@@ -153,6 +159,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "VideoCallConnection",
         "IncidentVideoCall",
         "AlertVideoCall",
+        "SecurityPlaybookRun",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }

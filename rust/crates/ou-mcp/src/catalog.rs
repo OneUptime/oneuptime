@@ -374,7 +374,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "add_monitors_to_status_page",
     "who_is_told",
     // Closed loop (ClosedLoopTools)
-    "list_code_tasks",
     "get_ai_outcomes",
     "get_pull_request_production_verdict",
     // Each waits on its run route holding what Node checked before a run: #14674, #14675.
@@ -443,7 +442,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
             name.starts_with("sre_")
                 || matches!(
                     name,
-                    "list_ai_insights" | "list_auto_remediation_suggestions"
+                    "list_ai_insights" | "list_code_tasks" | "list_auto_remediation_suggestions"
                 )
         }
         "closed-loop" => matches!(

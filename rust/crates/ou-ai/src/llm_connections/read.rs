@@ -13,8 +13,9 @@
 //! A failure never escapes as anything but a recorded outcome, and the bookkeeping write is
 //! guarded, so one connection's trouble never stops the others.
 //!
-//! OpenAI and Anthropic accounts are read. A connection of a provider whose connector is not
-//! ported records, as before, a failed read that says nothing was imported (#14466).
+//! OpenAI and Anthropic accounts, Azure OpenAI and Foundry subscriptions and Google Vertex AI
+//! projects are read. A connection of a provider whose connector is not ported records, as
+//! before, a failed read that says nothing was imported (#14466).
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -29,7 +30,7 @@ use uuid::Uuid;
 use super::error::{FailureKind, LlmProviderError};
 use super::usage::{days_between, next_window, start_of_utc_day, UsageFetch, UsageWindow};
 use super::writer::{write, WriteStores, WriteSummary, WriteTarget};
-use super::{anthropic, openai, Settings, TestedProvider};
+use super::{anthropic, azure, openai, vertex, Settings, TestedProvider};
 
 /// The job that reads one connection (`LLM_CONNECTION_PULL_JOB`).
 pub const LLM_CONNECTION_PULL_JOB: &str = "LlmObservability:PullConnection";
@@ -59,14 +60,14 @@ impl TestedProvider {
     /// How often it is read (`pullIntervalInMinutes`).
     pub const fn pull_interval_minutes(self) -> i64 {
         match self {
-            Self::OpenAi | Self::Anthropic => 15,
+            Self::OpenAi | Self::Anthropic | Self::AzureOpenAi | Self::GoogleVertexAi => 15,
         }
     }
 
     /// How far back the first read goes (`backfillDays`).
     pub const fn backfill_days(self) -> i64 {
         match self {
-            Self::OpenAi | Self::Anthropic => 30,
+            Self::OpenAi | Self::Anthropic | Self::AzureOpenAi | Self::GoogleVertexAi => 30,
         }
     }
 
@@ -75,6 +76,8 @@ impl TestedProvider {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::AzureOpenAi => "azure.ai.openai",
+            Self::GoogleVertexAi => "gcp.vertex_ai",
         }
     }
 
@@ -83,6 +86,8 @@ impl TestedProvider {
         match self {
             Self::OpenAi => "OpenAI",
             Self::Anthropic => "Anthropic",
+            Self::AzureOpenAi => "Azure OpenAI",
+            Self::GoogleVertexAi => "Google Vertex AI",
         }
     }
 }
@@ -747,6 +752,20 @@ async fn read_usage(
             let mut client = anthropic::client(stores.transport, &settings.admin_key(), None, None);
             anthropic::fetch_usage(&mut client, window).await?
         }
+        TestedProvider::AzureOpenAi => {
+            let mut client =
+                azure::MonitorClient::new(stores.transport, settings, None).map_err(|message| {
+                    LlmProviderError::new(&message, FailureKind::Settings, &secrets)
+                })?;
+            azure::fetch_usage(&mut client, &settings.config_text("subscriptionId"), window).await?
+        }
+        TestedProvider::GoogleVertexAi => {
+            let mut client = vertex::MonitoringClient::new(stores.transport, settings, None)
+                .map_err(|message| {
+                    LlmProviderError::new(&message, FailureKind::Settings, &secrets)
+                })?;
+            vertex::fetch_usage(&mut client, window, now).await?
+        }
     };
     let clickhouse = stores.clickhouse.ok_or_else(|| {
         unreachable("this server keeps no telemetry to write the usage to".to_string())
@@ -765,6 +784,20 @@ async fn read_usage(
         retention_in_days: metric_retention_days(stores.pool, service_id)
             .await
             .map_err(unreachable)?,
+        // A provider that names no cost has its tokens priced at the project's prices, then
+        // the list prices (`loadProjectPrices`).
+        price_overrides: if provider.cost_is_estimated() {
+            Some(
+                ou_telemetry::pipeline_config::read_llm_prices(
+                    stores.pool.clone(),
+                    connection.project_id,
+                )
+                .await
+                .map_err(|error| unreachable(error.to_string()))?,
+            )
+        } else {
+            None
+        },
     };
     let written: WriteSummary = write(
         WriteStores {
@@ -791,6 +824,9 @@ async fn read_usage(
         result.insert("newestUsageDay".to_string(), json!(iso(newest)));
     }
     result.insert("readSince".to_string(), json!(iso(read_since)));
+    if let Some(resources) = fetched.resources {
+        result.insert("resources".to_string(), json!(resources));
+    }
     result.insert("daysWithUsage".to_string(), json!(written.days_with_usage));
     result.insert("series".to_string(), json!(written.series_count));
     result.insert("pointsWritten".to_string(), json!(written.points_written));
