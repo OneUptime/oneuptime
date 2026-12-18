@@ -237,7 +237,11 @@ describe("telemetry OneUptime accepted and lost", () => {
     expect(finding.sentence).toContain(utc(-5 * HOUR));
     expect(finding.sentence).toContain("the queue's Valkey lost what it held");
     expect(finding.fixSentence).toContain("VALKEY_APPEND_ONLY=yes");
-    expect(finding.fixSentence).toContain("valkey.queue.enabled");
+    // The chart runs no queue Valkey any more (#14694): its values are not named.
+    expect(finding.fixSentence).toContain(
+      "valkey.master.persistence.enabled: true",
+    );
+    expect(finding.fixSentence).not.toContain("valkey.queue");
     expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
   });
 

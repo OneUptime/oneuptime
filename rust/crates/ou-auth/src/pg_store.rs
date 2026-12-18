@@ -34,6 +34,7 @@ use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
 };
+use crate::session_audit::{SessionAudit, SessionKind};
 use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
@@ -47,7 +48,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::{AccessChange, AccessChangeAnnouncer, Slug};
+use ou_db_pg::{AccessChange, AccessChangeAnnouncer, AuditEmitter, Slug};
 use ou_wire::pagination::LIMIT_PER_PROJECT;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -73,6 +74,9 @@ const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
 /// a sign-out, here or at the identity provider, and a reset password.
 const SIGNED_OUT: &str = "User logout";
 const PASSWORD_RESET: &str = "Password reset";
+
+/// The same, a private page's reader who signed out (`STATUS_PAGE_SESSION_SIGNED_OUT_REASON`).
+const READER_SIGNED_OUT: &str = "User logged out";
 
 /// Who a row OneUptime writes on its own is created by (`RecordActorType.System`).
 const SYSTEM_ACTOR: &str = "System";
@@ -108,6 +112,9 @@ pub struct PgIdentityStore {
     /// Where the sessions it ends are announced (`RealtimeAccessChanges.announce`): nowhere
     /// until [`PgIdentityStore::with_access_changes`] says.
     access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
+    /// Who the sign-ins and the ends of sessions are recorded by: nobody until
+    /// [`PgIdentityStore::with_audit_log`] says.
+    session_audit: Option<SessionAudit>,
 }
 
 /// The pool, the secret and the setup token are not printed.
@@ -132,6 +139,32 @@ impl PgIdentityStore {
             issues_free_custom_domain_certificates: false,
             first_account_setup_token: RwLock::new(None),
             access_changes: None,
+            session_audit: None,
+        }
+    }
+
+    /// The same store, recording with `recorder` who signs in and how each session it ends
+    /// ended, in the audit log (issues #6762 and #6790).
+    pub fn with_audit_log(mut self, recorder: Arc<dyn AuditEmitter>) -> Self {
+        self.session_audit = Some(SessionAudit::new(self.pool.clone(), recorder));
+        self
+    }
+
+    /// Records the sign-in of a session just made.
+    async fn record_sign_in(&self, kind: SessionKind, session_id: Uuid) {
+        if let Some(audit) = &self.session_audit {
+            audit.signed_in(kind, session_id).await;
+        }
+    }
+
+    /// Records the ends of a private page's sessions just ended: a status page's, whose project's
+    /// audit log says which of its readers signed in. A dashboard's and a form's are not
+    /// recorded.
+    async fn record_readers_ended(&self, kind: PrivateResourceKind, ended: &[Uuid]) {
+        if let (Some(audit), PrivateResourceKind::StatusPage) = (&self.session_audit, kind) {
+            audit
+                .ended(SessionKind::StatusPageReader, ended, None)
+                .await;
         }
     }
 
@@ -144,8 +177,14 @@ impl PgIdentityStore {
 
     /// `UserSessionService.endSessionsEverywhere`: the sessions a write has just ended
     /// (`ended`) are refused at once on every server, and the live updates opened with them
-    /// end. None ended, nothing is said.
+    /// end. None ended, nothing is said. Each end then goes into the audit log.
     async fn end_sessions_everywhere(&self, ended: Vec<Uuid>) {
+        self.announce_ended(&ended).await;
+        self.record_ended(&ended).await;
+    }
+
+    /// The announcement of [`Self::end_sessions_everywhere`] alone.
+    async fn announce_ended(&self, ended: &[Uuid]) {
         let Some(announcer) = self.access_changes.as_ref().filter(|_| !ended.is_empty()) else {
             return;
         };
@@ -155,6 +194,13 @@ impl PgIdentityStore {
             session_ids: Some(session_ids),
         };
         announcer.announce(change).await;
+    }
+
+    /// The audit log entries of [`Self::end_sessions_everywhere`] alone.
+    async fn record_ended(&self, ended: &[Uuid]) {
+        if let (Some(audit), false) = (&self.session_audit, ended.is_empty()) {
+            audit.ended(SessionKind::User, ended, None).await;
+        }
     }
 
     /// The token the installer's first sign-up must carry
@@ -1708,7 +1754,11 @@ impl IdentityStore for PgIdentityStore {
             .fetch_one(&self.pool)
             .await
             .map_err(failed)?;
-        self.session_of(&row, refresh_token).map_err(failed)
+        let session = self.session_of(&row, refresh_token).map_err(failed)?;
+        if let Some(id) = id_of(&session.id) {
+            self.record_sign_in(SessionKind::User, id).await;
+        }
+        Ok(session)
     }
 
     async fn find_session_by_id(
@@ -1813,12 +1863,18 @@ impl IdentityStore for PgIdentityStore {
         reason: &str,
         last_active_at: Option<DateTime<Utc>>,
     ) -> Result<(), AuthError> {
-        let ended: Vec<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
-               "revokedReason" = $2, "lastActiveAt" = COALESCE($3, "lastActiveAt"),
-               "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL
-               RETURNING "_id""#,
+        // Node's `revokeSessionById` reads no `isRevoked`: a session that had ended already is
+        // written and announced again, and its end goes into the audit log once - Node records
+        // the ends of the sessions it read as live before the write (`recordSessionEnds`).
+        let ended: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"UPDATE "UserSession" AS "session" SET "isRevoked" = true, "revokedAt" = now(),
+               "revokedReason" = $2,
+               "lastActiveAt" = COALESCE($3, "session"."lastActiveAt"),
+               "updatedAt" = now(), "version" = "session"."version" + 1
+               FROM (SELECT "_id", "isRevoked" FROM "UserSession"
+                     WHERE "_id" = $1::uuid AND "deletedAt" IS NULL FOR UPDATE) AS "before"
+               WHERE "session"."_id" = "before"."_id"
+               RETURNING "session"."_id", "before"."isRevoked""#,
         )
         .bind(session_id)
         .bind(reason)
@@ -1826,7 +1882,14 @@ impl IdentityStore for PgIdentityStore {
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        self.end_sessions_everywhere(ended).await;
+        let written: Vec<Uuid> = ended.iter().map(|(id, _)| *id).collect();
+        self.announce_ended(&written).await;
+        let newly: Vec<Uuid> = ended
+            .iter()
+            .filter(|(_, had_ended)| !had_ended)
+            .map(|(id, _)| *id)
+            .collect();
+        self.record_ended(&newly).await;
         Ok(())
     }
 
@@ -3432,7 +3495,11 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?
             .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
-        private_session_of(kind, &row, refresh_token).map_err(failed)
+        let session = private_session_of(kind, &row, refresh_token).map_err(failed)?;
+        if let (PrivateResourceKind::StatusPage, Some(id)) = (kind, id_of(&session.id)) {
+            self.record_sign_in(SessionKind::StatusPageReader, id).await;
+        }
+        Ok(session)
     }
 
     async fn find_live_private_session(
@@ -3561,15 +3628,17 @@ impl IdentityStore for PgIdentityStore {
         let sql = format!(
             r#"UPDATE "{}" SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
                "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+               WHERE "_id" = $1::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING "_id""#,
             private_tables(kind).sessions
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(session_id)
             .bind(reason)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(failed)?;
+        self.record_readers_ended(kind, &ended).await;
         Ok(())
     }
 
@@ -3587,17 +3656,19 @@ impl IdentityStore for PgIdentityStore {
             r#"UPDATE "{sessions}"
                SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
                    "updatedAt" = now(), "version" = "version" + 1
-               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL"#,
+               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING "_id""#,
             sessions = tables.sessions,
             session_user = tables.session_user,
         );
-        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(user)
             .bind(reason)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(failed)?;
-        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
+        self.record_readers_ended(kind, &ended).await;
+        Ok(ended.len())
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
@@ -3607,16 +3678,20 @@ impl IdentityStore for PgIdentityStore {
         let mut revoked = false;
         for kind in PRIVATE_KINDS {
             let sql = format!(
-                r#"UPDATE "{}" SET "isRevoked" = true, "revokedAt" = now(), "updatedAt" = now(),
-                   "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                r#"UPDATE "{}" SET "isRevoked" = true, "revokedAt" = now(),
+                   "revokedReason" = $2, "updatedAt" = now(), "version" = "version" + 1
+                   WHERE "_id" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
                 private_tables(kind).sessions
             );
-            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
-                .execute(&self.pool)
+                .bind(READER_SIGNED_OUT)
+                .fetch_all(&self.pool)
                 .await
                 .map_err(failed)?;
-            revoked |= done.rows_affected() > 0;
+            self.record_readers_ended(kind, &ended).await;
+            revoked |= !ended.is_empty();
         }
         Ok(revoked)
     }
