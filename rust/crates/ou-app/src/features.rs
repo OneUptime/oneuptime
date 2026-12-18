@@ -1147,7 +1147,9 @@ impl Builder {
         });
     }
 
-    /// The routers, the frontends behind them and the 404 behind those.
+    /// The routers, the frontends behind them and the 404 behind those. The server hands
+    /// each request on to them unrouted ([`Routes::router`]), so the route each matched is
+    /// noted here for the HTTP metrics (`http.route`), as Express's `req.route` named it.
     fn finish(self) -> (Router, FeatureMounts) {
         let frontend = self.frontend;
         let fallback = move |request: Request| {
@@ -1157,7 +1159,10 @@ impl Builder {
         let router = self
             .routes
             .fallback(fallback.clone())
-            .method_not_allowed_fallback(fallback);
+            .method_not_allowed_fallback(fallback)
+            .layer(axum::middleware::from_fn(
+                ou_runtime::http_metrics_middleware,
+            ));
         (router, self.report)
     }
 }

@@ -19,7 +19,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -452,18 +452,44 @@ fn body_bytes(headers: &HeaderMap, exact: Option<u64>) -> u64 {
         .unwrap_or(0)
 }
 
+/// The route a request is counted under in the HTTP metrics: the pattern of the route matched
+/// by the last router it passed through that [`http_metrics_middleware`] layers. A server may
+/// hand requests on unrouted to a router of its own (the routes `ou-app` mounts once it has
+/// booted, the pages `ou-home` serves), whose routing the router they came in through never
+/// sees: layered too, that router notes here the route it matched, as Express's `req.route`
+/// named it when the answer was sent.
+#[derive(Clone, Default)]
+struct NotedRoute(Arc<Mutex<Option<String>>>);
+
+impl NotedRoute {
+    /// Notes the route `request` matched in the router it is in now, if it matched one.
+    fn note(&self, request: &Request) {
+        if let Some(path) = request.extensions().get::<MatchedPath>() {
+            *self.0.lock() = Some(express_route_pattern(path.as_str()));
+        }
+    }
+
+    /// The route noted last, or [`app_metrics::http::UNMATCHED_ROUTE`] when no router matched.
+    fn route(&self) -> String {
+        self.0
+            .lock()
+            .clone()
+            .unwrap_or_else(|| app_metrics::http::UNMATCHED_ROUTE.to_string())
+    }
+}
+
 /// One request being answered, for the HTTP metrics: counted as active from its start, and
 /// counted once when it is answered, or when it is dropped unanswered.
 struct AnsweringRequest {
     method: String,
-    route: String,
+    route: NotedRoute,
     started: Instant,
     request_bytes: u64,
     finished: bool,
 }
 
 impl AnsweringRequest {
-    fn start(method: String, route: String, request_bytes: u64) -> Self {
+    fn start(method: String, route: NotedRoute, request_bytes: u64) -> Self {
         app_metrics::http::SERVER_ACTIVE_REQUESTS.add(1.0, &[("http.request.method", &method)]);
         Self {
             method,
@@ -484,7 +510,8 @@ impl AnsweringRequest {
         let code = status_code.to_string();
         let class = http::status_class(status_code);
         let method = self.method.as_str();
-        let route = self.route.as_str();
+        let route = self.route.route();
+        let route = route.as_str();
         let answered = [
             ("http.request.method", method),
             ("http.route", route),
@@ -526,15 +553,21 @@ impl Drop for AnsweringRequest {
 /// being answered now, and the size of each request's and answer's body. Attributes stay a
 /// few values: the method, the route's pattern ([`app_metrics::http::UNMATCHED_ROUTE`] when no
 /// route took the request, never the address itself), the status code and its class.
-pub async fn http_metrics_middleware(request: Request, next: Next) -> Response {
+///
+/// Layer a router that a server hands requests on to unrouted with it too: a request counted
+/// where it came in is not counted again there, and is counted under the route that router
+/// matched ([`NotedRoute`]).
+pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Response {
+    if let Some(noted) = request.extensions().get::<NotedRoute>().cloned() {
+        noted.note(&request);
+        return next.run(request).await;
+    }
+    let noted = NotedRoute::default();
+    noted.note(&request);
+    request.extensions_mut().insert(noted.clone());
     let method = request.method().as_str().to_ascii_uppercase();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|path| express_route_pattern(path.as_str()))
-        .unwrap_or_else(|| app_metrics::http::UNMATCHED_ROUTE.to_string());
     let request_bytes = body_bytes(request.headers(), request.body().size_hint().exact());
-    let mut answering = AnsweringRequest::start(method, route, request_bytes);
+    let mut answering = AnsweringRequest::start(method, noted, request_bytes);
     let response = next.run(request).await;
     let response_bytes = body_bytes(response.headers(), response.body().size_hint().exact());
     answering.finish(response.status().as_u16(), response_bytes);
@@ -544,7 +577,9 @@ pub async fn http_metrics_middleware(request: Request, next: Next) -> Response {
 /// Builds the system/probe router (`/status`, `/status/live`, `/status/ready`,
 /// `/health`, `/ready`, `/app-name`, `/version`, `/metrics` and `/api/...` aliases),
 /// merged with an application router guarded by `StartupGate`. Every request either answers
-/// is recorded in the HTTP metrics ([`http_metrics_middleware`]).
+/// is recorded in the HTTP metrics ([`http_metrics_middleware`]); a router `app_routes` hands
+/// requests on to unrouted is layered with it too, so they are counted under the route that
+/// router matched.
 pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
     let probes = Router::new()
         .route("/status", get(status_ok))
@@ -958,6 +993,108 @@ mod tests {
         assert!(
             text.contains("# TYPE http_server_active_requests gauge\n"),
             "{text}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_handed_on_to_another_router_is_counted_once_under_the_route_it_matched(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use app_metrics::http;
+
+        // As `ou-app` reaches the routes it mounts once it has booted: through a fallback that
+        // hands each request on, unrouted, to a router the middleware layers too.
+        let mounted = Router::new()
+            .route("/api/test-handed-on/{id}", get(|| async { "found" }))
+            .route(
+                "/api/test-handed-on/hangs",
+                axum::routing::put(std::future::pending::<&'static str>),
+            )
+            .layer(middleware::from_fn(http_metrics_middleware));
+        let forward = move |request: Request| {
+            let mounted = mounted.clone();
+            async move {
+                match mounted.oneshot(request).await {
+                    Ok(response) => response,
+                    Err(never) => match never {},
+                }
+            }
+        };
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "abc1234");
+        state.gate().open();
+        // And behind the middleware once more, as `ou-app` counts each request ahead of its
+        // body limits, where Node counted it.
+        let app = build_runtime_router(state, Router::new().fallback(forward))
+            .layer(middleware::from_fn(http_metrics_middleware));
+        let send = |method: Method, uri: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty());
+            let app = app.clone();
+            async move {
+                app.oneshot(request?)
+                    .await
+                    .map_err(Box::<dyn std::error::Error>::from)
+            }
+        };
+
+        for id in ["42", "43"] {
+            let uri = format!("/api/test-handed-on/{id}");
+            assert_eq!(send(Method::GET, &uri).await?.status(), StatusCode::OK);
+        }
+        assert_eq!(
+            send(Method::GET, "/api/test-handed-on-nowhere")
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let found = [
+            ("http.request.method", "GET"),
+            ("http.route", "/api/test-handed-on/:id"),
+            ("http.response.status_code", "200"),
+            ("status_class", "2xx"),
+        ];
+        // Each once, under the route the mounted router matched: never twice, never unmatched.
+        assert_eq!(http::SERVER_REQUEST_COUNT.sum_of(&found), 2.0);
+        assert_eq!(http::SERVER_REQUEST_DURATION.count_of(&found), 2);
+        assert_eq!(
+            http::SERVER_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", "GET"),
+                ("http.route", http::UNMATCHED_ROUTE),
+                ("http.response.status_code", "200"),
+                ("status_class", "2xx"),
+            ]),
+            0.0
+        );
+        assert!(
+            http::SERVER_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", "GET"),
+                ("http.route", http::UNMATCHED_ROUTE),
+                ("http.response.status_code", "404"),
+                ("status_class", "4xx"),
+            ]) >= 1.0
+        );
+
+        // Dropped unanswered after the mounted router took it: under that router's route.
+        let hung = tokio::time::timeout(
+            Duration::from_millis(50),
+            send(Method::PUT, "/api/test-handed-on/hangs"),
+        )
+        .await;
+        assert!(hung.is_err());
+        assert_eq!(
+            http::SERVER_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", "PUT"),
+                ("http.route", "/api/test-handed-on/hangs"),
+                ("http.response.status_code", "0"),
+                ("status_class", "unknown"),
+            ]),
+            1.0
+        );
+        assert_eq!(
+            http::SERVER_ACTIVE_REQUESTS.sum_of(&[("http.request.method", "PUT")]),
+            0.0
         );
         Ok(())
     }
