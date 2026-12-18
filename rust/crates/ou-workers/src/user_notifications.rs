@@ -952,6 +952,20 @@ fn workspace_delivery_channel(workspace_type: &str) -> Option<DeliveryChannel> {
     }
 }
 
+/// What the SMPP sessions a dispatcher binds do with their SMSCs' delivery receipts: write
+/// them to the SMS logs in `pool`, as every other provider report is written.
+fn smpp_receipts_of(pool: &PgPool) -> Arc<dyn ou_notifications::smpp_session::SmppReceipts> {
+    let service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    Arc::new(
+        ou_notifications::router::alt_callbacks::StoreSmppReceipts::new(Arc::new(
+            ou_notifications::router::stores::PgNotificationDataStore::new(pool.clone(), service),
+        )),
+    )
+}
+
 /// Logged and billed multi-channel notification dispatcher over PostgreSQL and
 /// `ou-notifications` transports.
 #[derive(Clone)]
@@ -1078,7 +1092,8 @@ impl ChannelDispatcher {
             costs,
             global_twilio,
             alternative_dispatcher: AlternativeTelephonyDispatcher::new()
-                .with_ssrf_policy(webhook_ssrf_policy.clone()),
+                .with_ssrf_policy(webhook_ssrf_policy.clone())
+                .with_smpp_receipts(smpp_receipts_of(&pool)),
             expo_push_client,
             push_via_relay,
             push_relay_url,
@@ -1328,7 +1343,7 @@ impl ChannelDispatcher {
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.webhook_ssrf_policy = policy.clone();
         self.alternative_dispatcher =
-            AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
+            std::mem::take(&mut self.alternative_dispatcher).with_ssrf_policy(policy);
         self
     }
 
@@ -1962,8 +1977,9 @@ impl ChannelDispatcher {
                         .map(|url| with_provider_config(&url, true));
                     }
                 }
+                // On the project's own account: what its provider reports later is counted on it.
                 self.alternative_dispatcher
-                    .dispatch(&alt_cfg, to_number, sms_text, false)
+                    .dispatch_on(&alt_cfg, to_number, sms_text, false, true)
                     .await
                     .map(|r| {
                         r.external_id
