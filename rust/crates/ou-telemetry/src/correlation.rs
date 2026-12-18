@@ -646,8 +646,12 @@ impl DatabaseCallEntityKeys {
 #[derive(Debug)]
 pub struct MessagingEntityKeys {
     project_id: String,
-    memo: HashMap<(bool, String, Vec<Option<String>>), Option<String>>,
+    memo: HashMap<MessagingMemoKey, Option<String>>,
 }
+
+/// What a row's key was resolved from: whether it is a metric, its kind or metric name, and
+/// the attributes the resolver read.
+type MessagingMemoKey = (bool, String, Vec<Option<String>>);
 
 impl MessagingEntityKeys {
     /// `MESSAGING_ENTITY_KEY_MAX_MEMO_ENTRIES`.
@@ -736,7 +740,7 @@ impl MessagingEntityKeys {
         key
     }
 
-    fn remember(&mut self, memo_key: (bool, String, Vec<Option<String>>), key: Option<String>) {
+    fn remember(&mut self, memo_key: MessagingMemoKey, key: Option<String>) {
         if self.memo.len() < Self::MAX_MEMO {
             self.memo.insert(memo_key, key);
         }

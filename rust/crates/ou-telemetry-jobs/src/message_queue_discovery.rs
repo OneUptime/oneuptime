@@ -310,7 +310,8 @@ async fn find_by_queue_identifier(
     project_id: Uuid,
     queue_identifier: &str,
 ) -> Result<Option<QueueRow>, sqlx::Error> {
-    let row: Option<(Uuid, Option<String>, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+    type Columns = (Uuid, Option<String>, bool, Option<DateTime<Utc>>);
+    let row: Option<Columns> = sqlx::query_as(
         r#"SELECT _id, "messagingSystem", "isArchived", "autoArchivedAt"
            FROM "MessageQueue"
            WHERE "projectId" = $1 AND "queueIdentifier" = $2 AND "deletedAt" IS NULL
