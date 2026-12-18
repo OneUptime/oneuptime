@@ -5,6 +5,8 @@
 //! - [`allowance`]: which repositories OneUptime AI may use (`CodeRepositoryAllowance`).
 //! - [`code_owners`]: who owns a file, as a repository's CODEOWNERS says, and who a pull
 //!   request asks to review it (`CodeOwners`, `CodeOwnersMatching`).
+//! - [`declared_code`]: which connected repository holds the code that declares a cloud
+//!   resource (`DeclaredCodeChange`, `DeclaredCodeOwner`).
 //! - [`task_type`]: a code-fix run's recipe (`CodeFixTaskType`).
 //! - [`ci_status`]: the CI conclusion of a fix pull request (`FixPullRequestCiStatus`).
 //! - [`pull_request_state`]: a pull request's state (`PullRequestState`).
@@ -28,6 +30,7 @@
 pub mod allowance;
 pub mod ci_status;
 pub mod code_owners;
+pub mod declared_code;
 mod js;
 pub mod kind;
 pub mod pull_request_state;

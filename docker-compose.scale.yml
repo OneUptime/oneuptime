@@ -21,7 +21,7 @@
 # Scripts/Install/ScaleTiers.js says why):
 #   - --profile worker:
 #       Set DISABLE_QUEUE_WORKERS=true so `app` serves only API/UI/ingest while
-#       `worker` (WORKER_REPLICAS, default 2) processes all BullMQ queues.
+#       `worker` (WORKER_REPLICAS, default 2) works all the job queues.
 #   - --profile critical-worker:
 #       Set WORKER_QUEUES=-critical so `app` and `worker` leave on-call
 #       paging, the probes' results, the telemetry monitors' evaluations and
@@ -144,7 +144,7 @@ services:
       VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
       REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
 
-  # Dedicated BullMQ worker tier (opt-in: --profile worker).
+  # Dedicated worker tier (opt-in: --profile worker).
   # Runs the same oneuptime/app image with queue consumers enabled, no ingress
   # traffic, and schema migrations disabled (app applies migrations once).
   worker:

@@ -1,7 +1,8 @@
 //! The workflow models' hooks, run by the PostgreSQL service where Node's services run them: a
 //! workflow variable is checked and tidied as `WorkflowVariableService` checks it, the variables
 //! of a workflow that runs with more than the default permissions are changed by its holders
-//! alone, who become its giver, and the live schedules that name a variable move.
+//! alone, who become its giver, as such a workflow itself is changed, deleted and its trigger
+//! keys read, and the live schedules that name a variable move.
 
 use std::future::Future;
 use std::io;
@@ -1550,5 +1551,308 @@ async fn what_fails_after_a_variable_is_written_is_logged() -> TestResult {
         .on_before_create_unique_check(ctx, &mut create_by)
         .await;
     assert!(compared.is_err(), "{compared:?}");
+    Ok(())
+}
+
+/// A run of a workflow that runs as Project Owner acts with that right only while whoever gave
+/// it still holds it (`WorkflowRunAsAuthority.resolveForRun`): given by a Project Admin, who is
+/// no Project Owner, the run is stopped before it acts, saying why; given by a Project Owner, it
+/// acts as one.
+#[tokio::test]
+async fn a_run_acts_as_project_owner_only_while_its_giver_holds_it() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    for (user, permission) in [(OWNER, "ProjectOwner"), (ADMIN, "ProjectAdmin")] {
+        let team = seed(
+            &harness.pool,
+            "Team",
+            json!({ "projectId": PROJECT, "slug": Uuid::new_v4().to_string() }),
+            json!({ "name": permission }),
+        )
+        .await?;
+        let member = json!({ "projectId": PROJECT, "teamId": team, "userId": user, "hasAcceptedInvitation": true });
+        seed(&harness.pool, "TeamMember", member, json!({})).await?;
+        let held = json!({ "projectId": PROJECT, "teamId": team, "permission": permission, "isBlockPermission": false });
+        seed(&harness.pool, "TeamPermission", held, json!({})).await?;
+    }
+    let run_as = json!("ProjectOwner");
+    let given = run_as::resolve_for_run(
+        &harness.pool,
+        &harness.service,
+        PROJECT,
+        Some(&run_as),
+        None,
+        Some(OWNER),
+        None,
+    )
+    .await?;
+    assert_eq!(given.run_as, RunAsKind::ProjectOwner);
+    assert_eq!(given.given_by_user_id.as_deref(), Some(OWNER));
+
+    let refused = run_as::resolve_for_run(
+        &harness.pool,
+        &harness.service,
+        PROJECT,
+        Some(&run_as),
+        None,
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    match refused {
+        Err(ou_workflow::WorkflowError::NotAuthorized(words)) => assert!(
+            words.contains("This workflow runs as") && words.contains("who no longer holds"),
+            "{words}"
+        ),
+        other => return Err(format!("a run given by a Project Admin went on: {other:?}").into()),
+    }
+    Ok(())
+}
+
+// ============================================================================
+// A workflow that runs as more than the default
+// ============================================================================
+
+/// What a change of a workflow that runs as Project Owner says to someone who is no Project
+/// Owner (`getWorkflowRunAsChangeRefusedMessage`).
+const CHANGE_REFUSED: &str =
+    "This workflow runs as Project Owner, so only Project Owners can change it. You can still turn it off.";
+
+async fn change_workflow(
+    harness: &Harness,
+    query: Value,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<u64, DbError> {
+    let table = find_table("Workflow").ok_or(DbError::Database("no table".into()))?;
+    harness
+        .service
+        .update_by(table, UpdateBy::new(row(query), row(data), props.clone()))
+        .await
+}
+
+/// A workflow's name, steps, whether it is on and whether it is deleted, as stored.
+async fn stored_workflow(
+    pool: &PgPool,
+    id: &str,
+) -> Fallible<(String, Option<String>, bool, bool)> {
+    Ok(sqlx::query_as(
+        r#"SELECT "name", "graph"::text, "isEnabled", "deletedAt" IS NOT NULL FROM "Workflow" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A workflow's trigger keys, as `props` reads them: its webhook key and its incoming email
+/// address key, when the read hands them out, and whether the read found the workflow.
+async fn trigger_keys(
+    harness: &Harness,
+    id: &str,
+    props: &InteractionProps,
+) -> Fallible<(Option<String>, Option<String>, bool)> {
+    let select = row(
+        json!({ "_id": true, "name": true, "webhookSecretKey": true, "incomingEmailSecretKey": true }),
+    );
+    let found = harness
+        .service
+        .find_one_by_id(
+            table("Workflow")?,
+            Uuid::parse_str(id)?,
+            Some(&select),
+            props,
+        )
+        .await?;
+    let key = |found: &PgRow, column: &str| found.get(column).and_then(ou_db_pg::relation_id::read);
+    Ok(match found {
+        Some(found) => (
+            key(&found, "webhookSecretKey"),
+            key(&found, "incomingEmailSecretKey"),
+            found.get("name").is_some(),
+        ),
+        None => (None, None, false),
+    })
+}
+
+/// A workflow's webhook key's lookup hash, as stored.
+async fn webhook_key_hash(pool: &PgPool, id: &str) -> Fallible<Option<String>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT "webhookSecretKeyHash" FROM "Workflow" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A workflow that runs as Project Owner is changed and deleted only by someone who holds
+/// Project Owner (`holdRunAsToItsHolders`, `onBeforeDelete`): its steps act with that right. A
+/// Project Admin may not change its steps, its name or what it runs as, turn it on or delete it,
+/// and nothing of it changes; they may turn it off. A Project Owner who saves its steps gives it
+/// their permissions. A workflow that runs as the default asks nothing more of its editors.
+#[tokio::test]
+async fn a_raised_workflow_is_changed_and_deleted_only_by_who_holds_what_it_runs_as() -> TestResult
+{
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let empty = json!({ "nodes": [], "edges": [] });
+    let steps = json!({ "nodes": [{ "id": "send-everything" }], "edges": [] });
+    let owned = seed_workflow(
+        &harness.pool,
+        json!({ "runAs": "ProjectOwner", "graph": empty, "runAsGivenByApiKeyId": KEY }),
+    )
+    .await?;
+    let before = stored_workflow(&harness.pool, &owned).await?;
+    for data in [
+        json!({ "graph": steps }),
+        json!({ "name": "Renamed" }),
+        json!({ "runAs": "Default" }),
+        json!({ "isEnabled": true }),
+        json!({ "isEnabled": false, "name": "Renamed" }),
+    ] {
+        let refusal =
+            not_authorized(change_workflow(&harness, by_id(&owned), data, &admin()).await)?;
+        assert_eq!(refusal, CHANGE_REFUSED);
+    }
+    let deleted = harness
+        .service
+        .delete_one_by_id(
+            table("Workflow")?,
+            Uuid::parse_str(&owned)?,
+            false,
+            &admin(),
+        )
+        .await;
+    assert_eq!(not_authorized(deleted)?, CHANGE_REFUSED);
+    assert_eq!(stored_workflow(&harness.pool, &owned).await?, before);
+    let given = giver_of(&harness.pool, &owned).await?;
+    assert_eq!((given.0, given.1.as_deref()), (None, Some(KEY)));
+
+    // Turning it off stops what it does: anyone who may edit it may.
+    let off = json!({ "isEnabled": false });
+    assert_eq!(
+        change_workflow(&harness, by_id(&owned), off, &admin()).await?,
+        1
+    );
+    assert!(!stored_workflow(&harness.pool, &owned).await?.2);
+
+    // A Project Owner changes its steps, and gives it their permissions from now on.
+    let saved = json!({ "graph": steps });
+    assert_eq!(
+        change_workflow(&harness, by_id(&owned), saved, &owner()).await?,
+        1
+    );
+    let stored: Value = serde_json::from_str(
+        &stored_workflow(&harness.pool, &owned)
+            .await?
+            .1
+            .unwrap_or_default(),
+    )?;
+    assert_eq!(stored, steps);
+    let given = giver_of(&harness.pool, &owned).await?;
+    assert_eq!((given.0.as_deref(), given.1), (Some(OWNER), None));
+    assert!(given.2.is_some());
+
+    // A workflow that runs as the default is changed and deleted by its editors.
+    let plain = seed_workflow(&harness.pool, json!({ "graph": empty })).await?;
+    let changed = json!({ "graph": steps, "name": "Mine" });
+    assert_eq!(
+        change_workflow(&harness, by_id(&plain), changed, &admin()).await?,
+        1
+    );
+    assert_eq!(stored_workflow(&harness.pool, &plain).await?.0, "Mine");
+    let deleted = harness
+        .service
+        .delete_one_by_id(
+            table("Workflow")?,
+            Uuid::parse_str(&plain)?,
+            false,
+            &admin(),
+        )
+        .await?;
+    assert_eq!(deleted, 1);
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Workflow" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&plain)
+    .fetch_one(&harness.pool)
+    .await?;
+    assert_eq!(left, 0);
+
+    // OneUptime's own writes are its business.
+    let renamed = json!({ "name": "Kept by OneUptime" });
+    let root = InteractionProps::root();
+    assert_eq!(
+        change_workflow(&harness, by_id(&owned), renamed, &root).await?,
+        1
+    );
+    Ok(())
+}
+
+/// A workflow raised to Project Owner gets new trigger keys in the write that raises it -
+/// whoever saw its webhook URL or incoming email address while it ran as the default may not
+/// hold what it runs as now - and choosing the same again keeps them (`giveNewTriggerKeys`). Its
+/// keys are read only by those who may change it (`hideTriggerKeysOfRaisedWorkflows`), and what
+/// workflows run as is chosen one workflow at a time.
+#[tokio::test]
+async fn a_raised_workflows_trigger_keys_are_new_and_read_by_its_holders_alone() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let id = seed_workflow(&harness.pool, json!({})).await?;
+    let first_address = Uuid::new_v4().to_string();
+    let keys =
+        json!({ "webhookSecretKey": "first-webhook-key", "incomingEmailSecretKey": first_address });
+    change_workflow(&harness, by_id(&id), keys, &root).await?;
+    let first = (
+        Some("first-webhook-key".to_string()),
+        Some(first_address.clone()),
+        true,
+    );
+    // While it runs as the default, its editors read its keys.
+    assert_eq!(trigger_keys(&harness, &id, &admin()).await?, first);
+    let first_hash = webhook_key_hash(&harness.pool, &id).await?;
+
+    let raise = json!({ "runAs": "ProjectOwner" });
+    assert_eq!(
+        change_workflow(&harness, by_id(&id), raise.clone(), &owner()).await?,
+        1
+    );
+    let (webhook, address, found) = trigger_keys(&harness, &id, &owner()).await?;
+    assert!(found);
+    let webhook = webhook.ok_or("the owner read no webhook key")?;
+    let address = address.ok_or("the owner read no address key")?;
+    assert_ne!(webhook, "first-webhook-key");
+    assert_ne!(address, first_address);
+    Uuid::parse_str(&webhook)?;
+    Uuid::parse_str(&address)?;
+    let hash = webhook_key_hash(&harness.pool, &id).await?;
+    assert!(
+        hash.is_some() && hash != first_hash,
+        "{hash:?} {first_hash:?}"
+    );
+
+    // A Project Admin, who may not change it now, reads it without its keys.
+    assert_eq!(
+        trigger_keys(&harness, &id, &admin()).await?,
+        (None, None, true)
+    );
+
+    // Choosing the same again changes nothing it does, and keeps its keys.
+    assert_eq!(
+        change_workflow(&harness, by_id(&id), raise, &owner()).await?,
+        1
+    );
+    let kept = trigger_keys(&harness, &id, &owner()).await?;
+    assert_eq!(kept, (Some(webhook), Some(address), true));
+
+    // What workflows run as is chosen one at a time.
+    seed_workflow(&harness.pool, json!({})).await?;
+    let all = json!({ "projectId": PROJECT });
+    let lowered = json!({ "runAs": "Default" });
+    let refusal = refused(change_workflow(&harness, all, lowered, &owner()).await)?;
+    assert_eq!(refusal, "Choose what one workflow runs as at a time.");
     Ok(())
 }

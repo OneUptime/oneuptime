@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey가 응답하지 않음
 
-Valkey에는 백그라운드 작업 큐와 실시간 업데이트가 있습니다. Valkey가 응답하지 않는 동안에는 백그라운드 작업과 실시간 업데이트가 멈춥니다. 큐가 별도의 Valkey에서 실행되면(`VALKEY_QUEUE_HOST`, 또는 Helm 값의 `valkey.queue.enabled`) 발견 사항에 **큐 Valkey**라고 나오며, 텔레메트리 수집과 프로브 업데이트도 멈춥니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
+Valkey는 OneUptime의 캐시, 요청 제한 카운터, 잠금을 담고 실시간 업데이트를 전달합니다. 응답하지 않는 동안에는 실시간 업데이트와 카운터나 잠금이 필요한 일이 멈춥니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Valkey가 작동하면 마지막 명령이 `PONG`으로 응답합니다. `npm start`를 실행해 다시 시작하세요. 직접 운영하는 Valkey라면 `config.env`의 `VALKEY_HOST`와 `VALKEY_QUEUE_HOST`가 그 Valkey를 가리키는지, 서버에서 연결할 수 있는지 확인하세요.
+Valkey가 작동하면 마지막 명령이 `PONG`으로 응답합니다. `npm start`를 실행해 다시 시작하세요. 직접 운영하는 Valkey라면 `config.env`의 `VALKEY_HOST`가 그것을 가리키는지, 서버가 연결할 수 있는지 확인하세요.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-`my-oneuptime-valkey-queue-0` 파드는 `valkey.queue.enabled`일 때만 있습니다. `kubectl describe pod`에 `OOMKilled`가 있다면 `valkey.master.resources.limits.memory`(큐 Valkey는 `valkey.queue.master.resources.limits.memory`)를 높인 다음 `helm upgrade`를 실행하세요.
+`kubectl describe pod`에 `OOMKilled`가 있다면 `valkey.master.resources.limits.memory`를 높인 다음 `helm upgrade`를 실행하세요.
 :::
 
 ## PostgreSQL 상태
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`valkey.master.resources.limits.memory`를 높이거나(Valkey의 `maxmemory`는 그 일부입니다) `valkey.maxmemory`를 설정하세요. 큐를 캐시와 분리하려면 `valkey.queue.enabled: true`를 설정하세요. 그런 다음 `helm upgrade`를 실행하세요.
+`valkey.master.resources.limits.memory`를 높이거나(Valkey의 `maxmemory`는 그 일부입니다) `valkey.maxmemory`를 설정하세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### Valkey 키 제거
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey가 다시 시작됨
 
-OneUptime의 큐를 담고 있는 Valkey가 지난 하루 안에 다시 시작되었습니다. 컨테이너나 파드가 다시 시작되었거나, 메모리 때문에 강제 종료되었거나, 다른 노드로 옮겨졌거나, 서버가 재부팅된 경우입니다. 기본적으로 Valkey는 디스크에 아무것도 보관하지 않으므로 빈 상태로 돌아오며, 그 안에서 기다리던 모든 작업이 사라집니다. 방금 열린 인시던트의 이메일, SMS, 전화처럼 아직 보내지 않은 알림, 워크플로 실행, 차례를 기다리던 재시도, 아직 처리되지 않은 모니터 결과와 텔레메트리가 그렇습니다. 예약된 작업은 사라지지 않습니다. Valkey가 돌아오면 각 OneUptime 서버가 다시 추가합니다.
+Valkey가 지난 하루 사이에 다시 시작되었습니다. 컨테이너나 파드가 다시 시작되었거나, 메모리 때문에 종료되었거나, 다른 노드로 옮겨졌거나, 서버가 재부팅된 것입니다. 기본적으로 Valkey는 디스크에 아무것도 남기지 않으므로 빈 상태로 돌아옵니다. OneUptime의 큐는 PostgreSQL에 있으므로 큐에 있는 작업은 사라지지 않습니다. Valkey가 담고 있던 캐시, 요청 제한 카운터, 잠금은 OneUptime이 동작하면서 다시 만드므로, 해결 방법은 다시 시작된 이유를 찾는 것입니다.
 
-발견 사항은 Valkey가 언제 다시 시작되었는지 하루 동안 알려 줍니다. Valkey가 추가 전용 파일(append-only file)을 유지하면 큐의 작업이 보존되었다고 알려 줍니다. OneUptime이 실행되는 동안 Valkey가 담고 있던 것을 잃으면, OneUptime은 작업이 있던 큐와 그 수도 기록하며, **유실된 텔레메트리** 발견 사항과 **다운타임 및 유실된 텔레메트리** 카드에 그 큐가 나옵니다.
-
-큐가 별도의 Valkey에서 실행되면(`VALKEY_QUEUE_HOST`, 또는 Kubernetes의 `valkey.queue.enabled`) Valkey마다 별도의 발견 사항으로 확인합니다. 기본 Valkey는 `valkey-restarted`, 큐 Valkey는 `valkey-restarted-queue`입니다. 이때 기본 Valkey에는 대기 중인 작업이 없으므로, 빈 상태로 돌아오면 발견 사항은 대신 사라진 것을 알려 줍니다. OneUptime이 아직 전달 여부를 확인하지 않은 푸시 알림, 두 서버가 같은 작업을 동시에 하지 않도록 막는 잠금, 잘못 입력한 2단계 인증 코드 같은 횟수, 그리고 캐시입니다. OneUptime은 이것들을 작동하면서 다시 만들므로, 해결 방법은 다시 시작된 이유를 찾는 것입니다. 큐 Valkey는 자체 추가 전용 파일이 있을 때만 작업을 보존합니다(아래 참고).
-
-작업을 보존하는 데는 비용이 따릅니다. Valkey는 모든 변경을 매초 동기화되는 추가 전용 파일에 써서 디스크에 남기므로, 디스크 공간을 차지하고 느린 디스크에서는 지연 시간이 조금 늘어납니다. Kubernetes에서는 파일을 다시 쓸 여유를 남기기 위해 메모리 한도도 더 낮게 설정됩니다.
+Valkey는 다시 시작한 뒤에도 데이터를 유지할 수 있지만 비용이 따릅니다. 모든 변경 사항을 매초 동기화되는 추가 전용 파일로 디스크에 기록하므로 디스크 공간을 차지하고, 느린 디스크에서는 지연이 조금 늘어납니다. Kubernetes에서는 파일을 다시 쓸 여유를 남기기 위해 메모리 한도도 더 낮게 설정됩니다.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-다시 시작해도 큐의 작업이 보존되게 하려면 `config.env`에 `VALKEY_APPEND_ONLY=yes`를 설정한 다음 `npm start`를 실행하세요. Valkey는 이를 켜기 위해 한 번 다시 시작하며, 그 재시작에서는 담고 있던 것이 보존되지 않습니다.
-
-직접 운영하는 큐 Valkey(`VALKEY_QUEUE_HOST`)에서는 대신 그 구성에 `appendonly yes`를 설정하세요. `VALKEY_APPEND_ONLY`는 Docker Compose가 실행하는 Valkey에만 적용됩니다.
+Valkey가 담고 있는 데이터를 다시 시작한 뒤에도 유지하려면 `config.env`에 `VALKEY_APPEND_ONLY=yes`를 설정한 다음 `npm start`를 실행하세요. 이를 켜기 위해 Valkey가 한 번 다시 시작되며, 그때는 담고 있던 데이터가 유지되지 않습니다.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-다시 시작해도 큐의 작업이 보존되게 하려면 디스크에 보존되는 별도의 Valkey에서 큐를 실행하거나(`valkey.queue.enabled: true`), 빠른 디스크에서 `valkey.master.persistence.enabled: true`를 설정한 다음 `helm upgrade`를 실행하세요. Kubernetes는 업그레이드로 Valkey StatefulSet에 볼륨을 추가할 수 없게 하므로, 그 전에 StatefulSet을 삭제하되 파드는 실행 중인 채로 두세요: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-큐 Valkey(`valkey.queue.enabled`)는 `valkey.queue.master.persistence.enabled`가 `false`가 아니면 추가 전용 파일을 유지합니다. 이 값을 `true`로 설정하고, 같은 방법으로 StatefulSet을 먼저 삭제한 다음(`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`) `helm upgrade`를 실행하세요. 직접 운영하는 큐 Valkey(`externalValkey.queue`)에서는 그 구성에 `appendonly yes`를 설정하세요.
+Valkey가 담고 있는 데이터를 다시 시작한 뒤에도 유지하려면 빠른 디스크에서 `valkey.master.persistence.enabled: true`를 설정한 다음 `helm upgrade`를 실행하세요. Kubernetes는 업그레이드로 Valkey StatefulSet에 볼륨을 추가할 수 없게 하므로, 그 전에 StatefulSet을 삭제하되 파드는 실행 중인 채로 두세요: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse 상태
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### 텔레메트리 거부
 
-OneUptime은 따라잡을 수 없는 텔레메트리를 거부하고, 보낸 쪽에 나중에 다시 시도하라고 알립니다. 큐 Valkey가 메모리의 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`보다 많이 쓰는 동안에는 모든 프로젝트의 텔레메트리를 거부하고, 한 프로젝트의 한 종류 텔레메트리가 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`개 넘는 배치로 대기하는 동안에는 그 텔레메트리를 거부합니다. 어느 경우든 모니터는 계속 검사합니다.
+OneUptime은 따라잡을 수 없는 텔레메트리를 거부하고, 보낸 쪽에 나중에 다시 시도하라고 알립니다. Valkey가 메모리의 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`보다 많이 쓰는 동안에는 모든 프로젝트의 텔레메트리를 거부하고, 한 프로젝트의 한 종류 텔레메트리가 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`개 넘는 배치로 대기하는 동안에는 그 텔레메트리를 거부합니다. 어느 경우든 모니터는 계속 검사합니다.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`(별도의 큐 Valkey라면 `valkey.queue.master.resources.limits.memory`)를 높인 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `telemetry.projectQueueLimit` 값을 높이세요. 그런 다음 `helm upgrade`를 실행하세요.
+모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`를 높인 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `telemetry.projectQueueLimit` 값을 높이세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### 시계 불일치
