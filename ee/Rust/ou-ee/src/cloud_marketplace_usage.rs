@@ -41,6 +41,9 @@ const MAX_REPORT_AGE_IN_HOURS: i64 = 23;
 /// An active monitor's price (`ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH`).
 pub const ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH: f64 = 1.0;
 const REPORT_LOCK_NAMESPACE: &str = "marketplace-usage-report";
+
+/// Why a purchase's waiting reports are left to the report that holds its lock.
+const ANOTHER_REPORT_IS_RUNNING: &str = "another report of the purchase is running";
 /// Every marketplace API rate-limits; a daily sweep has no hurry.
 const SYNC_PAUSE: Duration = Duration::from_millis(250);
 const MAX_ERROR_LENGTH: usize = 480;
@@ -614,13 +617,13 @@ impl CloudMarketplaceBilling<'_> {
     /// has moved on. What the marketplace does not take now, the hourly job sends again.
     pub(crate) async fn send_waiting_reports(&self, purchase: &MarketplacePurchase) {
         let sent = async {
-            // Another report of the purchase holds its lock: that one sends them.
-            if let Some((lock, current, adapter)) = self.lock_purchase(purchase).await? {
-                let sent = self.resend_pending_reports(&current, adapter).await;
-                self.release(lock).await;
-                sent?;
-            }
-            Ok::<(), String>(())
+            let (lock, current, adapter) = self
+                .lock_purchase(purchase)
+                .await?
+                .ok_or(ANOTHER_REPORT_IS_RUNNING)?;
+            let sent = self.resend_pending_reports(&current, adapter).await;
+            self.release(lock).await;
+            sent
         }
         .await;
         report_unsent(purchase.id, purchase.marketplace, sent.err());

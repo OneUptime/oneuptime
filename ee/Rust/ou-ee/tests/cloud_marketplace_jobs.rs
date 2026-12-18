@@ -2149,12 +2149,13 @@ async fn delete_project(service: &PgService, pool: &PgPool, project: Uuid) -> Te
     service
         .delete_by(table, DeleteBy::new(query, InteractionProps::root()))
         .await?;
-    let deleted: bool =
-        sqlx::query_scalar(r#"SELECT "deletedAt" IS NOT NULL FROM "Project" WHERE _id = $1"#)
-            .bind(project)
-            .fetch_one(pool)
-            .await?;
-    assert!(deleted, "the project is deleted");
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(left, 0, "the project is deleted");
     Ok(())
 }
 
