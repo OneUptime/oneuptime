@@ -105,12 +105,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unset_settings_leave_the_server_and_sqlx_their_own() -> TestResult {
+    async fn unset_settings_take_nodes_defaults_but_the_statement_and_idle_session_limits(
+    ) -> TestResult {
         let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
         let base: PgConnectOptions = db.url().parse()?;
-        let unset = PostgresSessionSettings::default();
+        let unset =
+            PostgresSessionSettings::from_env(&ou_config::EnvSource::new(), &mut Vec::new());
         let pool = with_pool_timings(PgPoolOptions::new().max_connections(1), &unset)
             .connect_with(with_session_settings(base, &unset))
+            .await?;
+        for (name, expected) in [
+            ("statement_timeout", "0"),
+            ("lock_timeout", "3s"),
+            ("idle_in_transaction_session_timeout", "1min"),
+            ("idle_session_timeout", "0"),
+            ("jit", "off"),
+            ("tcp_keepalives_idle", "10"),
+        ] {
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!("SHOW {name}")))
+                .fetch_one(&pool)
+                .await?;
+            let value: String = row.try_get(0)?;
+            assert_eq!(value, expected, "{name}");
+        }
+        assert_eq!(
+            pool.options().get_idle_timeout(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            pool.options().get_max_lifetime(),
+            Some(Duration::from_secs(600))
+        );
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_with_nothing_in_them_leave_the_server_and_sqlx_their_own() -> TestResult {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let base: PgConnectOptions = db.url().parse()?;
+        let nothing = PostgresSessionSettings::default();
+        let pool = with_pool_timings(PgPoolOptions::new().max_connections(1), &nothing)
+            .connect_with(with_session_settings(base, &nothing))
             .await?;
         let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
             .fetch_one(&pool)
