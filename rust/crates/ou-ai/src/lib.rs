@@ -26,6 +26,9 @@
 //!   Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI, Code-Fix Server
 //!   APIs, Billing/Usage, LLM Providers, and External MCP Servers, with their records in memory
 //!   (not mounted: [`build_router`] serves the routes ported onto PostgreSQL).
+//! - `production_review`: production reviews of pull requests, ported a piece at a time ahead
+//!   of the reviews themselves: what a pull request changes, in the terms production can be
+//!   asked about (Node's `ProductionReviewDiff`).
 //! - `store`, `tokens`, `daily_limits`, `daily_usage`, `usage`, `billing`, `api`, `hooks`: the
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
@@ -82,6 +85,7 @@ pub mod meaning;
 pub mod notifications;
 pub mod pipelines;
 pub mod postmortem_memory;
+pub mod production_review;
 pub mod project_llm_backend;
 pub mod prompt_text;
 pub mod provider_exchanges;
@@ -95,6 +99,7 @@ pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
+pub mod stack_frame_enricher;
 pub mod store;
 pub mod telemetry;
 pub mod telemetry_ai;

@@ -51,14 +51,14 @@ const LATE_SWEEP_CHECK: (&str, &str) = ("late-sweep", "Read late records");
 const STILL_RUNNING: &str = "Another poll or import for this source is still running in this project. This run was skipped; polling continues on the next scheduled tick.";
 
 /// Why a run stopped: the connector's error, or OneUptime's own.
-enum RunError {
+pub(super) enum RunError {
     Connector(ConnectorError),
     Dedupe(DedupeError),
     Own(String),
 }
 
 impl RunError {
-    fn message(&self) -> String {
+    pub(super) fn message(&self) -> String {
         error_text(&match self {
             Self::Connector(error) => error.to_string(),
             Self::Dedupe(error) => error.to_string(),
@@ -658,52 +658,83 @@ impl Run<'_> {
         events: Vec<NormalizedEvent>,
         result: &mut RunResult,
     ) -> Result<(Vec<NormalizedEvent>, Vec<Value>), RunError> {
-        let (project_id, definition) = (self.connection.project_id, self.definition);
-        let cluster = self.runs.cluster();
-        let source = DedupeSource {
-            project_id,
-            vendor_name: definition.vendor_name,
-            product_name: definition.product_name,
-            cluster: &cluster,
-        };
-        let lookup = lookup_of(&events, &LookupOptions::at(now()));
-        let existing = find_existing_event_uids(clickhouse, &source, &lookup, None, false).await?;
         let looked_up = events.len();
-        let mut fresh: Vec<NormalizedEvent> = events
-            .into_iter()
-            .filter(|event| !existing.ids.contains(&event.event_uid))
-            .collect();
-        result.duplicate_count += (looked_up - fresh.len()) as u64;
-        if fresh.is_empty() {
-            return Ok((fresh, Vec::new()));
-        }
-        let service =
-            telemetry_service_from_name(&self.runs.deps.pool, project_id, definition.product_name)
-                .await?;
-        seams::stamp_threat_intel(project_id, &mut fresh).await;
-        let stored_at = now();
-        let rows: Vec<Value> = fresh
-            .iter_mut()
-            .map(|event| {
-                event.vendor_name = definition.vendor_name.to_string();
-                event.product_name = definition.product_name.to_string();
-                for (key, value) in [
-                    (CONNECTION_ID_ATTRIBUTE, self.connection.id.to_string()),
-                    (
-                        CONNECTION_PROVIDER_ATTRIBUTE,
-                        definition.provider.to_string(),
-                    ),
-                ] {
-                    event
-                        .attributes
-                        .insert(key.to_string(), Value::String(value));
-                }
-                build_security_event_row(event, project_id, &service, stored_at)
-            })
-            .collect();
-        insert_at_once(clickhouse, &rows).await?;
-        Ok((fresh, rows))
+        let stored = store_new_events(
+            self.runs,
+            self.connection,
+            self.definition,
+            clickhouse,
+            events,
+        )
+        .await?;
+        result.duplicate_count += (looked_up - stored.fresh.len()) as u64;
+        Ok((stored.fresh, stored.rows))
     }
+}
+
+/// What storing a batch of a product's records came to.
+pub(super) struct Stored {
+    /// The records that were not stored before, now stored.
+    pub(super) fresh: Vec<NormalizedEvent>,
+    /// Their rows.
+    pub(super) rows: Vec<Value>,
+}
+
+/// Looks `events` up and stores those that are not there, as the connection's, as one step: the
+/// events stored, and their rows (`lookUpAndInsert`). A poll's records and the alerts a product
+/// sends through its connection are stored alike.
+pub(super) async fn store_new_events(
+    runs: &SecurityConnections,
+    connection: &Connection,
+    definition: &'static ConnectorDefinition,
+    clickhouse: &ClickHouseClient,
+    events: Vec<NormalizedEvent>,
+) -> Result<Stored, RunError> {
+    let project_id = connection.project_id;
+    let cluster = runs.cluster();
+    let source = DedupeSource {
+        project_id,
+        vendor_name: definition.vendor_name,
+        product_name: definition.product_name,
+        cluster: &cluster,
+    };
+    let lookup = lookup_of(&events, &LookupOptions::at(now()));
+    let existing = find_existing_event_uids(clickhouse, &source, &lookup, None, false).await?;
+    let mut fresh: Vec<NormalizedEvent> = events
+        .into_iter()
+        .filter(|event| !existing.ids.contains(&event.event_uid))
+        .collect();
+    if fresh.is_empty() {
+        return Ok(Stored {
+            fresh,
+            rows: Vec::new(),
+        });
+    }
+    let service =
+        telemetry_service_from_name(&runs.deps.pool, project_id, definition.product_name).await?;
+    seams::stamp_threat_intel(project_id, &mut fresh).await;
+    let stored_at = now();
+    let rows: Vec<Value> = fresh
+        .iter_mut()
+        .map(|event| {
+            event.vendor_name = definition.vendor_name.to_string();
+            event.product_name = definition.product_name.to_string();
+            for (key, value) in [
+                (CONNECTION_ID_ATTRIBUTE, connection.id.to_string()),
+                (
+                    CONNECTION_PROVIDER_ATTRIBUTE,
+                    definition.provider.to_string(),
+                ),
+            ] {
+                event
+                    .attributes
+                    .insert(key.to_string(), Value::String(value));
+            }
+            build_security_event_row(event, project_id, &service, stored_at)
+        })
+        .collect();
+    insert_at_once(clickhouse, &rows).await?;
+    Ok(Stored { fresh, rows })
 }
 
 /// When an event is stored as having happened: its own time, or when it was stored for one a row

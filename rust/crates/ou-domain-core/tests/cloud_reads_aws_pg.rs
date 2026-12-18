@@ -1,0 +1,683 @@
+//! Live PostgreSQL tests of a cloud connection's read of an AWS account (`CloudConnection:Read`,
+//! #14927), against a fake AWS, as Node's `AwsCloudConnector.read` and
+//! `CloudConnectionPullRunner` read it:
+//! - the read sweeps the connection's Region for the namespaces that have resources, lists each
+//!   key metric's series, keeps the resource each is about as a Cloud Resource linked to the
+//!   connection - named by its Name tag - and hands its datapoints to the metrics ingest under
+//!   the connection's own telemetry service;
+//! - the next read carries on from where the last one stopped, adds nothing twice, and keeps the
+//!   resource seen;
+//! - a refused credential fails the read and keeps where it got to; metrics the ingest would not
+//!   take fail it too, so the same window is read again.
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_testkit::or_skip;
+use ou_workers::{ExecutorDeps, TelemetryImporter};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use uuid::Uuid;
+
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
+type TestResult = Result<(), AnyError>;
+
+const SECRET: &str = "cloud-reads-test-secret";
+const ACCOUNT: &str = "123456789012";
+const REGION: &str = "eu-west-1";
+const INSTANCE: &str = "i-0abc123def4567890";
+const INSTANCE_ARN: &str = "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc123def4567890";
+
+// ---------------------------------------------------------------------------------------
+// The fake AWS
+// ---------------------------------------------------------------------------------------
+
+/// A request the fake AWS was sent: its operation and its body.
+#[derive(Debug, Clone)]
+struct Seen {
+    target: String,
+    body: Value,
+}
+
+#[derive(Default)]
+struct FakeAws {
+    seen: Mutex<Vec<Seen>>,
+    /// Every call is refused as an unknown credential.
+    refuse: Mutex<bool>,
+}
+
+impl FakeAws {
+    fn calls_of(&self, target: &str) -> Vec<Value> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.target == target)
+            .map(|seen| seen.body.clone())
+            .collect()
+    }
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    (status, axum::Json(body)).into_response()
+}
+
+/// The instance's series of a metric, and an account-wide one of no resource.
+fn listed(metric_name: &str) -> Value {
+    json!({ "Metrics": [
+        {
+            "Namespace": "AWS/EC2",
+            "MetricName": metric_name,
+            "Dimensions": [{ "Name": "InstanceId", "Value": INSTANCE }],
+        },
+        {
+            "Namespace": "AWS/EC2",
+            "MetricName": metric_name,
+            "Dimensions": [{ "Name": "InstanceType", "Value": "t3.micro" }],
+        },
+    ]})
+}
+
+/// Three points of every query, from the window's start, five minutes apart.
+fn metric_data(request: &Value) -> Value {
+    let start = request["StartTime"].as_i64().unwrap_or_default();
+    let results: Vec<Value> = request["MetricDataQueries"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|query| {
+            json!({
+                "Id": query["Id"],
+                "Timestamps": [start, start + 300, start + 600],
+                "Values": [12.5, 40.0, 7.25],
+                "StatusCode": "Complete",
+            })
+        })
+        .collect();
+    json!({ "MetricDataResults": results })
+}
+
+async fn handle(
+    State(fake): State<Arc<FakeAws>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path().to_string();
+    let target = headers
+        .get("x-amz-target")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let text = String::from_utf8_lossy(&body).to_string();
+    let request: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    fake.seen.lock().push(Seen {
+        target: target.clone(),
+        body: request.clone(),
+    });
+    if *fake.refuse.lock() {
+        if path.starts_with("/aws/sts/") {
+            return (
+                StatusCode::FORBIDDEN,
+                [("content-type", "text/xml")],
+                "<ErrorResponse><Error><Type>Sender</Type><Code>InvalidClientTokenId</Code><Message>The security token included in the request is invalid.</Message></Error></ErrorResponse>",
+            )
+                .into_response();
+        }
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"__type": "UnrecognizedClientException", "message": "The security token included in the request is invalid."}),
+        );
+    }
+    if path.starts_with("/aws/sts/") && text.contains("GetCallerIdentity") {
+        return (
+            StatusCode::OK,
+            [("content-type", "text/xml")],
+            format!("<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::{ACCOUNT}:user/reader</Arn><UserId>AIDAREADER</UserId><Account>{ACCOUNT}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>"),
+        )
+            .into_response();
+    }
+    if path == format!("/aws/monitoring/{REGION}/") {
+        if target == "GraniteServiceVersion20100801.ListMetrics" {
+            let metric_name = request["MetricName"].as_str().unwrap_or_default();
+            if request["Namespace"] == "AWS/EC2"
+                && ["CPUUtilization", "NetworkIn"].contains(&metric_name)
+            {
+                return json_response(StatusCode::OK, listed(metric_name));
+            }
+            return json_response(StatusCode::OK, json!({ "Metrics": [] }));
+        }
+        if target == "GraniteServiceVersion20100801.GetMetricData" {
+            return json_response(StatusCode::OK, metric_data(&request));
+        }
+    }
+    if path == format!("/aws/tagging/{REGION}/")
+        && target == "ResourceGroupsTaggingAPI_20170126.GetResources"
+    {
+        return json_response(
+            StatusCode::OK,
+            json!({ "ResourceTagMappingList": [{
+                "ResourceARN": INSTANCE_ARN,
+                "Tags": [{ "Key": "Name", "Value": "web-01" }, { "Key": "env", "Value": "prod" }],
+            }]}),
+        );
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn start_fake_aws() -> Result<(Arc<FakeAws>, String), AnyError> {
+    let fake = Arc::new(FakeAws::default());
+    let app = Router::new().fallback(handle).with_state(Arc::clone(&fake));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((fake, format!("http://{address}")))
+}
+
+// ---------------------------------------------------------------------------------------
+// The metrics ingest
+// ---------------------------------------------------------------------------------------
+
+/// What the read handed the metrics ingest; it refuses all while `refuse` is set.
+#[derive(Debug, Default)]
+struct RecordingIngest {
+    imported: Mutex<Vec<(Uuid, String, Value)>>,
+    refuse: Mutex<bool>,
+}
+
+#[async_trait]
+impl TelemetryImporter for RecordingIngest {
+    async fn import_metrics(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &Value,
+    ) -> Result<usize, String> {
+        if *self.refuse.lock() {
+            return Err("the metrics store is not answering".to_string());
+        }
+        self.imported
+            .lock()
+            .push((project_id, source_id.to_string(), payload.clone()));
+        Ok(1)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The world: a project and its AWS connection
+// ---------------------------------------------------------------------------------------
+
+struct World {
+    pool: PgPool,
+    fake: Arc<FakeAws>,
+    ingest: Arc<RecordingIngest>,
+    reading: CloudReading,
+    project_id: Uuid,
+    connection_id: Uuid,
+}
+
+/// What a read wrote on its connection.
+#[derive(Debug)]
+struct Pulled {
+    last_error: Option<String>,
+    summary: Value,
+    state: Value,
+    next_pull_at: Option<DateTime<Utc>>,
+}
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
+    let (fake, base) = start_fake_aws().await?;
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Reads', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("reads-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let ingest = Arc::new(RecordingIngest::default());
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_telemetry_importer(Arc::clone(&ingest) as Arc<dyn TelemetryImporter>);
+    let reading = CloudReading {
+        deps,
+        clouds: Ok(Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIASERVER".to_string(),
+                secret_access_key: "server-secret".to_string(),
+                session_token: None,
+            },
+        )?),
+        base_url: "https://oneuptime.example.com".to_string(),
+    };
+    let connection_id = Uuid::new_v4();
+    // Its costs were read an hour ago: this read is about its resources and metrics.
+    let state = json!({ "costsReadAt": iso(now - Duration::hours(1)), "costsVersion": 4 });
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
+               "config", "secrets", "isEnabled", "pullState")
+           VALUES ($1, 1, $2, 'Production AWS', 'aws', $3, $4, TRUE, $5)"#,
+    )
+    .bind(connection_id)
+    .bind(project_id)
+    .bind(json!({
+        "authMethod": "aws-access-key",
+        "accessKeyId": "AKIAREADER",
+        "regions": REGION,
+    }))
+    .bind(ou_crypto::encrypt(
+        &json!({ "secretAccessKey": "reader-secret" }).to_string(),
+        SECRET,
+    ))
+    .bind(state)
+    .execute(&pool)
+    .await?;
+    Ok(World {
+        pool,
+        fake,
+        ingest,
+        reading,
+        project_id,
+        connection_id,
+    })
+}
+
+impl World {
+    /// The connection read as the worker reads it, at `now`.
+    async fn read(&self, now: DateTime<Utc>) -> Result<Pulled, AnyError> {
+        let ran = read_single_cloud_connection(
+            &self.pool,
+            self.connection_id,
+            SECRET,
+            None,
+            Some(&self.reading),
+            now,
+        )
+        .await?;
+        assert!(ran, "the connection is read");
+        let row = sqlx::query(
+            r#"SELECT "lastError", "lastPullResult", "pullState", "nextPullAt"
+               FROM "CloudConnection" WHERE "_id" = $1"#,
+        )
+        .bind(self.connection_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Pulled {
+            last_error: row.try_get("lastError")?,
+            summary: row
+                .try_get::<Option<Value>, _>("lastPullResult")?
+                .unwrap_or(Value::Null),
+            state: row
+                .try_get::<Option<Value>, _>("pullState")?
+                .unwrap_or(Value::Null),
+            next_pull_at: row.try_get("nextPullAt")?,
+        })
+    }
+
+    /// The connection's cloud resources: name, type, provider id, linked connection, and when
+    /// it was last seen.
+    async fn resources(
+        &self,
+    ) -> Result<
+        Vec<(
+            String,
+            String,
+            String,
+            Option<Uuid>,
+            Option<DateTime<Utc>>,
+            Value,
+        )>,
+        AnyError,
+    > {
+        let rows = sqlx::query(
+            r#"SELECT "name", "cloudResourceType", "providerResourceId", "cloudConnectionId",
+                      "lastSeenAt", "telemetryAttributes"
+               FROM "CloudResource"
+               WHERE "projectId" = $1 AND "cloudResourceKind" = 'resource'
+               ORDER BY "name""#,
+        )
+        .bind(self.project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut resources = Vec::new();
+        for row in rows {
+            resources.push((
+                row.try_get::<String, _>("name")?,
+                row.try_get::<Option<String>, _>("cloudResourceType")?
+                    .unwrap_or_default(),
+                row.try_get::<Option<String>, _>("providerResourceId")?
+                    .unwrap_or_default(),
+                row.try_get("cloudConnectionId")?,
+                row.try_get("lastSeenAt")?,
+                row.try_get::<Option<Value>, _>("telemetryAttributes")?
+                    .unwrap_or(Value::Null),
+            ));
+        }
+        Ok(resources)
+    }
+
+    /// The connection's telemetry service, by name.
+    async fn service_name(&self) -> Result<Option<String>, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT s."name" FROM "CloudConnection" c
+               JOIN "Service" s ON s."_id" = c."serviceId"
+               WHERE c."_id" = $1"#,
+        )
+        .bind(self.connection_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+}
+
+/// The points of a metric in an export, by the instance they are of.
+fn points_of(payload: &Value, metric: &str) -> Vec<f64> {
+    payload["resourceMetrics"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|resource| {
+            resource["scopeMetrics"][0]["metrics"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|entry| entry["name"] == metric)
+        .flat_map(|entry| {
+            entry["gauge"]["dataPoints"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|point| point["asDouble"].as_f64())
+        .collect()
+}
+
+fn time(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|time| time.with_timezone(&Utc))
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------------------
+// The read
+// ---------------------------------------------------------------------------------------
+
+/// A first read finds the instance from its metrics, keeps it named by its Name tag and linked
+/// to the connection, and hands its datapoints to the metrics ingest under the connection's own
+/// service, as a CloudWatch receiver writes them.
+#[tokio::test]
+async fn a_read_keeps_the_accounts_resources_and_hands_their_metrics_to_the_ingest() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let summary = &pulled.summary;
+    assert_eq!(summary["status"], "success", "{summary}");
+    assert_eq!(summary["accounts"], json!([ACCOUNT]));
+    assert_eq!(summary["resourceCount"], 1);
+    assert_eq!(
+        summary["resourceTypes"],
+        json!([{ "type": "AWS::EC2::Instance", "count": 1 }])
+    );
+    assert_eq!(
+        summary["regions"],
+        json!([{ "region": REGION, "count": 1 }])
+    );
+    assert_eq!(summary["newResources"], 1);
+    assert_eq!(summary["pointsWritten"], 6);
+    assert!(summary["requestCount"]
+        .as_u64()
+        .is_some_and(|count| count > 40));
+    assert_eq!(
+        pulled.next_pull_at,
+        Some(now + Duration::minutes(10)),
+        "read again on its interval"
+    );
+
+    // Where it got to: the cursor of its five-minute metrics, the pairs with resources.
+    let state = &pulled.state;
+    assert_eq!(state["cursors"]["300"], "2026-12-18T09:55:00.000Z");
+    assert_eq!(state["activePairs"], json!([format!("{REGION}|AWS/EC2")]));
+    assert_eq!(state["accounts"], json!([ACCOUNT]));
+    assert_eq!(state["inventoryAt"], iso(now));
+    assert_eq!(state["costsVersion"], 4, "the costs lane's state is kept");
+
+    // The instance, named by its Name tag, linked, seen, and filed as its metrics are.
+    let resources = w.resources().await?;
+    assert_eq!(resources.len(), 1, "{resources:?}");
+    let (name, resource_type, provider_id, linked, seen, attributes) = &resources[0];
+    assert_eq!(name, "web-01");
+    assert_eq!(resource_type, "AWS::EC2::Instance");
+    assert_eq!(provider_id, INSTANCE_ARN);
+    assert_eq!(*linked, Some(w.connection_id));
+    assert!(seen.is_some());
+    assert_eq!(
+        attributes,
+        &json!({
+            "Namespace": "AWS/EC2",
+            "Dimensions.InstanceId": INSTANCE,
+            "resource.cloud.account.id": ACCOUNT,
+            "resource.cloud.region": REGION,
+        })
+    );
+
+    // The account it read, kept, with its resources counted.
+    let (count, counted): (Option<i32>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "resourceCount", "resourceSummary" FROM "CloudAccount"
+           WHERE "projectId" = $1 AND "provider" = 'aws' AND "accountId" = $2"#,
+    )
+    .bind(w.project_id)
+    .bind(ACCOUNT)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(count, Some(1));
+    assert_eq!(
+        counted,
+        Some(json!({
+            "resourceCount": 1,
+            "types": [{ "type": "AWS::EC2::Instance", "count": 1 }],
+            "regions": [{ "region": REGION, "count": 1 }],
+        }))
+    );
+
+    // The metrics, under the connection's service, from the window's start.
+    let service = w.service_name().await?;
+    assert_eq!(service.as_deref(), Some("Production AWS"));
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(imported.len(), 1, "{imported:?}");
+    let (project, source, payload) = &imported[0];
+    assert_eq!(*project, w.project_id);
+    assert_eq!(*source, w.connection_id.to_string());
+    let resource = &payload["resourceMetrics"][0]["resource"]["attributes"];
+    assert_eq!(
+        resource,
+        &json!([
+            { "key": "service.name", "value": { "stringValue": "Production AWS" } },
+            { "key": "cloud.provider", "value": { "stringValue": "aws" } },
+            { "key": "oneuptime.cloud.connection.id", "value": { "stringValue": w.connection_id.to_string() } },
+            { "key": "cloud.account.id", "value": { "stringValue": ACCOUNT } },
+            { "key": "cloud.region", "value": { "stringValue": REGION } },
+        ])
+    );
+    assert_eq!(
+        points_of(payload, "amazonaws.com/AWS/EC2/CPUUtilization"),
+        vec![12.5, 40.0, 7.25]
+    );
+    assert_eq!(
+        points_of(payload, "amazonaws.com/AWS/EC2/NetworkIn").len(),
+        3
+    );
+
+    // The window asked: the hour before CloudWatch's delay, one statistic per series.
+    let data = w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.GetMetricData");
+    assert_eq!(data.len(), 1);
+    assert_eq!(
+        data[0]["StartTime"],
+        time("2026-12-18T08:55:00Z").timestamp()
+    );
+    assert_eq!(data[0]["EndTime"], time("2026-12-18T09:55:00Z").timestamp());
+    let queries: Vec<(Value, Value)> = data[0]["MetricDataQueries"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|query| {
+            (
+                query["MetricStat"]["Metric"]["MetricName"].clone(),
+                query["MetricStat"]["Stat"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        vec![
+            (json!("CPUUtilization"), json!("Average")),
+            (json!("NetworkIn"), json!("Sum")),
+        ]
+    );
+    Ok(())
+}
+
+/// The next read carries on from where the last stopped: it asks the window after the cursor,
+/// adds no resource again, keeps the name a person gave it, and keeps it seen.
+#[tokio::test]
+async fn the_next_read_carries_on_from_its_cursor_and_adds_nothing_twice() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.read(now).await?;
+    sqlx::query(
+        r#"UPDATE "CloudResource" SET "name" = 'checkout web', "lastSeenAt" = $2
+           WHERE "projectId" = $1"#,
+    )
+    .bind(w.project_id)
+    .bind(now - Duration::days(3))
+    .execute(&w.pool)
+    .await?;
+    w.fake.seen.lock().clear();
+
+    let later = now + Duration::minutes(10);
+    let pulled = w.read(later).await?;
+    assert_eq!(pulled.summary["status"], "success", "{}", pulled.summary);
+    assert_eq!(pulled.summary["newResources"], 0);
+    assert_eq!(pulled.summary["resourceCount"], 1);
+    assert_eq!(pulled.state["cursors"]["300"], "2026-12-18T10:05:00.000Z");
+    let data = w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.GetMetricData");
+    assert_eq!(data.len(), 1);
+    assert_eq!(
+        data[0]["StartTime"],
+        time("2026-12-18T09:55:00Z").timestamp()
+    );
+    // Within the hour, no sweep and no names: the pairs and the account are kept.
+    assert!(w
+        .fake
+        .calls_of("ResourceGroupsTaggingAPI_20170126.GetResources")
+        .is_empty());
+    let resources = w.resources().await?;
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0].0, "checkout web");
+    assert!(resources[0]
+        .4
+        .is_some_and(|seen| seen > now - Duration::days(1)));
+    assert_eq!(w.ingest.imported.lock().len(), 2);
+    Ok(())
+}
+
+/// A refused credential fails the read: the list keeps what the connection held, the error
+/// says why, the read state is kept, and the next read waits an hour.
+#[tokio::test]
+async fn a_refused_credential_fails_the_read_and_keeps_where_it_got_to() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let first = w.read(now).await?;
+    *w.fake.refuse.lock() = true;
+
+    let later = now + Duration::hours(2);
+    let pulled = w.read(later).await?;
+    assert_eq!(pulled.summary["status"], "failed", "{}", pulled.summary);
+    assert_eq!(pulled.summary["failureKind"], "authentication");
+    assert_eq!(
+        pulled.summary["resourceCount"], 1,
+        "what it held stays listed"
+    );
+    assert!(pulled
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains("InvalidClientTokenId")));
+    assert_eq!(pulled.state, first.state);
+    assert_eq!(pulled.next_pull_at, Some(later + Duration::hours(1)));
+    Ok(())
+}
+
+/// Metrics the ingest would not take fail the read, and its cursors stay: the next read reads
+/// the same window again, so no datapoint is lost.
+#[tokio::test]
+async fn metrics_the_ingest_refuses_are_read_again() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.ingest.refuse.lock() = true;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.summary["status"], "failed", "{}", pulled.summary);
+    assert!(pulled
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains("The metrics could not be written")));
+    assert!(pulled.state.get("cursors").is_none(), "{}", pulled.state);
+
+    *w.ingest.refuse.lock() = false;
+    w.fake.seen.lock().clear();
+    let later = now + Duration::minutes(15);
+    let pulled = w.read(later).await?;
+    assert_eq!(pulled.summary["status"], "success", "{}", pulled.summary);
+    let data = w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.GetMetricData");
+    assert_eq!(
+        data[0]["StartTime"],
+        time("2026-12-18T09:10:00Z").timestamp(),
+        "a first read's window again, an hour back from now"
+    );
+    Ok(())
+}

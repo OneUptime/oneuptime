@@ -1068,6 +1068,15 @@ pub struct CodeFixExceptionDetails {
     pub service_language: Option<String>,
     /// Optional `"Service"."repositoryUrl"`.
     pub service_repository_url: Option<String>,
+    /// `"TelemetryException"."primaryEntityId"`: the service whose source maps its frames
+    /// resolve through.
+    #[serde(default)]
+    pub primary_entity_id: Option<String>,
+    /// The releases it was first and last seen in.
+    #[serde(default)]
+    pub first_seen_in_release: Option<String>,
+    #[serde(default)]
+    pub last_seen_in_release: Option<String>,
 }
 
 /// Connected code repository metadata (plus optional encrypted/decrypted access
