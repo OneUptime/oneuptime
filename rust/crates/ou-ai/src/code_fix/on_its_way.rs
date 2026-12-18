@@ -18,8 +18,10 @@
 //! it waits, keeps it until the run is written, and refuses the run in Node's words
 //! ([`Problem::refusal`]) while another fix of its problem is on its way.
 //!
-//! A slow function of a profile, which a Code request names only in its context, is not held
-//! here yet: nothing of this server starts such a fix.
+//! A slow function of a profile, which a Code request names only in its context, is held to it
+//! only when the Profiler's "Fix with AI" starts the request ([`Problem::of_profile_function`]):
+//! a request typed in Code may name the same function without being its fix, so it is never read
+//! off the run itself ([`RunFacts::problems`]).
 
 use super::exception_fix::on_its_way_message;
 use crate::code_task::CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE;
@@ -58,6 +60,9 @@ enum Record {
     Context(Value),
     /// What it holds, in this repository.
     ContextInRepository(Value, Uuid),
+    /// A function of a service's profile, as a Code request's context names it: the service's
+    /// id (in lower case), the function, and its file ("" for a frame without one).
+    ProfileFunction(String, String, String),
 }
 
 /// A problem one fix at a time is held to (`CodeFixProblem`).
@@ -203,6 +208,17 @@ fn is_fix_of(alias: &str, problem: &Problem) -> String {
         Record::ContextInRepository(..) => {
             format!(r#""{alias}"."taskContext" @> $4 AND "{alias}"."codeRepositoryId" = $5"#)
         }
+        // A Profile item of the request's context naming the function of the service.
+        Record::ProfileFunction(..) => {
+            let context = format!(r#""{alias}"."taskContext" -> 'request' -> 'context'"#);
+            format!(
+                r#"EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof({context}) = 'array' THEN {context} ELSE '[]'::jsonb END) AS "item"
+                    WHERE "item" ->> 'type' = 'Profile'
+                      AND lower(COALESCE("item" ->> 'serviceId', '')) = $4
+                      AND "item" ->> 'functionName' = $5
+                      AND COALESCE("item" ->> 'fileName', '') = $6)"#
+            )
+        }
     };
     let unnamed = if problem.task_types.contains(&CodeFixTaskType::FixException) {
         format!(r#" OR "{alias}"."codeFixTaskType" IS NULL"#)
@@ -265,6 +281,19 @@ impl Problem {
             task_types: vec![task_type],
         }
     }
+
+    /// A Code request that makes a function of a service's profile lighter
+    /// (`ofProfileFunction`): its file is "" for a frame without one.
+    pub fn of_profile_function(service_id: Uuid, function_name: &str, file_name: &str) -> Self {
+        Self {
+            record: Record::ProfileFunction(
+                service_id.to_string().to_lowercase(),
+                function_name.to_string(),
+                file_name.to_string(),
+            ),
+            task_types: vec![CodeFixTaskType::CodeRequest],
+        }
+    }
 }
 
 /// Whether a fix of the problem is on its way in the project (`findTurn`): a turn queued or
@@ -318,6 +347,10 @@ pub async fn find_turn_on_its_way(
         Record::ContextInRepository(context, repository_id) => {
             query.bind(context.clone()).bind(*repository_id)
         }
+        Record::ProfileFunction(service_id, function_name, file_name) => query
+            .bind(service_id.clone())
+            .bind(function_name.clone())
+            .bind(file_name.clone()),
     }
     .fetch_optional(connection)
     .await?;
@@ -368,6 +401,7 @@ impl Problem {
                 "stopping this service writing sensitive data to its telemetry in this repository"
                     .to_string()
             }
+            Record::ProfileFunction(..) => "working on this function".to_string(),
         };
         format!("OneUptime AI is already {doing}. Follow it in Code.")
     }
@@ -528,6 +562,30 @@ mod tests {
     }
 
     #[test]
+    fn a_profiles_function_is_held_by_its_service_in_lower_case_and_its_file() {
+        let service = Uuid::parse_str("C0DE0000-0000-4000-8000-0000000000AB").unwrap_or(ID);
+        assert_eq!(
+            Problem::of_profile_function(service, "parse", "src/parse.ts"),
+            Problem {
+                record: Record::ProfileFunction(
+                    "c0de0000-0000-4000-8000-0000000000ab".to_string(),
+                    "parse".to_string(),
+                    "src/parse.ts".to_string()
+                ),
+                task_types: vec![CodeFixTaskType::CodeRequest],
+            }
+        );
+        // A request typed in Code that names a profile is no fix of it.
+        let request = json!({ "request": { "context": [{ "type": "Profile", "serviceId": service, "functionName": "parse" }] } });
+        let typed = RunFacts {
+            code_fix_task_type: Some("CodeRequest"),
+            task_context: Some(&request),
+            ..RunFacts::default()
+        };
+        assert!(problems(&typed).is_empty());
+    }
+
+    #[test]
     fn what_is_no_fix_is_held_to_nothing() {
         for recipe in ["CodeRequest", "GitHubIssueFix"] {
             let facts = RunFacts {
@@ -643,6 +701,11 @@ mod tests {
                 Record::ContextInRepository(json!({}), ID),
                 CodeFixTaskType::FixSensitiveDataInTelemetry,
                 "stopping this service writing sensitive data to its telemetry in this repository",
+            ),
+            (
+                Problem::of_profile_function(ID, "parse", "").record,
+                CodeFixTaskType::CodeRequest,
+                "working on this function",
             ),
         ] {
             assert_eq!(

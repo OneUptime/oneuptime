@@ -17,6 +17,13 @@
 # Debian's own packages.
 FROM public.ecr.aws/docker/library/node:26-bookworm-slim AS builder
 
+# The image ships this stage's node binary (the last stage copies it), so it
+# is checked here: Scripts/Docker/UpdateNpmCli.js refuses a Node.js below the
+# oldest release its line may ship, then updates the npm that builds the
+# gateway below.
+COPY ./Scripts/Docker/UpdateNpmCli.js /tmp/UpdateNpmCli.js
+RUN node /tmp/UpdateNpmCli.js && rm /tmp/UpdateNpmCli.js
+
 WORKDIR /usr/src/app
 COPY packages/SipVoiceGateway/package.json packages/SipVoiceGateway/package-lock.json packages/SipVoiceGateway/tsconfig.json ./
 COPY packages/SipVoiceGateway/src ./src

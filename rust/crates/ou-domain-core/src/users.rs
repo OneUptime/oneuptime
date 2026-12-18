@@ -71,6 +71,7 @@ use ou_notifications::telephony_config::{
     load_server_telephony_config_with_pool,
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_security::{RateLimitDecision, VerificationCodeRateLimit, VerificationCodeRateLimitBucket};
 use ou_tz::Tz;
 use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
@@ -78,6 +79,7 @@ use rand::Rng;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -306,10 +308,11 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
                 &format!("{prefix}/verify"),
                 post(
                     move |State(st): State<Arc<CoreDomainState>>,
+                          ClientPeer(peer): ClientPeer,
                           headers: HeaderMap,
                           Query(qp): Query<HashMap<String, String>>,
                           body: Bytes| async move {
-                        handle_channel_verify(st, kind, headers, qp, body).await
+                        handle_channel_verify(st, kind, peer, headers, qp, body).await
                     },
                 ),
             )
@@ -317,10 +320,11 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
                 &format!("{prefix}/resend-verification-code"),
                 post(
                     move |State(st): State<Arc<CoreDomainState>>,
+                          ClientPeer(peer): ClientPeer,
                           headers: HeaderMap,
                           Query(qp): Query<HashMap<String, String>>,
                           body: Bytes| async move {
-                        handle_channel_resend(st, kind, headers, qp, body).await
+                        handle_channel_resend(st, kind, peer, headers, qp, body).await
                     },
                 ),
             )
@@ -524,6 +528,32 @@ fn resend_retry_after_seconds(sent_at_ms: Option<i64>, now_ms: i64, cooldown_sec
     (remaining_ms + 999) / 1_000
 }
 
+/// Counts one code tried, or asked for, for a notification method (Node's
+/// `VerificationCodeRateLimit` middleware): per method (`itemId` as the request names it), per
+/// person and per client address, before anything is read. Over a limit the request is refused
+/// with the bucket's words; a counter that cannot be read lets it go on, as Node's did.
+async fn assert_within_verification_limit(
+    state: &CoreDomainState,
+    bucket: VerificationCodeRateLimitBucket,
+    payload: &serde_json::Map<String, Value>,
+    caller_id: &str,
+    client_ip: &str,
+) -> Result<(), DomainError> {
+    let item_key =
+        VerificationCodeRateLimit::resolve_item_key(payload.get("itemId").and_then(Value::as_str));
+    let user_key = VerificationCodeRateLimit::resolve_user_key(Some(caller_id));
+    match state
+        .verification_rate_limit
+        .consume(bucket, &item_key, &user_key, client_ip)
+        .await
+    {
+        RateLimitDecision::RateLimited { .. } => Err(DomainError::TooManyRequests(
+            bucket.refusal_message().to_string(),
+        )),
+        RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => Ok(()),
+    }
+}
+
 async fn load_owned_member_channel(
     state: &CoreDomainState,
     kind: VerificationChannelKind,
@@ -549,6 +579,7 @@ async fn load_owned_member_channel(
 async fn handle_channel_verify(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
+    peer: Option<IpAddr>,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
@@ -556,6 +587,15 @@ async fn handle_channel_verify(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let caller_id = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Verify,
+        &payload,
+        &caller_id,
+        &address,
+    )
+    .await?;
     assert_credential_can_write(&props)?;
 
     let item_id_raw = payload
@@ -847,6 +887,7 @@ async fn dispatch_channel_verification_code(
 async fn handle_channel_resend(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
+    peer: Option<IpAddr>,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
@@ -854,6 +895,15 @@ async fn handle_channel_resend(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let caller_id = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &caller_id,
+        &address,
+    )
+    .await?;
     assert_credential_can_write(&props)?;
 
     let item_id_raw = payload
@@ -3728,6 +3778,7 @@ async fn telegram_verification_info(
 
 async fn telegram_resend_verification_code(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
@@ -3735,6 +3786,15 @@ async fn telegram_resend_verification_code(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &uid,
+        &address,
+    )
+    .await?;
     let item_id = parse_uuid(
         payload
             .get("itemId")

@@ -29,7 +29,10 @@ use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::saml::{
+    filter_project_teams, GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome,
+    SAML_SIGNING_CERTIFICATE_COMMON_NAME, UNUSABLE_SAML_SIGNING_KEY_MESSAGE,
+};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -65,6 +68,15 @@ pub const IDENTITY_STORE_UNAVAILABLE_MESSAGE: &str =
 /// How long a session's refresh token lives from its last use
 /// (`DEFAULT_SESSION_IDLE_DAYS`, `PRIVATE_USER_SESSION_IDLE_DAYS`).
 pub const SESSION_IDLE_DAYS: i64 = 30;
+
+/// The longest "Sign readers out after" a status page may set, in hours (Node's
+/// `MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS`): a value outside 1 to this is no limit.
+const MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS: i64 = 24 * 365;
+
+/// Why a reader's session past its page's "Sign readers out after" is ended (Node's
+/// `STATUS_PAGE_SESSION_SIGN_IN_NO_LONGER_ACCEPTED_REASON`).
+pub const SIGN_IN_NO_LONGER_ACCEPTED_REASON: &str =
+    "Its sign-in is no longer accepted by the status page";
 
 /// Where an encrypted column's ciphertext starts (`ENCRYPTED_VALUE_PREFIX`):
 /// `Salted__`, as CryptoJS writes it, in base64.
@@ -311,6 +323,12 @@ async fn insert_account(
     .await
     .map_err(failed)?;
     Ok(user)
+}
+
+/// A stored SAML signing key that does not read, or whose certificate is not of it.
+fn unusable_saml_signing_key() -> AuthError {
+    tracing::error!("{UNUSABLE_SAML_SIGNING_KEY_MESSAGE}");
+    AuthError::ServiceUnavailable(UNUSABLE_SAML_SIGNING_KEY_MESSAGE.to_string())
 }
 
 fn failed(err: sqlx::Error) -> AuthError {
@@ -639,6 +657,55 @@ const OIDC_COLUMNS: &str = r#""_id", "name", "description", "isEnabled", "discov
     "issuerURL", "clientId", "clientSecret", "scopes", "emailClaimName""#;
 
 impl PgIdentityStore {
+    /// When a status page reader's session ends by its page's "Sign readers out after" (Node's
+    /// `getPrivateUserSessionEndsAt`): its sign-in plus that many hours, or `None` for another
+    /// kind of page, a page with no limit, or a value outside what can be written.
+    async fn private_session_ends_at(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        signed_in_at: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, AuthError> {
+        let (PrivateResourceKind::StatusPage, Some(page)) = (kind, id_of(resource_id)) else {
+            return Ok(None);
+        };
+        let hours: Option<i64> = sqlx::query_scalar(
+            r#"SELECT "privateUserSessionLengthInHours"::bigint FROM "StatusPage" WHERE "_id" = $1"#,
+        )
+        .bind(page)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .flatten();
+        Ok(hours
+            .filter(|hours| (1..=MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS).contains(hours))
+            .map(|hours| signed_in_at + ChronoDuration::hours(hours)))
+    }
+
+    /// The installation's stored SAML signing key, or `None` when no row is stored; a row that
+    /// does not read, or whose certificate is not of its key, is refused rather than signed with
+    /// (Node's `InstanceSamlSigningKeyService.readStoredKeyPair`).
+    async fn read_instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            r#"SELECT "privateKey", "certificate" FROM "InstanceSamlSigningKey" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some((stored, certificate)) = row else {
+            return Ok(None);
+        };
+        let private_key = ou_crypto::decrypt_strict(&stored, &self.encryption_secret)
+            .ok_or_else(unusable_saml_signing_key)?;
+        let key = SamlSigningKey::from_pem(&private_key, &certificate)
+            .map_err(|_| unusable_saml_signing_key())?;
+        if !key.is_certificate_of_key() {
+            return Err(unusable_saml_signing_key());
+        }
+        Ok(Some(key))
+    }
+
     async fn provider_rows(
         &self,
         table: &ProviderTable,
@@ -828,33 +895,6 @@ impl PgIdentityStore {
             }
         }
         Ok(found)
-    }
-
-    /// Whether the session has lasted as long as its resource lets one (Sign Readers Out
-    /// After), however lately it was used.
-    async fn is_private_session_over(
-        &self,
-        kind: PrivateResourceKind,
-        session: &PrivateSessionRecord,
-    ) -> Result<bool, AuthError> {
-        let tables = private_tables(kind);
-        let Some(resource) = id_of(&session.resource_id).filter(|_| tables.session_hours.is_some())
-        else {
-            return Ok(false);
-        };
-        let sql = format!(
-            r#"SELECT COALESCE($2 <= now() - {length}, false) FROM "{resource}" r
-               WHERE r."_id" = $1"#,
-            length = tables.session_length_sql("r"),
-            resource = tables.resource,
-        );
-        let is_over: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(resource)
-            .bind(session.created_at)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed)?;
-        Ok(is_over.unwrap_or(false))
     }
 
     async fn is_pg_private_session_sso_valid(
@@ -1264,6 +1304,33 @@ impl IdentityStore for PgIdentityStore {
                 None => None,
             },
         })
+    }
+
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        if let Some(stored) = self.read_instance_saml_signing_key().await? {
+            return Ok(Some(stored));
+        }
+        // Offered with "insert unless one is stored", then read: a server that asked at the
+        // same moment comes away with the same key pair.
+        let made = SamlSigningKey::generate(SAML_SIGNING_CERTIFICATE_COMMON_NAME)?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceSamlSigningKey" ("_id", "privateKey", "certificate", "version")
+               VALUES ($1, $2, $3, 1)
+               ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(Uuid::nil())
+        .bind(ou_crypto::encrypt(
+            &made.private_key_pem,
+            &self.encryption_secret,
+        ))
+        .bind(&made.certificate_pem)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        match self.read_instance_saml_signing_key().await? {
+            Some(stored) => Ok(Some(stored)),
+            None => Err(unusable_saml_signing_key()),
+        }
     }
 
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
@@ -3523,6 +3590,13 @@ impl IdentityStore for PgIdentityStore {
         };
         let tables = private_tables(kind);
         let refresh_token = Uuid::new_v4().to_string();
+        // A new session lives its 30 days, or until its page's "Sign readers out after" if
+        // that comes first (Node's `getRefreshTokenExpiryForPage`).
+        let now = Utc::now();
+        let mut expires_at = now + ChronoDuration::days(SESSION_IDLE_DAYS);
+        if let Some(ends_at) = self.private_session_ends_at(kind, resource_id, now).await? {
+            expires_at = expires_at.min(ends_at);
+        }
         let sql = format!(
             r#"INSERT INTO "{sessions}" ("_id", "projectId", "{owner}", "{session_user}",
                "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked",
@@ -3547,7 +3621,7 @@ impl IdentityStore for PgIdentityStore {
             .bind(resource)
             .bind(user)
             .bind(self.hash(&refresh_token))
-            .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
+            .bind(expires_at)
             .bind(SYSTEM_ACTOR)
             .bind(sso_uuid)
             .bind(oidc_uuid)
@@ -3652,10 +3726,20 @@ impl IdentityStore for PgIdentityStore {
             .await?;
             return Ok(None);
         }
-        if self.is_private_session_over(kind, &existing).await? {
-            self.end_private_session(kind, &existing.id, "Sign readers out after")
-                .await?;
-            return Ok(None);
+        // A status page's "Sign readers out after" counts from the sign-in: a session past it
+        // ends here rather than renew, and one within it is renewed no further than its end
+        // (Node's `doesSignInStillCount` and `capRefreshTokenExpiry`).
+        let mut expires_at = Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS);
+        let ends_at = self
+            .private_session_ends_at(kind, &existing.resource_id, existing.created_at)
+            .await?;
+        if let Some(ends_at) = ends_at {
+            if ends_at <= Utc::now() {
+                self.end_private_session(kind, &existing.id, SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+                    .await?;
+                return Ok(None);
+            }
+            expires_at = expires_at.min(ends_at);
         }
 
         let renewed = Uuid::new_v4().to_string();
@@ -3679,7 +3763,7 @@ impl IdentityStore for PgIdentityStore {
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(&renewed))
-            .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
+            .bind(expires_at)
             .bind(session_id)
             .fetch_optional(&self.pool)
             .await

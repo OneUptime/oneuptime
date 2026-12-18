@@ -889,3 +889,39 @@ async fn verification_status_and_resend_report_cannot_send_reason() -> TestResul
     );
     Ok(())
 }
+
+/// Codes tried and new codes asked for are counted per method, per person and per client address
+/// before anything is read (Node's `VerificationCodeRateLimit`): within fifteen minutes the
+/// eleventh try at one method is refused, and the sixth new code asked for one, whatever their
+/// answers were; another method of the person's is tried as before.
+#[tokio::test]
+async fn a_method_is_tried_and_asked_for_only_so_often() -> TestResult {
+    for kind in KINDS {
+        let fx = Fixture::new()?;
+        fx.store
+            .insert_notification_channel(live_row(&fx, kind, ROW, OWNER, CODE));
+        // Tries at a method that is not the person's are answered as not found, and count.
+        for _ in 0..10 {
+            verify(&fx, kind, OTHER_ROW, CODE)
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+        }
+        verify(&fx, kind, OTHER_ROW, CODE).await?.assert_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many verification attempts. Please try again later.",
+        );
+        for _ in 0..5 {
+            resend(&fx, kind, OTHER_ROW)
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+        }
+        resend(&fx, kind, OTHER_ROW).await?.assert_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many verification codes requested. Please try again later.",
+        );
+
+        verify(&fx, kind, ROW, CODE).await?.assert_ok();
+        assert!(row(&fx, kind, ROW).await?.is_verified, "{kind:?}");
+    }
+    Ok(())
+}

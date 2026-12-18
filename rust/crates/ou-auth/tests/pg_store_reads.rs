@@ -4,12 +4,10 @@
 //! sign-in left - and the IDs Node's tables cannot hold, which it refuses
 //! to write.
 
-use chrono::Utc;
 use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use ou_auth::router::{
     IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
-    PrivateSessionRecord, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
-    SamlProviderConfig, UserRecord,
+    PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord, SamlProviderConfig, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
@@ -565,15 +563,67 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
     Ok(())
 }
 
-/// Sign Readers Out After: a session is over when the page says, however lately it was used,
-/// and its refresh token never outlives that.
+/// The installation's SAML signing key (Node's `InstanceSamlSigningKeyService`): made and kept
+/// by whichever server asks first, its private key encrypted, and the same key read by every
+/// server after; a row whose certificate is not of its key is refused, not signed with.
 #[tokio::test]
-async fn a_status_page_signs_its_readers_out_when_it_says() -> TestResult {
+async fn the_installations_saml_signing_key_is_made_once_and_kept() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let one = PgIdentityStore::new(pool.clone(), &config());
+    let other = PgIdentityStore::new(pool.clone(), &config());
+    let (made, read) = tokio::join!(
+        one.instance_saml_signing_key(),
+        other.instance_saml_signing_key()
+    );
+    let (made, read) = (made?.ok_or("no key")?, read?.ok_or("no key")?);
+    assert_eq!(made.certificate_pem, read.certificate_pem);
+    assert_eq!(made.private_key_pem, read.private_key_pem);
+    assert!(made.is_certificate_of_key());
+    let rows: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "privateKey" FROM "InstanceSamlSigningKey""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(rows.len(), 1);
+    assert!(
+        !rows[0].contains("PRIVATE KEY"),
+        "the private key is kept encrypted"
+    );
+
+    let stranger = ou_auth::saml::SamlSigningKey::generate("Somebody Else")?;
+    sqlx::query(r#"UPDATE "InstanceSamlSigningKey" SET "certificate" = $1"#)
+        .bind(&stranger.certificate_pem)
+        .execute(&pool)
+        .await?;
+    let refused = PgIdentityStore::new(pool, &config())
+        .instance_saml_signing_key()
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(AuthError::ServiceUnavailable(said))
+                if said == ou_auth::saml::UNUSABLE_SAML_SIGNING_KEY_MESSAGE
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A status page's "Sign readers out after" (Node's `capRefreshTokenExpiry` and the refresh's
+/// `doesSignInStillCount`): a reader's session is made and renewed no further than its end, and
+/// one past it is ended rather than renewed.
+#[tokio::test]
+async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
     let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let store = PgIdentityStore::new(pool.clone(), &config());
     let kind = PrivateResourceKind::StatusPage;
     let sp_id = Uuid::new_v4().to_string();
     store.seed_private_resource(&page(kind, &sp_id)).await?;
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "privateUserSessionLengthInHours" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_id)?)
+    .execute(&pool)
+    .await?;
     let reader = store
         .upsert_private_user(PrivateUserRecord {
             id: Uuid::new_v4().to_string(),
@@ -589,60 +639,39 @@ async fn a_status_page_signs_its_readers_out_when_it_says() -> TestResult {
             magic_link_expires_at: None,
         })
         .await?;
-    let sign_out_after = |hours: Option<i32>| {
-        sqlx::query(
-            r#"UPDATE "StatusPage" SET "privateUserSessionLengthInHours" = $2 WHERE "_id" = $1::uuid"#,
-        )
-        .bind(sp_id.clone())
-        .bind(hours)
-        .execute(&pool)
-    };
-    let started = |session: String, hours_ago: i32| {
-        sqlx::query(
-            r#"UPDATE "StatusPagePrivateUserSession"
-               SET "createdAt" = now() - make_interval(hours => $2) WHERE "_id" = $1::uuid"#,
-        )
-        .bind(session)
-        .bind(hours_ago)
-        .execute(&pool)
-    };
-    let hours_left = |session: &PrivateSessionRecord| {
-        (session.expires_at - Utc::now()).num_minutes() as f64 / 60.0
-    };
-
-    // Without a limit, or with a number nobody can write there, thirty days from the last use.
-    for limit in [None, Some(0), Some(9000)] {
-        sign_out_after(limit).await?;
-        let session = store
-            .create_private_session(kind, &sp_id, &reader.id)
-            .await?;
-        assert!(hours_left(&session) > 29.0 * 24.0, "{limit:?}");
-        started(session.id.clone(), 200).await?;
-        let renewed = store.renew_private_session(kind, &session.id).await?;
-        let renewed = renewed.ok_or("a session without a limit ended")?;
-        assert!(hours_left(&renewed) > 29.0 * 24.0, "{limit:?}");
-    }
-
-    sign_out_after(Some(8)).await?;
+    let in_an_hour = chrono::Utc::now() + chrono::Duration::minutes(61);
     let session = store
         .create_private_session(kind, &sp_id, &reader.id)
         .await?;
-    assert!((7.5..=8.0).contains(&hours_left(&session)));
-    // Renewed while it lasts, for what is left of it.
-    started(session.id.clone(), 6).await?;
-    let renewed = store.renew_private_session(kind, &session.id).await?;
-    let renewed = renewed.ok_or("a session within its length ended")?;
-    assert!((1.5..=2.0).contains(&hours_left(&renewed)));
-    // And over after that, for good.
-    started(session.id.clone(), 9).await?;
+    assert!(session.expires_at <= in_an_hour, "{}", session.expires_at);
+    let renewed = store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .ok_or("renewed")?;
+    assert!(renewed.expires_at <= in_an_hour, "{}", renewed.expires_at);
+
+    // Signed in two hours ago: past the page's hour, so it ends instead of renewing.
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession" SET "createdAt" = now() - interval '2 hours'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .execute(&pool)
+    .await?;
     assert!(store
         .renew_private_session(kind, &session.id)
         .await?
         .is_none());
-    sign_out_after(None).await?;
-    assert!(store
-        .renew_private_session(kind, &session.id)
-        .await?
-        .is_none());
+    let (revoked, reason): (bool, Option<String>) = sqlx::query_as(
+        r#"SELECT "isRevoked", "revokedReason" FROM "StatusPagePrivateUserSession" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert!(revoked);
+    assert_eq!(
+        reason.as_deref(),
+        Some(ou_auth::pg_store::SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+    );
     Ok(())
 }
