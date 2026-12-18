@@ -436,8 +436,13 @@ by the operator:
   `postgresOperator.cnpg.dataDurability: preferred` to keep taking writes while
   standbys are missing, on fewer copies, instead of waiting for them.
 - **Read scaling** — send read-only/reporting traffic to the
-  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app uses
-  the `-rw` (primary) service.
+  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app
+  writes to the `-rw` (primary) service. With more than one instance, the chart
+  also points it at `-ro` (`DATABASE_READ_REPLICA_HOST`; set
+  `postgresOperator.cnpg.readReplica.enabled: false` to keep every read on the
+  primary): the API's counts, and the pages of timelines, feeds and logs, are
+  read there while the replica is at most a second behind and no write of the
+  last 5 seconds could be missed.
 
 Inspect cluster and replication status:
 
@@ -866,15 +871,15 @@ split is the answer for a large install; the shares are what keep a single
 PostgreSQL refused it with `unsupported startup parameter: options` and
 PgBouncer logs `closing because: unsupported startup parameter`, the app is
 sending a libpq startup parameter PgBouncer isn't told to accept. The app sends
-its session settings in `options`: `lock_timeout` (`DATABASE_LOCK_TIMEOUT_MS`, 3
-seconds by default), `idle_in_transaction_session_timeout`
+its session settings in `options`: `statement_timeout`
+(`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default), `lock_timeout`
+(`DATABASE_LOCK_TIMEOUT_MS`, 3 seconds), `idle_in_transaction_session_timeout`
 (`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `idle_session_timeout`
 (`DATABASE_IDLE_SESSION_TIMEOUT_MS`, 5 minutes, PostgreSQL 14 or later; the
 queue's listeners and the sessions that hold a job's lock keep theirs open),
 `tcp_keepalives_idle` (`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and
 `jit=off` (`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the
-Node release did, and `statement_timeout` when `DATABASE_STATEMENT_TIMEOUT_MS`
-is set (#14725). `options` must be in
+Node release did (#14725). `options` must be in
 `pgbouncer.ignoreStartupParameters` (it is by default). PgBouncer accepts and
 _ignores_ it (does not forward it to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see
@@ -895,12 +900,12 @@ partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
-OneUptime does not cut off a long statement on its side yet (#14725): a
+OneUptime does not cut off a long statement on its side (#15434): a
 statement runs until it ends, or until the backend's `statement_timeout` ends
 it - even one whose request went away, or whose connection to the database is
 gone (a network partition, a pooler restarting). The app asks for that timeout
-on each connection when `DATABASE_STATEMENT_TIMEOUT_MS` is set (none by
-default). Behind PgBouncer - the chart's, or a managed pooled endpoint that
+on each connection: `DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default, as
+the Node release's. Behind PgBouncer - the chart's, or a managed pooled endpoint that
 drops startup parameters too - the request never reaches the database, so set
 the timeout on the role the app connects as:
 
@@ -1052,8 +1057,8 @@ Notes on the migration Job:
   What the Job adds is one runner per release, with its DDL off the pooled
   runtime connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
-  session mode), and the app does not cut off a statement on its side yet
-  (#14725). Set `statement_timeout` on the app's database role (see
+  session mode), and the app does not cut off a statement on its side
+  (#15434). Set `statement_timeout` on the app's database role (see
   [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
 ### New pods and pending schema migrations
@@ -1185,9 +1190,9 @@ it, plain `SELECT`s included. 14.0.13's `ALTER TABLE "Monitor"` did exactly
 that, and monitors stopped being processed while it waited.
 
 The migration Job (and any process with `RUN_DATABASE_MIGRATIONS_ON_BOOT`
-left on) therefore runs schema migrations on a connection of their own where,
-with `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` set, a statement of a migration that
-runs in a transaction waits at most that long for a lock. A
+left on) therefore runs schema migrations on a connection of their own where
+a statement of a migration that runs in a transaction waits at most
+`DATABASE_MIGRATION_LOCK_TIMEOUT_MS` (2 seconds by default) for a lock. A
 migration that runs out is rolled back - releasing everything it held - and
 retried, backing off from one second to thirty, until it gets through or
 `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` passes for that migration; then the
@@ -1202,7 +1207,7 @@ while one runs longer, whether it is waiting for a lock: with
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | unset | Longest lock wait of one migration statement; unset or `0` waits without limit. `2000` is the Node release's; keep it below `DATABASE_LOCK_TIMEOUT_MS` (3 seconds by default), so app queries queued behind a migration are delayed, not failed. |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | `2000` | Longest lock wait of one migration statement, as the Node release's; `0` waits without limit. Keep it below `DATABASE_LOCK_TIMEOUT_MS` (3 seconds by default), so app queries queued behind a migration are delayed, not failed. |
 | `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | `600000` | With a lock wait set, how long one migration keeps being retried. `0` never retries. |
 
 Set them for the Job alone with `migrate.extraEnv`. Data migrations still run

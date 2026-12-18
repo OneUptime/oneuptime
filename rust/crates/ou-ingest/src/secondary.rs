@@ -430,7 +430,7 @@ async fn fluent_ingest(
         TelemetryIngestSurface::Fluent,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let content_type = header_str(&headers, "content-type")
         .unwrap_or("")
@@ -492,7 +492,7 @@ async fn fluent_ingest(
             &headers,
             &req,
             decoded.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::Fluent),
         )
         .await?;
     }
@@ -1061,7 +1061,7 @@ async fn syslog_http_ingest(
         TelemetryIngestSurface::Syslog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let text = String::from_utf8_lossy(&decoded);
@@ -1137,7 +1137,7 @@ async fn syslog_http_ingest(
             &headers,
             &req,
             decoded.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::Syslog),
         )
         .await?;
     }
@@ -3860,7 +3860,7 @@ async fn vercel_log_drain_ingest(
         TelemetryIngestSurface::VercelLogDrain,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     if body.len() > LARGE_BODY_LIMIT {
         return Err(map_wire_codec_error(WireCodecError::TooLarge {
@@ -3978,7 +3978,7 @@ async fn vercel_log_drain_ingest(
             &headers,
             &req,
             decoded.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
         )
         .await?;
     }
@@ -4055,7 +4055,7 @@ async fn pyroscope_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -4108,7 +4108,7 @@ async fn pyroscope_ingest(
         &headers,
         &otlp_profiles,
         raw_profile.len() as u64,
-        OverBudget::Refused,
+        OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
     )
     .await?;
 
@@ -4138,7 +4138,7 @@ async fn pyroscope_push_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -4166,7 +4166,7 @@ async fn pyroscope_push_ingest(
                 &headers,
                 &otlp_req,
                 raw_profile.len() as u64,
-                OverBudget::Refused,
+                OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
             )
             .await?;
         }
@@ -4466,11 +4466,7 @@ async fn security_events_ingest(
         TelemetryIngestSurface::SecurityEvents,
     )
     .await?;
-    check_project_signal_shed_429(
-        &state.shedding,
-        &policy.project_id,
-        IngestSignal::SecurityEvents,
-    )?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::SecurityEvents)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let counted = count_batch(
@@ -4479,7 +4475,7 @@ async fn security_events_ingest(
         &policy.id,
         BudgetSignal::SecurityEvents,
         decoded.len() as u64,
-        OverBudget::Refused,
+        OverBudget::Refused(TelemetryIngestSurface::SecurityEvents),
     )
     .await?;
     let explicit_format_raw = query

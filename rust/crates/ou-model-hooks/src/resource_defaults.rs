@@ -21,6 +21,10 @@ use crate::js;
 use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use crate::private_user_invitations::{
+    InvitationCarry, InvitationDecision, PrivateUserInvitation, PrivateUserInvitationsRelay,
+    PrivateUserResource,
+};
 use crate::record_entries::RecordFeeds;
 use crate::record_follow_up;
 use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
@@ -35,10 +39,12 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
-    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
+    DeleteBy, FailedStatement, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference,
+    UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
+use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_tz::Tz;
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
@@ -154,8 +160,8 @@ pub fn is_test_domain(domain: &str) -> bool {
 /// (`DOMAIN_NAME_REFUSAL_MESSAGE`).
 pub const DOMAIN_NAME_REFUSAL_MESSAGE: &str = "Domain must be a domain name such as example.com, sent as text or as {\"_type\": \"Domain\", \"value\": \"example.com\"}.";
 
-/// What a master admin who marks a domain verified by hand is told: the mark says that its TXT
-/// record was found (everybody else's write of it is refused before any hook).
+/// What an update that marks a domain verified by hand is told: the mark says that its TXT
+/// record was found, which Verify looks up.
 pub const DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE: &str = "A domain is verified by its TXT record. Add the record, then choose Verify in Project Settings > Advanced > Domains.";
 
 /// A domain's name as it is saved and compared (`DomainService.normalizeName`).
@@ -247,8 +253,10 @@ impl ModelHooks for DomainHooks {
                 .data
                 .insert("domain".to_string(), Value::String(name));
         }
-        // Only a master admin's update gets here with it: the column is OneUptime's once the
-        // domain is made. A name reserved for tests has no TXT record to find.
+        // Whoever may update the domain may write the mark, as Node's API took it, but only
+        // its TXT record verifies it: Verify looks the record up (`/domain/check-txt/:id`), so
+        // a write that sets the mark is refused, pointing there. A name reserved for tests has
+        // no record to find, and is verified as written, as Node's `onBeforeUpdate` did.
         if update_by.data.get("isVerified") == Some(&Value::Bool(true)) {
             let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
             let rows = ctx
@@ -460,9 +468,17 @@ impl MonitorHooks {
                 }) {
                     tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
                 }
+                // Written by OneUptime, for the person who created the monitor, through the
+                // status timeline's hooks, as Node's `changeMonitorStatus` wrote it: its follow-up
+                // job files "Changed Monitor … State to …" right under "Monitor Created" in its
+                // feed, and posts it right after it in its channels.
+                let mut as_oneuptime = root_props();
+                as_oneuptime
+                    .user_id
+                    .clone_from(&on_create.create_by.props.user_id);
                 if let Err(err) = ctx
                     .service
-                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
+                    .create_with(timeline_table, CreateBy::new(tl_data, as_oneuptime))
                     .await
                 {
                     tracing::error!(
@@ -4827,6 +4843,15 @@ impl PrivateUserTableKind {
         matches!(self, Self::StatusPage)
     }
 
+    /// The resource as the invitations name it.
+    const fn invited_to(self) -> PrivateUserResource {
+        match self {
+            Self::StatusPage => PrivateUserResource::StatusPage,
+            Self::Dashboard => PrivateUserResource::Dashboard,
+            Self::Form => PrivateUserResource::Form,
+        }
+    }
+
     const fn already_invited_message(self) -> &'static str {
         match self {
             Self::StatusPage => "This user is already invited to this status page.",
@@ -4852,14 +4877,66 @@ struct PrivateUserUpdateCarry {
 ///   `resetPasswordExpires` (+1 day).
 /// - Clears reset/magic tokens when email or password changes, and revokes active
 ///   private sessions on password change or user deletion.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PrivateUserHooks {
     kind: PrivateUserTableKind,
+    invitations: PrivateUserInvitationsRelay,
 }
 
 impl PrivateUserHooks {
-    pub const fn new(kind: PrivateUserTableKind) -> Self {
-        Self { kind }
+    pub fn new(kind: PrivateUserTableKind) -> Self {
+        Self {
+            kind,
+            invitations: PrivateUserInvitationsRelay::default(),
+        }
+    }
+
+    /// The same, the invitation a new private user is emailed counted and sent through
+    /// `invitations` once the app fills it (`PrivateUserServiceBase`).
+    pub fn with_invitations(mut self, invitations: PrivateUserInvitationsRelay) -> Self {
+        self.invitations = invitations;
+        self
+    }
+
+    /// The project and the single-sign-on rule of the resource `parent_id`, as the invitation
+    /// reads them; `None` for a resource that is gone.
+    async fn invitation_resource(
+        &self,
+        ctx: HookContext<'_>,
+        parent_id: &str,
+    ) -> Result<Option<(String, bool)>, DbError> {
+        let Some(parent_table) = find_table(self.kind.parent_table()) else {
+            return Ok(None);
+        };
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(parent_id.to_string()));
+        let mut select = Map::new();
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("requireSsoForLogin".to_string(), Value::Bool(true));
+        let row = ctx
+            .service
+            .find_by(
+                parent_table,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next();
+        Ok(row.and_then(|row| {
+            let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+            let require_sso = row
+                .get("requireSsoForLogin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some((project_id, require_sso))
+        }))
     }
 
     async fn revoke_sessions_for_users(
@@ -4950,7 +5027,7 @@ impl ModelHooks for PrivateUserHooks {
 
     async fn on_create_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
         if self.kind.has_password_column() {
@@ -4960,7 +5037,65 @@ impl ModelHooks for PrivateUserHooks {
                 .data
                 .insert("hasPassword".to_string(), Value::Bool(has_pw));
         }
+
+        // The invitation the create emails, counted in the resource's project before anything
+        // is written (`assertTeamMaySend`, #10179): none for a user single sign-on adds, or of a
+        // resource that takes only single sign-on.
+        let Some(invitations) = self.invitations.get() else {
+            return Ok(());
+        };
+        let data = &on_create.create_by.data;
+        let is_sso = data
+            .get("isSsoUser")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let email = extract_str(data.get("email")).map(|email| email.trim().to_string());
+        let (id_key, _, _) = self.kind.parent_keys();
+        let parent_id = data.get(id_key).and_then(ou_db_pg::relation_id::read);
+        let (Some(email), Some(parent_id), false) = (email, parent_id, is_sso) else {
+            return Ok(());
+        };
+        if email.is_empty() {
+            return Ok(());
+        }
+        let Some((project_id, false)) = self.invitation_resource(ctx, &parent_id).await? else {
+            return Ok(());
+        };
+        let decision = invitations
+            .decide(self.kind.invited_to(), &project_id, &parent_id, &email)
+            .await?;
+        on_create.carry_forward = CarryForward::new(InvitationCarry {
+            decision: Some(decision),
+            resource_id: parent_id,
+            is_sending: false,
+        });
         Ok(())
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        // A create that failed before its invitation went out gives its count back.
+        let Some(on_create) = on_create else {
+            return;
+        };
+        let Some(carry) = on_create.carry_forward.take::<InvitationCarry>() else {
+            return;
+        };
+        if carry.is_sending {
+            return;
+        }
+        if let (Some(InvitationDecision::Send(count)), Some(invitations)) =
+            (carry.decision, self.invitations.get())
+        {
+            invitations
+                .give_back(self.kind.invited_to(), &carry.resource_id, count)
+                .await;
+        }
     }
 
     async fn on_create_success(
@@ -4969,6 +5104,18 @@ impl ModelHooks for PrivateUserHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
+        // From here on the invitation may have gone out (`onCreateError`).
+        let mut sends_invitation = false;
+        if let Some(carry) = on_create.carry_forward.get_mut::<InvitationCarry>() {
+            carry.is_sending = true;
+            match carry.decision {
+                // Emailed for this status page within the window (#10259): the user is kept,
+                // with no link minted and no invitation sent.
+                Some(InvitationDecision::AlreadySent) => return Ok(created),
+                Some(InvitationDecision::Send(_)) => sends_invitation = true,
+                None => {}
+            }
+        }
         let is_sso = created
             .get("isSsoUser")
             .and_then(Value::as_bool)
@@ -5005,7 +5152,7 @@ impl ModelHooks for PrivateUserHooks {
         let mut require_sso = false;
         if let Some(parent_table) = find_table(self.kind.parent_table()) {
             let mut pq = Map::new();
-            pq.insert("_id".to_string(), Value::String(parent_id));
+            pq.insert("_id".to_string(), Value::String(parent_id.clone()));
             let mut psel = Map::new();
             psel.insert("requireSsoForLogin".to_string(), Value::Bool(true));
             if let Some(parent_row) = ctx
@@ -5067,6 +5214,22 @@ impl ModelHooks for PrivateUserHooks {
                     "resetPasswordExpires".to_string(),
                     Value::String(expires_iso),
                 );
+                // The invitation, with the link's token, which only the email ever holds.
+                let email = extract_str(created.get("email"))
+                    .or_else(|| extract_str(on_create.create_by.data.get("email")))
+                    .map(|email| email.trim().to_string());
+                if let (true, Some(invitations), Some(email)) =
+                    (sends_invitation, self.invitations.get(), email)
+                {
+                    let invitations = Arc::clone(invitations);
+                    let invitation = PrivateUserInvitation {
+                        kind: self.kind.invited_to(),
+                        resource_id: parent_id.clone(),
+                        email,
+                        token: raw_token,
+                    };
+                    tokio::spawn(async move { invitations.send(invitation).await });
+                }
             }
         }
 
@@ -5381,14 +5544,147 @@ struct SubscriberCreateCarry {
 /// - Mints 64-hex `unsubscribeToken` and `subscriptionConfirmationToken` on create, applies
 ///   auto-confirm defaults for team-added / non-email subscribers, defaults
 ///   `sendYouHaveSubscribedMessage = true`, and soft-deletes replaced stale rows on create success.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StatusPageSubscriberHooks {
     billing_enabled: bool,
+    /// The app's PostgreSQL, where the hooks write when a subscription was cancelled.
+    postgres: Option<PgPool>,
+}
+
+/// What an update that turns a cancelled subscription back on is told when another subscription
+/// of its page has its contact (`CONTACT_ALREADY_SUBSCRIBED_MESSAGE`).
+pub const CONTACT_ALREADY_SUBSCRIBED_MESSAGE: &str = "This status page already has a subscriber with this contact. A phone number, email address or webhook can be subscribed to a status page once, however it is written.";
+
+/// The columns a subscriber is reached at (`SUBSCRIBER_CONTACT_COLUMNS`).
+const SUBSCRIBER_CONTACT_COLUMNS: [&str; 5] = [
+    "subscriberEmail",
+    "subscriberPhone",
+    "slackIncomingWebhookUrl",
+    "microsoftTeamsIncomingWebhookUrl",
+    "subscriberWebhook",
+];
+
+/// What an update hands from before its write to after (`UnsubscribedAtCarryForward`): the
+/// value it writes to `isUnsubscribed`, and the subscriptions it cancels - those that were on.
+#[derive(Debug, Clone)]
+struct SubscriberUpdateCarry {
+    is_unsubscribed: bool,
+    being_unsubscribed: Vec<String>,
+}
+
+/// Whether `row` is a subscription of one of `contacts` (a column and its value), however either
+/// is written (`findSubscriptionsOfContacts`, `SubscriberContactKey`): an email address whatever
+/// its case, a phone number by its line (`+1 415 555 0100` and `0014155550100` ring one phone),
+/// and a webhook - a subscriber's own, a Slack or a Microsoft Teams channel's - by the address it
+/// is sent to.
+fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> bool {
+    contacts.iter().any(|(column, contact)| {
+        extract_str(row.get(*column)).is_some_and(|held| match *column {
+            "subscriberEmail" => held.eq_ignore_ascii_case(contact),
+            "subscriberPhone" => {
+                let line = phone_line(contact);
+                !line.is_empty() && phone_line(&held) == line
+            }
+            _ => webhook_address(&held) == webhook_address(contact),
+        })
+    })
 }
 
 impl StatusPageSubscriberHooks {
-    pub const fn new(billing_enabled: bool) -> Self {
-        Self { billing_enabled }
+    pub fn new(billing_enabled: bool, postgres: Option<PgPool>) -> Self {
+        Self {
+            billing_enabled,
+            postgres,
+        }
+    }
+
+    /// Node's `checkContactsNotTakenWhenSubscribedAgain`: an update that turns cancelled
+    /// subscriptions back on may not leave their page with two subscriptions of one contact
+    /// that are on. A cancelled subscription whose contact another subscription of its page
+    /// has taken since, or one the same update turns on, stays cancelled, and the update is
+    /// refused. One that is on already is left alone. The subscribers are the rows the update
+    /// writes, and the update is held to them.
+    async fn check_contacts_not_taken_when_subscribed_again(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let mut select: Map<String, Value> = ["_id", "statusPageId", "projectId", "isUnsubscribed"]
+            .iter()
+            .chain(SUBSCRIBER_CONTACT_COLUMNS.iter())
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
+        let subscribers = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        // Every one the update writes is on once it is written.
+        let turned_on: HashSet<String> = subscribers
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        select.remove("statusPageId");
+        select.remove("projectId");
+        for subscriber in &subscribers {
+            let read = |column: &str| subscriber.get(column).and_then(ou_db_pg::relation_id::read);
+            let was_cancelled = subscriber.get("isUnsubscribed") == Some(&Value::Bool(true));
+            let (Some(id), Some(page), Some(project), true) = (
+                read("_id"),
+                read("statusPageId"),
+                read("projectId"),
+                was_cancelled,
+            ) else {
+                continue;
+            };
+            // Its contacts as the update leaves them.
+            let contacts: Vec<(&str, String)> = SUBSCRIBER_CONTACT_COLUMNS
+                .iter()
+                .filter_map(|column| {
+                    extract_str(update_by.data.get(*column))
+                        .or_else(|| extract_str(subscriber.get(*column)))
+                        .map(|contact| (*column, contact))
+                })
+                .collect();
+            if contacts.is_empty() {
+                continue;
+            }
+            let page_query = Map::from_iter([
+                ("statusPageId".to_string(), Value::String(page)),
+                ("projectId".to_string(), Value::String(project)),
+            ]);
+            let others = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    page_query,
+                    Some(&select),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            let is_taken = others.iter().any(|other| {
+                let other_id = other
+                    .get("_id")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_on = other.get("isUnsubscribed") != Some(&Value::Bool(true))
+                    || turned_on.contains(&other_id);
+                other_id != id.to_ascii_lowercase()
+                    && is_on
+                    && has_one_of_contacts(other, &contacts)
+            });
+            if is_taken {
+                return Err(DbError::BadData(
+                    CONTACT_ALREADY_SUBSCRIBED_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn validate_resources_belong_to_page(
@@ -5772,22 +6068,13 @@ impl ModelHooks for StatusPageSubscriberHooks {
             .rows;
         let now = Utc::now();
         let mut replaced_ids: Vec<String> = Vec::new();
+        let contacts: Vec<(&str, String)> = SUBSCRIBER_CONTACT_COLUMNS
+            .into_iter()
+            .zip([&email, &phone, &slack, &teams, &webhook])
+            .filter_map(|(column, contact)| Some((column, contact.as_deref()?.trim().to_string())))
+            .collect();
         for row in &existing_rows {
-            let matches = email.as_deref().is_some_and(|e| {
-                extract_str(row.get("subscriberEmail"))
-                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
-            }) || phone.as_deref().is_some_and(|p| {
-                extract_str(row.get("subscriberPhone")).is_some_and(|v| v.trim() == p.trim())
-            }) || slack.as_deref().is_some_and(|s| {
-                extract_str(row.get("slackIncomingWebhookUrl"))
-                    .is_some_and(|v| v.trim() == s.trim())
-            }) || teams.as_deref().is_some_and(|t| {
-                extract_str(row.get("microsoftTeamsIncomingWebhookUrl"))
-                    .is_some_and(|v| v.trim() == t.trim())
-            }) || webhook.as_deref().is_some_and(|w| {
-                extract_str(row.get("subscriberWebhook")).is_some_and(|v| v.trim() == w.trim())
-            });
-            if matches {
+            if has_one_of_contacts(row, &contacts) {
                 if subscriber_holds_contact(row, now) {
                     return Err(DbError::BadData(
                         "You are already subscribed to this status page.".to_string(),
@@ -5939,7 +6226,91 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
 
-        Ok(OnUpdate::new(update_by))
+        // A cancelled subscription turned back on, where its contact is taken.
+        if update_by.data.get("isUnsubscribed") == Some(&Value::Bool(false)) {
+            Self::check_contacts_not_taken_when_subscribed_again(ctx, &mut update_by).await?;
+        }
+
+        // Which subscriptions the update cancels is known only before it runs: afterwards
+        // every row it wrote reads cancelled, one cancelled long ago among them.
+        let Some(is_unsubscribed) = update_by
+            .data
+            .get("isUnsubscribed")
+            .and_then(Value::as_bool)
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let mut being_unsubscribed = Vec::new();
+        if is_unsubscribed {
+            let select = Map::from_iter(
+                ["_id", "isUnsubscribed"].map(|column| (column.to_string(), Value::Bool(true))),
+            );
+            let matched = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            being_unsubscribed = matched
+                .iter()
+                .filter(|row| row.get("isUnsubscribed") != Some(&Value::Bool(true)))
+                .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+                .collect();
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(SubscriberUpdateCarry {
+                is_unsubscribed,
+                being_unsubscribed,
+            }),
+        ))
+    }
+
+    /// Node's `onUpdateSuccess`: Unsubscribed At follows Is Unsubscribed on every write that
+    /// sets it - the team's Status or Unsubscribe in the dashboard, the API, a workflow. The
+    /// subscriptions the update cancelled are stamped now; those it turned back on lose the
+    /// old date, which no longer describes them. Written with a statement of its own, as Node
+    /// wrote it, so the row is not updated a second time.
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<SubscriberUpdateCarry>() else {
+            return Ok(());
+        };
+        let (Some(pool), false) = (&self.postgres, updated_ids.is_empty()) else {
+            return Ok(());
+        };
+        let written = if carry.is_unsubscribed {
+            let cancelled: Vec<Uuid> = carry
+                .being_unsubscribed
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .filter(|id| updated_ids.contains(id))
+                .collect();
+            if cancelled.is_empty() {
+                return Ok(());
+            }
+            sqlx::query(
+                r#"UPDATE "StatusPageSubscriber" SET "unsubscribedAt" = $1
+                   WHERE "_id" = ANY($2) AND "isUnsubscribed" = true AND "unsubscribedAt" IS NULL"#,
+            )
+            .bind(Utc::now())
+            .bind(&cancelled)
+            .execute(pool)
+            .await
+        } else {
+            sqlx::query(
+                r#"UPDATE "StatusPageSubscriber" SET "unsubscribedAt" = NULL
+                   WHERE "_id" = ANY($1) AND "isUnsubscribed" = false AND "unsubscribedAt" IS NOT NULL"#,
+            )
+            .bind(updated_ids)
+            .execute(pool)
+            .await
+        };
+        written
+            .map(|_| ())
+            .map_err(|error| DbError::Database(error.to_string()))
     }
 }
 

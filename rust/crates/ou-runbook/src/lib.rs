@@ -4,6 +4,7 @@
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
 mod agent_posture;
+pub mod ai_output;
 pub mod code_agent;
 pub mod code_agent_context;
 pub mod code_agent_retry;

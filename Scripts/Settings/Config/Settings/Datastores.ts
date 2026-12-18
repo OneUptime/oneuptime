@@ -788,7 +788,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes.",
+        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again; 0 waits as long as it takes. Keep it below DATABASE_LOCK_TIMEOUT_MS, so the server's queries queued behind a migration are delayed, not failed.",
+      defaultValue: "2000",
       min: 0,
     },
     {
@@ -801,18 +802,28 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_READ_REPLICA_HOST",
       type: SettingType.String,
+      description:
+        "A read replica of DATABASE_HOST the API reads from: counts, and the pages and records of timelines, feeds and logs, while the replica is at most a second behind and no write of the last 5 seconds could be missed. Writes, and every other read, go to DATABASE_HOST. Unset, everything goes to DATABASE_HOST. With CloudNativePG running more than one instance, the chart sets it.",
+      helm: "externalPostgres.readReplica.host",
     },
     {
       name: "DATABASE_READ_REPLICA_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_PASSWORD.",
     },
     {
       name: "DATABASE_READ_REPLICA_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The port of DATABASE_READ_REPLICA_HOST; unset, DATABASE_PORT.",
+      helm: "externalPostgres.readReplica.port",
     },
     {
       name: "DATABASE_READ_REPLICA_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_USERNAME.",
       isSecret: true,
     },
     {
@@ -847,7 +858,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_STATEMENT_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit.",
+        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout); 0 runs it as long as it takes. Migrations and backups run on connections of their own, without it.",
+      defaultValue: "30000",
       min: 0,
     },
     {

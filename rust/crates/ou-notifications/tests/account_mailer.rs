@@ -2,20 +2,34 @@
 //! Node's Handlebars templates and delivers them through `MailService`, logging
 //! failures without leaking credential links.
 
+mod email_support;
 mod logs_support;
 
 use async_trait::async_trait;
+use email_support::{accept_all, smtp_server};
 use logs_support::Logs;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, ExtendedAccountMail, ExtendedAccountMailKind, SsoSignInProjectLink,
     StatusPageEmailDelivery,
 };
+use ou_auth::message_limits::MessageLimits;
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::request_origin::RequestOriginEmailVars;
+use ou_auth::store::{
+    InMemoryIdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
+};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::private_user_invitations::{
+    InvitationDecision, PrivateUserInvitation, PrivateUserInvitations, PrivateUserResource,
+};
 use ou_db_pg::{DbError, PgRow};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_service::{
+    EmailSendError, MailService, MailTransports, ProviderMailTransports,
+};
 use ou_notifications::email_settings::{
     EmailServer, EmailServerType, SendGridConfig, ServerEmailEnvironmentReading,
     ServerEmailSettings,
@@ -23,6 +37,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::NotificationAccountMailer;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -512,6 +527,60 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
             "noreply@oneuptime.test",
             vec!["tok-3", "Ops Form", "203.0.113.42"],
         ),
+        // A private user the team adds to a status page: the page's welcome, from its SMTP
+        // server, with its logo and the link that sets the first password.
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageInvitation,
+                to: "ana@example.com".to_string(),
+                subject: "You have been invited to Acme Status".to_string(),
+                link: Some("https://status.acme.test/reset-password/tok-invite-1".to_string()),
+                home_url: Some("https://status.acme.test".to_string()),
+                resource_name: Some("Acme Status".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: None,
+                status_page_delivery: Some(StatusPageEmailDelivery {
+                    status_page_id: "sp-1".to_string(),
+                    logo_url: Some(
+                        "https://status.acme.test/status-page-api/logo/sp-1".to_string(),
+                    ),
+                    smtp_config_id: Some("smtp-cfg-1".to_string()),
+                }),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "status@acme.test",
+            vec![
+                "https://status.acme.test/reset-password/tok-invite-1",
+                "You have been invited to status page - Acme Status",
+                "status-page-api/logo/sp-1",
+            ],
+        ),
+        // And to a dashboard or a form: the private user's invitation.
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::PrivateUserInvitation,
+                to: "ana@example.com".to_string(),
+                subject: "You have been invited to Ops Board".to_string(),
+                link: Some(
+                    "https://oneuptime.test/public-dashboard/d-1/reset-password/tok-invite-2"
+                        .to_string(),
+                ),
+                home_url: Some("https://oneuptime.test/public-dashboard/d-1".to_string()),
+                resource_name: Some("Ops Board".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: None,
+                status_page_delivery: None,
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "noreply@oneuptime.test",
+            vec![
+                "https://oneuptime.test/public-dashboard/d-1/reset-password/tok-invite-2",
+                "You have been invited to Ops Board",
+                "Choose a Password",
+            ],
+        ),
         (
             ExtendedAccountMail {
                 kind: ExtendedAccountMailKind::SsoSignInLinks,
@@ -559,7 +628,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
             );
         }
     }
-    assert_eq!(sent.lock().len(), 6);
+    assert_eq!(sent.lock().len(), 8);
     Ok(())
 }
 
@@ -677,6 +746,178 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
     let last = messages.last().ok_or("no email")?;
     for words in [link, "203.0.113.42", "Chrome 130 on macOS"] {
         assert!(last.html.contains(words), "{words}: {}", last.html);
+    }
+    Ok(())
+}
+
+/// The text of a quoted-printable message as it was written: soft line breaks joined, each
+/// `=XX` its byte.
+fn quoted_printable_decoded(lines: &[String]) -> String {
+    let joined = lines.join("\n").replace("=\n", "");
+    let bytes = joined.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[index], hex) {
+            (b'=', Some(byte)) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// A private user the team adds to a status page, a dashboard or a form is sent Node's
+/// invitation, and a mail server is handed it: to their address, under Node's subject, from
+/// Node's template for the resource (`StatusPageWelcomeEmail`, `PrivateUserInvitation`), with
+/// the link that sets their first password on the resource's own address.
+#[tokio::test]
+async fn a_private_users_invitation_reaches_the_mail_server_for_each_kind_of_resource() -> TestResult
+{
+    let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
+    let store = Arc::new(StubEmailStore {
+        settings: Some(ServerEmailSettings {
+            email_server_type: Some("Custom SMTP".to_string()),
+            smtp_host: Some("127.0.0.1".to_string()),
+            smtp_port: Some(port),
+            is_smtp_secure: Some(false),
+            smtp_from_email: Some("noreply@oneuptime.test".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..ServerEmailSettings::default()
+        }),
+        ..StubEmailStore::default()
+    });
+    let service = MailService::new(
+        store,
+        Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(true),
+        )),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = Arc::new(NotificationAccountMailer::new(
+        service,
+        "https://oneuptime.test/",
+    ));
+    let identity = Arc::new(InMemoryIdentityStore::new());
+    let resources = [
+        (
+            PrivateUserResource::StatusPage,
+            PrivateResourceKind::StatusPage,
+            "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "https://status.acme.test",
+            "Acme Status",
+        ),
+        (
+            PrivateUserResource::Dashboard,
+            PrivateResourceKind::Dashboard,
+            "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e",
+            "https://oneuptime.test/public-dashboard/1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e",
+            "Ops Dashboard",
+        ),
+        (
+            PrivateUserResource::Form,
+            PrivateResourceKind::Form,
+            "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f",
+            "https://forms.acme.test/",
+            "Access Request",
+        ),
+    ];
+    for (_, kind, resource_id, public_url, name) in resources {
+        identity.seed_private_resource_details(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: "project-1".to_string(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                allow_magic_link_sign_in: false,
+                public_url: public_url.to_string(),
+                name: name.to_string(),
+            },
+            is_archived: false,
+            has_master_password: false,
+            ip_allowlist: Vec::new(),
+            logo_url: None,
+            smtp_config_id: None,
+        });
+    }
+    let invitations = IdentityPrivateUserInvitations::new(
+        identity,
+        Arc::new(InMemoryChallengeStore::new()),
+        mailer,
+        Arc::new(MessageLimits::default()),
+    );
+
+    // Each with its subject, its link, and its template's own words: the status page's
+    // StatusPageWelcomeEmail button, the PrivateUserInvitation's.
+    let expected = [
+        (
+            "You have been invited to Acme Status",
+            "https://status.acme.test/reset-password/tok-status",
+            "tok-status",
+            "Set up my account",
+        ),
+        (
+            "You have been invited to Ops Dashboard",
+            "https://oneuptime.test/public-dashboard/1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e/reset-password/tok-dashboard",
+            "tok-dashboard",
+            "Choose a Password",
+        ),
+        (
+            "You have been invited to Access Request",
+            "https://forms.acme.test/?resetPasswordToken=tok-form",
+            "tok-form",
+            "Choose a Password",
+        ),
+    ];
+    for ((resource, _, resource_id, _, name), (subject, link, token, template_words)) in
+        resources.into_iter().zip(expected)
+    {
+        let decided = invitations
+            .decide(resource, "project-1", resource_id, "ada@example.com")
+            .await?;
+        assert!(
+            matches!(decided, InvitationDecision::Send(_)),
+            "{resource:?}"
+        );
+        let before = lines.lock().len();
+        invitations
+            .send(PrivateUserInvitation {
+                kind: resource,
+                resource_id: resource_id.to_string(),
+                email: "ada@example.com".to_string(),
+                token: token.to_string(),
+            })
+            .await;
+        let session: Vec<String> = lines.lock()[before..].to_vec();
+        assert!(
+            session
+                .iter()
+                .any(|line| line == "RCPT TO:<ada@example.com>"),
+            "{resource:?}: {session:?}"
+        );
+        assert!(
+            session
+                .iter()
+                .any(|line| line == &format!("Subject: {subject}")),
+            "{resource:?}: {session:?}"
+        );
+        let text = quoted_printable_decoded(&session);
+        for words in [link, template_words, name] {
+            assert!(text.contains(words), "{resource:?} {words:?}: {text}");
+        }
     }
     Ok(())
 }

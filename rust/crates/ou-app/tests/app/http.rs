@@ -1,16 +1,23 @@
 //! What Node's StartServer puts in front of every route.
 
-use axum::http::{Method, StatusCode};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::body::{Body, Bytes};
+use axum::http::{Method, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get as route_get;
 use axum::Router;
+use futures::channel::mpsc;
+use futures::SinkExt as _;
 use ou_app::http::{
     hostname_of, hsts_max_age, is_api_path, is_never_pinned, not_found, not_ready, wrap,
     HttpSettings, DEFAULT_HSTS_MAX_AGE_SECONDS,
 };
 use ou_config::EnvSource;
+use ou_notifications::router::{notification_router, NotificationRouterState};
 
-use crate::support::{config, get, request, send, TestResult};
+use crate::support::{config, get, request, send, Answer, TestResult, LIMIT};
 
 #[test]
 fn the_settings_are_read_as_node_reads_them() -> TestResult {
@@ -122,5 +129,170 @@ async fn unrouted_requests_answer_as_node_does() -> TestResult {
         starting.headers().get("retry-after").map(|v| v.as_bytes()),
         Some(&b"5"[..])
     );
+    Ok(())
+}
+
+/// What `router` answers, within `wait`, a POST to `uri` whose body comes in chunks with no
+/// length - `sent` bytes of it, and never its end: `None` when no answer came, the route still
+/// waiting for the rest.
+async fn answer_with_the_rest_unsent(
+    router: &Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+    sent: usize,
+    wait: Duration,
+) -> TestResult<Option<Answer>> {
+    let (mut chunks, body) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+    let feeding = tokio::spawn(async move {
+        let chunk = Bytes::from(vec![b'x'; 64 * 1024]);
+        let mut left = sent;
+        while left > 0 {
+            let size = left.min(chunk.len());
+            if chunks.send(Ok(chunk.slice(..size))).await.is_err() {
+                return;
+            }
+            left -= size;
+        }
+        // Held open: the body never ends.
+        std::future::pending::<()>().await;
+    });
+    let mut builder = Request::builder().method(Method::POST).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let answer =
+        tokio::time::timeout(wait, send(router, builder.body(Body::from_stream(body))?)).await;
+    feeding.abort();
+    answer.ok().transpose()
+}
+
+/// A JSON array of `inner` empty arrays: `inner + 1` JSON values.
+fn arrays(inner: usize) -> String {
+    format!("[{}]", vec!["[]"; inner].join(","))
+}
+
+/// A webhook route: the headers its requests are signed with, and the most bytes and JSON
+/// values Node read of its body.
+struct WebhookRoute<'a> {
+    uri: &'a str,
+    signed: Vec<(&'a str, &'a str)>,
+    bytes: usize,
+    values: &'a str,
+}
+
+/// A webhook's body is read only as Node read it before routing (`RequestBodyLimit.ts`,
+/// `AppBodyParsers`), through the server's own middleware and the notification routes it
+/// mounts: Slack's requests, whose signature is checked over the body, to the ordinary 1 MiB
+/// and 100,000 JSON values; WhatsApp's status webhook to the notification routes' 50 MiB and
+/// million values under `/api/notification`, and to the ordinary limits at the root. A body
+/// with no length is waited for up to the limit, and refused as too large past it with the rest
+/// never sent; JSON holding more values than the route reads is refused before it is parsed.
+#[tokio::test]
+async fn a_webhooks_body_is_read_no_further_than_node_read_it() -> TestResult {
+    const MIB: usize = 1024 * 1024;
+    let env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+    let state = NotificationRouterState {
+        slack_signing_secret: Some("slack-signing-secret".to_string()),
+        whatsapp_app_secret: Some("whatsapp-app-secret".to_string()),
+        ..NotificationRouterState::default()
+    };
+    let router = wrap(
+        notification_router(Arc::new(state)),
+        &HttpSettings::new(&config(&env)?, &env),
+    );
+    // Fresh and well formed, so Slack's check goes on to read the body it is over.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .to_string();
+    let slack_signature = format!("v0={}", "0".repeat(64));
+    let meta_signature = format!("sha256={}", "0".repeat(64));
+    let slack = vec![
+        ("x-slack-request-timestamp", now.as_str()),
+        ("x-slack-signature", slack_signature.as_str()),
+    ];
+    let whatsapp = vec![("x-hub-signature-256", meta_signature.as_str())];
+    let routes = [
+        WebhookRoute {
+            uri: "/api/slack/events",
+            signed: slack.clone(),
+            bytes: MIB,
+            values: "100,000",
+        },
+        WebhookRoute {
+            uri: "/api/slack/interactive",
+            signed: slack,
+            bytes: MIB,
+            values: "100,000",
+        },
+        WebhookRoute {
+            uri: "/api/notification/whatsapp/webhook",
+            signed: whatsapp.clone(),
+            bytes: 50 * MIB,
+            values: "1,000,000",
+        },
+        WebhookRoute {
+            uri: "/whatsapp/webhook",
+            signed: whatsapp,
+            bytes: MIB,
+            values: "100,000",
+        },
+    ];
+
+    for WebhookRoute {
+        uri,
+        signed,
+        bytes,
+        values,
+    } in &routes
+    {
+        for content_type in ["application/json", "application/x-www-form-urlencoded"] {
+            let mut headers = signed.clone();
+            headers.push(("content-type", content_type));
+            let within =
+                answer_with_the_rest_unsent(&router, uri, &headers, *bytes, Duration::from_secs(2))
+                    .await?;
+            assert!(
+                within.is_none(),
+                "{uri} {content_type}: answered before the body ended: {within:?}"
+            );
+            let past =
+                answer_with_the_rest_unsent(&router, uri, &headers, bytes + 64 * 1024, LIMIT)
+                    .await?
+                    .ok_or_else(|| {
+                        format!("{uri} {content_type}: waited for more of the body than Node read")
+                    })?;
+            assert_eq!(
+                past.status,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "{uri} {content_type}: {}",
+                past.body
+            );
+        }
+
+        let mut headers = signed.clone();
+        headers.push(("content-type", "application/json"));
+        let mut builder = Request::builder().method(Method::POST).uri(*uri);
+        for (name, value) in &headers {
+            builder = builder.header(*name, *value);
+        }
+        let most: usize = values.replace(',', "").parse()?;
+        let counted = send(&router, builder.body(Body::from(arrays(most)))?).await?;
+        assert_eq!(
+            counted.status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{uri}: {}",
+            counted.body
+        );
+        assert!(
+            counted.json()?["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with(&format!(
+                    "The request body holds more than {values} JSON values"
+                ))),
+            "{uri}: {}",
+            counted.body
+        );
+    }
     Ok(())
 }

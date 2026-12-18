@@ -133,7 +133,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unset_settings_take_nodes_defaults_but_the_statement_limit() -> TestResult {
+    async fn unset_settings_take_nodes_defaults() -> TestResult {
         let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
         let base: PgConnectOptions = db.url().parse()?;
         let unset =
@@ -142,7 +142,7 @@ mod tests {
             .connect_with(with_session_settings(base, &unset))
             .await?;
         for (name, expected) in [
-            ("statement_timeout", "0"),
+            ("statement_timeout", "30s"),
             ("lock_timeout", "3s"),
             ("idle_in_transaction_session_timeout", "1min"),
             ("idle_session_timeout", "5min"),

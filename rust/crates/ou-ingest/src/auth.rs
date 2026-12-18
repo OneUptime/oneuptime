@@ -40,12 +40,17 @@ use ou_telemetry::auth::{
     RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
+use ou_telemetry::ingest_refusals::{
+    count_key_refusal, count_switched_off, count_unknown_key_refusal, queue_refusal_surface,
+    TelemetryIngestRefusalReason, UnknownIngestionKeyRefusal,
+};
 pub use ou_telemetry::ingestion_keys::IngestionKeyError;
 use ou_telemetry::ingestion_keys::{
     secret_digest, secret_digests_match, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
     PROJECT_BLOCKED_MESSAGE,
 };
 use ou_telemetry::key_rate_limit::check_key_rate;
+use ou_telemetry::key_refusals::RefusedKey;
 use ou_telemetry::otlp_http::OtlpIngestService;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -649,6 +654,11 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
     async fn admit_project(&self, project_id: &str) -> Result<(), IngestionKeyError>;
     /// Records that a request with the key `key_id` was taken (`lastUsedAt`).
     async fn mark_key_used(&self, key_id: &str);
+    /// The project and id of the key `secret` is, after a lookup that refused it for its
+    /// project's billing: the key the refusal is counted against, when that is known.
+    fn refused_key_of(&self, _secret: &str) -> Option<(String, String)> {
+        None
+    }
     /// Records that the device of credential `credential_id` connected
     /// (`IoTDeviceCredentialService.markConnected`).
     async fn mark_device_connected(&self, credential_id: &str);
@@ -985,6 +995,14 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
         self.used_keys.lock().push(key_id.to_string());
     }
 
+    fn refused_key_of(&self, secret: &str) -> Option<(String, String)> {
+        self.keys
+            .read()
+            .iter()
+            .find(|key| ct_eq_bytes(key.secret_key.as_bytes(), secret.as_bytes()))
+            .map(|key| (key.project_id.clone(), key.id.clone()))
+    }
+
     async fn mark_device_connected(&self, credential_id: &str) {
         self.connected_devices
             .lock()
@@ -1035,6 +1053,11 @@ pub async fn authenticate_telemetry_token(
         let limiter = store.rate_limiter();
         if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
         {
+            count_key_refusal(
+                Some(refused_key(&policy)),
+                surface,
+                TelemetryIngestRefusalReason::KeyRequestsPerMinute,
+            );
             return Err(AuthRefusal::rate_limited(retry_after_seconds));
         }
     }
@@ -1048,6 +1071,10 @@ pub async fn authenticate_telemetry_token(
 /// that may not write here or sent from where it may not be - for a route that checks its
 /// caller's key before it reads a byte of the body (`RequestBodyAfterAuthentication`), and then
 /// authenticates again, counting, once it reads it.
+///
+/// Each refusal of a sender is counted in `telemetry.ingest.rejected.count` as Node counted it: a
+/// missing or unknown key, or the reason its key was refused. A key store that could not be read
+/// refuses nobody, and is not counted.
 pub async fn check_telemetry_token(
     store: &dyn TelemetryKeyStore,
     headers: &HeaderMap,
@@ -1056,31 +1083,62 @@ pub async fn check_telemetry_token(
 ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
     let raw = token.unwrap_or("");
     if raw.is_empty() {
+        count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Missing);
         return Err(AuthRefusal::guard(
             StatusCode::UNAUTHORIZED,
             MISSING_INGESTION_TOKEN_MESSAGE,
         ));
     }
 
-    let found = store
-        .find_key_by_secret(raw)
-        .await
-        .map_err(|err| AuthRefusal::thrown(&err))?;
+    let found = store.find_key_by_secret(raw).await.map_err(|err| {
+        let billing = match err {
+            IngestionKeyError::ProjectBlocked(_) => {
+                Some(TelemetryIngestRefusalReason::ProjectBlocked)
+            }
+            IngestionKeyError::PaymentRequired(_) => {
+                Some(TelemetryIngestRefusalReason::PaymentRequired)
+            }
+            IngestionKeyError::Unavailable(_) => None,
+        };
+        if let Some(reason) = billing {
+            // Counted against the key the store refused, when it says which.
+            let billed = store.refused_key_of(raw);
+            let key = billed
+                .as_ref()
+                .map(|(project_id, ingestion_key_id)| RefusedKey {
+                    project_id,
+                    ingestion_key_id,
+                });
+            count_key_refusal(key, surface, reason);
+        }
+        AuthRefusal::thrown(&err)
+    })?;
     let Some(policy) = found else {
+        count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Unknown);
         return Err(AuthRefusal::guard(
             StatusCode::UNAUTHORIZED,
             INVALID_INGESTION_TOKEN_MESSAGE,
         ));
     };
 
+    // The refusal of the key, counted under its reason, and against it.
+    let key = refused_key(&policy);
+    let refused = |reason: TelemetryIngestRefusalReason, refusal: AuthRefusal| {
+        count_key_refusal(Some(key), surface, reason);
+        refusal
+    };
+
     if !policy.enabled {
-        return Err(not_authorized(DISABLED_INGESTION_KEY_MESSAGE.to_string()));
+        return Err(refused(
+            TelemetryIngestRefusalReason::KeyDisabled,
+            not_authorized(DISABLED_INGESTION_KEY_MESSAGE.to_string()),
+        ));
     }
 
     if policy.expired {
-        return Err(AuthRefusal::guard(
-            StatusCode::UNAUTHORIZED,
-            EXPIRED_INGESTION_KEY_MESSAGE,
+        return Err(refused(
+            TelemetryIngestRefusalReason::KeyExpired,
+            AuthRefusal::guard(StatusCode::UNAUTHORIZED, EXPIRED_INGESTION_KEY_MESSAGE),
         ));
     }
 
@@ -1090,24 +1148,41 @@ pub async fn check_telemetry_token(
         KeyType::Server => {}
         KeyType::Browser => {
             if !surface.is_browser_allowed() {
-                return Err(not_authorized(browser_key_surface_refusal_message(surface)));
+                return Err(refused(
+                    TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+                    not_authorized(browser_key_surface_refusal_message(surface)),
+                ));
             }
             let origin = resolve_telemetry_client_origin(headers, surface, true);
             if let Some(message) =
                 browser_key_origin_refusal(origin.as_deref(), &policy.allowed_origins)
             {
-                return Err(not_authorized(message));
+                return Err(refused(
+                    TelemetryIngestRefusalReason::OriginNotAllowed,
+                    not_authorized(message),
+                ));
             }
         }
         KeyType::Mobile => {
             if let Some(message) =
                 mobile_key_refusal_message(headers, surface, policy.pinned_service_name.as_deref())
             {
-                return Err(not_authorized(message));
+                return Err(refused(
+                    TelemetryIngestRefusalReason::MobileKeyNotAllowedHere,
+                    not_authorized(message),
+                ));
             }
         }
     }
     Ok(policy)
+}
+
+/// The key `policy` is, as a refusal is counted against it.
+pub fn refused_key(policy: &TelemetryKeyPolicy) -> RefusedKey<'_> {
+    RefusedKey {
+        project_id: &policy.project_id,
+        ingestion_key_id: &policy.id,
+    }
 }
 
 /// Node's `NotAuthorizedException` refusal (422).
@@ -1259,24 +1334,32 @@ pub fn check_signal_shed_429(
     }
 }
 
-/// Refuses a request for `project_id` carrying `signal` while either the manual
+/// Refuses a request the key `policy` sent carrying `signal` while either the manual
 /// override or the live [`QueueShedder`] (Valkey memory / per-project `ou_jobs`
-/// backlog) is shedding it.
+/// backlog) is shedding its project, counted against the key under the signal's own surface
+/// ([`ShedRefusal::count`]).
 pub fn check_project_signal_shed_429(
     shedding: &SheddingController,
-    project_id: &str,
+    policy: &TelemetryKeyPolicy,
     signal: IngestSignal,
 ) -> Result<(), Response> {
-    match shedding.check_shed_for(project_id, signal) {
-        Some((retry, message)) => Err(shed_refusal_with_message(retry, message)),
+    match shedding.check_shed_refusal(&policy.project_id, signal) {
+        Some(shed) => {
+            shed.count(refused_key(policy));
+            Err(shed_refusal_with_message(
+                shed.retry_after_seconds,
+                shed.message,
+            ))
+        }
         None => Ok(()),
     }
 }
 
 /// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`). Node gave it before a
 /// route's metrics were mounted, so it is marked as not a request taken in
-/// ([`IngestionSwitchedOff`]).
+/// ([`IngestionSwitchedOff`]), and counted as one refused.
 pub fn ingestion_disabled_ok_response() -> Response {
+    count_switched_off();
     let mut response = (StatusCode::OK, Json(json!({}))).into_response();
     response.extensions_mut().insert(IngestionSwitchedOff);
     response
@@ -1322,6 +1405,31 @@ impl IngestSignal {
             Self::Profiles => BudgetSignal::Profiles,
             Self::SecurityEvents => BudgetSignal::SecurityEvents,
         }
+    }
+}
+
+/// A request the telemetry queue refuses while it is shedding a signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShedRefusal {
+    /// The signal shed.
+    pub signal: IngestSignal,
+    /// How long the sender is told to wait.
+    pub retry_after_seconds: u64,
+    /// What the sender is told.
+    pub message: String,
+    /// Why, in Node's words: `queue-full` or `queue-backlogged`.
+    pub reason: TelemetryIngestRefusalReason,
+}
+
+impl ShedRefusal {
+    /// Counts the refusal of `key`, the key that sent it, under the surface of the signal it
+    /// refused (`QUEUE_REFUSAL_SURFACE_FOR_SIGNAL`), whatever endpoint carried it.
+    pub fn count(&self, key: RefusedKey<'_>) {
+        count_key_refusal(
+            Some(key),
+            queue_refusal_surface(self.signal.to_budget_signal()),
+            self.reason,
+        );
     }
 }
 
@@ -1419,14 +1527,34 @@ impl SheddingController {
     /// Checks both manual per-signal shedding and the live [`QueueShedder`] for
     /// `(project_id, signal)`, returning `Some((retry_after_seconds, message))` when shed.
     pub fn check_shed_for(&self, project_id: &str, signal: IngestSignal) -> Option<(u64, String)> {
+        self.check_shed_refusal(project_id, signal)
+            .map(|shed| (shed.retry_after_seconds, shed.message))
+    }
+
+    /// [`Self::check_shed_for`], with the reason the queue refuses for: the manual override
+    /// says the queue is nearly full, the live shedder which of its limits refused.
+    pub fn check_shed_refusal(
+        &self,
+        project_id: &str,
+        signal: IngestSignal,
+    ) -> Option<ShedRefusal> {
         if let Some(retry) = self.shed_retry_after(signal) {
             let secs = retry.max(1);
-            return Some((secs, shed_message(signal, secs)));
+            return Some(ShedRefusal {
+                signal,
+                retry_after_seconds: secs,
+                message: shed_message(signal, secs),
+                reason: TelemetryIngestRefusalReason::QueueFull,
+            });
         }
         let shedder = self.queue_shedder.read().clone()?;
         let refusal = shedder.check_shed(project_id, signal.to_budget_signal())?;
-        let retry = refusal.retry_after_seconds.unwrap_or(30).max(1);
-        Some((retry, refusal.message))
+        Some(ShedRefusal {
+            signal,
+            retry_after_seconds: refusal.retry_after_seconds.unwrap_or(30).max(1),
+            reason: TelemetryIngestRefusalReason::of_budget(&refusal),
+            message: refusal.message,
+        })
     }
 
     /// Configures telemetry-writer inflight caps.

@@ -137,6 +137,19 @@ impl VercelMarketplaceApi {
             .map(|_| ())
     }
 
+    /// The resource's OneUptime project was deleted: the resource is deleted on Vercel too
+    /// (`deleteResource`).
+    pub async fn delete_resource(
+        &self,
+        installation: &VercelCredentials,
+        resource_id: &str,
+    ) -> Result<(), MarketplaceApiError> {
+        let path = format!("/resources/{}", encode_uri_component(resource_id));
+        self.call(installation, Method::DELETE, &path, None)
+            .await
+            .map(|_| ())
+    }
+
     /// One call about the installation, its JSON answer, `{}` for none; an answer that is
     /// not a success is an error.
     async fn call(

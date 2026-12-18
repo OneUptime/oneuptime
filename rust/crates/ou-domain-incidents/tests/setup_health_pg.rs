@@ -1,8 +1,8 @@
 //! Setup Health (`GET /setup-health`, `/setup-health/summary`, `/setup-health/record`) as the
 //! server answers it: a project's records, saved in PostgreSQL, read through the router as a
 //! signed-in member asks for them. What each person may read, the dismissed findings, the
-//! minute the findings are kept, the monitors' chains as each reader's cards tell them, and the
-//! answers refused while what a rule inherits from a resource is not worked out here.
+//! minute the findings are kept, the monitors' chains as each reader's cards tell them - what
+//! an owner rule inherits from the resources a monitor is about included.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -15,7 +15,7 @@ use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantA
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::setup_health::model::iso;
-use ou_domain_incidents::setup_health::{SetupHealthSettings, NOT_SERVED_INHERITED_RESOURCES};
+use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainClock, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
     OnCallStore, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
@@ -435,7 +435,7 @@ async fn a_projects_findings_are_kept_a_minute_unless_asked_again() -> TestResul
 }
 
 #[tokio::test]
-async fn a_monitors_chain_is_checked_and_an_answer_an_inherited_resource_would_change_is_refused(
+async fn a_monitors_chain_is_checked_with_the_owners_its_rules_inherit_from_its_resources(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = project(pool).await?;
@@ -470,20 +470,101 @@ async fn a_monitors_chain_is_checked_and_an_answer_an_inherited_resource_would_c
     assert_eq!(code, StatusCode::OK, "{page}");
     assert_eq!(checks(&page, "findings"), vec!["monitor_tells_nobody"]);
 
-    // An owner rule that inherits from hosts: what it adds is not worked out here.
+    // An owner rule that inherits from hosts, and a criteria that opens an incident of a
+    // monitor linked by hand to a host Eve owns, who is not in the project: the Created email
+    // never reaches her, and the owner rule is why.
+    let (severity, host, eve, rule) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    add_user(&project.pool, eve, "Eve Elsewhere").await?;
     exec(
         &project.pool,
         r#"INSERT INTO "IncidentOwnerRule" ("_id", "projectId", "name", "isEnabled", "inheritOwnersFromHosts", "version", "createdAt", "updatedAt")
            VALUES ($1, $2, 'Host owners', TRUE, TRUE, 1, NOW(), NOW())"#,
-        &[Uuid::new_v4(), project.id],
+        &[rule, project.id],
     )
     .await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[severity, project.id],
+    )
+    .await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Web', 'web-' || $1::text, 'web-01', 1, NOW(), NOW())"#,
+        &[host, project.id],
+    )
+    .await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "HostOwnerUser" ("_id", "projectId", "hostId", "userId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+        &[Uuid::new_v4(), project.id, host, eve],
+    )
+    .await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "MonitorHost" ("monitorId", "hostId") VALUES ($1, $2)"#,
+        &[monitor, host],
+    )
+    .await?;
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": {
+                "id": "step-1",
+                "monitorCriteria": { "_type": "MonitorCriteria", "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                            "id": "offline",
+                            "name": "Offline",
+                            "createIncidents": true,
+                            "incidents": [{
+                                "id": "incident-1",
+                                "title": "Checkout API is down",
+                                "incidentSeverityId": { "_type": "ObjectID", "value": severity.to_string() },
+                                "onCallPolicyIds": [{ "_type": "ObjectID", "value": project.policy.to_string() }]
+                            }]
+                        }
+                    }]
+                } }
+            }
+        }] }
+    });
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $1 WHERE "_id" = $2"#)
+        .bind(steps)
+        .bind(monitor)
+        .execute(&project.pool)
+        .await?;
     let (code, answer) = project.get("/setup-health?refresh=true").await?;
-    assert_eq!(code, StatusCode::BAD_REQUEST);
-    assert_eq!(answer, refusal(NOT_SERVED_INHERITED_RESOURCES));
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    let not_emailed: Vec<&Value> = answer["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|finding| finding["check"] == json!("owner_not_emailed"))
+        .collect();
+    assert_eq!(not_emailed.len(), 1, "{answer}");
+    assert_eq!(
+        not_emailed[0]["subject"],
+        json!("owner_rule_not_in_project"),
+        "{answer}"
+    );
+    assert_eq!(
+        not_emailed[0]["record"]["id"],
+        json!(rule.to_string()),
+        "{answer}"
+    );
     let (code, summary) = project.get("/setup-health/summary").await?;
-    assert_eq!(code, StatusCode::BAD_REQUEST);
-    assert_eq!(summary, refusal(NOT_SERVED_INHERITED_RESOURCES));
+    assert_eq!(code, StatusCode::OK, "{summary}");
     for uri in [
         format!("/setup-health/record?kind=Monitor&id={monitor}"),
         format!(
@@ -492,23 +573,9 @@ async fn a_monitors_chain_is_checked_and_an_answer_an_inherited_resource_would_c
         ),
     ] {
         let (code, answer) = project.get(&uri).await?;
-        assert_eq!(code, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(answer, refusal(NOT_SERVED_INHERITED_RESOURCES), "{uri}");
+        assert_eq!(code, StatusCode::OK, "{uri}: {answer}");
     }
-    // A record whose findings no monitor's incidents or alerts bear on is answered.
-    let (code, page) = project
-        .get(&format!(
-            "/setup-health/record?kind=OnCallDutyPolicySchedule&id={}",
-            project.schedule
-        ))
-        .await?;
-    assert_eq!(code, StatusCode::OK, "{page}");
-    assert_eq!(
-        checks(&page, "findings"),
-        vec!["schedule_has_nobody_on_call"]
-    );
-
-    // A manual monitor opens nothing by itself: there is no chain to leave anything out of.
+    // A manual monitor opens nothing by itself: it has no chain, and its owners are nobody's.
     exec(
         &project.pool,
         r#"UPDATE "Monitor" SET "monitorType" = 'Manual' WHERE "_id" = $1"#,
@@ -518,6 +585,10 @@ async fn a_monitors_chain_is_checked_and_an_answer_an_inherited_resource_would_c
     let (code, answer) = project.get("/setup-health?refresh=true").await?;
     assert_eq!(code, StatusCode::OK, "{answer}");
     assert_eq!(answer["monitorCount"], json!(0));
+    assert!(
+        !checks(&answer, "findings").contains(&"owner_not_emailed".to_string()),
+        "{answer}"
+    );
     let (code, page) = project
         .get(&format!("/setup-health/record?kind=Monitor&id={monitor}"))
         .await?;

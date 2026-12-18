@@ -12,8 +12,15 @@
 //! `WorkflowStepTrace` shape the dashboard reads (`StepTrace.ts`) and the
 //! resume state in its own shape. This engine logs a step's own lines and its
 //! failure, and keeps traces and resume state in the shapes in `types.rs`.
-//! Node's `failOnUnresolvedReferences` (a run that fails on a reference that
-//! does not resolve) is not ported either.
+//!
+//! A `{{...}}` reference in a step's setting that resolves to nothing is left
+//! as literal text, as in Node, and said out loud: a "Warning:" line in the
+//! run's log, and a warning on the step naming the setting and the reference,
+//! which marks the setting Did not resolve in the Steps view. A run started
+//! with `failOnUnresolvedReferences` fails that step instead
+//! (`RunWorkflow.logUnresolvedReferences`). The warning names the setting by
+//! its id where Node named it by its title, which needs the component
+//! catalogue this server does not have.
 
 use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
@@ -29,14 +36,14 @@ use crate::redaction::{
 };
 use crate::run_records::RunRecordRead;
 use crate::template::{
-    refresh_referenced_oauth_variables, EmptyValueOptions, OAuth2TokenRefresher, StorageMap,
-    TemplateEngine, UnreadableJsonArgument,
+    refresh_referenced_oauth_variables, unresolved_references, EmptyValueOptions,
+    OAuth2TokenRefresher, StorageMap, TemplateEngine, UnreadableJsonArgument,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
-    WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS,
-    WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry,
+    WorkflowStepTraceWarning, WorkflowVariable, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
+    DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -1416,14 +1423,39 @@ impl WorkflowEngine {
             let mut resolved_args = Map::new();
             let mut empty_opts = EmptyValueOptions::default();
             let mut unreadable_argument = None;
+            // What is noticed about the step as its settings are filled in, kept for its
+            // trace entry (`currentStepWarnings`).
+            let mut step_warnings: Vec<WorkflowStepTraceWarning> = Vec::new();
             for (arg_id, raw_val) in configured_args {
                 let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
-                match TemplateEngine::render_value(
+                let rendered = TemplateEngine::render_value(
                     &storage_obj,
                     raw_val,
                     is_json_arg,
                     Some(&mut empty_opts),
-                ) {
+                );
+                // `logUnresolvedReferences`: a reference that went in and came out unchanged
+                // was left as literal text, which the run says out loud - in its log and on
+                // the step - and which fails the step when the run asked for that.
+                let filled = match &rendered {
+                    Ok(value) => value.clone(),
+                    Err(unreadable) => Value::String(unreadable.text.clone()),
+                };
+                let unresolved = unresolved_references(raw_val, &filled);
+                if !unresolved.is_empty() {
+                    let message = unresolved_references_message(&unresolved, arg_id);
+                    raw_logs.push(format!("Warning: {message}"));
+                    step_warnings.push(WorkflowStepTraceWarning {
+                        message: message.clone(),
+                        argument_id: Some(arg_id.clone()),
+                        unresolved_references: unresolved,
+                    });
+                    if req.fail_on_unresolved_references {
+                        unreadable_argument = Some(message);
+                        break;
+                    }
+                }
+                match rendered {
                     Ok(interpolated) => {
                         resolved_args.insert(arg_id.clone(), interpolated);
                     }
@@ -1451,7 +1483,7 @@ impl WorkflowEngine {
                     execute_port: String::new(),
                     arguments: json!({}),
                     return_values: json!({}),
-                    warnings: Vec::new(),
+                    warnings: redact_warnings(&step_warnings, &all_redaction_texts),
                     error_message: Some(redact_secrets_from_string(&message, &all_redaction_texts)),
                     finished_at: Utc::now(),
                 });
@@ -1654,16 +1686,11 @@ impl WorkflowEngine {
                             execute_port: outcome.execute_port.clone(),
                             arguments: redacted_args,
                             return_values: redacted_rv,
-                            warnings: empty_opts
-                                .recorded_empty_paths
-                                .iter()
-                                .map(|p| {
-                                    redact_secrets_from_string(
-                                        &format!("Empty value: {p}"),
-                                        &all_redaction_texts,
-                                    )
-                                })
-                                .collect(),
+                            warnings: step_warnings_with_empty_values(
+                                &step_warnings,
+                                &empty_opts.recorded_empty_paths,
+                                &all_redaction_texts,
+                            ),
                             error_message: None,
                             finished_at: Utc::now(),
                         });
@@ -1704,6 +1731,9 @@ impl WorkflowEngine {
                                     started_by_user_id: log_record.started_by_user_id.clone(),
                                     caller_run_as: req.caller_run_as.clone(),
                                     timeout_ms: req.timeout_ms,
+                                    // Node's resume job carries no failOnUnresolvedReferences
+                                    // (`addResumeJobToQueue`): the steps after a wait warn.
+                                    fail_on_unresolved_references: false,
                                 },
                                 delay_ms: suspend_ms,
                                 idempotency_key: Some(format!(
@@ -1736,16 +1766,11 @@ impl WorkflowEngine {
                         execute_port: outcome.execute_port.clone(),
                         arguments: redacted_args,
                         return_values: redacted_rv,
-                        warnings: empty_opts
-                            .recorded_empty_paths
-                            .iter()
-                            .map(|p| {
-                                redact_secrets_from_string(
-                                    &format!("Empty value: {p}"),
-                                    &all_redaction_texts,
-                                )
-                            })
-                            .collect(),
+                        warnings: step_warnings_with_empty_values(
+                            &step_warnings,
+                            &empty_opts.recorded_empty_paths,
+                            &all_redaction_texts,
+                        ),
                         error_message: error_msg.clone(),
                         finished_at: Utc::now(),
                     });
@@ -1766,7 +1791,7 @@ impl WorkflowEngine {
                             &all_redaction_texts,
                         ),
                         return_values: json!({ "error": redacted_err }),
-                        warnings: Vec::new(),
+                        warnings: redact_warnings(&step_warnings, &all_redaction_texts),
                         error_message: Some(redacted_err),
                         finished_at: Utc::now(),
                     });
@@ -1869,6 +1894,7 @@ impl WorkflowEngine {
                     started_by_user_id: None,
                     caller_run_as: None,
                     timeout_ms: None,
+                    fail_on_unresolved_references: false,
                 },
                 delay_ms: 0,
                 idempotency_key: Some(format!(
@@ -1937,6 +1963,53 @@ fn timed_out_lines(timeout_ms: u64) -> [String; 2] {
 
 /// Why a JSON, Query or Select argument stopped the run, in Node's words: a
 /// sensitive one without its text.
+/// What the run says about references in setting `arg_id` that were left as
+/// literal text (`logUnresolvedReferences`'s warning). The setting is named by
+/// its id: this server has no component catalogue to read its title from.
+fn unresolved_references_message(unresolved: &[String], arg_id: &str) -> String {
+    format!(
+        "{} in \"{arg_id}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
+        unresolved.join(", ")
+    )
+}
+
+/// `redactTraceWarning`, of each warning: its sentence and its references with
+/// the run's secrets taken out.
+fn redact_warnings(
+    warnings: &[WorkflowStepTraceWarning],
+    redaction_texts: &[String],
+) -> Vec<WorkflowStepTraceWarning> {
+    warnings
+        .iter()
+        .map(|warning| WorkflowStepTraceWarning {
+            message: redact_secrets_from_string(&warning.message, redaction_texts),
+            argument_id: warning.argument_id.clone(),
+            unresolved_references: warning
+                .unresolved_references
+                .iter()
+                .map(|reference| redact_secrets_from_string(reference, redaction_texts))
+                .collect(),
+        })
+        .collect()
+}
+
+/// A step's warnings for its trace entry: what was noticed as its settings were
+/// filled in, then each value that came through empty.
+fn step_warnings_with_empty_values(
+    warnings: &[WorkflowStepTraceWarning],
+    empty_paths: &[String],
+    redaction_texts: &[String],
+) -> Vec<WorkflowStepTraceWarning> {
+    let mut all = redact_warnings(warnings, redaction_texts);
+    all.extend(empty_paths.iter().map(|path| {
+        WorkflowStepTraceWarning::saying(redact_secrets_from_string(
+            &format!("Empty value: {path}"),
+            redaction_texts,
+        ))
+    }));
+    all
+}
+
 fn unreadable_argument_message(
     arg_id: &str,
     is_sensitive: bool,

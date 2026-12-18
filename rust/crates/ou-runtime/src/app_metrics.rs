@@ -1537,28 +1537,23 @@ pub mod telemetry_ingest {
         &USER_VAULT_WRITE_COUNT,
     ];
 
-    /// Those this release does not record yet: the requests and batches refused, the
-    /// write-ahead log's own gauges, and the addresses and users kept for Security Events.
-    pub static NOT_RECORDED: [&Metric; 7] = [
-        &REJECTED_COUNT,
-        &FANIN_BUFFERED_ROWS,
-        &FANIN_PENDING_BYTES,
-        &FANIN_ACTIVE_INSERTS,
-        &FANIN_CAPACITY_WAITERS,
-        &ADDRESS_VAULT_WRITE_COUNT,
-        &USER_VAULT_WRITE_COUNT,
-    ];
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
-    /// Those of Node's queue, which a Rust server does not have: it decodes each payload while
-    /// it answers its request, and keeps none waiting in a queue (Node's `TelemetryBodyStore`
-    /// and `TelemetryDecodeByteBudget`).
-    pub static NO_COUNTERPART: [&Metric; 6] = [
+    /// Those of what a Rust server does not have: Node's queue (it decodes each payload while it
+    /// answers its request, and keeps none waiting, Node's `TelemetryBodyStore` and
+    /// `TelemetryDecodeByteBudget`); a write held for room in the buffer (it refuses one when the
+    /// buffer is full); and Security Events' vaults (it keeps no address or user a scrub rule hid).
+    pub static NO_COUNTERPART: [&Metric; 9] = [
         &BODY_STORE_OPERATION_COUNT,
         &BODY_STORE_OPERATION_DURATION,
         &BODY_STORE_BYTES,
         &DECODE_BUDGET_WAIT_DURATION,
         &DECODE_BUDGET_INFLIGHT_BYTES,
         &DECODE_BUDGET_WAITING,
+        &FANIN_CAPACITY_WAITERS,
+        &ADDRESS_VAULT_WRITE_COUNT,
+        &USER_VAULT_WRITE_COUNT,
     ];
 
     /// The signal and surface a route's requests are counted under (Node's
@@ -1610,6 +1605,20 @@ pub mod telemetry_ingest {
     pub fn record_request(route: IngestRoute, outcome: &str, duration_ms: f64, payload_bytes: u64) {
         record_payload(route, payload_bytes);
         record_answer(route, outcome, duration_ms, &[]);
+    }
+
+    /// Counts one request or batch refused, shed or dropped before it was stored
+    /// (`telemetry.ingest.rejected.count`), by its `signal` (`all` for a refusal of its key,
+    /// which every signal shares), the `surface` it came by and Node's `reason`.
+    pub fn count_rejected(signal: &str, surface: &str, reason: &str) {
+        REJECTED_COUNT.add(
+            1.0,
+            &[
+                ("telemetry.signal", signal),
+                ("telemetry.surface", surface),
+                ("reason", reason),
+            ],
+        );
     }
 
     /// Counts and times one request by `outcome`, with any `more` attributes it is counted
