@@ -303,11 +303,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
-    partial(
-        "IncidentOwner:SendUnresolvedReminderNotification",
-        14950,
-        "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
-    ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
         14514,
