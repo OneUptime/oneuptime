@@ -1021,6 +1021,33 @@ pub async fn authenticate_telemetry_token(
     token: Option<&str>,
     surface: TelemetryIngestSurface,
 ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
+    let policy = check_telemetry_token(store, headers, token, surface).await?;
+
+    // A key held to a ceiling, by its own or by its type, counts the request
+    // against it; one over it is told how long to wait.
+    if let Some(limit) = policy.effective_rpm_limit(surface) {
+        let limiter = store.rate_limiter();
+        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
+        {
+            return Err(AuthRefusal::rate_limited(retry_after_seconds));
+        }
+    }
+
+    note_taken_key(&policy.id);
+    Ok(policy)
+}
+
+/// [`authenticate_telemetry_token`] without counting the request against the key's ceiling: the
+/// key read and refused as Node refuses it - missing or unknown, switched off, expired, of a type
+/// that may not write here or sent from where it may not be - for a route that checks its
+/// caller's key before it reads a byte of the body (`RequestBodyAfterAuthentication`), and then
+/// authenticates again, counting, once it reads it.
+pub async fn check_telemetry_token(
+    store: &dyn TelemetryKeyStore,
+    headers: &HeaderMap,
+    token: Option<&str>,
+    surface: TelemetryIngestSurface,
+) -> Result<TelemetryKeyPolicy, AuthRefusal> {
     let raw = token.unwrap_or("");
     if raw.is_empty() {
         return Err(AuthRefusal::guard(
@@ -1074,18 +1101,6 @@ pub async fn authenticate_telemetry_token(
             }
         }
     }
-
-    // A key held to a ceiling, by its own or by its type, counts the request
-    // against it; one over it is told how long to wait.
-    if let Some(limit) = policy.effective_rpm_limit(surface) {
-        let limiter = store.rate_limiter();
-        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
-        {
-            return Err(AuthRefusal::rate_limited(retry_after_seconds));
-        }
-    }
-
-    note_taken_key(&policy.id);
     Ok(policy)
 }
 

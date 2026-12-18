@@ -2201,3 +2201,98 @@ async fn sentry_envelope_and_store_materialize_and_update_telemetry_exception_in
     assert_eq!(last_rel2.as_deref(), Some("shop@1.0.1"));
     Ok(())
 }
+
+/// A compatible route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`): with no key, a key nobody holds or a key switched off, the
+/// request is refused in the guard's words while its body - here larger than any route takes - is
+/// still unread, and Datadog's root `/api/v2/logs` without `DD-API-KEY` is not found; with the
+/// project's key the route reads the body, and refuses it as too large.
+#[tokio::test]
+async fn a_compatible_route_reads_no_body_before_its_key_is_accepted() -> TestResult {
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-open", "proj-1", "open-key"));
+    let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
+    off.enabled = false;
+    store.upsert_key(off);
+    let app = compatible::router(state);
+    // More than the 64 MiB a compatible route reads: read, it is refused as too large.
+    let oversized = bytes::Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
+    let sentry_auth = |key: &str| format!("Sentry sentry_version=7, sentry_key={key}");
+    let basic = |key: &str| format!("Basic {}", BASE64_STD.encode(format!("user:{key}")));
+    let routes: Vec<(&str, Box<dyn Fn(&str) -> (String, String)>)> = vec![
+        (
+            "/loki/api/v1/push",
+            Box::new(move |key| ("authorization".into(), format!("Bearer {key}"))),
+        ),
+        (
+            "/telemetry/prometheus/api/v1/write",
+            Box::new(move |key| ("authorization".into(), basic(key))),
+        ),
+        (
+            "/services/collector/event",
+            Box::new(move |key| ("authorization".into(), format!("Splunk {key}"))),
+        ),
+        (
+            "/datadog/api/v2/logs",
+            Box::new(move |key| ("dd-api-key".into(), key.to_string())),
+        ),
+        (
+            "/api/v2/logs",
+            Box::new(move |key| ("dd-api-key".into(), key.to_string())),
+        ),
+        (
+            "/datadog/v0.4/traces",
+            Box::new(move |key| ("authorization".into(), format!("Bearer {key}"))),
+        ),
+        (
+            "/sentry/api/7/envelope",
+            Box::new(move |key| ("x-sentry-auth".into(), sentry_auth(key))),
+        ),
+    ];
+    for (path, credential) in &routes {
+        let cases: [(Option<&str>, StatusCode, &str); 4] = [
+            (None, StatusCode::UNAUTHORIZED, MISSING),
+            (
+                Some("nobody-holds-this-key"),
+                StatusCode::UNAUTHORIZED,
+                INVALID,
+            ),
+            (Some("off-key"), StatusCode::UNPROCESSABLE_ENTITY, DISABLED),
+            (Some("open-key"), StatusCode::PAYLOAD_TOO_LARGE, ""),
+        ];
+        for (key, status, message) in cases {
+            let mut req = Request::builder().method(Method::POST).uri(*path);
+            if let Some(key) = key {
+                let (name, value) = credential(key);
+                req = req.header(name, value);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(oversized.clone()))?)
+                .await?;
+            let got = resp.status();
+            let body = resp.into_body().collect().await?.to_bytes();
+            // Datadog's root route is Datadog's only with its key header.
+            let (status, message) = if *path == "/api/v2/logs" && key.is_none() {
+                (StatusCode::NOT_FOUND, "")
+            } else {
+                (status, message)
+            };
+            assert_eq!(
+                got,
+                status,
+                "{path} {key:?}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            if !message.is_empty() {
+                let answer: Value = serde_json::from_slice(&body)?;
+                assert_eq!(answer["message"], message, "{path} {key:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+const MISSING: &str = ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE;
+const INVALID: &str = ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE;
+const DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
