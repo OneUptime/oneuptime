@@ -42,6 +42,7 @@ use crate::exception_store::{
 use crate::host_readings::{
     run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
 };
+use crate::ingest_refusals::count_switched_off;
 use crate::inventory::openstack::events::{EventBuffer, EventRecorder};
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
@@ -1704,8 +1705,9 @@ async fn handle_otlp_post(
     body: Body,
 ) -> Response {
     // 0. TelemetryIngestionDisabled short-circuit -> 200 {}, given before Node's metrics were
-    // mounted, so not counted as a request taken in.
+    // mounted, so not counted as a request taken in, but as one refused.
     if svc.switch.is_disabled() {
+        count_switched_off();
         let mut response = build_response(
             StatusCode::OK,
             "application/json",
@@ -1747,13 +1749,17 @@ async fn handle_otlp_post(
 
     // Step 11b: Reject oversized declared Content-Length BEFORE reading body (413)
     if let Err(err) = check_content_length_header(&headers, svc.max_wire_bytes) {
+        count_too_large(signal, &err);
         return decompress_error_response(&err);
     }
 
     // Step 11c: Stream body with hard wire byte ceiling
     let wire_bytes = match read_body_bounded(body, svc.max_wire_bytes).await {
         Ok(b) => b,
-        Err(err) => return decompress_error_response(&err),
+        Err(err) => {
+            count_too_large(signal, &err);
+            return decompress_error_response(&err);
+        }
     };
 
     // Step 11d: Decompress under 64 MiB output cap + zstd windowLog 24 cap
@@ -1770,6 +1776,7 @@ async fn handle_otlp_post(
     // Step 12: Ingestion budget hierarchy (project total -> project per-signal -> key per-signal)
     let authorized = match authorize_budget_after_body(
         &authorized,
+        surface,
         signal,
         decompressed.len() as u64,
         svc.budget_gate.as_ref(),
@@ -1906,6 +1913,14 @@ async fn read_body_bounded(mut body: Body, max_bytes: usize) -> Result<Vec<u8>, 
         }
     }
     Ok(out)
+}
+
+/// Counts a body over OTLP's size cap, refused before it was read whole
+/// (`OpenTelemetryRequestMiddleware`'s `payload_too_large`).
+fn count_too_large(signal: BudgetSignal, err: &DecompressError) {
+    if matches!(err, DecompressError::WirePayloadTooLarge { .. }) {
+        telemetry_ingest::count_rejected(signal.slug(), "otlp", "payload_too_large");
+    }
 }
 
 fn decompress_error_response(err: &DecompressError) -> Response {

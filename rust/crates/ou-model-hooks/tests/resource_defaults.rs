@@ -11,7 +11,11 @@ use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy, UserPermission,
 };
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::{
+    register_model_hooks, InvitationCount, InvitationDecision, ModelHookDeps,
+    PrivateUserInvitation, PrivateUserInvitations, PrivateUserInvitationsRelay,
+    PrivateUserResource,
+};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -2203,5 +2207,257 @@ async fn an_owners_edit_of_a_workspace_notification_rule_clears_its_broken_state
                 .to_string()
         ))
     );
+    Ok(())
+}
+
+/// What the private users' hooks asked of the invitations: each decision, each count given
+/// back, each invitation sent.
+#[derive(Default)]
+struct RecordedInvitations {
+    decided: parking_lot::Mutex<Vec<(PrivateUserResource, String, String, String)>>,
+    given_back: parking_lot::Mutex<Vec<String>>,
+    sent: parking_lot::Mutex<Vec<PrivateUserInvitation>>,
+    refuses: std::sync::atomic::AtomicBool,
+    already_sent: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl PrivateUserInvitations for RecordedInvitations {
+    async fn decide(
+        &self,
+        kind: PrivateUserResource,
+        project_id: &str,
+        resource_id: &str,
+        email: &str,
+    ) -> Result<InvitationDecision, DbError> {
+        self.decided.lock().push((
+            kind,
+            project_id.to_string(),
+            resource_id.to_string(),
+            email.to_string(),
+        ));
+        if self.refuses.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(DbError::TooManyRequests(
+                "Too many invitations were sent to ana@acme.test in the last hour. Please try again later.".to_string(),
+            ));
+        }
+        if self.already_sent.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(InvitationDecision::AlreadySent);
+        }
+        Ok(InvitationDecision::Send(InvitationCount(Box::new(()))))
+    }
+
+    async fn give_back(
+        &self,
+        _kind: PrivateUserResource,
+        resource_id: &str,
+        _count: InvitationCount,
+    ) {
+        self.given_back.lock().push(resource_id.to_string());
+    }
+
+    async fn send(&self, invitation: PrivateUserInvitation) {
+        self.sent.lock().push(invitation);
+    }
+}
+
+/// A private user the team adds to a status page, a dashboard or a form is sent an invitation
+/// with the link they are written with (Node's `PrivateUserServiceBase` and
+/// `StatusPagePrivateUserService`): counted in the resource's project for the address before the
+/// user is written, sent once it is, its token the one whose hash the user's reset link holds. A
+/// user single sign-on adds is sent none, nor one of a resource that takes only single sign-on;
+/// an invitation the counts refuse refuses the create, with
+/// nothing written; one a status page sent the address within the hour is not sent again, and the
+/// user is written with no link.
+#[tokio::test]
+async fn a_private_user_the_team_adds_is_sent_an_invitation_with_the_link_it_is_written_with(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let recorded = Arc::new(RecordedInvitations::default());
+    let invitations = PrivateUserInvitationsRelay::new();
+    assert!(invitations.fill(Arc::clone(&recorded) as Arc<dyn PrivateUserInvitations>));
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_private_user_invitations(invitations);
+    register_model_hooks(&mut hooks, &deps)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..Default::default()
+        },
+    );
+    let root = InteractionProps::root();
+    let create = |table: &str, data: Value| {
+        let svc = &svc;
+        let root = &root;
+        let table = table.to_string();
+        async move {
+            let table = find_table(&table).ok_or("table")?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                svc.create(table, obj(data)?, root, Vec::new())
+                    .await?
+                    .record,
+            )
+        }
+    };
+    let id_of = |row: &Map<String, Value>| row["_id"].as_str().unwrap_or_default().to_string();
+
+    let project = create("Project", json!({ "name": "Invitations" })).await?;
+    let project_id = id_of(&project);
+    let status_page = create(
+        "StatusPage",
+        json!({ "projectId": project_id, "name": "Acme Status" }),
+    )
+    .await?;
+    let dashboard = create(
+        "Dashboard",
+        json!({ "projectId": project_id, "name": "Ops Board" }),
+    )
+    .await?;
+    let form = create(
+        "Form",
+        json!({ "projectId": project_id, "name": "Ops Form" }),
+    )
+    .await?;
+
+    let secret = svc.encryption_secret().to_string();
+    for (table, parent_key, parent, kind) in [
+        (
+            "StatusPagePrivateUser",
+            "statusPageId",
+            id_of(&status_page),
+            PrivateUserResource::StatusPage,
+        ),
+        (
+            "DashboardPrivateUser",
+            "dashboardId",
+            id_of(&dashboard),
+            PrivateUserResource::Dashboard,
+        ),
+        (
+            "FormPrivateUser",
+            "formId",
+            id_of(&form),
+            PrivateUserResource::Form,
+        ),
+    ] {
+        let user = create(
+            table,
+            json!({ "projectId": project_id, parent_key: parent, "email": "Ana@Acme.TEST" }),
+        )
+        .await?;
+        // Sent once the user is written: wait for the invitation the hook handed on.
+        let mut sent = None;
+        for _ in 0..50 {
+            sent = recorded
+                .sent
+                .lock()
+                .iter()
+                .find(|invitation| invitation.kind == kind)
+                .cloned();
+            if sent.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let sent = sent.ok_or("no invitation was sent")?;
+        assert_eq!(sent.resource_id, parent, "{table}");
+        assert_eq!(sent.email, "ana@acme.test", "{table}");
+        assert_eq!(
+            user["resetPasswordToken"].as_str(),
+            Some(ou_crypto::legacy_hash_bare(&sent.token, &secret).as_str()),
+            "{table}: the invitation's link is the user's reset link"
+        );
+        assert!(recorded
+            .decided
+            .lock()
+            .iter()
+            .any(|(decided, project, resource, email)| {
+                *decided == kind
+                    && project == &project_id
+                    && resource == &parent
+                    && email == "ana@acme.test"
+            }));
+    }
+
+    // A user single sign-on adds is sent none, and counted for none.
+    let decided_before = recorded.decided.lock().len();
+    create(
+        "DashboardPrivateUser",
+        json!({ "projectId": project_id, "dashboardId": id_of(&dashboard), "email": "sso@acme.test", "isSsoUser": true }),
+    )
+    .await?;
+    assert_eq!(recorded.decided.lock().len(), decided_before);
+
+    // Nor is one of a dashboard that takes only single sign-on.
+    let sso_only = create(
+        "Dashboard",
+        json!({ "projectId": project_id, "name": "SSO Board" }),
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "Dashboard" SET "requireSsoForLogin" = true WHERE "_id" = $1::uuid"#)
+        .bind(id_of(&sso_only))
+        .execute(&pool)
+        .await?;
+    create(
+        "DashboardPrivateUser",
+        json!({ "projectId": project_id, "dashboardId": id_of(&sso_only), "email": "dee@acme.test" }),
+    )
+    .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(recorded.decided.lock().len(), decided_before);
+    assert!(!recorded
+        .sent
+        .lock()
+        .iter()
+        .any(|invitation| invitation.email == "dee@acme.test"));
+
+    // An invitation the counts refuse refuses the create, before anything is written.
+    recorded
+        .refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = svc
+        .create(
+            find_table("FormPrivateUser").ok_or("FormPrivateUser")?,
+            obj(
+                json!({ "projectId": project_id, "formId": id_of(&form), "email": "bo@acme.test" }),
+            )?,
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(DbError::TooManyRequests(ref message)) if message.starts_with("Too many invitations")),
+        "{refused:?}"
+    );
+    let written: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "FormPrivateUser" WHERE "email" = 'bo@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(written, 0);
+    recorded
+        .refuses
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // A status page that emailed the address within the hour: written, with no link, none sent.
+    recorded
+        .already_sent
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let sent_before = recorded.sent.lock().len();
+    let again = create(
+        "StatusPagePrivateUser",
+        json!({ "projectId": project_id, "statusPageId": id_of(&status_page), "email": "cy@acme.test" }),
+    )
+    .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(recorded.sent.lock().len(), sent_before);
+    assert!(again
+        .get("resetPasswordToken")
+        .is_none_or(|token| token.is_null() || token.as_str() == Some("")));
     Ok(())
 }

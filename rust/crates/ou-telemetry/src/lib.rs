@@ -23,6 +23,7 @@ pub mod exception_split_heal;
 pub mod exception_store;
 pub mod host_readings;
 pub mod ingest_attribution;
+pub mod ingest_refusals;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;

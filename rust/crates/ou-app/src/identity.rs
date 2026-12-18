@@ -19,6 +19,7 @@ use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHttpFetcher};
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::router::{build_identity_router, IdentityAppState};
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
@@ -196,6 +197,15 @@ where
     if let Some(licensing) = licensing {
         state = state.with_seat_limit_checker(Arc::new(EnterpriseSeatLimitAdapter(licensing)));
     }
+    // A new private user's invitation, sent and counted as the routes send a private user's links.
+    context.database.private_user_invitations().fill(Arc::new(
+        IdentityPrivateUserInvitations::new(
+            Arc::clone(&state.store),
+            Arc::clone(&state.challenges),
+            Arc::clone(&state.mailer),
+            Arc::clone(&state.message_limits),
+        ),
+    ));
     Ok(build_identity_router(Arc::new(state)))
 }
 
