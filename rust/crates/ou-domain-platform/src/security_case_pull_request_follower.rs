@@ -217,39 +217,40 @@ impl SecurityCasePullRequestFollower {
 
         // `updateColumnsByIdWithoutHooks`: when it was followed, and what changed with
         // `updatedAt`; with nothing changed `updatedAt` stays as it was.
-        let written = match &read_now {
-            Some(read) => {
-                let merged = read.state == PullRequestState::Merged;
-                let merge_commit = read
-                    .merge_commit_sha
-                    .as_deref()
-                    .filter(|sha| merged && !sha.is_empty());
-                sqlx::query(
-                    r#"UPDATE "SecurityCasePullRequest"
+        let written =
+            match &read_now {
+                Some(read) => {
+                    let merged = read.state == PullRequestState::Merged;
+                    let merge_commit = read
+                        .merge_commit_sha
+                        .as_deref()
+                        .filter(|sha| merged && !sha.is_empty());
+                    sqlx::query(
+                        r#"UPDATE "SecurityCasePullRequest"
                        SET "pullRequestState" = $2,
                            "mergedAt" = CASE WHEN $3 THEN $4 ELSE "mergedAt" END,
                            "mergeCommitSha" = COALESCE($5, "mergeCommitSha"),
                            "followedAt" = $6,
                            "updatedAt" = $6
                        WHERE "_id" = $1"#,
-                )
-                .bind(link.id)
-                .bind(read.state.as_str())
-                .bind(merged)
-                .bind(read.merged_at.unwrap_or(now))
-                .bind(merge_commit)
-                .bind(now)
-                .execute(&self.pool)
-                .await
-            }
-            None => {
-                sqlx::query(r#"UPDATE "SecurityCasePullRequest" SET "followedAt" = $2 WHERE "_id" = $1"#)
+                    )
                     .bind(link.id)
+                    .bind(read.state.as_str())
+                    .bind(merged)
+                    .bind(read.merged_at.unwrap_or(now))
+                    .bind(merge_commit)
                     .bind(now)
                     .execute(&self.pool)
                     .await
-            }
-        };
+                }
+                None => sqlx::query(
+                    r#"UPDATE "SecurityCasePullRequest" SET "followedAt" = $2 WHERE "_id" = $1"#,
+                )
+                .bind(link.id)
+                .bind(now)
+                .execute(&self.pool)
+                .await,
+            };
         if let Err(error) = written {
             tracing::error!(
                 "LinkedPullRequestFollower: could not write what it found of security case pull request {}: {error}",

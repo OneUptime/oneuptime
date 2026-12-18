@@ -344,7 +344,13 @@ async fn an_open_link_is_followed_to_its_merge_or_close_and_its_case_hears_of_it
     for unchanged in [still_open, unreadable, repository_gone] {
         assert_eq!(
             project.row(unchanged).await?,
-            (Some("open".to_string()), None, None, Some(now), written_at()),
+            (
+                Some("open".to_string()),
+                None,
+                None,
+                Some(now),
+                written_at()
+            ),
             "{unchanged}"
         );
     }
@@ -478,13 +484,21 @@ async fn the_job_runs_with_the_follower_and_leaves_the_rest_when_its_time_is_up(
     let spec = find_job_spec(FOLLOW_LINKED_PULL_REQUESTS_JOB, false).ok_or("in the catalog")?;
     // Without the follower a server composes, the job is neither scheduled nor taken.
     assert!(!registry.runs(spec));
-    registry.register_job(FOLLOW_LINKED_PULL_REQUESTS_JOB, Arc::new(project.follower()));
+    registry.register_job(
+        FOLLOW_LINKED_PULL_REQUESTS_JOB,
+        Arc::new(project.follower()),
+    );
     assert!(registry.runs(spec));
 
     // A run whose time is up follows nothing more.
     let ended = JobDeadline::none();
     ended.end(DeadlineReason::Timeout("ten minutes".to_string()));
-    let ctx = WorkerJobContext::new(FOLLOW_LINKED_PULL_REQUESTS_JOB, spec.queue, json!({}), ended);
+    let ctx = WorkerJobContext::new(
+        FOLLOW_LINKED_PULL_REQUESTS_JOB,
+        spec.queue,
+        json!({}),
+        ended,
+    );
     let result = registry.resolve(spec).execute(spec, &ctx).await?;
     assert_eq!(result.records_processed, 0);
     assert!(project.hosts.asked().is_empty());
