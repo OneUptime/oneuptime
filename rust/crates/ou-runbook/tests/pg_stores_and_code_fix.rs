@@ -1840,7 +1840,7 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
         Method::POST,
         "/resource-ai-agent-ingest/register",
         &[("x-oneuptime-token", &ouca_key)],
-        json!({ "resourceType": "CloudAccount", "resourceIdentifier": "123456789012" }),
+        json!({ "resourceType": "AwsAccount", "resourceIdentifier": "123456789012" }),
     )
     .await?;
     assert_eq!(st_cloud, StatusCode::OK, "ouca reg failed: {cloud_reg}");

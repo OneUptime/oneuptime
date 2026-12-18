@@ -714,7 +714,11 @@ pub async fn connect_valkey(
         )
         .await;
         let error = match attempt {
-            Ok(Ok(backend)) => return Ok(backend),
+            Ok(Ok(backend)) => {
+                // The server's one connection: Node's `primary` client.
+                backend.record_connection_metrics("primary");
+                return Ok(backend);
+            }
             Ok(Err(error)) => error.to_string(),
             Err(_) => "it did not answer".to_string(),
         };

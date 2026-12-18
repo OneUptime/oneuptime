@@ -23,7 +23,7 @@ pub struct LabelJoin {
 
 impl LabelJoin {
     /// `None` for a model that carries no labels.
-    pub(crate) fn of(table: &PgTableDescriptor) -> Option<Self> {
+    pub fn of(table: &PgTableDescriptor) -> Option<Self> {
         let (join_table, source_fk, target_fk) = label_join_of(table)?;
         Some(Self {
             join_table,

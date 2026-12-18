@@ -1096,10 +1096,7 @@ describe("Metrics' AI section", () => {
     expect(find!.description).toBe(
       "Every hour OneUptime looks for metrics to improve and metrics that are missing, and files them in Insights. Changes no code.",
     );
-    // The server's scan does not look through metrics yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look for metrics to improve or missing metrics yet.",
-    );
+    expect(find!.note).toBeUndefined();
 
     expect(improve!.column).toBe("enableAutomaticMetricRemediation");
     expect(improve!.title).toBe(
