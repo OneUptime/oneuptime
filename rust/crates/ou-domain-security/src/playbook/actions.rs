@@ -3,7 +3,8 @@
 //!
 //! This server takes the steps that change the case - assign it, set its priority or status, add
 //! a note, labels or tasks - those that look into it ([`super::investigate`]: threat intel, entity
-//! activity), the ones that escalate it ([`super::escalate`]: a page, an incident), the steps that tell
+//! activity), the ones that escalate it ([`super::escalate`]: a page, an incident), a status page
+//! announcement ([`super::respond`]), the steps that tell
 //! people ([`super::notify`]: email, Slack and Microsoft Teams), those that hand the case on
 //! ([`super::automate`]: a webhook, a workflow), and the Stop step ([`super::engine`]). Any other
 //! step fails, saying this server does not take it yet, and stops the run unless it carries on
@@ -53,6 +54,7 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::LookUpEntityActivity
             | PlaybookAction::PageOnCall
             | PlaybookAction::DeclareIncident
+            | PlaybookAction::PostStatusPageAnnouncement
             | PlaybookAction::EmailPeople
             | PlaybookAction::PostToSlack
             | PlaybookAction::PostToMicrosoftTeams
@@ -288,6 +290,7 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         PlaybookAction::LookUpEntityActivity => context.look_up_entity_activity().await,
         PlaybookAction::PageOnCall => context.page_on_call().await,
         PlaybookAction::DeclareIncident => context.declare_incident().await,
+        PlaybookAction::PostStatusPageAnnouncement => context.post_status_page_announcement().await,
         PlaybookAction::EmailPeople => context.email_people().await,
         PlaybookAction::PostToSlack => context.post_to_channel(WorkspaceType::Slack).await,
         PlaybookAction::PostToMicrosoftTeams => {

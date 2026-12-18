@@ -19,7 +19,7 @@
 //! - `whatsapp`, `telegram`: where the server's own WhatsApp and Telegram
 //!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
 //! - `customChannels`: a custom notification channel that is on stops
-//!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
+//!   delivering pages (`CustomChannelAlerts`, `read_custom_channels_that_are_on`);
 //! - `microsoftTeamsApp`: the server's own Microsoft Teams app, which worked
 //!   with its settings, is refused by Microsoft Entra ID
 //!   (`WorkspaceAppAlerts`, read from `MicrosoftTeams:CheckApp`'s entry by
@@ -54,7 +54,7 @@
 //! kept as it was: the Slack app, the App replicas refusing probe work, and
 //! backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`). Nor is
 //! the Teams app told of when the Bot Framework refuses its bot or the bot
-//! refuses what Teams sends it: nothing here notes those yet (#14707).
+//! refuses what Teams sends it, which its entry notes (#14707).
 
 use std::collections::BTreeMap;
 
@@ -81,7 +81,7 @@ use crate::executors::server_sending_states::{
 };
 use crate::probe_behind::{read_global_probes_behind, GlobalProbeBehind, BEHIND_ON_DEVICE_POLLS};
 use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
-use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
+use ou_admin::custom_channels::{read_custom_channels_that_are_on, CustomChannelFact};
 use ou_admin::global_probes_disconnected::{
     read_global_probes_disconnected, DisconnectedGlobalProbe, GlobalProbesDisconnected,
 };
@@ -92,6 +92,7 @@ use ou_admin::valkey_health::{
 };
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::SERVER_PRODUCTS_ENV_VAR;
 
 /// At most one message about a subject an hour (`SERVER_ALERT_MIN_INTERVAL_MS`).
@@ -1150,12 +1151,14 @@ async fn read_clickhouse_backpressure(valkey: Option<&ValkeyCacheBackend>) -> Op
 /// Where the subjects told here stand now; a reader that fails says
 /// nothing of its subject this time, and changes nothing. `env` is the
 /// server's environment, for `SERVER_PRODUCTS` and the line from which
-/// ingest refuses telemetry.
+/// ingest refuses telemetry; `features` says whether custom channels are
+/// active, and nothing is said of them while they are not.
 pub async fn read_subject_signals(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
     valkey: Option<&ValkeyCacheBackend>,
     env: &EnvSource,
+    features: &dyn EnterpriseFeatures,
     sending: ServerSendingStates,
     now: DateTime<Utc>,
 ) -> SubjectSignals {
@@ -1174,8 +1177,9 @@ pub async fn read_subject_signals(
             None
         }
     };
-    let custom_channels = match read_custom_channels(pool).await {
-        Ok(channels) => Some(channels),
+    // Nothing while custom channels are not active (`readChannelsThatAreOn`'s null).
+    let custom_channels = match read_custom_channels_that_are_on(pool, features).await {
+        Ok(channels) => channels,
         Err(err) => {
             tracing::warn!(error = %err, "Could not read the custom channels; master admins are told nothing of them this time.");
             None

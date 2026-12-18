@@ -375,7 +375,7 @@ impl StepContext<'_> {
             .unwrap_or_else(|| "localhost".to_string());
         let port = env.parse_port("APP_PORT", 80, &mut Vec::new());
         let address = format!("http://{host}:{port}/workflow/trigger/{key}");
-        let client = reqwest::Client::builder()
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()

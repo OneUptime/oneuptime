@@ -29,7 +29,7 @@ use crate::wire::{
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Version};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -56,6 +56,8 @@ use ou_monitor::probe_store::{
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_network_events::syslog::message::{parse_syslog_message, ParsedSyslogMessage};
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::ClientIpResolver;
 use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
@@ -1059,7 +1061,29 @@ pub fn router(state: ProbeIngestState) -> Router {
         .merge(probe_routes)
         .merge(email_routes)
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            probe_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// The probe routes that take in telemetry, counted in the telemetry ingestion metrics as Node
+/// counted them: the flows and the syslog a probe forwards.
+fn probe_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    if method != Method::POST {
+        return None;
+    }
+    route_ending(
+        path,
+        &[
+            (
+                "/probe/network-flow",
+                IngestRoute::new("probe", "probe-network-flow"),
+            ),
+            ("/probe/syslog", IngestRoute::new("logs", "probe-syslog")),
+        ],
+    )
 }
 
 fn queue_unavailable_503() -> Response {

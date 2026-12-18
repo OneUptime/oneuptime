@@ -6,19 +6,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
 use chrono::Utc;
 use ou_admin::delivery_ledger::{facts, install, DeliveryChannel, DeliveryFacts, DeliveryLedger};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::user_notifications::{
     record_timeline_send_result_from, ChannelDispatcher, NotificationAbout,
 };
-use serde_json::Map;
+use parking_lot::Mutex;
+use serde_json::{json, Map};
 use sqlx::PgPool;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::fixtures::{mail_to, server_email, Mailbox, TestResult};
+use crate::fixtures::{mail_to, server_email, EveryFeature, Mailbox, TestResult};
 
 /// A notification of an on-call page on its way, by the channel `column`
 /// names. The records it names are not there: what is read and written here
@@ -236,6 +243,148 @@ async fn each_on_call_page_result_is_counted_once_by_its_channel() -> TestResult
             .map(|failure| (failure.channel, failure.count))
             .collect::<Vec<_>>(),
         vec![(DeliveryChannel::Sms, 1)]
+    );
+    Ok(())
+}
+
+/// A custom channel's service, on this machine: the path of each post it is sent.
+async fn channel_service() -> Result<(String, Arc<Mutex<Vec<String>>>), std::io::Error> {
+    let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let app = {
+        let posted = Arc::clone(&posted);
+        Router::new().fallback(move |request: Request<Body>| {
+            let posted = Arc::clone(&posted);
+            async move {
+                posted.lock().push(request.uri().path().to_string());
+                StatusCode::OK
+            }
+        })
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((address, posted))
+}
+
+/// Custom channels are an Enterprise feature (#15174). While it is not active - on the
+/// Community Edition, or under a license that leaves it out - a page to a custom channel is
+/// not sent: its notification says why, in Node's words, nothing reaches the channel or the
+/// project's webhook log, and it is counted as not sent, never as failed. Once it is active,
+/// the page goes.
+#[tokio::test]
+async fn a_page_to_a_custom_channel_is_sent_only_while_custom_channels_are_active() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-workers-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    install(ledger.clone());
+    let (service, posted) = channel_service().await?;
+    let channel_url = format!("{service}/channel/secret-path");
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Channels', $1) RETURNING _id"#,
+    )
+    .bind(format!("channels-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let about = |timeline: Uuid| NotificationAbout {
+        project_id: Some(project_id),
+        user_on_call_log_timeline_id: Some(timeline),
+        ..NotificationAbout::default()
+    };
+    let payload = json!({ "eventType": "on-call.incident.created", "title": "Disk full" });
+
+    // Not active: not sent, and the notification says why.
+    let refused = sending_page(&pool, "customNotificationChannelId").await?;
+    let out = dispatcher
+        .send_custom_channel_page(
+            &channel_url,
+            Some("channel-secret"),
+            Some("on-call.incident.created"),
+            &payload,
+            &about(refused),
+        )
+        .await;
+    assert!(!out.sent, "{out:?}");
+    assert_eq!(out.status_message, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE);
+    // What the page's run writes after counts nothing again.
+    assert!(record_timeline_send_result_from(
+        &pool,
+        refused,
+        "Error",
+        CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE
+    )
+    .await?
+    .is_none());
+
+    // Active: the page goes to the channel.
+    let sent = sending_page(&pool, "customNotificationChannelId").await?;
+    let out = dispatcher
+        .clone()
+        .with_enterprise_features(Arc::new(EveryFeature))
+        .send_custom_channel_page(
+            &channel_url,
+            Some("channel-secret"),
+            Some("on-call.incident.created"),
+            &payload,
+            &about(sent),
+        )
+        .await;
+    assert!(out.sent, "{out:?}");
+    assert_eq!(*posted.lock(), ["/channel/secret-path"]);
+
+    let refused_row: (String, String) = sqlx::query_as(
+        r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(refused)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        refused_row,
+        (
+            "Error".to_string(),
+            CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE.to_string()
+        )
+    );
+    let sent_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
+            .bind(sent)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(sent_status, "Sent");
+    // Only the page that went is in the project's webhook log.
+    let logged: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "WebhookLog" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(logged, 1);
+
+    let read = counted(&valkey, &ledger, &prefix, |read| {
+        let pages = &read.on_call_pages_last_hour;
+        pages.sent + pages.failed + pages.not_sent >= 2
+    })
+    .await?;
+    let pages = &read.on_call_pages_last_hour;
+    assert_eq!(
+        (pages.sent, pages.failed, pages.not_sent),
+        (1, 0, 1),
+        "{read:?}"
     );
     Ok(())
 }

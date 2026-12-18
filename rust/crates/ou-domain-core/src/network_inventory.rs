@@ -53,6 +53,7 @@ use ou_db_pg::table_permission::{
     NETWORK_DEVICE_DISCOVERY_SCAN, NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -6781,6 +6782,10 @@ async fn handle_openstack_notice_cloud_action(
             .execute(pool)
             .await
             .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create status page: {e}")))?;
+            // Made through `StatusPageService.create`, it took its project's label and owner
+            // rules (`onCreateSuccess`).
+            apply_rules_to_discovered_resource(pool, "StatusPage", &project_id, &sp_id.to_string())
+                .await;
 
             for (order, grp) in (1i32..).zip(
                 plan.get("groups")
@@ -6897,6 +6902,8 @@ async fn handle_openstack_notice_cloud_action(
             .execute(pool)
             .await
             .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create project status page: {e}")))?;
+            apply_rules_to_discovered_resource(pool, "StatusPage", &project_id, &sp_id.to_string())
+                .await;
 
             let _ = sqlx::query(
                 r#"INSERT INTO "OpenStackProjectNotice"

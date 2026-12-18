@@ -9,6 +9,7 @@
 use crate::common::{clickhouse_with, deps, write_unchecked, AnyError, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::database_discovery::{
     discover_database_servers, AutoCreateBudget, DatabaseDiscoverySettings, CLIENT_SPANS,
 };
@@ -511,6 +512,42 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     .fetch_one(&pool)
     .await?;
     assert_eq!(created_items, 3, "orders, inventory and the mongo cluster");
+    Ok(())
+}
+
+/// A database the step makes for a busy endpoint takes its project's label and owner rules, as
+/// `runCreatedSideEffects` applied them to the row that won its endpoint (#14664).
+#[tokio::test]
+async fn a_database_its_clients_spans_add_takes_its_projects_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["SpanItemV3"]).await?);
+    let deps = deps(&pool).with_clickhouse(ch.clone());
+    let project = seed_project(&pool).await?;
+    let rules = rules_for_every_new(&pool, &project.to_string(), "DatabaseServer").await?;
+    let now = Utc::now();
+    let spans = calls(
+        project,
+        now - Duration::minutes(1),
+        12,
+        "SELECT orders",
+        &postgres("orders-db.example.com"),
+    );
+    insert_spans(&ch, &spans).await?;
+
+    run(&deps, &ch, project, now, &SETTINGS).await;
+
+    let made: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT _id FROM "DatabaseServer" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_all(&pool)
+            .await?;
+    let [database] = made.as_slice() else {
+        return Err(format!("one database, not {made:?}").into());
+    };
+    assert_eq!(
+        ruled(&pool, "DatabaseServer", &database.to_string()).await?,
+        took(&rules)
+    );
     Ok(())
 }
 
