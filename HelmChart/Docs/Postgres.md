@@ -868,12 +868,13 @@ PgBouncer logs `closing because: unsupported startup parameter`, the app is
 sending a libpq startup parameter PgBouncer isn't told to accept. The app sends
 its session settings in `options`: `lock_timeout` (`DATABASE_LOCK_TIMEOUT_MS`, 3
 seconds by default), `idle_in_transaction_session_timeout`
-(`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `tcp_keepalives_idle`
-(`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and `jit=off`
-(`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the Node release
-did, and `statement_timeout` and `idle_session_timeout` when
-`DATABASE_STATEMENT_TIMEOUT_MS` and `DATABASE_IDLE_SESSION_TIMEOUT_MS` are set
-(#14725). `options` must be in
+(`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `idle_session_timeout`
+(`DATABASE_IDLE_SESSION_TIMEOUT_MS`, 5 minutes, PostgreSQL 14 or later; the
+queue's listeners and the sessions that hold a job's lock keep theirs open),
+`tcp_keepalives_idle` (`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and
+`jit=off` (`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the
+Node release did, and `statement_timeout` when `DATABASE_STATEMENT_TIMEOUT_MS`
+is set (#14725). `options` must be in
 `pgbouncer.ignoreStartupParameters` (it is by default). PgBouncer accepts and
 _ignores_ it (does not forward it to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see

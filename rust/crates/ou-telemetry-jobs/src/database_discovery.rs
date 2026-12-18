@@ -155,12 +155,12 @@ impl DatabaseDiscoverySettings {
 }
 
 /// `escapeSql`: a text inside a ClickHouse string literal.
-fn escape_sql(value: &str) -> String {
+pub(crate) fn escape_sql(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
 /// `firstNonEmptyAttributeSql`: the first of `keys` a span holds and is not empty, else `''`.
-fn first_non_empty_attribute_sql(keys: &[&str]) -> String {
+pub(crate) fn first_non_empty_attribute_sql(keys: &[&str]) -> String {
     let mut branches: Vec<String> = keys
         .iter()
         .map(|key| {
@@ -173,7 +173,7 @@ fn first_non_empty_attribute_sql(keys: &[&str]) -> String {
 }
 
 /// `databaseInstanceSql`: the SQL Server instance a span names beside its address.
-fn database_instance_sql() -> String {
+pub(crate) fn database_instance_sql() -> String {
     let instance = format!("attributes['{}']", escape_sql(INSTANCE_NAME_ATTRIBUTE));
     let namespace = format!("attributes['{}']", escape_sql(NAMESPACE_ATTRIBUTE));
     format!(
@@ -187,7 +187,7 @@ fn database_instance_sql() -> String {
 /// of whether it runs in Kubernetes for a two-label host, and its cluster for a name or an
 /// address every cluster or network has its own of. An address that is no plain
 /// `host[:port]` keeps them all.
-fn caller_context_sql(address_sql: &str) -> [String; 3] {
+pub(crate) fn caller_context_sql(address_sql: &str) -> [String; 3] {
     let address = format!("lower({address_sql})");
     let host_part = format!("splitByChar(':', {address})[1]");
     let labels = format!("splitByChar('.', {host_part})");
@@ -231,7 +231,7 @@ fn query_span_sql() -> String {
 }
 
 /// `toDateTime64('…', 9)` of `at`.
-fn date_time_sql(at: DateTime<Utc>) -> String {
+pub(crate) fn date_time_sql(at: DateTime<Utc>) -> String {
     format!("toDateTime64('{}', 9)", at.format("%Y-%m-%d %H:%M:%S%.9f"))
 }
 
