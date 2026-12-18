@@ -560,13 +560,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new SAML provider's defaults (signature and digest methods) and, when it was switched off, ended its dashboard sign-ins.",
     },
     NotPortedHook {
-        table: "DataAsset",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -641,7 +634,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
     },
     NotPortedHook {
         table: "Monitor",

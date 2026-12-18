@@ -55,6 +55,20 @@ async fn found_table(
         .await?)
 }
 
+/// Who the audit log says updated the table, and in which project.
+fn updates_audited(h: &Harness, table: &str) -> Vec<(String, Option<String>)> {
+    h.audit
+        .events()
+        .into_iter()
+        .filter(|event| {
+            event.table_name == "DataAsset"
+                && event.record_id == table
+                && event.operation == "update"
+        })
+        .map(|event| (event.actor_type, event.tenant_id))
+        .collect()
+}
+
 /// The labels the table has.
 async fn labels_of(h: &Harness, table: &str) -> TestResult<Vec<String>> {
     let labels: Vec<Uuid> = sqlx::query_scalar(
@@ -193,6 +207,13 @@ async fn a_table_found_takes_its_labels_and_owners_from_the_projects_rules() -> 
     let mut expected = vec![finance.clone(), pii.clone()];
     expected.sort();
     assert_eq!(labels_of(&h, &table).await?, expected);
+    // The labels the rules attached are in the audit log, as OneUptime's own change of the table.
+    let audited = updates_audited(&h, &table);
+    assert_eq!(
+        audited,
+        vec![("System".to_string(), Some(PROJECT.to_string()))],
+        "{audited:?}"
+    );
     let owners: Vec<(Uuid, bool)> = sqlx::query_as(
         r#"SELECT "userId", "isOwnerNotified" FROM "DataAssetOwnerUser" WHERE "dataAssetId" = $1::uuid"#,
     )
@@ -234,5 +255,6 @@ async fn a_table_found_takes_its_labels_and_owners_from_the_projects_rules() -> 
     let other = found_table(&h, (&store, "Lake"), "hr", "staff").await?;
     assert!(labels_of(&h, &other).await?.is_empty());
     assert!(feed_of(&h, &other).await?.is_empty());
+    assert!(updates_audited(&h, &other).is_empty());
     Ok(())
 }
