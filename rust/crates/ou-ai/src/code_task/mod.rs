@@ -406,7 +406,9 @@ pub(crate) async fn resolve(
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-pub(crate) fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     if props.is_anonymous() {
         return Err(DbError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.to_string(),

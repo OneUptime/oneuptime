@@ -90,7 +90,8 @@ impl ServiceKnowledgeState {
 /// The resolver holds the secrets sessions are signed with: nothing of it is printed.
 impl std::fmt::Debug for ServiceKnowledgeState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ServiceKnowledgeState").finish_non_exhaustive()
+        f.debug_struct("ServiceKnowledgeState")
+            .finish_non_exhaustive()
     }
 }
 
@@ -283,9 +284,10 @@ fn summarize(service_id: Uuid, failure_modes: &[FailureMode]) -> Value {
             );
             failure.insert(
                 "fix".to_string(),
-                fix.map_or(Value::Null, |fix| {
-                    json!({ "runbookName": fix.runbook_name, "commands": fix.commands })
-                }),
+                fix.map_or(
+                    Value::Null,
+                    |fix| json!({ "runbookName": fix.runbook_name, "commands": fix.commands }),
+                ),
             );
             if !prevention.is_empty() {
                 failure.insert("preventionTakeaways".to_string(), json!(prevention));
@@ -370,7 +372,7 @@ async fn read(
         cases.extend(learn(records, &analyses, &fixes, &code_fixes));
     }
     // The newest first.
-    cases.sort_by(|a, b| b.happened_at.cmp(&a.happened_at));
+    cases.sort_by_key(|case| std::cmp::Reverse(case.happened_at));
     let mut modes = group_into_failure_modes(cases);
     modes.truncate(MAX_FAILURE_MODES);
     Ok(modes)
@@ -477,11 +479,21 @@ fn group_into_failure_modes(cases: Vec<LearnedCase>) -> Vec<FailureMode> {
 /// What a case reads as when no cause is known: its title, its fix, its postmortem's takeaways
 /// and its code fixes' titles.
 fn fallback_text(case: &LearnedCase) -> String {
-    let fix = case.fix.as_ref().map(|fix| fix.text.clone()).unwrap_or_default();
+    let fix = case
+        .fix
+        .as_ref()
+        .map(|fix| fix.text.clone())
+        .unwrap_or_default();
     std::iter::once(case.title.clone())
         .chain(std::iter::once(fix))
-        .chain(std::iter::once(to_searchable_text(case.postmortem.as_ref())))
-        .chain(case.code_fix_outcomes.iter().map(|outcome| outcome.title.clone()))
+        .chain(std::iter::once(to_searchable_text(
+            case.postmortem.as_ref(),
+        )))
+        .chain(
+            case.code_fix_outcomes
+                .iter()
+                .map(|outcome| outcome.title.clone()),
+        )
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
@@ -768,7 +780,12 @@ fn number_at(row: &PgRow, key: &str) -> Option<i64> {
     row.get(key).and_then(|value| {
         value
             .as_i64()
-            .or_else(|| value.as_f64().filter(|n| n.fract() == 0.0).map(|n| n as i64))
+            .or_else(|| {
+                value
+                    .as_f64()
+                    .filter(|n| n.fract() == 0.0)
+                    .map(|n| n as i64)
+            })
             .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
     })
 }
@@ -815,9 +832,21 @@ mod tests {
     #[test]
     fn causes_that_read_alike_are_one_failure_the_most_frequent_first() {
         let cases = vec![
-            case("Checkout down", Some("Too many connections to the database"), 12),
-            case("Disk alarm", Some("Disk full on db-1: no space left on device"), 11),
-            case("Checkout slow", Some("Connection pool exhausted after the deploy"), 10),
+            case(
+                "Checkout down",
+                Some("Too many connections to the database"),
+                12,
+            ),
+            case(
+                "Disk alarm",
+                Some("Disk full on db-1: no space left on device"),
+                11,
+            ),
+            case(
+                "Checkout slow",
+                Some("Connection pool exhausted after the deploy"),
+                10,
+            ),
             case("Login errors", None, 9),
         ];
         let modes = group_into_failure_modes(cases);

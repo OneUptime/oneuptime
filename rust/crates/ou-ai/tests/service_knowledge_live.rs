@@ -77,7 +77,7 @@ async fn seed(pool: &PgPool) -> TestResult {
            VALUES ('5e2a0000-0000-4000-8000-0000000000e7', 1, '{PROJ}', 'High', 'high-knowledge', '#ef4444', 1);
            INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "rootCause", "postmortemNote", "isPrivate", "createdAt")
            VALUES ('{INC_A}', 1, '{PROJ}', 'Checkout is down', 'inc-a-knowledge', '5e2a0000-0000-4000-8000-0000000000e3', '5e2a0000-0000-4000-8000-0000000000e4', 11,
-                   'Too many connections to the database after the deploy', NULL, false, now() - interval '1 day'),
+                   'Too many connections: the connection pool ran out after the deploy', NULL, false, now() - interval '1 day'),
                   ('{INC_B}', 1, '{PROJ}', 'Checkout is slow', 'inc-b-knowledge', '5e2a0000-0000-4000-8000-0000000000e3', '5e2a0000-0000-4000-8000-0000000000e4', 9,
                    NULL, E'## Root Cause\nThe connection pool was exhausted\n\n## Action Items\n- Alert on pool saturation\n', false, now() - interval '3 days'),
                   ('{INC_C}', 1, '{PROJ}', 'Orders fail to save', 'inc-c-knowledge', '5e2a0000-0000-4000-8000-0000000000e3', '5e2a0000-0000-4000-8000-0000000000e4', 5,
@@ -207,14 +207,19 @@ async fn the_services_recurring_failures_are_read_from_its_resolved_records() ->
     let h = ou_testkit::or_skip!(harness().await?);
     let (status, body, cache) = h.get(SERVICE, Some(&h.owner)).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(cache.as_deref(), Some("no-store, no-cache, must-revalidate"));
+    assert_eq!(
+        cache.as_deref(),
+        Some("no-store, no-cache, must-revalidate")
+    );
     assert_eq!(body["serviceId"], json!(SERVICE));
     let failures = body["failures"].as_array().cloned().unwrap_or_default();
     assert_eq!(failures.len(), 2, "{body}");
 
     // The pool running out, three times: the incident linked to the service, the alert and the
     // incident its monitor raised. The cause recorded on the newest, the runbook that fixed it,
-    // and what the postmortem said to do.
+    // and what the postmortem said to do. Their causes read alike at Node's 0.3 similarity;
+    // "Too many connections to the database after the deploy" alone reads 0.29 like the alert's,
+    // and Node kept it a failure of its own.
     let pool = &failures[0];
     assert_eq!(pool["count"], json!(3));
     let records: Vec<(&str, &str, i64)> = pool["records"]
@@ -240,14 +245,17 @@ async fn the_services_recurring_failures_are_read_from_its_resolved_records() ->
     assert_eq!(pool["lastSeenAt"], pool["records"][0]["happenedAt"]);
     assert_eq!(
         pool["cause"],
-        json!("Too many connections to the database after the deploy")
+        json!("Too many connections: the connection pool ran out after the deploy")
     );
     assert_eq!(pool["isConfirmedAnalysis"], json!(false));
     assert_eq!(
         pool["fix"],
         json!({ "runbookName": "Recycle the pool", "commands": [] })
     );
-    assert_eq!(pool["preventionTakeaways"], json!(["Alert on pool saturation"]));
+    assert_eq!(
+        pool["preventionTakeaways"],
+        json!(["Alert on pool saturation"])
+    );
     assert!(pool.get("codeFixOutcomes").is_none());
 
     // A full disk, known from OneUptime AI's analysis that someone confirmed.

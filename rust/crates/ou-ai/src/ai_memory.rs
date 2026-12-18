@@ -146,7 +146,16 @@ async fn read_or_nothing(
         sort
     });
     match db
-        .find_by(table, query, Some(&select), sort.as_ref(), 0, limit, props, false)
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            sort.as_ref(),
+            0,
+            limit,
+            props,
+            false,
+        )
         .await
     {
         Ok(found) => Ok(found.rows),
@@ -407,7 +416,8 @@ pub fn describe_code_fix_outcome(pull_request: &PgRow) -> Option<CodeFixOutcome>
         text_at(pull_request, "title").unwrap_or(""),
         MAX_CODE_FIX_TITLE_CHARS,
     );
-    let organization = text_at(pull_request, "repoOrganizationName").filter(|name| !name.is_empty());
+    let organization =
+        text_at(pull_request, "repoOrganizationName").filter(|name| !name.is_empty());
     let name = text_at(pull_request, "repoName").filter(|name| !name.is_empty());
     let raw_repository = match (organization, name) {
         (Some(organization), Some(name)) => format!("{organization}/{name}"),
@@ -420,8 +430,10 @@ pub fn describe_code_fix_outcome(pull_request: &PgRow) -> Option<CodeFixOutcome>
         .filter(|summary| !summary.trim().is_empty())
         .map(|summary| untrusted_line(summary, MAX_CODE_FIX_SUMMARY_CHARS))
         .filter(|summary| !summary.is_empty());
-    let reference = pull_request_number
-        .map_or_else(|| "Merged code-fix PR".to_string(), |number| format!("PR #{number}"));
+    let reference = pull_request_number.map_or_else(
+        || "Merged code-fix PR".to_string(),
+        |number| format!("PR #{number}"),
+    );
     let verdict = match status {
         CodeFixOutcomeStatus::Verified => "fixed this in production",
         CodeFixOutcomeStatus::Regressed => "regressed in production",
@@ -527,8 +539,10 @@ pub fn select_code_fix_outcomes(outcomes: &[CodeFixOutcome], limit: usize) -> Ve
                     picked.push(index);
                 }
             }
-            let mut kept: Vec<CodeFixOutcome> =
-                picked.into_iter().map(|index| deduped[index].clone()).collect();
+            let mut kept: Vec<CodeFixOutcome> = picked
+                .into_iter()
+                .map(|index| deduped[index].clone())
+                .collect();
             kept.sort_by(newest_first);
             return kept;
         }
@@ -705,7 +719,12 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
-    fn outcome(id: &str, number: Option<i64>, status: CodeFixOutcomeStatus, day: u32) -> CodeFixOutcome {
+    fn outcome(
+        id: &str,
+        number: Option<i64>,
+        status: CodeFixOutcomeStatus,
+        day: u32,
+    ) -> CodeFixOutcome {
         CodeFixOutcome {
             pull_request_id: id.to_string(),
             pull_request_number: number,
@@ -815,11 +834,24 @@ mod tests {
         let allowed: HashSet<String> = ["7e1e0000-0000-4000-8000-000000000001".to_string()]
             .into_iter()
             .collect();
-        let alright = row(json!({ "carriedIncidentIds": ["7E1E0000-0000-4000-8000-000000000001"] }));
-        assert!(!has_disallowed_carried_records(&alright, MemorySubjectKind::Incident, &allowed));
+        let alright =
+            row(json!({ "carriedIncidentIds": ["7E1E0000-0000-4000-8000-000000000001"] }));
+        assert!(!has_disallowed_carried_records(
+            &alright,
+            MemorySubjectKind::Incident,
+            &allowed
+        ));
         let other = row(json!({ "carriedIncidentIds": ["7e1e0000-0000-4000-8000-000000000002"] }));
-        assert!(has_disallowed_carried_records(&other, MemorySubjectKind::Incident, &allowed));
+        assert!(has_disallowed_carried_records(
+            &other,
+            MemorySubjectKind::Incident,
+            &allowed
+        ));
         let alert = row(json!({ "carriedAlertIds": ["7e1e0000-0000-4000-8000-000000000001"] }));
-        assert!(has_disallowed_carried_records(&alert, MemorySubjectKind::Incident, &allowed));
+        assert!(has_disallowed_carried_records(
+            &alert,
+            MemorySubjectKind::Incident,
+            &allowed
+        ));
     }
 }

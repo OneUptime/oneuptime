@@ -369,9 +369,7 @@ fn underscored_at(
             break;
         }
         let end = start + offset + character.len_utf8();
-        if spaced_inside {
-            ends.push(end);
-        } else if !is_js_space(character) {
+        if spaced_inside || !is_js_space(character) {
             ends.push(end);
         }
     }
@@ -628,9 +626,12 @@ fn sanitize_item(raw: &str, max_length: usize) -> Option<String> {
     let plain = to_plain_text(bounded);
     let plain = replace(p.inline_owner.as_ref(), &plain, false, |_, _| String::new());
     let plain = replace(p.inline_due.as_ref(), &plain, false, |_, _| String::new());
-    let plain = replace(p.empty_parentheses_at_end.as_ref(), &plain, false, |_, _| {
-        String::new()
-    });
+    let plain = replace(
+        p.empty_parentheses_at_end.as_ref(),
+        &plain,
+        false,
+        |_, _| String::new(),
+    );
     let plain = replace(p.separators_at_end.as_ref(), &plain, false, |_, _| {
         String::new()
     });
@@ -715,7 +716,11 @@ fn flush_table(reading: &mut Reading, table: &mut Vec<&str>, active: Option<Sect
 }
 
 /// The paragraph read so far, as one item of the section now read (`flushParagraph`).
-fn flush_paragraph(reading: &mut Reading, paragraph: &mut Vec<String>, active: Option<SectionKind>) {
+fn flush_paragraph(
+    reading: &mut Reading,
+    paragraph: &mut Vec<String>,
+    active: Option<SectionKind>,
+) {
     if paragraph.is_empty() {
         return;
     }
@@ -772,9 +777,9 @@ pub fn extract(markdown: Option<&str>) -> Option<PostmortemTakeaway> {
             flush_paragraph(&mut reading, &mut paragraph_lines, active);
             list_indent = None;
             let classified = classify_heading(&text);
+            // Every arm below sets the section now read.
             if parent.is_some_and(|(parent_level, _)| level <= parent_level) {
                 parent = None;
-                active = None;
             }
             match classified {
                 Some(Classified::Ignored) => active = None,
@@ -975,7 +980,10 @@ mod tests {
     fn labels_sub_headings_and_fences_are_read_as_node_reads_them() {
         let note = "Some intro.\n\n**Root Cause:** A `cron` job filled /var.\n\n## Lessons Learned\n### Monitoring\n1. Watch disk usage on every node\n2. [ ] Rotate logs daily\n```\n- not an item\n```\n> Keep runbooks current\n\n## Resolution\n- Restarted the node\n";
         let takeaway = extract(Some(note)).unwrap_or_default();
-        assert_eq!(takeaway.root_cause.as_deref(), Some("A cron job filled /var."));
+        assert_eq!(
+            takeaway.root_cause.as_deref(),
+            Some("A cron job filled /var.")
+        );
         assert_eq!(
             takeaway.prevention_takeaways,
             vec![
@@ -991,7 +999,12 @@ mod tests {
     fn a_note_that_says_nothing_is_nothing() {
         assert_eq!(extract(None), None);
         assert_eq!(extract(Some("   ")), None);
-        assert_eq!(extract(Some("## Summary\nAll good.\n## Action items\n- None\n- N/A")), None);
+        assert_eq!(
+            extract(Some(
+                "## Summary\nAll good.\n## Action items\n- None\n- N/A"
+            )),
+            None
+        );
     }
 
     #[test]
@@ -1009,7 +1022,10 @@ mod tests {
     #[test]
     fn emphasis_is_taken_out_where_javascript_takes_it_out() {
         assert_eq!(to_plain_text("__bold__ and _it_ here"), "bold and it here");
-        assert_eq!(to_plain_text("snake_case_name stays"), "snake_case_name stays");
+        assert_eq!(
+            to_plain_text("snake_case_name stays"),
+            "snake_case_name stays"
+        );
         assert_eq!(to_plain_text("x__a__"), "x__a__");
         assert_eq!(to_plain_text("_a_b_ c"), "a_b c");
         assert_eq!(to_plain_text("*one* **two** ~~three~~"), "one two three");
@@ -1027,15 +1043,26 @@ mod tests {
             vec!["a | b".to_string(), "c".to_string()]
         );
         assert_eq!(
-            read_table_items(&["| Item | Owner |", "|---|---|", "| Fix it | Ada |", "| | x |"]),
+            read_table_items(&[
+                "| Item | Owner |",
+                "|---|---|",
+                "| Fix it | Ada |",
+                "| | x |"
+            ]),
             vec!["Fix it".to_string()]
         );
     }
 
     #[test]
     fn items_are_merged_once_each_by_their_words() {
-        let newest = vec!["Alert on saturation".to_string(), "Add a canary".to_string()];
-        let older = vec!["alert ON saturation!".to_string(), "Rotate logs".to_string()];
+        let newest = vec![
+            "Alert on saturation".to_string(),
+            "Add a canary".to_string(),
+        ];
+        let older = vec![
+            "alert ON saturation!".to_string(),
+            "Rotate logs".to_string(),
+        ];
         assert_eq!(
             merge_unique_items([newest.as_slice(), older.as_slice()], 3),
             vec![
