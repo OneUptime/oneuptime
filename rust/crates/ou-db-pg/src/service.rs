@@ -7009,7 +7009,10 @@ impl PgService {
                     .collect::<Vec<_>>()
                     .join("\u{0}");
                 if !scopes_seen.insert(scope_key) {
-                    return Err(DbError::BadData(several_given_one_value(table, spec.column)));
+                    return Err(DbError::BadData(several_given_one_value(
+                        table,
+                        spec.column,
+                    )));
                 }
                 if let Some(columns) = changed_columns.get_mut(index) {
                     columns.push(spec.column);
@@ -7023,8 +7026,14 @@ impl PgService {
                 merged.insert(k.clone(), v.clone());
             }
             // Only validate constraints whose columns are touched by this update
-            self.check_unique_constraints_for_row(table, &merged, props, Some(row_id), Some(&columns))
-                .await?;
+            self.check_unique_constraints_for_row(
+                table,
+                &merged,
+                props,
+                Some(row_id),
+                Some(&columns),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -9599,7 +9608,9 @@ fn is_unique_write_value(value: &Value) -> bool {
     match value {
         Value::String(text) => !text.trim().is_empty(),
         Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
-        Value::Object(_) => unique_scalar_to_string(value).is_some_and(|text| !text.trim().is_empty()),
+        Value::Object(_) => {
+            unique_scalar_to_string(value).is_some_and(|text| !text.trim().is_empty())
+        }
         _ => false,
     }
 }
