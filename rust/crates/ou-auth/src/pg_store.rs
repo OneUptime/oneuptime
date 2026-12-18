@@ -29,7 +29,10 @@ use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::saml::{
+    filter_project_teams, GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome,
+    SAML_SIGNING_CERTIFICATE_COMMON_NAME, UNUSABLE_SAML_SIGNING_KEY_MESSAGE,
+};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -311,6 +314,12 @@ async fn insert_account(
     .await
     .map_err(failed)?;
     Ok(user)
+}
+
+/// A stored SAML signing key that does not read, or whose certificate is not of it.
+fn unusable_saml_signing_key() -> AuthError {
+    tracing::error!("{UNUSABLE_SAML_SIGNING_KEY_MESSAGE}");
+    AuthError::ServiceUnavailable(UNUSABLE_SAML_SIGNING_KEY_MESSAGE.to_string())
 }
 
 fn failed(err: sqlx::Error) -> AuthError {
@@ -639,6 +648,30 @@ const OIDC_COLUMNS: &str = r#""_id", "name", "description", "isEnabled", "discov
     "issuerURL", "clientId", "clientSecret", "scopes", "emailClaimName""#;
 
 impl PgIdentityStore {
+    /// The installation's stored SAML signing key, or `None` when no row is stored; a row that
+    /// does not read, or whose certificate is not of its key, is refused rather than signed with
+    /// (Node's `InstanceSamlSigningKeyService.readStoredKeyPair`).
+    async fn read_instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            r#"SELECT "privateKey", "certificate" FROM "InstanceSamlSigningKey" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some((stored, certificate)) = row else {
+            return Ok(None);
+        };
+        let private_key = ou_crypto::decrypt_strict(&stored, &self.encryption_secret)
+            .ok_or_else(unusable_saml_signing_key)?;
+        let key = SamlSigningKey::from_pem(&private_key, &certificate)
+            .map_err(|_| unusable_saml_signing_key())?;
+        if !key.is_certificate_of_key() {
+            return Err(unusable_saml_signing_key());
+        }
+        Ok(Some(key))
+    }
+
     async fn provider_rows(
         &self,
         table: &ProviderTable,
@@ -1223,6 +1256,33 @@ impl IdentityStore for PgIdentityStore {
                 None => None,
             },
         })
+    }
+
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        if let Some(stored) = self.read_instance_saml_signing_key().await? {
+            return Ok(Some(stored));
+        }
+        // Offered with "insert unless one is stored", then read: a server that asked at the
+        // same moment comes away with the same key pair.
+        let made = SamlSigningKey::generate(SAML_SIGNING_CERTIFICATE_COMMON_NAME)?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceSamlSigningKey" ("_id", "privateKey", "certificate", "version")
+               VALUES ($1, $2, $3, 1)
+               ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(Uuid::nil())
+        .bind(ou_crypto::encrypt(
+            &made.private_key_pem,
+            &self.encryption_secret,
+        ))
+        .bind(&made.certificate_pem)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        match self.read_instance_saml_signing_key().await? {
+            Some(stored) => Ok(Some(stored)),
+            None => Err(unusable_saml_signing_key()),
+        }
     }
 
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {

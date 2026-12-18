@@ -562,3 +562,48 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
     );
     Ok(())
 }
+
+/// The installation's SAML signing key (Node's `InstanceSamlSigningKeyService`): made and kept
+/// by whichever server asks first, its private key encrypted, and the same key read by every
+/// server after; a row whose certificate is not of its key is refused, not signed with.
+#[tokio::test]
+async fn the_installations_saml_signing_key_is_made_once_and_kept() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let one = PgIdentityStore::new(pool.clone(), &config());
+    let other = PgIdentityStore::new(pool.clone(), &config());
+    let (made, read) = tokio::join!(
+        one.instance_saml_signing_key(),
+        other.instance_saml_signing_key()
+    );
+    let (made, read) = (made?.ok_or("no key")?, read?.ok_or("no key")?);
+    assert_eq!(made.certificate_pem, read.certificate_pem);
+    assert_eq!(made.private_key_pem, read.private_key_pem);
+    assert!(made.is_certificate_of_key());
+    let rows: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "privateKey" FROM "InstanceSamlSigningKey""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(rows.len(), 1);
+    assert!(
+        !rows[0].contains("PRIVATE KEY"),
+        "the private key is kept encrypted"
+    );
+
+    let stranger = ou_auth::saml::SamlSigningKey::generate("Somebody Else")?;
+    sqlx::query(r#"UPDATE "InstanceSamlSigningKey" SET "certificate" = $1"#)
+        .bind(&stranger.certificate_pem)
+        .execute(&pool)
+        .await?;
+    let refused = PgIdentityStore::new(pool, &config())
+        .instance_saml_signing_key()
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(AuthError::ServiceUnavailable(said))
+                if said == ou_auth::saml::UNUSABLE_SAML_SIGNING_KEY_MESSAGE
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
