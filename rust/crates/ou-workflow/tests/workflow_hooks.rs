@@ -1772,7 +1772,13 @@ async fn a_raised_workflow_is_changed_and_deleted_only_by_who_holds_what_it_runs
         )
         .await?;
     assert_eq!(deleted, 1);
-    assert!(stored_workflow(&harness.pool, &plain).await?.3);
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Workflow" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&plain)
+    .fetch_one(&harness.pool)
+    .await?;
+    assert_eq!(left, 0);
 
     // OneUptime's own writes are its business.
     let renamed = json!({ "name": "Kept by OneUptime" });
