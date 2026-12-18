@@ -62,7 +62,7 @@ const PerformanceSettings: SettingGroupDefinition = {
           "Fan-in telemetry writer (per container). Batches all telemetry ClickHouse",
           "inserts into a handful of large INSERTs so ingestion can scale without",
           "exploding ClickHouse insert concurrency. Defaults shown below match the code.",
-          "Rows buffered per table before a flush is forced.",
+          "Most rows one ClickHouse insert of a table carries.",
         ],
       },
     },
@@ -418,7 +418,7 @@ const PerformanceSettings: SettingGroupDefinition = {
         isNewBlock: true,
         comment: [
           "Role split (advanced, mainly for Kubernetes). When true, this process does",
-          "NOT consume BullMQ queues — it only serves the API + ingest endpoints and",
+          "NOT take queued jobs — it only serves the API + ingest endpoints and",
           'enqueues jobs. A separate "worker" deployment (with DISABLE_QUEUE_WORKERS',
           "unset/false) then drains the queues, so heavy telemetry/background processing",
           "can't stall API requests. Default false: this process both serves the API and",

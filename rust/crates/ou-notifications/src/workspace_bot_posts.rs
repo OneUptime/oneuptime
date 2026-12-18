@@ -104,7 +104,7 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     utf8_percent_encode(value, URI_COMPONENT).to_string()
 }
 
@@ -690,9 +690,9 @@ impl ServerError {
 }
 
 /// A project's Mattermost server, as its connection names it.
-struct MattermostServer {
-    url: String,
-    token: String,
+pub(crate) struct MattermostServer {
+    pub(crate) url: String,
+    pub(crate) token: String,
     team_id: Option<String>,
 }
 
@@ -2312,7 +2312,7 @@ fn teams_channel(channel: &Value, team_id: &str) -> Channel {
 }
 
 /// A chat the connection keeps, by its id (`availableChats`).
-fn chat_of<'a>(misc_data: &'a Value, chat_id: &str) -> Option<&'a Value> {
+pub(crate) fn chat_of<'a>(misc_data: &'a Value, chat_id: &str) -> Option<&'a Value> {
     misc_data
         .get("availableChats")
         .and_then(Value::as_object)?
@@ -2439,7 +2439,7 @@ fn mattermost_channel(channel: &Value) -> Option<Channel> {
     Some(read)
 }
 
-fn mattermost_server(auth: &ProjectAuth) -> Result<MattermostServer, String> {
+pub(crate) fn mattermost_server(auth: &ProjectAuth) -> Result<MattermostServer, String> {
     let (url, token, team_id) = auth
         .mattermost_credentials()
         .ok_or_else(|| cannot_post_as_bot_reason(WorkspaceType::Mattermost, true))?;
@@ -2450,7 +2450,7 @@ fn mattermost_server(auth: &ProjectAuth) -> Result<MattermostServer, String> {
     })
 }
 
-fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), String> {
+pub(crate) fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), String> {
     auth.matrix_credentials()
         .ok_or_else(|| cannot_post_as_bot_reason(WorkspaceType::Matrix, true))
 }

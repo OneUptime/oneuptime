@@ -306,7 +306,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_CLUSTER_NAME` |  | text | `oneuptime` |  | npm start / helm upgrade |
 | `CLICKHOUSE_CONNECT_NON_FATAL` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS` | How long an ON CLUSTER statement of the migrations waits for every ClickHouse host, in seconds (distributed_ddl_task_timeout): 0 queues it and answers at once, a negative number sets no limit on the server. Unset, ClickHouse's own 180. | a whole number |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_EXPORT_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
@@ -331,45 +331,36 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_TLS_CERT` |  | a secret |  | `externalClickhouse.tls.cert` | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_ENABLED` |  | true or false | `false` | `externalClickhouse.tls.enabled` | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_KEY` |  | a secret |  | `externalClickhouse.tls.key` | npm start / helm upgrade |
-| `DATABASE_CONNECTION_MAX_LIFETIME_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
+| `DATABASE_CONNECTION_MAX_LIFETIME_MS` | How old a PostgreSQL connection the server uses may be before it is replaced; 0 keeps it. | a whole number of milliseconds, 0 or more | `1800000` |  | npm start / helm upgrade |
 | `DATABASE_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `5000` |  | npm start / helm upgrade |
-| `DATABASE_DISABLE_JIT` |  | true or false | `true` |  | npm start / helm upgrade |
-| `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `60000` |  | npm start / helm upgrade |
-| `DATABASE_IDLE_SESSION_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `300000` |  | npm start / helm upgrade |
-| `DATABASE_IDLE_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
-| `DATABASE_KEEPALIVE_INITIAL_DELAY_MS` |  | a whole number of milliseconds, 0 or more | `10000` |  | npm start / helm upgrade |
-| `DATABASE_LOCK_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `3000` |  | npm start / helm upgrade |
-| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
-| `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+| `DATABASE_DISABLE_JIT` | The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. Unset or false, PostgreSQL keeps its own setting. | true or false | `false` |  | npm start / helm upgrade |
+| `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout). Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_IDLE_SESSION_TIMEOUT_MS` | How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_IDLE_TIMEOUT_MS` | How long the server keeps a PostgreSQL connection it is not using; 0 keeps it. | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
+| `DATABASE_KEEPALIVE_INITIAL_DELAY_MS` | PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed. Unset or 0, the operating system decides. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_LOCK_TIMEOUT_MS` | How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout). Unset or 0, as long as it takes. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` | How many of its PostgreSQL connections a server's queue jobs hold at once, never more than DATABASE_MAX_OPEN_CONNECTIONS. Unset, what a fifth of the pool for requests and the probes' shares leave: 28 of 50. On a server that takes no ingress traffic (RECEIVES_INGRESS_TRAFFIC=false), the whole pool. | a whole number, 1 or more |  |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` | How long the migrations of an upgrade wait for the backup taken before them, in minutes, with the Enterprise Edition's backups set up. | a whole number, 1 or more | `60` | `migrate.preUpgradeBackup.timeoutMinutes` | npm start / helm upgrade |
-| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
-| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `2000` |  | npm start / helm upgrade |
+| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | How long a schema migration that ran out of DATABASE_MIGRATION_LOCK_TIMEOUT_MS keeps being tried again before the migrations fail; 0 never tries again. | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `900000` |  | npm start / helm upgrade |
-| `DATABASE_QUERY_TIMEOUT_MS` | How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_HOST` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_PORT` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_SERVER_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_AUTO_CREATE_BUDGET` | The databases telemetry and container discovery may add to a project on their own; databases added by hand and archived ones do not count. 0 adds none. | a whole number, 0 or more | `500` |  | npm start / helm upgrade |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS` |  | a whole number of milliseconds, 0 or more | `1000` |  | npm start / helm upgrade |
-| `DATABASE_STATEMENT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
-| `REDIS_COMMAND_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_CONNECT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_MIN_CALLS` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS` | A statement of the server slower than this is logged as a warning; 0 logs none. | a whole number of milliseconds, 0 or more | `1000` |  | npm start / helm upgrade |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `REDIS_COMMAND_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `REDIS_CONNECT_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more |  |  | npm start / helm upgrade |
 | `REDIS_DB` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_HOST` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_PORT` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_PORT` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINELS` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_SENTINELS` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
@@ -380,19 +371,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `REDIS_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_TLS_SENTINEL_MODE` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_COMMAND_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `10000` |  | npm start / helm upgrade |
-| `VALKEY_CONNECT_TIMEOUT_MS` |  | a whole number of milliseconds, more than 0 | `10000` |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_PORT` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINELS` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_COMMAND_TIMEOUT_MS` | How long a command to Valkey may take. Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `VALKEY_CONNECT_TIMEOUT_MS` | How long a connection to Valkey may take to open. | a whole number of milliseconds, 1 or more | `10000` |  | npm start / helm upgrade |
 | `VALKEY_SENTINELS` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
@@ -490,8 +470,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `PROBE_AUTOSCALER_MAX_REPLICAS` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_DEPLOYED_BY` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_HELM_VALUES_PATH` |  | text |  |  | npm start / helm upgrade |
-| `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
-| `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+| `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS` | How many Test Monitor runs a server hands to the probes at once, about a PostgreSQL connection each. Unset, 2, or 1 where DATABASE_MAX_OPEN_CONNECTIONS is less than 30. | a whole number, 1 or more |  |  | npm start / helm upgrade |
+| `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` | How many of the probes' requests for monitors, for network devices and for their other work a server runs at once, of each kind, about a PostgreSQL connection each. Unset, a fifth of DATABASE_MAX_OPEN_CONNECTIONS. | a whole number, 1 or more |  |  | npm start / helm upgrade |
 
 ## Sign-in and sign-up
 
@@ -622,6 +602,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLOUD_APP_RETENTION_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_SWARM_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `FORM_CNAME_RECORD` |  | text |  |  | npm start / helm upgrade |
@@ -886,10 +867,10 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ENABLE_PROFILING_FOR_APP` | By default profiling is disabled for all services. | true or false |  | `app.enableProfiling`, `worker.enableProfiling`, `telemetryWriter.enableProfiling`, `ingest.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
+| `ENABLE_QUEUE_DASHBOARD` | Queue Dashboard When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
 | `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
-| `DATASTORE_BOOT_WAIT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
-| `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
+| `DATASTORE_BOOT_WAIT_TIMEOUT_MS` | How long the server waits for PostgreSQL, Valkey and ClickHouse as it starts before it exits. Unset, as long as they take. | a whole number of milliseconds, more than 0 |  |  | npm start / helm upgrade |
+| `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS` | How long one part of the shutdown (the open HTTP connections, the OTLP/gRPC and MQTT listeners) may take, from 1 to 120 seconds and never past GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS. | a whole number of milliseconds, 1000 to 120000 | `5000` |  | npm start / helm upgrade |
 
 ## Integrations
 
@@ -1122,10 +1103,9 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `CALL_PROVIDER` | OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard. |  | 18.7.0 |
 | `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
 | `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440). |  | 18.7.0 |
 | `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` | OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690). |  | 18.7.0 |
+| `DATABASE_QUERY_TIMEOUT_MS` | OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725). |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
-| `DATABASE_SERVER_MIN_CALLS` | OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440). |  | 18.7.0 |
 | `DISABLE_TELEMETRY_FOR_TEST_SERVER` | The test server sends no telemetry of its own, so there is nothing to turn off. | `testServer.disableTelemetryCollection` | 18.7.0 |
 | `ENABLE_PROFILING_FOR_TEST_SERVER` | The test server has no profiler, so there is nothing to turn on. | `testServer.enableProfiling` | 18.7.0 |
 | `ERROR_STACK_TRACE_LIMIT` | OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set. |  | 18.7.0 |
@@ -1165,6 +1145,15 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
 | `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch. |  | 18.7.0 |
 | `REDIS_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. |  | 18.7.0 |
+| `REDIS_QUEUE_DB` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_HOST` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_PORT` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINELS` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINEL_NAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINEL_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINEL_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
 | `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | OneUptime stores each session replay chunk while it answers the request, so no replay body is staged. | `sessionReplay.inlineStagingMaxBytes` | 18.7.0 |
 | `SESSION_REPLAY_WORKER_CONCURRENCY` | OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size. | `sessionReplay.workerConcurrency` | 18.7.0 |
 | `SLO_EVALUATION_CONCURRENCY` | OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693). |  | 18.7.0 |
@@ -1192,6 +1181,17 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead. |  | 18.7.0 |
 | `TELEMETRY_USAGE_TRACKER_FLUSH_MS` | OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517). |  | 18.7.0 |
 | `VALKEY_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. | `externalValkey.ipFamily`, `valkey.ipFamily` | 18.7.0 |
+| `VALKEY_QUEUE_DB` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.database` | 18.7.0 |
+| `VALKEY_QUEUE_HOST` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `valkey.queue.enabled`, `valkey.queue.master.persistence.size`, `externalValkey.queue.host` | 18.7.0 |
+| `VALKEY_QUEUE_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `valkey.queue.auth.password`, `valkey.queue.auth.existingSecret.name`, `externalValkey.queue.password`, `externalValkey.queue.existingSecret.name` | 18.7.0 |
+| `VALKEY_QUEUE_PASSWORD_FILE` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `VALKEY_QUEUE_PORT` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.port` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINELS` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.sentinel.enabled`, `externalValkey.queue.sentinel.nodes` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_NAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.sentinel.masterName` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.sentinel.password`, `externalValkey.queue.sentinel.existingSecret.name` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_PASSWORD_FILE` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `VALKEY_QUEUE_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.username` | 18.7.0 |
 | `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
 | `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
 | `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |

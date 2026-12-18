@@ -44,8 +44,12 @@ use ou_analytics_api::AnalyticsApiError;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_security::{
+    RateLimitDecision, SecurityBlocklistFeedRateLimit, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
+};
 use ou_wire::ExceptionCode;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
@@ -3376,6 +3380,24 @@ async fn handle_blocklist_feed_fetch(
         .into_response();
     }
 
+    // Counted before anything reads the feed (`SecurityBlocklistFeedRateLimit`), per feed and
+    // address and per address; an address that cannot be told shares one bucket.
+    let feed_key = SecurityBlocklistFeedRateLimit::resolve_feed_key(feed_id);
+    let client_ip = headers.client_ip().unwrap_or("unknown");
+    if let RateLimitDecision::RateLimited {
+        retry_after_seconds,
+        ..
+    } = SecurityBlocklistFeedRateLimit::new(Arc::clone(&state.rate_limit_store))
+        .consume(&feed_key, client_ip)
+        .await
+    {
+        return PlatformError::TooManyRequests {
+            message: SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE.to_string(),
+            retry_after_secs: retry_after_seconds.max(1),
+        }
+        .into_response();
+    }
+
     let Some(parsed_file) = parse_blocklist_feed_file(file_name) else {
         return PlatformError::NotFound(BLOCKLIST_FEED_NOT_FOUND_MESSAGE.to_string())
             .into_response();
@@ -3821,11 +3843,27 @@ async fn accessible_data_source(
     if !is_readable {
         return Err(bad_data(DATA_SOURCE_NOT_FOUND));
     }
-    state
+    let source = state
         .store
         .get_data_source(project_id, &id.to_string())
         .await?
-        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))
+        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))?;
+    // Testing or querying a data source connects to its host: held back from
+    // a trial without a card (`ou_db_pg::trial_features`), for sources saved
+    // before that was asked too. The project's own metrics, answered without
+    // connecting anywhere, never come here.
+    assert_may_use(
+        state.trial_gate.as_ref(),
+        Some(project_id),
+        TrialHeldBackFeature::DataSources,
+        headers.props()?,
+    )
+    .await
+    .map_err(|refused| PlatformError::Thrown {
+        code: refused.exception_code(),
+        message: refused.to_string(),
+    })?;
+    Ok(source)
 }
 
 /// The services of the project's metrics the caller may read, of those the request names.

@@ -30,6 +30,7 @@ use ou_domain_platform::data_observability::store_scanner::{
     classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
     server_database_host_guard, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
 };
+use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::privacy_erasure::{
     process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
 };
@@ -46,6 +47,29 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The stack the test that raises an SLO's alerts runs on: each record is created through the
+/// records service, whose hooks create more inside its create - its feed, its owners, its
+/// on-call policy's pages - so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
 
 const TEST_SECRET: &str = "wave3e-secret-key-0123456789abcdef";
 
@@ -269,13 +293,13 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     // Pure classifier sanity checks
     assert!(classify_sensitive_value("4111-1111-1111-1111", "card")
         .iter()
-        .any(|m| m.data_type_id == "credit-card"));
+        .any(|m| m.data_type.id == "credit-card-number"));
     assert!(classify_sensitive_value("123-45-6789", "ssn")
         .iter()
-        .any(|m| m.data_type_id == "us-ssn"));
+        .any(|m| m.data_type.id == "us-ssn"));
     assert!(classify_sensitive_value("AKIAIOSFODNN7EXAMPLE", "key")
         .iter()
-        .any(|m| m.data_type_id == "aws-access-key"));
+        .any(|m| m.data_type.id == "aws-access-key-id"));
 
     let encrypted_conn = encrypt(target_db.url(), TEST_SECRET);
     let live_store_id = Uuid::new_v4();
@@ -331,6 +355,8 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     assert_eq!(scan_out.status, SCAN_STATUS_SUCCEEDED);
     assert!(scan_out.findings_found >= 3);
 
+    // The evaluation the scan queues judges what it found.
+    evaluate_project(&deps, project_id, chrono::Utc::now()).await?;
     let store_after = sqlx::query(
         r#"SELECT "contentScanStatus", "findingCount", "openIssueCount" FROM "DataStore" WHERE "_id" = $1"#,
     )
@@ -356,14 +382,11 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
         scan_single_data_store(&deps, &ThisMachine, project_id, unsupported_store_id).await?;
     assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
 
-    // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
+    // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly (the evaluation
+    // made the project's settings, as Node's `getOrCreateForProject` did).
     sqlx::query(
-        r#"INSERT INTO "DataSecuritySetting" (
-               "_id", "version", "projectId", "isContentScanEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, false, 'System', NOW(), NOW())"#,
+        r#"UPDATE "DataSecuritySetting" SET "isContentScanEnabled" = false WHERE "projectId" = $1"#,
     )
-    .bind(Uuid::new_v4())
     .bind(project_id)
     .execute(&pool)
     .await?;
@@ -381,8 +404,12 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
 // Metric, Burn Rate Alert + Auto-Resolve, and Policy Tier Deploy Freeze
 // ============================================================================
 
-#[tokio::test]
-async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers() -> TestResult {
+#[test]
+fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers() -> TestResult {
+    on_a_deep_stack(unified_slo_evaluator)
+}
+
+async fn unified_slo_evaluator() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };

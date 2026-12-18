@@ -70,6 +70,7 @@ use ou_domain_core::cloud_cost_reports::routes::{
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
+use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -1464,7 +1465,7 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore and AuthResolverSessions";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -1519,13 +1520,26 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
         .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
 
+    // Twilio's SMS status, call status and answering machine callbacks are checked against the
+    // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
+    // and acceptance is counted where OneUptime Health reads them.
+    let twilio_status_callback_checks = TwilioStatusCallbackSignatures::new(
+        crate::incidents::twilio_accounts(context),
+        Some(context.config.base_url()),
+    )
+    .with_cache(
+        context.datastores.cache_backend(),
+        context.datastores.atomic_cache(),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
         twilio_client,
         twilio_webhook_auth_token: twilio_token,
         twilio_public_base_url: context.config.base_url(),
+        twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
+        keypad_answers: context.database.keypad_answers(),
         gateway_client,
         gateway_callback_token,
         telegram_client: Some(Arc::new(TelegramClient::default())),
@@ -1775,7 +1789,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
     }
     let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
-    ai(
+    let code_tasks = ai(
         context,
         builder,
         Arc::clone(&resolver),
@@ -1797,6 +1811,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         app_cache,
         billing_provider_for_core,
         Some(ai_service_for_core),
+        Some(code_tasks),
     );
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
@@ -1909,7 +1924,7 @@ fn ai(
     resolver: Arc<dyn AuthResolver>,
     ai_core: AiCore,
     code_fix_readiness: Arc<CodeFixReadiness>,
-) {
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = ou_ai::api::AiApiState::new(
         Arc::clone(&resolver),
@@ -1975,21 +1990,37 @@ fn ai(
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry));
     let code_state = Arc::new(code_state);
+    // A saving's pull request starts its task through Code's own state (#14929).
+    let for_savings = Arc::clone(&code_state);
     // The fix pull request of an investigation, from the record's AI card: Code's gate,
     // repositories and runs, its repository resolved as a fix's is.
     let suggested_fixes = ou_ai::code_fix::suggested_fixes::SuggestedFixes::new(
         Arc::clone(&code_state),
         Arc::clone(&code_fix_readiness),
     );
+    // What OneUptime AI learned about a service, on its page, read with the viewer's own
+    // permissions (#14411).
+    let service_knowledge = ou_ai::service_knowledge::build_service_knowledge_router(Arc::new(
+        ou_ai::service_knowledge::ServiceKnowledgeState::new(
+            Arc::clone(&resolver),
+            context.database.service(),
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
-        not_served_yet(Router::new().nest(
-            "/api",
-            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state)).merge(
-                build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
+        not_served_yet(
+            Router::new().nest(
+                "/api",
+                ou_ai::code_task::build_code_task_router(Arc::clone(&code_state))
+                    .merge(build_ai_readiness_router(
+                        Arc::clone(&resolver),
+                        code_fix_readiness,
+                    ))
+                    .merge(service_knowledge),
             ),
-        )),
+        ),
     );
     // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
     // guard.
@@ -2055,6 +2086,8 @@ fn ai(
     // Every model call of the pipelines through the project's AI service (#14462, #14466).
     .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
+    // Testing a provider the project added is held back from a trial without a card.
+    .with_trial_gate(context.database.trial_gate())
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
@@ -2068,6 +2101,12 @@ fn ai(
     // Test connection and Ask AI reach the projects' own MCP servers, directly or through
     // their Runners (#14466).
     .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
+    // Test connection of an AI provider account asks its admin API through the egress guard
+    // (#14466).
+    .with_llm_connector_transport(ou_ai::llm_connections::guarded_transport(
+        block_private,
+        &context.env.app_version(),
+    ))
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
@@ -2156,6 +2195,7 @@ fn ai(
             AI_CHARGES_LACK,
         );
     }
+    for_savings
 }
 
 /// What the approval inbox reads and decides with: the runbook engine on the runbook store,

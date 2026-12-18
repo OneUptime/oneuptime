@@ -18,6 +18,9 @@
 //! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
 //! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
 //!   own): whether OneUptime AI can fix code in the project at all.
+//! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
+//!   the AI section of a telemetry product's menu - whether OneUptime AI can open pull requests
+//!   for the product's problems, and what it did with them.
 //!
 //! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
 //! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
@@ -28,6 +31,7 @@
 pub(crate) mod access;
 pub(crate) mod brief;
 pub(crate) mod context;
+mod declared_code_owner;
 mod filter;
 mod fix_retry;
 mod fix_runs;
@@ -43,6 +47,7 @@ mod runners;
 mod source_links;
 mod stack_repository;
 pub mod telemetry;
+pub mod telemetry_ai;
 mod writes;
 
 pub(crate) use present::is_valid_branch_name;
@@ -271,6 +276,30 @@ impl CodeTaskApiState {
             project_id,
         }
     }
+
+    /// The project's repositories AI can work in, ranked by what points to each as the code
+    /// that declares `resource`, the likeliest first (`DeclaredCodeOwner.findCandidates`).
+    pub async fn declared_code_candidates(
+        &self,
+        project_id: Uuid,
+        declared: &ou_code_host::declared_code::DeclaredCode,
+        resource: ou_code_host::declared_code::DeclaredResource<'_>,
+    ) -> Result<Vec<ou_code_host::declared_code::DeclaredCodeOwnerCandidate>, DbError> {
+        declared_code_owner::find_candidates(self, project_id, declared, resource).await
+    }
+
+    /// Starts a task in Code for `props` in the repository `repository_id`, asking `message`,
+    /// held to what asking in Code is held to (`CodeTaskRuns.start` after
+    /// `CodeTaskGate.assertCanStart`): the task's id, and the repository's full name.
+    pub async fn start_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for(self, props, project_id, repository_id, message).await
+    }
 }
 
 /// The resolver holds the secrets sessions are signed with: nothing of it is printed.
@@ -313,6 +342,13 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
             "/ai-agent-task-pull-request/outcome-stats",
             get(pull_requests::outcome_stats),
         )
+        .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
+        .route("/telemetry-ai/logs", post(telemetry_ai::logs))
+        .route(
+            "/telemetry-ai/fix-suggestion",
+            post(telemetry_ai::fix_suggestion),
+        )
+        .route("/telemetry-ai/fix", post(telemetry_ai::fix))
         .with_state(state)
 }
 
@@ -329,7 +365,7 @@ fn wire(answer: WireErrorResponse) -> Response {
 }
 
 /// The express error handler's answer (`next(err)`): the reason in `error`.
-fn next_err(error: &DbError, props: &InteractionProps) -> Response {
+pub(crate) fn next_err(error: &DbError, props: &InteractionProps) -> Response {
     if let DbError::Database(detail) = error {
         tracing::error!(error = %detail, "a Code route failed");
     }
@@ -366,7 +402,7 @@ async fn caller(
 
 /// [`caller`], told apart by `resolver`: for the routes of this module with a state of their
 /// own.
-async fn resolve(
+pub(crate) async fn resolve(
     resolver: &dyn AuthResolver,
     headers: HeaderMap,
     path_params: HashMap<String, String>,
@@ -395,7 +431,9 @@ async fn resolve(
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     if props.is_anonymous() {
         return Err(DbError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.to_string(),

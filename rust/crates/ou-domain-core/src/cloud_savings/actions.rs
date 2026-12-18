@@ -15,10 +15,10 @@
 //! step at once ([`Engine::advance`]); the step job takes the rest.
 //!
 //! Every change a saving's plan offers is made, in each cloud, as Node made it: a stop, a
-//! resize, a volume type, a clean-up (a disk, a snapshot, an image, an address). A pull
-//! request for one declared in code is not opened by this server yet ([`fix_in_code`]).
+//! resize, a volume type, a clean-up (a disk, a snapshot, an image, an address). One declared
+//! in code is offered as a pull request instead ([`code_fix::fix_in_code`]).
 
-use super::clouds::NOT_PORTED_ISSUE;
+use super::code_fix::{self, SavingsCodeTasks};
 use super::environment::{self, Readings};
 use super::feed::{self, FeedEvent};
 use super::owners::{self, EditCheck, Owners};
@@ -53,9 +53,10 @@ pub(crate) fn read_failed(error: sqlx::Error) -> DomainError {
     DomainError::Internal(error.to_string())
 }
 
-/// What asking OneUptime AI for a saving's pull request answers.
+/// What asking for a saving's pull request answers on a server built without OneUptime AI's
+/// Code tasks.
 pub const PULL_REQUEST_NOT_SERVED_MESSAGE: &str =
-    "Opening a pull request for a saving is not served by this OneUptime server yet.";
+    "Opening a pull request for a saving is not served by this OneUptime server.";
 
 /// Who asks, about which project, and what reaches what they ask about.
 #[derive(Debug, Clone, Copy)]
@@ -72,6 +73,8 @@ pub struct Ask<'a> {
     pub billing_enabled: bool,
     /// When they ask.
     pub now: DateTime<Utc>,
+    /// What starts OneUptime AI's Code tasks, when the server has them.
+    pub code_tasks: Option<&'a dyn SavingsCodeTasks>,
 }
 
 impl Ask<'_> {
@@ -385,17 +388,6 @@ async fn find_open_action(
         .map_err(read_failed)
 }
 
-/// A resource declared in code (`getDeclaredInCode`): the tool its tags name. The
-/// repository a pull request would go to is not looked for on this server, so none is
-/// named, and the dialog asks for the change to be made in code.
-fn declared_in_code(saving: &Saving) -> Option<Value> {
-    if !saving.has_resource {
-        return None;
-    }
-    let managed_as = plan::managed_as_code(saving.resource_tags.as_ref())?;
-    plan::is_declared_code(&managed_as).then(|| json!({ "managedAs": managed_as }))
-}
-
 /// What Apply would do, for the dialog that asks (`offer`).
 pub async fn offer(ask: Ask<'_>, recommendation_id: Uuid) -> Result<Value, DomainError> {
     let saving = read_saving(ask.pool, ask.project_id, recommendation_id).await?;
@@ -523,7 +515,9 @@ pub async fn offer(ask: Ask<'_>, recommendation_id: Uuid) -> Result<Value, Domai
         }),
     );
     if saving.plan.is_ok() {
-        if let Some(declared) = declared_in_code(&saving) {
+        if let Some(declared) =
+            code_fix::declared_in_code(ask.code_tasks, ask.project_id, &saving).await
+        {
             answer.insert("declaredInCode".into(), declared);
         }
     }
@@ -899,33 +893,4 @@ pub async fn undo(ask: Ask<'_>, engine: &Engine, action_id: Uuid) -> Result<Valu
         return Err(DomainError::BadData(SOMEONE_ELSE_ACTED.to_string()));
     }
     step_and_answer(engine, action.id, ask.now).await
-}
-
-/// A pull request instead (`CloudSavingsCodeFix.start`): refused as Node refuses first, and
-/// then because this server does not start OneUptime AI's Code tasks yet.
-pub async fn fix_in_code(ask: Ask<'_>, recommendation_id: Uuid) -> Result<Value, DomainError> {
-    if ask.user().is_none() {
-        return Err(DomainError::BadData(
-            "Sign in to open a pull request.".to_string(),
-        ));
-    }
-    if !owners::can_request(ask.props, ask.project) {
-        return Err(DomainError::BadData(MAY_NOT_REQUEST.to_string()));
-    }
-    let saving = read_saving(ask.pool, ask.project_id, recommendation_id).await?;
-    if saving.plan.is_err() {
-        return Err(DomainError::BadData(
-            "This saving is not a change OneUptime can describe for code. Make it in your cloud's console."
-                .to_string(),
-        ));
-    }
-    if declared_in_code(&saving).is_none() {
-        return Err(DomainError::BadData(
-            "Nothing says this resource is declared in code, so there is no code to change. Apply it in the cloud instead."
-                .to_string(),
-        ));
-    }
-    Err(DomainError::BadData(format!(
-        "{PULL_REQUEST_NOT_SERVED_MESSAGE} Make the change in the code that declares the resource; {NOT_PORTED_ISSUE} tracks it."
-    )))
 }

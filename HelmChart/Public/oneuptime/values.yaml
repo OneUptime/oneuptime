@@ -104,15 +104,13 @@ gitops: ""
 # When set, the chart derives coherent replicas, dedicated worker /
 # telemetryWriter / ingest tier splitting, PgBouncer pool math, PostgreSQL
 # memory parameters (shared_buffers = 25% RAM, effective_cache_size = 60% RAM),
-# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. From medium
-# up a new install also gets a dedicated, persistent queue Valkey
-# (valkey.queue). With an operator on, the profile sizes it too: CloudNativePG
-# instances and ClickHouse replicas, and shards for a new ClickHouse
-# installation. With keda.enabled, the queue-driven tiers scale with KEDA. Any
-# explicit setting in your values file or --set flags always overrides the
-# profile. What each profile runs, and a report of what yours does:
-# docs/sizing.md (sizing.report below). Every number each profile sets:
-# templates/_scale-profiles.tpl.
+# ClickHouse mark caches, PodDisruptionBudgets, and HPA defaults. With an
+# operator on, the profile sizes it too: CloudNativePG instances and ClickHouse
+# replicas, and shards for a new ClickHouse installation. With keda.enabled,
+# the queue-driven tiers scale with KEDA. Any explicit setting in your values
+# file or --set flags always overrides the profile. What each profile runs, and
+# a report of what yours does: docs/sizing.md (sizing.report below). Every
+# number each profile sets: templates/_scale-profiles.tpl.
 scale: ""
 
 # The chart refuses to move an existing install between the built-in database
@@ -131,21 +129,19 @@ allowDatabaseLayoutChange: false
 # Altinity operators, and on a new install runs PostgreSQL on CloudNativePG (a
 # primary and two standbys) and ClickHouse on the Altinity operator (two
 # replicas, and a three-node ClickHouse Keeper), each with a
-# PodDisruptionBudget, and turns on the queue Valkey (valkey.queue). The cache
-# Valkey stays a single pod; point OneUptime at a replicated one of your own
-# with externalValkey.sentinel.
+# PodDisruptionBudget. The cache Valkey stays a single pod; point OneUptime at
+# a replicated one of your own with externalValkey.sentinel.
 #
 # It never moves data. On an install whose data is in the built-in PostgreSQL
 # or ClickHouse, that database stays where it is, and NOTES says how to move it
-# (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom);
-# its queues stay in the cache Valkey until valkey.queue.enabled: true. To tell
-# a new install from one with data, the chart looks at the cluster, which
-# `helm template` (Argo CD, a pipe into kubectl) cannot: rendered that way, the
-# chart asks you to set postgresOperator.cnpg.enabled and
-# clickhouseOperator.altinity.enabled yourself. Either of those, set, decides for its database; highAvailability
-# then only sizes it. Turning it off later moves nothing back: while the data
-# is on the operators, the chart refuses the upgrade unless those two are set
-# true, and the queue Valkey stays only with valkey.queue.enabled: true.
+# (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom).
+# To tell a new install from one with data, the chart looks at the cluster,
+# which `helm template` (Argo CD, a pipe into kubectl) cannot: rendered that
+# way, the chart asks you to set postgresOperator.cnpg.enabled and
+# clickhouseOperator.altinity.enabled yourself. Either of those, set, decides
+# for its database; highAvailability then only sizes it. Turning it off later
+# moves nothing back: while the data is on the operators, the chart refuses the
+# upgrade unless those two are set true.
 highAvailability: false
 
 # Print a sizing report after install or upgrade: pods per service at the
@@ -528,10 +524,10 @@ deployment:
   replicaCount: 1
   # Global default for the per-pod Postgres connection-pool ceiling
   # (DATABASE_MAX_OPEN_CONNECTIONS) on the Postgres-connecting deployments
-  # (app, worker, nginx). Empty = use the app's built-in default (20). Each
+  # (app, worker, nginx). Empty = use the app's built-in default (50). Each
   # service can override via <service>.databaseMaxOpenConnections. Lower this
   # when fronting Postgres with pgbouncer (session mode) or a connection-capped
-  # managed DB, so pods don't each hold 20 server connections.
+  # managed DB, so pods don't each hold 50 server connections.
   databaseMaxOpenConnections:
   # Update strategy type for all deployments
   updateStrategy:
@@ -2126,32 +2122,26 @@ pgbouncer:
   # Close server connections idle longer than this (seconds).
   serverIdleTimeoutSeconds: 600
   # How long (seconds) a statement may wait in pgbouncer's queue for a free
-  # server connection before pgbouncer refuses it (query_wait_timeout). Kept
-  # below the app's own wait for a statement, DATABASE_QUERY_TIMEOUT_MS (35 s
-  # by default), so pgbouncer gives up on a queued statement before the app
-  # does: pgbouncer does not cancel a statement still in its queue, and at its
-  # own default (120 s) such a statement started long after the app had
-  # reported it failed. If you raise DATABASE_QUERY_TIMEOUT_MS, you may raise
-  # this with it - keep it a few seconds below. 0 lets a statement wait for
-  # ever. See HelmChart/Docs/Postgres.md ("Statements queued in the pooler").
+  # server connection before pgbouncer refuses it (query_wait_timeout), so no
+  # statement starts long after whoever sent it stopped waiting for it:
+  # pgbouncer does not cancel a statement still in its queue, and at its own
+  # default (120 s) such a statement started minutes after it was sent. 0 lets
+  # a statement wait for ever. See HelmChart/Docs/Postgres.md ("Statements
+  # queued in the pooler").
   queryWaitTimeoutSeconds: 30
   # Startup parameters the app sends that pgbouncer must accept (otherwise it
   # rejects the connection with a FATAL "unsupported startup parameter"). The
-  # node-postgres driver sends statement_timeout and idle_in_transaction_session_timeout
-  # as protocol-level startup parameters (from DATABASE_STATEMENT_TIMEOUT_MS /
-  # DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS), and idle_session_timeout via "options".
-  # pgbouncer ACCEPTS and IGNORES these — it does NOT forward them to the backend,
-  # so those server-side GUCs are not applied through the pooler.
+  # app sends the session settings that are set (DATABASE_STATEMENT_TIMEOUT_MS,
+  # DATABASE_LOCK_TIMEOUT_MS, DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS and the
+  # others) in "options"; the rest of the list is what earlier releases sent.
+  # pgbouncer ACCEPTS and IGNORES these — it does NOT forward them to the
+  # backend, so those server-side GUCs are not applied through the pooler.
   #
-  # The app's client-side query_timeout (DATABASE_QUERY_TIMEOUT_MS) is NOT a
-  # substitute. The app cancels a statement it stops waiting for, and closes
-  # its connection - pgbouncer passes the cancel on to the server connection
-  # the statement runs on - but a cancel cannot reach a backend whose
-  # connection is lost, nor a statement still in pgbouncer's queue
-  # (queryWaitTimeoutSeconds above). It used to cancel nothing at all: the
-  # backend kept executing and kept its place in the lock queue, which is how
-  # killed and scaled-down workers left orphaned statements holding a queue
-  # through the pooler during the row-lock convoy incident.
+  # The app does not cut off a statement on its side yet (#14725): a statement
+  # runs until it ends or the backend's own timeouts end it, even one whose
+  # request went away - and it keeps its place in the lock queue meanwhile,
+  # which is how killed and scaled-down workers left orphaned statements
+  # holding a queue through the pooler during the row-lock convoy incident.
   # Server-side enforcement must therefore be set on the BACKEND — the chart
   # now ships lock_timeout in both postgresql.primary.configuration and
   # postgresOperator.cnpg.parameters. For an externalPostgres, set it yourself
@@ -2159,9 +2149,7 @@ pgbouncer:
   # statement_timeout is not shipped (it would reach admin sessions too): set
   # it on the app's database role, to DATABASE_STATEMENT_TIMEOUT_MS, e.g.
   # `ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s'`.
-  # Some writes are held back until a statement the app stopped waiting for
-  # could no longer land, and only this timeout bounds that. See
-  # HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
+  # See HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
   # TLS from pgbouncer to the Postgres backend. When fronting an externalPostgres
   # with ssl.enabled, this auto-defaults to "verify-full" when
@@ -2197,7 +2185,7 @@ pgbouncer:
   extraVolumes: []
   extraVolumeMounts: []
 
-# The in-cluster cache and BullMQ queue backend. The image is Valkey -- the
+# The in-cluster cache. The image is Valkey -- the
 # BSD-licensed fork of Redis 7.2 that most of the original Redis contributors
 # moved to after Redis 7.4 left the BSD licence -- and it speaks the Redis wire
 # protocol, so any Redis-protocol server can stand in for it (see
@@ -2230,21 +2218,16 @@ valkey:
       ports:
         valkey: "6379"
     # Off by default: Valkey keeps nothing on disk, and a restarted Valkey
-    # starts empty - every queued job, telemetry and probe results included,
-    # is gone. It stays off because of what it would cost every install:
-    #   - every queued telemetry batch is written to Valkey once and deleted
-    #     once it is processed, so the append-only file is written as fast as
-    #     telemetry arrives, and a slow node disk stalls Valkey's single
-    #     thread on fsync, slowing every cache read and queue write with it;
-    #   - rewriting that file forks the server, and the fork's copy-on-write
-    #     pages count against the same memory limit (maxmemory below is
-    #     derived lower with persistence on, to leave room for it).
-    # What emptied Valkey on OneUptime Cloud (2026-11-27) was a liveness probe
-    # killing a busy server and a cache that grew to 35 GB; both are gone (the
-    # liveness probe below is a TCP connect, and Valkey now refuses writes at
-    # maxmemory instead of growing).
+    # starts empty. That loses nothing that has to be kept: OneUptime's jobs
+    # are in PostgreSQL, and it makes the caches, rate limit counters and locks
+    # it keeps here again as it goes. Keeping them costs every install:
+    #   - a slow node disk stalls Valkey's single thread on fsync, slowing
+    #     every cache read with it;
+    #   - rewriting the append-only file forks the server, and the fork's
+    #     copy-on-write pages count against the same memory limit (maxmemory
+    #     below is derived lower with persistence on, to leave room for it).
     #
-    # Turn it on for a Valkey whose queued work must survive a restart, on a
+    # Turn it on for counters and caches that must survive a restart, on a
     # fast disk (SSD): the server then writes an append-only file
     # (appendonly yes, appendfsync everysec - at most a second of writes lost)
     # to a PersistentVolumeClaim mounted at /data. Turning it on or off on a
@@ -2268,9 +2251,9 @@ valkey:
     # from it (valkey.maxmemory below), so it refuses writes before the kernel
     # would kill it. The request reserves room for Valkey on its node. A
     # Valkey using more than its request is among the first pods the kubelet
-    # evicts under node memory pressure, and an evicted Valkey comes back
-    # empty: where queued work matters, set requests.memory equal to
-    # limits.memory, which makes the pod Guaranteed, the last to be evicted.
+    # evicts under node memory pressure, and live updates stop until it is
+    # back: to make it the last to be evicted, set requests.memory equal to
+    # limits.memory, which makes the pod Guaranteed.
     #
     # No CPU limit, on purpose. Valkey runs commands on one thread, and a CPU
     # limit throttles that thread in 100 ms slices: every command and PING
@@ -2290,9 +2273,8 @@ valkey:
   # The memory Valkey may use for data, as valkey.conf takes it ("3gb",
   # "512mb", a number of bytes) or as a Kubernetes quantity ("3Gi"). Reaching
   # it, Valkey refuses writes with an OOM error (maxmemory-policy noeviction,
-  # which BullMQ needs) and keeps serving reads, deletes and the workers that
-  # drain the queue, so a flood of queued telemetry is answered with a
-  # retryable error instead of growing Valkey until it is killed.
+  # as an evicted lock or rate limit counter would be missed) and keeps serving
+  # reads and deletes, instead of growing until it is killed.
   #
   # Empty: maxmemoryPercentOfMemoryLimit of master.resources.limits.memory -
   # 3 GiB of the 4Gi default. With no memory limit and nothing here, Valkey
@@ -2314,10 +2296,9 @@ valkey:
   # Liveness is a TCP connect to the Valkey port, so it fails only when the
   # server is not listening at all - the one case a restart fixes. It used to
   # run "valkey-cli ping", and a PING waits behind every command queued before
-  # it: a server busy draining a deep queue, or loading its append-only file,
-  # missed the timeout while doing its job, and the restart that followed
-  # threw away everything it held. That is what emptied Valkey on OneUptime
-  # Cloud on 2026-11-27.
+  # it: a busy server, or one loading its append-only file, missed the timeout
+  # while doing its job, and the restart that followed threw away everything it
+  # held. That is what emptied Valkey on OneUptime Cloud on 2026-11-27.
   #
   # Readiness still runs "valkey-cli ping": a server that does not answer in
   # time stops taking new connections, which loses nothing. Under transient
@@ -2348,7 +2329,7 @@ valkey:
   # wins over the chart's (maxmemory, maxmemory-policy, appendonly, save). The
   # chart writes the memory cap and persistence settings itself, from the
   # values above; keep `maxmemory-policy noeviction` if you set one here, as
-  # BullMQ's queues are corrupted by evicted keys.
+  # locks and rate limit counters are kept in it.
   commonConfiguration: ""
   # Also publish the Service under its pre-13.0.0 name,
   # `<release>-redis-master`, pointing at the same pods.
@@ -2360,42 +2341,6 @@ valkey:
   # gap lasting for the whole rollout. Safe to set to false once every workload
   # has rolled.
   legacyServiceAlias: true
-  # A second, dedicated Valkey for OneUptime's queues (BullMQ) and the payloads
-  # queued jobs read, kept on a volume. The cache Valkey above holds sessions,
-  # rate limits and caches that can be rebuilt, and by default runs without
-  # persistence; with the queues in it, a restart of it also dropped every job
-  # waiting to run and every telemetry batch already acknowledged to its
-  # sender. This one writes an append-only file (appendfsync everysec, so at
-  # most a second of writes is lost) and never evicts.
-  #
-  # Turning it on for an install that is running is safe: the worker pods move
-  # the jobs still waiting in the cache Valkey, and their payloads, over to it,
-  # and keep doing so until every pod has the new settings. Turning it off
-  # again strands what is queued in it, so let the queues drain first (Admin
-  # Dashboard > Health > Queues). Rendered by the same templates as the cache
-  # Valkey, as <release>-valkey-queue, with the settings above (image, probes,
-  # security contexts, resources) unless set here.
-  queue:
-    # Unset: on for a new install under scale medium, large or petabyte, or
-    # with highAvailability (and kept on once it runs); off otherwise. true or
-    # false decides it.
-    enabled:
-    master:
-      persistence:
-        enabled: true
-        size: 8Gi
-        storageClass: ""
-      # resources: {} - the cache Valkey's (valkey.master.resources) when unset.
-      # The memory cap is derived from the limit, as for the cache Valkey: 60%
-      # with persistence, which leaves room for the fork that rewrites the file.
-    # maxmemory: ""
-    # maxmemoryPercentOfMemoryLimit: ""
-    auth:
-      # Empty: a random password, kept in the Secret <release>-valkey-queue.
-      password: ""
-      existingSecret:
-        name: ""
-        passwordKey: ""
 
 # Deprecated alias for `valkey:` above, kept so a values.yaml written against an
 # earlier chart still applies. MUST stay empty: the merge in
@@ -4019,30 +3964,6 @@ externalValkey:
       caKey: ca.crt
       certKey:
       keyKey:
-  # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
-  # payloads queued jobs read, so they survive what the cache does not: give it
-  # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
-  # VALKEY_QUEUE_* (and the REDIS_QUEUE_* copies). Unset: the queues share the
-  # cache's connection. The TLS settings above apply to it as well. Turning it
-  # on for a running install is safe (see valkey.queue); turning it off again
-  # strands what is queued in it.
-  queue:
-    host:
-    port:
-    username:
-    password:
-    existingSecret:
-      name:
-      passwordKey:
-    database:
-    sentinel:
-      enabled: false
-      nodes: []
-      masterName: ""
-      password: ""
-      existingSecret:
-        name: ""
-        passwordKey: sentinel-password
 
 # Deprecated alias for `externalValkey:`. Must stay empty, for the same reason
 # `redis: {}` above must.
@@ -4240,7 +4161,7 @@ app:
   # into a handful of large INSERTs so pods can scale horizontally without
   # exploding ClickHouse insert concurrency. Defaults match the code
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
-  # Rows buffered per table before a flush is forced.
+  # Most rows one ClickHouse insert of a table carries.
   telemetryFanInMaxBatchRows: 100000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
   telemetryFanInMaxWaitMs: 5000
@@ -4363,7 +4284,7 @@ app:
       replicas: 2
 
 # Dedicated worker deployment (opt-in). When enabled, the `app` pods set
-# DISABLE_QUEUE_WORKERS=true and stop consuming BullMQ queues, and this
+# DISABLE_QUEUE_WORKERS=true and stop taking queued jobs, and this
 # deployment drains them instead — so heavy telemetry/background processing
 # never stalls API requests on the shared event loop. It runs the same image
 # as `app` (no external ingress, no gRPC), scaled on combined queue depth
@@ -4405,7 +4326,7 @@ worker:
   # into a handful of large INSERTs so worker replicas can scale horizontally
   # without exploding ClickHouse insert concurrency. Defaults match the code
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
-  # Rows buffered per table before a flush is forced.
+  # Most rows one ClickHouse insert of a table carries.
   telemetryFanInMaxBatchRows: 100000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
   telemetryFanInMaxWaitMs: 5000
@@ -4442,7 +4363,7 @@ worker:
   # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
   # scale profile's (see app.resources).
   resources:
-  # Graceful shutdown window (seconds) so in-flight BullMQ jobs complete before
+  # Graceful shutdown window (seconds) so in-flight jobs complete before
   # SIGKILL. Workers take no external ingress traffic so preStop defaults to 0.
   terminationGracePeriodSeconds: 90
   preStopSleepSeconds: 0
@@ -4614,9 +4535,9 @@ criticalWorker:
 # fixed-size deployment over HTTP (cluster-key authenticated) instead of
 # inserting directly. ClickHouse telemetry-insert load is then
 #   replicaCount x telemetryFanInMaxConcurrentInserts
-# — a constant — regardless of worker fleet size. Overload is shed with 429
-# and retried by workers with idempotent dedup tokens, so bursts land in the
-# BullMQ queue (the scale-out signal for workers), never on ClickHouse.
+# — a constant — regardless of worker fleet size. Overload is shed with 429,
+# and the pod that sent the rows keeps them on its disk and sends them again
+# with the same dedup token, so bursts never land on ClickHouse.
 # Size it against ClickHouse capacity, not demand: keep the product above
 # under ~60% of ClickHouse max_concurrent_queries (docs/production-checklist.md).
 # Runs the same image as `app`; no ingress, no queue consumption.
@@ -4642,11 +4563,10 @@ telemetryWriter:
   # so a small Postgres pool is plenty.
   databaseMaxOpenConnections: 10
   # Concurrently-served insert requests per pod before shedding with 429.
-  # This is what bounds writer-pod memory: each admitted request holds one
-  # shipped token group (a per-signal chunk, ~500-1000 rows by default) in
-  # memory until it is buffered and inserted, on top of the fan-in buffer
-  # capped by telemetryFanInMaxPendingBytes. Raise resources together with
-  # this.
+  # This is what bounds writer-pod memory, with the bytes those requests may
+  # hold together (TELEMETRY_WRITER_MAX_INFLIGHT_BYTES, 256 MiB): each admitted
+  # request holds its rows in memory until ClickHouse has taken them. Raise
+  # resources together with this.
   maxInflightRequests: 100
   # Fan-in telemetry writer (per pod) — same knobs as worker/app, but here they
   # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the code
@@ -5502,7 +5422,7 @@ inboundEmail:
     name:
     webhookSecretKey:
 
-# BullMQ Queue Dashboard (Bull Board)
+# Queue Dashboard
 # When enabled, exposes the queue inspector UI at /worker/inspect/queue/<secret>.
 # Both `enabled` and a non-empty `secret` are required to mount the dashboard.
 queueDashboard:

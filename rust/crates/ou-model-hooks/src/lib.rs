@@ -35,6 +35,7 @@ pub mod dashboard_playlist;
 pub mod data_alert;
 pub mod data_pipeline_owner_rules;
 pub mod deps;
+pub mod discovered_names;
 pub mod edit_entries;
 pub mod email_rollup;
 pub mod entry_words;
@@ -70,6 +71,7 @@ pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_ai_access;
 pub mod resource_defaults;
+pub mod resource_feeds;
 pub mod rule_criteria;
 pub mod rule_matching;
 pub mod rule_patterns;
@@ -101,6 +103,7 @@ pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
+pub mod user_session;
 pub mod user_totp_auth;
 pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
@@ -154,6 +157,12 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "UserSession",
+            Arc::new(user_session::UserSessionHooks::new(
+                deps.access_changes.clone(),
+            )),
         ),
         (
             account_writes::USER_TABLE,
@@ -489,6 +498,8 @@ pub fn register_model_hooks(
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    resource_feeds::register_resource_feed_hooks(registry, deps)?;
+    discovered_names::register_discovered_name_hooks(registry)?;
     resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
     registry.register_additional(
         "CloudResource",
@@ -521,6 +532,7 @@ mod tests {
             "RecommendationDismissal",
             // Core hooks
             "ApiKey",
+            "UserSession",
             "ApiKeyPermission",
             "GlobalConfig",
             "Runner",
@@ -624,6 +636,8 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(resource_feeds::resource_feed_tables());
+        tables.extend(discovered_names::discovered_name_tables());
         tables.extend(resource_ai_access::hooks::resource_tables());
         tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {

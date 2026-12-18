@@ -2,15 +2,17 @@
 //! parity, and `APP_ROLE` / `ENABLED_FEATURES` resolution for OneUptime Rust
 //! binaries.
 
+pub mod connection_shares;
 pub mod datastores;
 pub mod js;
 pub mod limits;
 pub mod settings_read;
 pub mod setup;
 
+pub use connection_shares::ConnectionShares;
 pub use datastores::{
-    postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings,
-    PostgresTls,
+    postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig,
+    PostgresSessionSettings, PostgresSettings, PostgresTls,
 };
 pub use limits::{FreePlanLimits, SourceMapLimits};
 pub use settings_read::{
@@ -198,8 +200,6 @@ impl EnvSource {
         "CLICKHOUSE_PASSWORD",
         "VALKEY_PASSWORD",
         "VALKEY_SENTINEL_PASSWORD",
-        "VALKEY_QUEUE_PASSWORD",
-        "VALKEY_QUEUE_SENTINEL_PASSWORD",
         "GLOBAL_EMAIL_SMTP_PASSWORD",
         "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
         "GLOBAL_EMAIL_SENDGRID_API_KEY",
@@ -572,6 +572,99 @@ fn shutdown_timeout_ms(
         },
     );
     default
+}
+
+/// Node's `parseIntEnvVar(name, default, { min })`: plain decimal digits,
+/// with an optional `-` and JavaScript's spaces around them, for a safe
+/// integer from `min` up. Unset or blank is `default`; anything else keeps
+/// `default`, with Node's warning.
+pub fn parse_int_env_var(
+    env: &EnvSource,
+    name: &str,
+    default: u64,
+    min: u64,
+    warnings: &mut Vec<ConfigWarning>,
+) -> u64 {
+    let Some(raw) = env.get(name).filter(|raw| !js::trim(raw).is_empty()) else {
+        return default;
+    };
+    let trimmed = js::trim(raw);
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let reason = if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        format!("expected an integer >= {min}")
+    } else {
+        let safe = trimmed
+            .parse::<i64>()
+            .ok()
+            .filter(|value| value.unsigned_abs() <= MAX_SAFE_INTEGER);
+        match safe {
+            None => "integer is out of safe range".to_string(),
+            Some(value) if value < 0 || value.unsigned_abs() < min => {
+                format!("must be at least {min}")
+            }
+            Some(value) => return value.unsigned_abs(),
+        }
+    };
+    push_warning(
+        warnings,
+        ConfigWarning {
+            key: name.to_string(),
+            message: format!(
+                "Invalid environment variable {name}=\"{raw}\" ({reason}). Falling back to default {default}."
+            ),
+        },
+    );
+    default
+}
+
+/// How many checked monitors a project on the Free plan may have
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, Node's
+/// `AllowedActiveMonitorCountInFreePlan`): an integer from 0, else 10, with
+/// Node's warning. The core routes and the platform's both read it here, so
+/// both hold a project to the same count.
+pub fn free_plan_active_monitor_limit(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> u64 {
+    parse_int_env_var(
+        env,
+        "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
+        10,
+        0,
+        warnings,
+    )
+}
+
+/// The shortest wait for one part of the shutdown Node takes
+/// (`MIN_GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`); a shorter one is raised to it.
+const MIN_SHUTDOWN_HANDLER_TIMEOUT_MS: u64 = 1_000;
+
+/// The longest wait for one part of the shutdown Node takes
+/// (`MAX_GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`); a longer one is lowered to it.
+const MAX_SHUTDOWN_HANDLER_TIMEOUT_MS: u64 = 120_000;
+
+/// `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`: how long one part of the
+/// shutdown - the open HTTP connections, the OTLP/gRPC and MQTT listeners -
+/// may take, as Node's `GracefulShutdown` read it: clamped to 1 to 120
+/// seconds and never past the whole shutdown's `overall_ms`. `None` when it
+/// is unset or not a number (with Node's warning), where the server keeps
+/// its own 5 seconds.
+pub fn graceful_shutdown_handler_timeout_ms(
+    env: &EnvSource,
+    overall_ms: u64,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<u64> {
+    let key = "GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS";
+    let before = warnings.len();
+    let unset = u64::MAX;
+    let ms = shutdown_timeout_ms(
+        env,
+        key,
+        unset,
+        (
+            MIN_SHUTDOWN_HANDLER_TIMEOUT_MS,
+            MAX_SHUTDOWN_HANDLER_TIMEOUT_MS,
+        ),
+        warnings,
+    );
+    (ms != unset && warnings.len() == before).then(|| ms.min(overall_ms))
 }
 
 /// Supported `oneuptime` process roles (`APP_ROLE` / `--role`), matching
@@ -1037,6 +1130,28 @@ mod tests {
         Ok((config.graceful_shutdown_timeout_ms, warnings))
     }
 
+    #[test]
+    fn graceful_shutdown_handler_timeout_ms_bounds_each_part_of_the_shutdown() {
+        let read = |raw: Option<&str>, overall: u64| {
+            let env =
+                EnvSource::from_pairs(raw.map(|raw| ("GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS", raw)));
+            let mut warnings = Vec::new();
+            (
+                graceful_shutdown_handler_timeout_ms(&env, overall, &mut warnings),
+                warnings.len(),
+            )
+        };
+        assert_eq!(read(None, 45_000), (None, 0));
+        assert_eq!(read(Some(""), 45_000), (None, 0));
+        assert_eq!(read(Some("15000"), 45_000), (Some(15_000), 0));
+        // Clamped to 1 to 120 seconds, and never past the whole shutdown.
+        assert_eq!(read(Some("10"), 45_000), (Some(1_000), 0));
+        assert_eq!(read(Some("300000"), 300_000), (Some(120_000), 0));
+        assert_eq!(read(Some("60000"), 45_000), (Some(45_000), 0));
+        // Not a number: Node's warning, and the server's own wait.
+        assert_eq!(read(Some("15s"), 45_000), (None, 1));
+    }
+
     /// `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` reads as Node's
     /// `GracefulShutdown.resolveTimeoutsFromEnv` reads it: the cases of
     /// Node's tests, then its reader's edges.
@@ -1120,6 +1235,47 @@ mod tests {
         assert!(warnings[1]
             .message
             .contains("(expected , exactly as written)"));
+    }
+
+    #[test]
+    fn the_free_plans_monitor_count_is_read_as_node_read_it() {
+        let limit = |raw: &str| {
+            let mut warnings = Vec::new();
+            let env = EnvSource::from_pairs([("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", raw)]);
+            (
+                free_plan_active_monitor_limit(&env, &mut warnings),
+                warnings
+                    .into_iter()
+                    .map(|warning| warning.message)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            free_plan_active_monitor_limit(&EnvSource::new(), &mut Vec::new()),
+            10
+        );
+        // A whole number from 0, with JavaScript's spaces around it.
+        for (raw, expected) in [("3", 3), (" 0 ", 0), ("\t25\n", 25), ("", 10), ("  ", 10)] {
+            assert_eq!(limit(raw), (expected, vec![]), "{raw:?}");
+        }
+        // Anything else is 10, with Node's warning.
+        for (raw, reason) in [
+            ("ten", "expected an integer >= 0"),
+            ("2.5", "expected an integer >= 0"),
+            ("-1", "must be at least 0"),
+            ("9007199254740992", "integer is out of safe range"),
+        ] {
+            assert_eq!(
+                limit(raw),
+                (
+                    10,
+                    vec![format!(
+                        "Invalid environment variable ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN=\"{raw}\" ({reason}). Falling back to default 10."
+                    )]
+                ),
+                "{raw:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

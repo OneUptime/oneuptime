@@ -30,6 +30,7 @@ pub mod microsoft_teams_reaction_notes;
 pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
+pub mod on_call_answers;
 pub mod push_support;
 pub(crate) mod record_channels;
 pub use record_channels::rule_test::{test_rule, RuleTestError};
@@ -65,6 +66,7 @@ pub mod workspace_connection;
 pub mod workspace_message_time;
 pub mod workspace_messaging;
 pub mod workspace_people;
+pub mod workspace_posted_messages;
 pub mod workspace_refusal;
 pub mod workspace_user_groups;
 

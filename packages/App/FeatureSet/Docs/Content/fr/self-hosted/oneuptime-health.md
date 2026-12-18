@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey ne répond pas
 
-Valkey contient les files d'attente des tâches en arrière-plan et les mises à jour en direct. Tant qu'il ne répond pas, les tâches en arrière-plan et les mises à jour en direct s'arrêtent. Quand les files d'attente tournent sur un Valkey à elles (`VALKEY_QUEUE_HOST`, ou `valkey.queue.enabled` dans les valeurs Helm), le constat indique **Valkey de files d'attente**, et l'ingestion de télémétrie et les mises à jour des sondes s'arrêtent aussi. Les causes habituelles : son conteneur ou son pod s'est arrêté, il a manqué de mémoire, ou le mot de passe avec lequel OneUptime se connecte n'est pas celui de Valkey.
+Valkey contient le cache de OneUptime, ses compteurs de limites de débit et ses verrous, et transmet les mises à jour en direct. Tant qu'il ne répond pas, les mises à jour en direct s'arrêtent, de même que ce qui a besoin d'un compteur ou d'un verrou. Les causes habituelles : son conteneur ou son pod s'est arrêté, il a manqué de mémoire, ou le mot de passe avec lequel OneUptime se connecte n'est pas celui de Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-La dernière commande répond `PONG` quand Valkey fonctionne. Exécutez `npm start` pour le redémarrer. Avec votre propre Valkey, vérifiez que `VALKEY_HOST` et `VALKEY_QUEUE_HOST` dans `config.env` le nomment, et que le serveur peut le joindre.
+La dernière commande répond `PONG` quand Valkey fonctionne. Exécutez `npm start` pour le redémarrer. Avec votre propre Valkey, vérifiez que `VALKEY_HOST` dans `config.env` le nomme, et que le serveur peut l'atteindre.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Il n'y a de pod `my-oneuptime-valkey-queue-0` qu'avec `valkey.queue.enabled`. `OOMKilled` dans `kubectl describe pod` : augmentez `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` pour le Valkey des files d'attente), puis exécutez `helm upgrade`.
+`OOMKilled` dans `kubectl describe pod` : augmentez `valkey.master.resources.limits.memory`, puis exécutez `helm upgrade`.
 :::
 
 ## Santé de PostgreSQL
@@ -172,7 +172,7 @@ Voyez quels conteneurs détiennent des connexions, dans quel état, et les requ�
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Si OneUptime a besoin de plus de connexions, définissez dans `config.env` un `DATABASE_MAX_OPEN_CONNECTIONS` supérieur à 20, sa valeur par défaut, en veillant à ce que les pools de tous les conteneurs tiennent dans le `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Exécutez ensuite `npm start`.
+Si OneUptime a besoin de plus de connexions, définissez dans `config.env` un `DATABASE_MAX_OPEN_CONNECTIONS` supérieur à 50, sa valeur par défaut, en veillant à ce que les pools de tous les conteneurs tiennent dans le `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Exécutez ensuite `npm start`.
 @tab Kubernetes
 Voyez quels pods détiennent des connexions, dans quel état, et les requêtes qui tournent depuis le plus longtemps :
 
@@ -406,7 +406,7 @@ Démarrez le réplica, ou corrigez son adresse, puis exécutez `helm upgrade`. P
 
 ### Paramètres de session PostgreSQL
 
-OneUptime demande `lock_timeout` et `jit=off` à PostgreSQL quand il se connecte. Un pooler de connexions placé devant PostgreSQL, comme votre propre PgBouncer, les a supprimés : une requête peut donc attendre un verrou sans fin.
+Si `DATABASE_LOCK_TIMEOUT_MS` et `DATABASE_DISABLE_JIT` sont définis, OneUptime demande `lock_timeout` et `jit=off` à PostgreSQL quand il se connecte. Un pooler de connexions placé devant PostgreSQL, comme votre propre PgBouncer, les a supprimés : une requête peut donc attendre un verrou sans fin.
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ Augmentez `VALKEY_MAX_MEMORY` dans `config.env` (`2gb` si vide), puis exécutez 
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Augmentez `valkey.master.resources.limits.memory` (la `maxmemory` de Valkey en est une part), ou définissez `valkey.maxmemory`. Pour séparer les files d'attente du cache, définissez `valkey.queue.enabled: true`. Exécutez ensuite `helm upgrade`.
+Augmentez `valkey.master.resources.limits.memory` (la `maxmemory` de Valkey en est une part), ou définissez `valkey.maxmemory`. Exécutez ensuite `helm upgrade`.
 :::
 
 ### Évictions de clés Valkey
@@ -564,13 +564,9 @@ Un volume plein : augmentez `valkey.master.persistence.size`, puis exécutez `he
 
 ### Valkey a redémarré
 
-Le Valkey qui contient les files d'attente de OneUptime a redémarré au cours de la dernière journée : son conteneur ou son pod a été redémarré, tué pour sa mémoire ou déplacé sur un autre nœud, ou son serveur a redémarré. Par défaut, Valkey ne garde rien sur disque ; il revient donc vide, et chaque tâche qui y attendait est perdue : les notifications pas encore envoyées, comme les e-mails, SMS et appels d'un incident tout juste ouvert, les exécutions de flux de travail, les nouvelles tentatives qui attendaient leur tour, et les résultats de moniteurs et la télémétrie pas encore traités. Les tâches planifiées ne sont pas perdues : chaque serveur OneUptime les ajoute à nouveau quand Valkey est de retour.
+Valkey a redémarré au cours du dernier jour : son conteneur ou son pod a été redémarré, arrêté à cause de sa mémoire ou déplacé vers un autre nœud, ou son serveur a redémarré. Par défaut, Valkey ne garde rien sur le disque, il revient donc vide. Aucune tâche en file n'est perdue, car les files de OneUptime sont dans PostgreSQL. Les caches, les compteurs de limites de débit et les verrous que Valkey contenait, OneUptime les recrée au fil de l'eau : il reste à trouver pourquoi il a redémarré.
 
-Le constat indique quand Valkey a redémarré, pendant une journée. Quand Valkey garde un fichier append-only, il indique que les tâches en file d'attente ont été conservées. Quand Valkey perd ce qu'il contenait pendant que OneUptime tourne, OneUptime enregistre aussi quelles files d'attente contenaient des tâches, et combien, et le constat de télémétrie perdue et la carte Interruptions et télémétrie perdue les nomment.
-
-Quand les files d'attente ont leur propre Valkey (`VALKEY_QUEUE_HOST`, ou `valkey.queue.enabled` sur Kubernetes), chaque Valkey est vérifié sous son propre constat : `valkey-restarted` pour le Valkey principal, et `valkey-restarted-queue` pour le Valkey des files d'attente. Le Valkey principal ne contient alors aucune tâche en file d'attente ; quand il revient vide, son constat indique plutôt ce qui a été perdu : les notifications push dont OneUptime n'avait pas encore vérifié la remise, les verrous qui empêchent deux serveurs de faire le même travail en même temps, des compteurs comme celui des codes à deux facteurs erronés, et des caches. OneUptime les recrée au fil de l'eau ; la correction consiste donc à trouver pourquoi il a redémarré. Le Valkey des files d'attente ne garde ses tâches qu'avec son propre fichier append-only, comme ci-dessous.
-
-Garder les tâches a un coût : Valkey écrit chaque changement sur disque, dans un fichier append-only synchronisé chaque seconde, ce qui prend de la place sur le disque et ajoute un peu de latence sur un disque lent. Sur Kubernetes, sa limite de mémoire est aussi réglée plus bas, pour laisser de la place à la réécriture du fichier.
+Valkey peut conserver ce qu'il contient après un redémarrage, mais cela a un coût : il écrit chaque modification sur le disque, dans un fichier en ajout seul synchronisé chaque seconde, ce qui occupe de l'espace disque et ajoute un peu de latence sur un disque lent. Sur Kubernetes, sa limite de mémoire est aussi plus basse, pour laisser la place de réécrire le fichier.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Pour garder les tâches en file d'attente à travers un redémarrage, définissez `VALKEY_APPEND_ONLY=yes` dans `config.env`, puis exécutez `npm start`. Valkey redémarre une fois pour l'activer, et ce redémarrage-là ne garde pas ce qu'il contenait.
-
-Pour votre propre Valkey des files d'attente (`VALKEY_QUEUE_HOST`), définissez plutôt `appendonly yes` dans sa configuration : `VALKEY_APPEND_ONLY` ne concerne que le Valkey que Docker Compose exécute.
+Pour conserver ce que Valkey contient après un redémarrage, définissez `VALKEY_APPEND_ONLY=yes` dans `config.env`, puis lancez `npm start`. Valkey redémarre une fois pour l'activer, et ce redémarrage ne conserve pas ce qu'il contenait.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Pour garder les tâches en file d'attente à travers un redémarrage, faites tourner les files d'attente sur un Valkey à elles, gardé sur disque (`valkey.queue.enabled: true`), ou définissez `valkey.master.persistence.enabled: true`, sur un disque rapide, puis exécutez `helm upgrade`. Kubernetes ne laisse pas une mise à niveau ajouter un volume au StatefulSet de Valkey : avant cela, supprimez donc le StatefulSet en laissant tourner son pod : `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Le Valkey des files d'attente (`valkey.queue.enabled`) garde un fichier append-only, sauf si `valkey.queue.master.persistence.enabled` vaut `false` : réglez-le sur `true` et exécutez `helm upgrade`, après avoir supprimé son StatefulSet de la même façon (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Pour votre propre Valkey des files d'attente (`externalValkey.queue`), définissez `appendonly yes` dans sa configuration.
+Pour conserver ce que Valkey contient après un redémarrage, définissez `valkey.master.persistence.enabled: true`, sur un disque rapide, puis lancez `helm upgrade`. Kubernetes ne laisse pas une mise à niveau ajouter un volume au StatefulSet de Valkey : avant cela, supprimez donc le StatefulSet en laissant tourner son pod : `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Santé de ClickHouse
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Télémétrie refusée
 
-OneUptime refuse la télémétrie qu'il ne peut pas suivre, et demande aux émetteurs de réessayer plus tard. Il refuse la télémétrie de tous les projets tant que le Valkey de ses files d'attente utilise plus de `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` de sa mémoire, et un type de télémétrie d'un projet tant que plus de `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` lots de ce type attendent. Les moniteurs continuent leurs vérifications dans les deux cas.
+OneUptime refuse la télémétrie qu'il ne peut pas suivre, et demande aux émetteurs de réessayer plus tard. Il refuse la télémétrie de tous les projets tant que Valkey utilise plus de `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` de sa mémoire, et un type de télémétrie d'un projet tant que plus de `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` lots de ce type attendent. Les moniteurs continuent leurs vérifications dans les deux cas.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Pour tous les projets : augmentez `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` pour un Valkey des files d'attente à part), puis trouvez pourquoi la file d'attente contient autant : des workers en retard, ou ClickHouse qui refuse ce qu'ils stockent. Pour un seul projet : définissez ses budgets sur sa page **Budgets d'ingestion**, ou augmentez `telemetry.projectQueueLimit`. Exécutez ensuite `helm upgrade`.
+Pour tous les projets : augmentez `valkey.master.resources.limits.memory`, puis trouvez pourquoi la file d'attente contient autant : des workers en retard, ou ClickHouse qui refuse ce qu'ils stockent. Pour un seul projet : définissez ses budgets sur sa page **Budgets d'ingestion**, ou augmentez `telemetry.projectQueueLimit`. Exécutez ensuite `helm upgrade`.
 :::
 
 ### Horloges en désaccord

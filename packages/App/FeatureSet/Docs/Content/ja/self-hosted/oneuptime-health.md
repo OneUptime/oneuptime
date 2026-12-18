@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey が応答しない
 
-Valkey には、バックグラウンドジョブのキューとライブ更新が入っています。応答しない間、バックグラウンドジョブとライブ更新は止まります。キューが専用の Valkey で動いている場合 (`VALKEY_QUEUE_HOST`、または Helm の values の `valkey.queue.enabled`)、検出結果は **キュー用 Valkey** と示し、テレメトリの取り込みとプローブの更新も止まります。よくある原因: コンテナーやポッドが止まった、メモリ不足、OneUptime が接続に使うパスワードが Valkey のものと違う、です。
+Valkey は、OneUptime のキャッシュ、レート制限のカウンター、ロックを保持し、ライブ更新を伝えます。応答しない間は、ライブ更新と、カウンターやロックを必要とする処理が止まります。よくある原因: コンテナーやポッドが止まった、メモリ不足、OneUptime が接続に使うパスワードが Valkey のものと違う、です。
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Valkey が動いていれば、最後のコマンドは `PONG` を返します。`npm start` を実行してもう一度起動します。独自の Valkey では、`config.env` の `VALKEY_HOST` と `VALKEY_QUEUE_HOST` がそれを指していて、サーバーから到達できることを確認してください。
+Valkey が動いていれば、最後のコマンドは `PONG` を返します。`npm start` を実行してもう一度起動します。独自の Valkey を使っている場合は、`config.env` の `VALKEY_HOST` がそれを指していること、サーバーから到達できることを確認してください。
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-`my-oneuptime-valkey-queue-0` ポッドがあるのは `valkey.queue.enabled` の場合だけです。`kubectl describe pod` に `OOMKilled` がある場合: `valkey.master.resources.limits.memory` (キュー用 Valkey では `valkey.queue.master.resources.limits.memory`) を引き上げてから、`helm upgrade` を実行します。
+`kubectl describe pod` に `OOMKilled` がある場合: `valkey.master.resources.limits.memory` を引き上げてから、`helm upgrade` を実行します。
 :::
 
 ## PostgreSQL のヘルス
@@ -172,7 +172,7 @@ OneUptime の各プロセスは、PostgreSQL への接続を決まった数ま�
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-OneUptime にもっと接続が必要な場合は、すべてのコンテナーのプールが PostgreSQL の `max_connections` (`POSTGRES_MAX_CONNECTIONS`) に収まるようにしながら、`config.env` の `DATABASE_MAX_OPEN_CONNECTIONS` を既定の 20 より大きくします。その後 `npm start` を実行します。
+OneUptime にもっと接続が必要な場合は、すべてのコンテナーのプールが PostgreSQL の `max_connections` (`POSTGRES_MAX_CONNECTIONS`) に収まるようにしながら、`config.env` の `DATABASE_MAX_OPEN_CONNECTIONS` を既定の 50 より大きくします。その後 `npm start` を実行します。
 @tab Kubernetes
 どのポッドがどの状態で接続を保持しているか、そして最も長く実行されているクエリを確認します:
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL セッション設定
 
-OneUptime は接続時に PostgreSQL に `lock_timeout` と `jit=off` を求めます。PostgreSQL の前にある独自の PgBouncer などのコネクションプーラーがそれらを落としたため、クエリがロックを際限なく待つことがあります。
+`DATABASE_LOCK_TIMEOUT_MS` と `DATABASE_DISABLE_JIT` が設定されていると、OneUptime は接続時に PostgreSQL に `lock_timeout` と `jit=off` を求めます。PostgreSQL の前にある独自の PgBouncer などのコネクションプーラーがそれらを落としたため、クエリがロックを際限なく待つことがあります。
 
 :::tabs
 @tab Docker Compose
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`valkey.master.resources.limits.memory` を引き上げる (Valkey の `maxmemory` はその一部です) か、`valkey.maxmemory` を設定します。キューをキャッシュと分けるには、`valkey.queue.enabled: true` を設定します。その後 `helm upgrade` を実行します。
+`valkey.master.resources.limits.memory` を引き上げる (Valkey の `maxmemory` はその一部です) か、`valkey.maxmemory` を設定します。その後 `helm upgrade` を実行します。
 :::
 
 ### Valkey キー退避
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey が再起動しました
 
-OneUptime のキューを保持する Valkey が、直近一日以内に再起動しました: そのコンテナーまたはポッドが再起動された、メモリのために強制終了された、別のノードに移された、またはサーバーが再起動されたためです。既定では Valkey はディスクに何も保存しないため、空の状態で戻り、そこで待っていたジョブはすべて失われます: 開いたばかりのインシデントのメール、SMS、電話など、まだ送信されていない通知、ワークフローの実行、順番を待っていた再試行、まだ処理されていないモニターの結果とテレメトリです。スケジュールされたジョブは失われません: Valkey が戻ると、各 OneUptime サーバーがもう一度追加します。
+Valkey がこの 1 日の間に再起動しました。コンテナーまたはポッドが再起動された、メモリのために強制終了された、別のノードに移された、あるいはサーバーが再起動したかのいずれかです。既定では Valkey はディスクに何も残さないため、空の状態で戻ります。OneUptime のキューは PostgreSQL にあるため、キュー内のジョブは失われません。Valkey が保持していたキャッシュ、レート制限のカウンター、ロックは、OneUptime が動作しながら作り直します。そのため、対処は再起動した理由を調べることです。
 
-検出結果は、Valkey がいつ再起動したかを、その後一日のあいだ示します。Valkey が append-only ファイルを保持している場合は、キューのジョブが保たれたと示します。OneUptime の実行中に Valkey が保持していたものを失うと、OneUptime はどのキューがジョブを保持していたかとその数も記録し、失われたテレメトリの検出結果と「ダウンタイムと失われたテレメトリ」カードがそれらを示します。
-
-キューを専用の Valkey で動かしている場合 (`VALKEY_QUEUE_HOST`、または Kubernetes の `valkey.queue.enabled`)、Valkey ごとに別の検出結果で確認します: メインの Valkey は `valkey-restarted`、キュー用 Valkey は `valkey-restarted-queue` です。このときメインの Valkey はキューのジョブを保持していないため、空の状態で戻ったときの検出結果は、代わりに失われたものを示します: OneUptime がまだ配信を確認していないプッシュ通知、2 台のサーバーが同じ処理を同時に行わないためのロック、間違った 2 要素認証コードの回数などのカウント、そしてキャッシュです。OneUptime はこれらを動作しながら作り直すため、対処は再起動した理由を調べることです。キュー用 Valkey がジョブを保つのは、専用の append-only ファイルがある場合だけです (下記参照)。
-
-ジョブを保つにはコストがかかります: Valkey はすべての変更を、毎秒同期される append-only ファイルとしてディスクに書き込むため、ディスク容量を使い、遅いディスクではわずかに遅延が増えます。Kubernetes では、ファイルを書き直す余地を残すため、メモリの上限も低めに設定されます。
+Valkey は保持しているデータを再起動後も残せますが、代償があります。すべての変更を、毎秒同期される追記専用ファイルとしてディスクに書き込むため、ディスク容量を使い、遅いディスクではレイテンシが少し増えます。Kubernetes では、ファイルを書き直す余地を残すため、メモリ制限も低く設定されます。
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-再起動をまたいでキューのジョブを保つには、`config.env` で `VALKEY_APPEND_ONLY=yes` を設定してから、`npm start` を実行します。これをオンにするために Valkey は一度再起動し、その再起動では保持していたものは保たれません。
-
-独自のキュー用 Valkey (`VALKEY_QUEUE_HOST`) では、代わりにその設定で `appendonly yes` を設定します: `VALKEY_APPEND_ONLY` は Docker Compose が実行する Valkey にのみ適用されます。
+Valkey が保持しているデータを再起動後も残すには、`config.env` で `VALKEY_APPEND_ONLY=yes` を設定し、`npm start` を実行します。これを有効にするために Valkey は一度再起動し、その再起動ではデータは残りません。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-再起動をまたいでキューのジョブを保つには、ディスクに保存されるキュー専用の Valkey でキューを動かす (`valkey.queue.enabled: true`) か、`valkey.master.persistence.enabled: true` を設定し、どちらも速いディスクで使ってから、`helm upgrade` を実行します。Kubernetes ではアップグレードで Valkey の StatefulSet にボリュームを追加できないため、その前に、ポッドを動かしたまま StatefulSet を削除します: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
-
-キュー用 Valkey (`valkey.queue.enabled`) は、`valkey.queue.master.persistence.enabled` が `false` でない限り append-only ファイルを保持します: これを `true` に設定し、同じ方法でその StatefulSet を先に削除してから (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`)、`helm upgrade` を実行します。独自のキュー用 Valkey (`externalValkey.queue`) では、その設定で `appendonly yes` を設定します。
+Valkey が保持しているデータを再起動後も残すには、高速なディスクで `valkey.master.persistence.enabled: true` を設定し、`helm upgrade` を実行します。Kubernetes ではアップグレードで Valkey の StatefulSet にボリュームを追加できないため、その前に、ポッドを動かしたまま StatefulSet を削除します: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse のヘルス
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### テレメトリの拒否
 
-OneUptime は、処理が追いつかないテレメトリを拒否し、送信元に後で再試行するよう伝えます。キュー用 Valkey がメモリの `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` を超えて使っている間はすべてのプロジェクトのテレメトリを拒否し、あるプロジェクトのある種類のテレメトリが `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` を超えるバッチ分待っている間はその種類を拒否します。どちらの場合も、モニターはチェックを続けます。
+OneUptime は、処理が追いつかないテレメトリを拒否し、送信元に後で再試行するよう伝えます。Valkey がメモリの `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` を超えて使っている間はすべてのプロジェクトのテレメトリを拒否し、あるプロジェクトのある種類のテレメトリが `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` を超えるバッチ分待っている間はその種類を拒否します。どちらの場合も、モニターはチェックを続けます。
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-すべてのプロジェクトの場合: `valkey.master.resources.limits.memory` (キュー専用の Valkey では `valkey.queue.master.resources.limits.memory`) を引き上げてから、キューがそれほど多くを抱えている理由を突き止めます: 遅れているワーカー、またはワーカーが保存するものを ClickHouse が拒否していることです。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定するか、`telemetry.projectQueueLimit` を引き上げます。その後 `helm upgrade` を実行します。
+すべてのプロジェクトの場合: `valkey.master.resources.limits.memory` を引き上げてから、キューがそれほど多くを抱えている理由を突き止めます: 遅れているワーカー、またはワーカーが保存するものを ClickHouse が拒否していることです。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定するか、`telemetry.projectQueueLimit` を引き上げます。その後 `helm upgrade` を実行します。
 :::
 
 ### 時刻のずれ

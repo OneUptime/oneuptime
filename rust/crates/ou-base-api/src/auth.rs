@@ -20,6 +20,7 @@
 //! error handler (`next(err)`, `error`).
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue};
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
@@ -170,6 +171,32 @@ pub enum SsoCheckStatus {
     Awaited,
 }
 
+/// The SSO sign-in that let a person into a project, copied for what acts for them there later
+/// without a browser: a connected MCP client (`McpOAuthGrantSsoEvidence`). Each later use is held
+/// to the copy as a browser's request is to the sign-in itself, so it never outlives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoEvidence {
+    /// The kind of provider that gave the sign-in (`SsoProviderType`).
+    pub provider_type: String,
+    /// The provider, when the sign-in names one.
+    pub provider_id: Option<String>,
+    /// When the sign-in lapses.
+    pub expires_at: DateTime<Utc>,
+    /// When it was copied: it was given before then.
+    pub captured_at: Option<DateTime<Utc>>,
+}
+
+/// What a request shows of the SSO sign-in a project asks a person for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SsoShown {
+    /// The project asks them for none.
+    NotAsked,
+    /// The sign-in that lets them in.
+    Shown(SsoEvidence),
+    /// None that does.
+    Awaited,
+}
+
 /// Pluggable asynchronous authentication, session, project, SSO, and permission resolver.
 #[async_trait]
 pub trait AuthResolver: Send + Sync {
@@ -205,6 +232,32 @@ pub trait AuthResolver: Send + Sync {
         project_id: &str,
         headers: &HeaderMap,
     ) -> Result<SsoCheckStatus, DbError>;
+    /// What the request shows of the SSO sign-in `project_id` asks `user_id` for, to keep with
+    /// what they approve there (`McpOAuthSso.getRequirement`, then `captureEvidence`). A resolver
+    /// that cannot copy a sign-in says none was shown.
+    async fn sso_shown(
+        &self,
+        _user_id: &str,
+        project_id: &str,
+        _headers: &HeaderMap,
+    ) -> Result<SsoShown, DbError> {
+        Ok(match self.get_project(project_id).await? {
+            Some(project) if !project.requires_sso => SsoShown::NotAsked,
+            _ => SsoShown::Awaited,
+        })
+    }
+    /// Whether `evidence` lets `user_id` into `project_id` now (`McpOAuthSso.getRequirement`,
+    /// then `isEvidenceSatisfied`): nothing needs to where no SSO is asked for, and where it is,
+    /// a sign-in nobody copied never does.
+    async fn is_sso_satisfied_by(
+        &self,
+        _user_id: &str,
+        project_id: &str,
+        _evidence: Option<&SsoEvidence>,
+    ) -> Result<bool, DbError> {
+        let project = self.get_project(project_id).await?;
+        Ok(project.is_some_and(|project| !project.requires_sso))
+    }
     /// Loads a user's global permissions and accessible project IDs.
     async fn get_user_global_permissions(
         &self,
@@ -1107,6 +1160,40 @@ impl AuthResolver for InMemoryAuthResolver {
         } else {
             Ok(SsoCheckStatus::Awaited)
         }
+    }
+
+    async fn sso_shown(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoShown, DbError> {
+        let project = self.get_project(project_id).await?;
+        if project.is_some_and(|project| !project.requires_sso) {
+            return Ok(SsoShown::NotAsked);
+        }
+        Ok(
+            match self.check_project_sso(user_id, project_id, headers).await? {
+                SsoCheckStatus::Awaited => SsoShown::Awaited,
+                SsoCheckStatus::Satisfied => SsoShown::Shown(SsoEvidence {
+                    provider_type: "ProjectSSO".to_string(),
+                    provider_id: None,
+                    expires_at: Utc::now() + chrono::Duration::hours(1),
+                    captured_at: Some(Utc::now()),
+                }),
+            },
+        )
+    }
+
+    async fn is_sso_satisfied_by(
+        &self,
+        _user_id: &str,
+        project_id: &str,
+        evidence: Option<&SsoEvidence>,
+    ) -> Result<bool, DbError> {
+        let project = self.get_project(project_id).await?;
+        Ok(project.is_some_and(|project| !project.requires_sso)
+            || evidence.is_some_and(|evidence| evidence.expires_at > Utc::now()))
     }
 
     async fn get_user_global_permissions(

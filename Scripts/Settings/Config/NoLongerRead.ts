@@ -1,5 +1,9 @@
 import { SettingNoLongerReadDefinition } from "../../../packages/Common/Types/Configuration/Setting";
 
+// Why each setting of the second Valkey, the one for the queues, does nothing.
+const QUEUES_ARE_IN_POSTGRES: string =
+  "OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -115,13 +119,13 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
-      why: "A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.",
+      name: "DATABASE_QUERY_TIMEOUT_MS",
+      why: "OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).",
       lastShippedIn: "18.7.0",
     },
     {
-      name: "DATABASE_SERVER_MIN_CALLS",
-      why: "OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).",
+      name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
+      why: "A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.",
       lastShippedIn: "18.7.0",
     },
     {
@@ -528,11 +532,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1000"],
     },
     {
-      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "REDIS_IP_FAMILY",
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",
@@ -554,5 +553,130 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
       lastShippedIn: "18.7.0",
       shipped: ["1610612736"],
+    },
+    {
+      name: "VALKEY_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.enabled",
+        "valkey.queue.master.persistence.size",
+        "externalValkey.queue.host",
+      ],
+      shipped: ["8Gi"],
+    },
+    {
+      name: "VALKEY_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.port"],
+    },
+    {
+      name: "VALKEY_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.username"],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.auth.password",
+        "valkey.queue.auth.existingSecret.name",
+        "externalValkey.queue.password",
+        "externalValkey.queue.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.database"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.enabled",
+        "externalValkey.queue.sentinel.nodes",
+      ],
+      shipped: ["false", "[]"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.sentinel.masterName"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.password",
+        "externalValkey.queue.sentinel.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
     },
   ];
