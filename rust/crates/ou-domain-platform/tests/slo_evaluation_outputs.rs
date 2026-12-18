@@ -64,6 +64,29 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the tests that raise an SLO's alerts and incidents run on: each record is created
+/// through the records service, whose hooks create more inside its create - its feed, its
+/// owners, its on-call policy's pages - so an unoptimized build's frames outgrow a test thread's
+/// 2 MiB (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 const JOB: &str = "Slo:EvaluateSlos";
 
 /// The baseline's tables the job reads and writes, created as the baseline creates them.
@@ -919,8 +942,12 @@ fn item<'a>(
 /// words on the SLO's feed; the status posted to the rule that picks "Budget exhausted" and
 /// the policy change to the rule that posts policy changes, each to its own channel only;
 /// and the owner told by email, once.
-#[tokio::test]
-async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+#[test]
+fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+    on_a_deep_stack(a_budget_spent)
+}
+
+async fn a_budget_spent() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let team = seed_team(&pool, &ch).await?;
@@ -1082,8 +1109,12 @@ async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -
 
 /// A guard: every monitor of the SLO paused. The SLO is Paused, its StatusChanged item says
 /// why, and what its burn rate rule had open is resolved; its tier and deploy gate stay.
-#[tokio::test]
-async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+#[test]
+fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+    on_a_deep_stack(a_paused_slo)
+}
+
+async fn a_paused_slo() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1440,9 +1471,13 @@ async fn resolved_with(pool: &PgPool, kind: &str, record_id: Uuid) -> TestResult
 /// incident shown on no status page, and its severity never an archived one. While automatic
 /// creation is switched off nothing is raised; once the burn recovers, both are resolved
 /// through the state timeline's service, saying why.
-#[tokio::test]
-async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service(
-) -> TestResult {
+#[test]
+fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service() -> TestResult
+{
+    on_a_deep_stack(a_burn_rate_rule_raising_its_records)
+}
+
+async fn a_burn_rate_rule_raising_its_records() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -1805,9 +1840,13 @@ async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_record
 /// root cause, label, owner team, on-call policy and the SLO as its resource; once the budget
 /// recovers out of the tier, the alert is resolved through the state timeline's service,
 /// saying so.
-#[tokio::test]
-async fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
+#[test]
+fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
 ) -> TestResult {
+    on_a_deep_stack(an_error_budget_policy_tier_raising_its_alert)
+}
+
+async fn an_error_budget_policy_tier_raising_its_alert() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
@@ -2425,8 +2464,12 @@ async fn a_metric_slo_of_a_gauge_says_it_has_no_events_to_count() -> TestResult 
 /// A request SLO's burn rate rule reads its windows up to the newest counted step, as every
 /// window of the SLO does: its 5-minute window holds that step, so a fast burn of the newest
 /// requests raises the rule's alert.
-#[tokio::test]
-async fn a_request_slo_s_fast_burn_raises_its_rule_s_alert() -> TestResult {
+#[test]
+fn a_request_slo_s_fast_burn_raises_its_rule_s_alert() -> TestResult {
+    on_a_deep_stack(a_request_slo_s_fast_burn)
+}
+
+async fn a_request_slo_s_fast_burn() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let deps = deps_for(&pool, &ch).await?;
