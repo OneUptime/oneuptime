@@ -133,6 +133,10 @@ const OWN_PINNING: Record<string, string> = {
     "the Mattermost workflow step, which reads every answer as text",
   "packages/Common/Server/Utils/VM/VMHttpBridge.ts":
     "the JavaScript sandbox's axios bridge (VMRunner's, and a global Runner's for its steps)",
+  "packages/App/FeatureSet/Notification/Providers/Smpp/SmppConnectionPool.ts":
+    "the SMPP provider's TCP connection, through a lookup pinned to the approved addresses",
+  "packages/App/FeatureSet/Notification/Providers/Snpp/SnppClient.ts":
+    "the SNPP provider's TCP connection, through a lookup pinned to the approved addresses",
 };
 
 function sourceFiles(folder: string): Array<string> {
@@ -331,7 +335,7 @@ describe("webhook senders", () => {
     }
   });
 
-  test("only the helper, and the two that pin on their own, ask the check for the addresses it approved", () => {
+  test("only the helper, and the senders that pin on their own, ask the check for the addresses it approved", () => {
     expect(
       named(CALLS_THE_PINNING_CHECK).filter((file: string): boolean => {
         // The probe's collectors run on a probe, not on this server.

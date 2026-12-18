@@ -1,3 +1,4 @@
+import DatabaseConfig from "../../../Server/DatabaseConfig";
 import UserService from "../../../Server/Services/UserService";
 import EmailChangeConfirmation from "../../../Server/Utils/EmailChange/EmailChangeConfirmation";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
@@ -18,6 +19,8 @@ import { confirmEverySession } from "../TestingUtils/ReauthenticationConfirmed";
  * (stubRowsCallerMayWriteLikeFindBy).
  */
 beforeEach(() => {
+  // No email domain is blocked here (Server/Utils/EmailDomainBlocklist).
+  jest.spyOn(DatabaseConfig, "getBlockedEmailDomains").mockResolvedValue("");
   // Every session here has confirmed it's its person's (#10155).
   confirmEverySession();
 

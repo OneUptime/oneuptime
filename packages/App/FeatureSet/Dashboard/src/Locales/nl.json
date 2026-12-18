@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} mislukt: {{details}}",
   "{{count}} invalid lines": "{{count}} ongeldige regels",
   "{{count}} invalid lines_one": "{{count}} ongeldige regel",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "Geblokkeerde e-maildomeinen"
 }

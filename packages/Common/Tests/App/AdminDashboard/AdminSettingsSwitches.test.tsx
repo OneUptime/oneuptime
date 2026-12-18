@@ -463,8 +463,13 @@ describe("Settings > Authentication", () => {
       expect(screen.getByText(text)).toBeInTheDocument();
     }
 
-    // No Edit dialog anywhere: the switches are the cards.
-    expect(screen.queryByRole("button", { name: /^Edit/ })).toBeNull();
+    /*
+     * The switches are their cards: the one Edit dialog is the list of
+     * blocked email domains' (BlockedEmailDomainsCard).
+     */
+    expect(screen.getAllByRole("button", { name: /^Edit/ })).toEqual([
+      screen.getByRole("button", { name: "Edit Blocked Domains" }),
+    ]);
   });
 
   test("each reads the one GlobalConfig row, through the admin API - sign up with whether SSO is required", async () => {

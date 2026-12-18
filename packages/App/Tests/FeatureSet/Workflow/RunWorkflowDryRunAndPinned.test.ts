@@ -3,6 +3,7 @@ import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowLog from "Common/Models/DatabaseModels/WorkflowLog";
 import WorkflowVariable from "Common/Models/DatabaseModels/WorkflowVariable";
 import ProjectService from "Common/Server/Services/ProjectService";
+import TrialFeatureGate from "Common/Server/Utils/Billing/TrialFeatureGate";
 import RunbookVariableService from "Common/Server/Services/RunbookVariableService";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
 import WorkflowService from "Common/Server/Services/WorkflowService";
@@ -117,6 +118,8 @@ let updateLog: RecordedSpy;
 
 beforeEach(() => {
   jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
+  // A paying project: what a trial without a card is held back from is asked elsewhere (TrialFeatureGate.test.ts).
+  jest.spyOn(TrialFeatureGate, "mayUse").mockResolvedValue(true);
   jest.spyOn(logger, "error").mockImplementation((): void => {
     return undefined;
   });

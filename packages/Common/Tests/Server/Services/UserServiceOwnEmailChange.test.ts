@@ -1,3 +1,4 @@
+import DatabaseConfig from "../../../Server/DatabaseConfig";
 import UserService, {
   OWN_EMAIL_ONLY_MESSAGE,
   PENDING_EMAIL_NOT_WRITABLE_MESSAGE,
@@ -133,6 +134,8 @@ async function flushBackgroundWork(): Promise<void> {
 }
 
 beforeEach(() => {
+  // No email domain is blocked here (Server/Utils/EmailDomainBlocklist).
+  jest.spyOn(DatabaseConfig, "getBlockedEmailDomains").mockResolvedValue("");
   // Every session here has confirmed it's its person's (#10155).
   confirmEverySession();
 

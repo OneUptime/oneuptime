@@ -475,9 +475,10 @@ describe("POST /status-page/forgot-password", () => {
 
     expect(response).toHaveBeenCalledTimes(2);
     expect(sendMail).toHaveBeenCalledTimes(1);
-    expect((sendMail.mock.calls[0]![0] as { toEmail: unknown }).toEmail).toBe(
-      READER_EMAIL,
-    );
+    // To the address the account holds, never the one the caller typed.
+    expect(
+      String((sendMail.mock.calls[0]![0] as { toEmail: unknown }).toEmail),
+    ).toBe(READER_EMAIL);
   });
 
   it("an address that is not a reader is counted as a reader is, so its sixth request in the hour is refused alike", async () => {
@@ -539,7 +540,7 @@ describe("POST /status-page/forgot-password", () => {
       vars: Record<string, string>;
     };
 
-    expect(message.toEmail).toBe("invited@example.com");
+    expect(String(message.toEmail)).toBe("invited@example.com");
     expect(message.vars["tokenVerifyUrl"]).toMatch(
       /^https:\/\/status\.example\.com\/reset-password\/[0-9a-f-]{36}$/,
     );

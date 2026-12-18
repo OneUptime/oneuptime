@@ -26,6 +26,12 @@ import {
   test,
 } from "@jest/globals";
 
+/*
+ * Every other suite's project pays (Tests/jest.setup.ts); this one asks
+ * the real gate, with the billing answer each test gives it.
+ */
+jest.unmock("../../../Server/Utils/Billing/TrialFeatureGate");
+
 // OneUptime Cloud: billing on, as setTestBillingEnabled sets it.
 jest.mock("../../../Server/EnvironmentConfig", () => {
   const flag: typeof import("../Enterprise/TestBillingFlag") =
@@ -83,12 +89,12 @@ function updateOf(
     query: { _id: ObjectID.generate() },
     data: data as never,
     props,
-  } as UpdateBy<DataStore>;
+  } as unknown as UpdateBy<DataStore>;
 }
 
 function rowsOfKinds(
   ...kinds: Array<DataStoreKind>
-): jest.SpiedFunction<typeof DataStoreService.findRowsAndHoldUpdateToThem> {
+): ReturnType<typeof getJestSpyOn> {
   return getJestSpyOn(
     DataStoreService,
     "findRowsAndHoldUpdateToThem",
@@ -151,9 +157,9 @@ describe("an update is held back when it writes a store outside OneUptime", () =
   });
 
   test("one that moves a store to a kind outside OneUptime, before reading a row", async () => {
-    const read: jest.SpiedFunction<
-      typeof DataStoreService.findRowsAndHoldUpdateToThem
-    > = rowsOfKinds(DataStoreKind.TelemetryLogs);
+    const read: ReturnType<typeof getJestSpyOn> = rowsOfKinds(
+      DataStoreKind.TelemetryLogs,
+    );
 
     await expect(
       updateReachesOutsideOneUptime()(
@@ -164,9 +170,9 @@ describe("an update is held back when it writes a store outside OneUptime", () =
   });
 
   test("never OneUptime's own, nor a master admin's, which are not read", async () => {
-    const read: jest.SpiedFunction<
-      typeof DataStoreService.findRowsAndHoldUpdateToThem
-    > = rowsOfKinds(DataStoreKind.PostgreSql);
+    const read: ReturnType<typeof getJestSpyOn> = rowsOfKinds(
+      DataStoreKind.PostgreSql,
+    );
 
     await expect(
       updateReachesOutsideOneUptime()(

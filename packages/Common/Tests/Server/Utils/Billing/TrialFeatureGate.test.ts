@@ -29,6 +29,12 @@ import ObjectID from "../../../../Types/ObjectID";
 import { getJestSpyOn } from "../../../Spy";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
+/*
+ * Every other suite's project pays (Tests/jest.setup.ts); this one tests
+ * the real gate.
+ */
+jest.unmock("../../../../Server/Utils/Billing/TrialFeatureGate");
+
 jest.mock("../../../../Server/EnvironmentConfig", () => {
   const flag: typeof import("../../Enterprise/TestBillingFlag") =
     jest.requireActual(
@@ -132,19 +138,30 @@ function projectIs(row: Row | null): void {
 
   const project: Project = new Project();
   project.id = PROJECT_ID;
-  project.paymentProviderPlanId = row.plan;
-  project.paymentProviderSubscriptionStatus = row.status;
-  project.paymentProviderCustomerId = row.customerId;
-  project.paymentProviderHasPaymentMethod = row.hasPaymentMethod;
-  project.paymentProviderPaymentMethodReadAt =
-    row.readAgoInMs === undefined ? undefined : new Date(NOW - row.readAgoInMs);
+  if (row.plan !== undefined) {
+    project.paymentProviderPlanId = row.plan;
+  }
+  if (row.status !== undefined) {
+    project.paymentProviderSubscriptionStatus = row.status;
+  }
+  if (row.customerId !== undefined) {
+    project.paymentProviderCustomerId = row.customerId;
+  }
+  if (row.hasPaymentMethod !== undefined) {
+    project.paymentProviderHasPaymentMethod = row.hasPaymentMethod;
+  }
+  if (row.readAgoInMs !== undefined) {
+    project.paymentProviderPaymentMethodReadAt = new Date(
+      NOW - row.readAgoInMs,
+    );
+  }
   project.billingMarketplace = row.marketplace as never;
-  project.resellerId = row.resellerId
-    ? new ObjectID(row.resellerId)
-    : undefined;
-  project.resellerPlanId = row.resellerPlanId
-    ? new ObjectID(row.resellerPlanId)
-    : undefined;
+  if (row.resellerId) {
+    project.resellerId = new ObjectID(row.resellerId);
+  }
+  if (row.resellerPlanId) {
+    project.resellerPlanId = new ObjectID(row.resellerPlanId);
+  }
 
   getJestSpyOn(ProjectService, "findOneById").mockResolvedValue(
     project as never,

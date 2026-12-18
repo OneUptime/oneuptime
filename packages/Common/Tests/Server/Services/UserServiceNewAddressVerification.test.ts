@@ -1,3 +1,4 @@
+import DatabaseConfig from "../../../Server/DatabaseConfig";
 import UserService from "../../../Server/Services/UserService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
@@ -119,6 +120,8 @@ function markedUnverified(): boolean {
 }
 
 beforeEach(() => {
+  // No email domain is blocked here (Server/Utils/EmailDomainBlocklist).
+  jest.spyOn(DatabaseConfig, "getBlockedEmailDomains").mockResolvedValue("");
   confirmEverySession();
   isWritten = false;
 

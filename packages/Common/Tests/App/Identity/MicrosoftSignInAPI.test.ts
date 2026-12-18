@@ -129,7 +129,10 @@ jest.mock("../../../Server/Utils/SsoRequiredSignIn", () => {
 jest.mock("../../../Server/DatabaseConfig", () => {
   return {
     __esModule: true,
-    default: { shouldDisableSignup: jest.fn() },
+    default: {
+      shouldDisableSignup: jest.fn(),
+      getBlockedEmailDomains: jest.fn(),
+    },
   };
 });
 
