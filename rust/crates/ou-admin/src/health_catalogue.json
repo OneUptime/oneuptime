@@ -1330,10 +1330,10 @@
     "processLogFix.kubernetes": "Read what it logged before it stopped: kubectl logs --previous {{host}}.",
     "processLogFix.quickstart": "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs {{service}}.",
     "processLogFix.unknown": "Read what it logged before it stopped: docker compose logs {{service}} on Docker Compose, or kubectl logs --previous {{host}} on Kubernetes.",
-    "processMemoryFix.dockerCompose": "Give it more memory: raise {{setting}} in config.env and run npm start. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
-    "processMemoryFix.kubernetes": "Give it more memory: raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
-    "processMemoryFix.quickstart": "Give it more memory: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
-    "processMemoryFix.unknown": "Give it more memory: on Docker Compose, raise {{setting}} in config.env and run npm start; on Kubernetes, raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values.",
+    "processMemoryFix.dockerCompose": "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    "processMemoryFix.kubernetes": "Give it more memory: raise {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
+    "processMemoryFix.quickstart": "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
+    "processMemoryFix.unknown": "Give it more memory: on Docker Compose, give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
     "processMixedVersionsFix.dockerCompose": "Run npm start, so every container is recreated on the release config.env names (APP_TAG). docker compose ps shows the image each container runs.",
     "processMixedVersionsFix.kubernetes": "Find why the new pods do not replace the old ones: kubectl rollout status deployment and kubectl describe pod show an image that cannot be pulled or a pod that cannot be scheduled. Then run helm upgrade again.",
     "processMixedVersionsFix.quickstart": "Run the update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d, so every container is recreated on the release compose.quickstart.yml names (APP_TAG). docker compose -f compose.quickstart.yml ps shows the image each container runs.",
@@ -1615,7 +1615,7 @@
       "docker-compose-quickstart": "Give the app container, which stores telemetry, more CPU and memory, such as a larger server, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health."
     },
     "telemetryLost.queue-lost": {
-      "both": "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
+      "both": "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.master.persistence.enabled: true and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
       "docker-compose-quickstart": "Keep Valkey's data across restarts: set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. If Valkey already keeps its data, read its log (docker compose -f compose.quickstart.yml logs valkey) for a flush or a failover."
     },
     "telemetryLost.scrub-rules-unreadable": {
@@ -1625,7 +1625,7 @@
       "both": "Find why ClickHouse refused it, such as a full disk or too many parts: read the ClickHouse findings here, the disk under ClickHouse capacity and the mutations under Mutations and merges on the ClickHouse page of OneUptime Health, and ClickHouse's log."
     },
     "valkeyNoMemoryLimit": {
-      "both": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
+      "both": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes, or the maxmemory of an external Valkey.",
       "docker-compose-quickstart": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or set the maxmemory of an external Valkey."
     }
   },
@@ -1715,6 +1715,14 @@
     "days": {
       "one": "{{count}} day",
       "other": "{{count}} days"
+    },
+    "hostChecksEveryHour": {
+      "one": "{{count}} hour",
+      "other": "{{count}} hours"
+    },
+    "hostChecksEveryMinute": {
+      "one": "{{count}} minute",
+      "other": "{{count}} minutes"
     },
     "hours": {
       "one": "{{count}} hour",

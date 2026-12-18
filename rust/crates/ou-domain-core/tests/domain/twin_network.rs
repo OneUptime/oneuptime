@@ -826,7 +826,7 @@ impl NetworkInventoryStore for TwinStore {
             .get_host(project_id, host_id)
             .await?
             .and_then(|h| h.cloud_resource_id)
-            .map(|cr| json!({ "_id": cr, "cloudResourceId": cr })))
+            .map(|cr| json!({ "cloudResourceId": cr })))
     }
 
     async fn get_host_of_cloud_resource(
@@ -856,9 +856,9 @@ impl NetworkInventoryStore for TwinStore {
             })
             .map(|h| {
                 json!({
-                    "id": h.id,
-                    "hostname": h.hostname,
-                    "cloudResourceId": h.cloud_resource_id,
+                    "hostId": h.id,
+                    "name": h.hostname,
+                    "hostIdentifier": h.hostname,
                 })
             }))
     }

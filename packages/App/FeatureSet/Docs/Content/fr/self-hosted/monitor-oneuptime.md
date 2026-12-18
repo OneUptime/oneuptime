@@ -336,9 +336,11 @@ Chaque attribut prend l'une de quelques valeurs, comme le nom d'une file ou le m
 
 Une métrique apparaît dès que OneUptime l'enregistre pour la première fois : celle d'une sonde dans les sondes uniquement, et celle d'une tâche une fois qu'une tâche s'exécute.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### Requêtes HTTP
 
-Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même.
+Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'
 
 ### Tâches en arrière-plan et files d'attente
 
-Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche.
+Les tâches que OneUptime met en file d'attente dans PostgreSQL et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arri�
 | `worker.job.wait.duration` | Histogramme | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Le temps que chaque tâche a attendu dans sa file avant qu'un worker la démarre |
 | `worker.job.retry.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Tâches relancées après une tentative en échec |
 | `worker.job.stalled.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name` | Tâches dont le worker a cessé de renouveler le verrou avant qu'elles se terminent |
-| `worker.error.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name` | Erreurs du worker d'une file lui-même, comme une connexion perdue à Valkey |
+| `worker.error.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name` | Erreurs du worker d'une file lui-même, comme une connexion perdue à PostgreSQL |
 | `queue.enqueue.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Tâches ajoutées à une file, par `outcome` : `enqueued`, `deduplicated`, ou `error` pour une tâche qui n'a pas pu être ajoutée, comme une tâche refusée pendant que le Valkey des files d'attente est indisponible |
 | `queue.size` | Jauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Tâches dans chaque file en ce moment, par `state` : `waiting`, `active`, `delayed`, `failed` et les autres |
 
@@ -427,6 +429,8 @@ Chaque processus OneUptime enregistre celles-ci. Au format Prometheus, `process.
 | `process.runtime.nodejs.uptime` | Jauge | `s` | — | Depuis combien de temps le processus tourne |
 
 ### Contrôles de santé, journaux et défaillances
+
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

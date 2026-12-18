@@ -18,15 +18,17 @@
 
 use std::collections::HashMap;
 
-use ou_code_host::hosts::address::{encode_path, trim_trailing_slashes};
+use ou_code_host::hosts::address::{azure_devops_file_url, encode_path, trim_trailing_slashes};
 use ou_code_host::hosts::types::is_commit_sha;
 use ou_code_host::kind::CodeRepositoryType;
+use ou_db_pg::{DbError, InteractionProps};
 use serde_json::{json, Value};
 
 use uuid::Uuid;
 
-use super::access::Repository;
+use super::access::{connection_summaries, is_code_readable, Repository};
 use super::host::{HostReader, Tree};
+use super::CodeTaskApiState;
 
 /// The most repositories whose files one request reads (`MAX_REPOSITORIES_PROBED`).
 pub(crate) const MAX_REPOSITORIES_PROBED: usize = 10;
@@ -200,6 +202,51 @@ pub(crate) async fn read_repository(
     }
 }
 
+impl CodeTaskApiState {
+    /// `SourceLocator.getLocatableRepositories`: the repositories `props` may read in
+    /// `project_id` whose files OneUptime reads, by name.
+    pub(crate) async fn locatable_repositories(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+    ) -> Result<Vec<Repository>, DbError> {
+        let repositories = self
+            .access(props, project_id)
+            .list_readable_repositories()
+            .await?;
+        let ids: Vec<Uuid> = repositories
+            .iter()
+            .map(|repository| repository.id)
+            .collect();
+        let summaries = connection_summaries(&self.db, project_id, &ids).await?;
+        Ok(repositories
+            .into_iter()
+            .filter(|repository| is_code_readable(repository, summaries.get(&repository.id)))
+            .collect())
+    }
+
+    /// The files of the first [`MAX_REPOSITORIES_PROBED`] of `repositories`, at `commit_sha`
+    /// when one is asked for, else on their main branches (`matchFrames`' trees): one whose
+    /// files cannot be read is passed over, and the rest still count.
+    pub(crate) async fn read_trees(
+        &self,
+        project_id: Uuid,
+        repositories: Vec<Repository>,
+        commit_sha: Option<&str>,
+    ) -> Vec<ReadRepository> {
+        let mut read = Vec::new();
+        for repository in repositories.into_iter().take(MAX_REPOSITORIES_PROBED) {
+            match self.readers.reader(project_id, &repository).await {
+                Ok(mut reader) => {
+                    read.extend(read_repository(repository, &mut reader, commit_sha).await);
+                }
+                Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
+            }
+        }
+        read
+    }
+}
+
 /// The commit a page's frames ran at, when it names one (`normalizeCommitSha`).
 pub(crate) fn read_commit_sha(raw: Option<&Value>) -> Option<String> {
     raw.and_then(Value::as_str)
@@ -233,7 +280,11 @@ fn file_url(read: &ReadRepository, path: &str, line: i64) -> String {
             format!("src/commit/{reference}/{file}")
         }
         CodeRepositoryType::Forgejo => format!("src/branch/{reference}/{file}"),
-        CodeRepositoryType::Git => return String::new(),
+        // Azure DevOps, the one Git server whose files are read: its page for the file.
+        CodeRepositoryType::Git => {
+            return azure_devops_file_url(&base, path, &read.reference, read.is_commit_pinned, line)
+                .unwrap_or_default()
+        }
     };
     let anchor = if line > 0 {
         format!("#L{line}")

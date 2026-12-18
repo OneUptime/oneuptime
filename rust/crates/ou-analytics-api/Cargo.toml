@@ -19,11 +19,13 @@ md-5.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
+ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true

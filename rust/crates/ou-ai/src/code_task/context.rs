@@ -12,10 +12,11 @@
 //! A trace and a log search are read the same way ([`super::telemetry`]): as the person's own
 //! Traces and Logs pages show them.
 //!
-//! A profile is not added yet: Node reads one through the AI toolbox's analysis of a function,
-//! which has no port. It is refused, saying so ([`context_not_served_message`]) - never added
-//! without what Node would have read of it - as a trace and a log search are on a server that
-//! reads no telemetry.
+//! A profile is one function of a service's profile, read the way the Profiler reads it under
+//! the person's own permissions ([`crate::code_fix::profile_evidence`]): its share of the time,
+//! its hottest line, who calls it and what it calls - and how that changed since a window it is
+//! compared with. On a server that reads no telemetry a trace, a log search and a profile are
+//! refused, saying so ([`context_not_served_message`]).
 
 use std::collections::HashSet;
 
@@ -24,10 +25,11 @@ use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::access::{select_of, table, uuid_at};
+use super::access::{select_of, table, text_at, uuid_at};
 use super::brief::{sanitize_exception_message, sanitize_stack_trace};
 use super::present::{is_js_space, js_trim, utf16_len, utf16_prefix};
 use super::telemetry::{self, TelemetryReads};
+use crate::code_fix::profile_evidence::{read_function, ProfileFunctionAsk, ProfileWindow};
 use crate::daily_limits::to_iso_string;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
@@ -62,6 +64,15 @@ const DEFAULT_LOG_WINDOW_IN_HOURS: i64 = 24;
 /// How long a label is (`NOTE_LABEL_LENGTH`, `RECORD_LABEL_LENGTH`).
 const NOTE_LABEL_LENGTH: usize = 60;
 pub(crate) const RECORD_LABEL_LENGTH: usize = 90;
+
+/// `CODE_TASK_LIMITS.maxFunctionNameLength`, `maxProfileTypeLength` and
+/// `maxProfileWindowInDays`.
+const MAX_FUNCTION_NAME_LENGTH: usize = 1000;
+const MAX_PROFILE_TYPE_LENGTH: usize = 64;
+const MAX_PROFILE_WINDOW_DAYS: i64 = 7;
+
+/// How far back a profile looks when nobody says (`DEFAULT_CODE_TASK_PROFILE_WINDOW_IN_HOURS`).
+const DEFAULT_PROFILE_WINDOW_IN_HOURS: i64 = 1;
 
 /// How much of an exception's stack trace is kept (`STACK_TRACE_LINES`).
 const STACK_TRACE_LINES: usize = 60;
@@ -101,6 +112,28 @@ pub(crate) enum ContextInput {
         hours: i64,
         service_id: Option<Uuid>,
     },
+    Profile(ProfileInput),
+}
+
+/// A function of a service's profile, as a request names it (`readProfile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProfileInput {
+    pub(crate) service_id: Uuid,
+    pub(crate) function_name: String,
+    /// Its file, when the request names one.
+    pub(crate) file_name: Option<String>,
+    pub(crate) profile_type: Option<String>,
+    /// Its window, or how many hours back it looks.
+    pub(crate) window: ProfileWindowInput,
+    /// The window it is compared with.
+    pub(crate) before: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// A profile's window: two times, or the last hours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileWindowInput {
+    Between(DateTime<Utc>, DateTime<Utc>),
+    LastHours(i64),
 }
 
 impl ContextInput {
@@ -120,6 +153,23 @@ impl ContextInput {
                 "Logs||||||{search}|{}|{hours}",
                 service_id.map(|id| id.to_string()).unwrap_or_default()
             ),
+            Self::Profile(profile) => {
+                let (hours, start, end) = match profile.window {
+                    ProfileWindowInput::LastHours(hours) => {
+                        (hours.to_string(), String::new(), String::new())
+                    }
+                    ProfileWindowInput::Between(start, end) => {
+                        (String::new(), to_iso_string(start), to_iso_string(end))
+                    }
+                };
+                format!(
+                    "Profile|||||||{}|{hours}|{}|{}|{}|{start}|{end}",
+                    profile.service_id,
+                    profile.function_name,
+                    profile.file_name.as_deref().unwrap_or_default(),
+                    profile.profile_type.as_deref().unwrap_or_default()
+                )
+            }
         }
     }
 }
@@ -184,8 +234,106 @@ fn read_item(raw: &Value) -> Result<ContextInput, DbError> {
             trace_id: read_trace_id(entry.get("traceId"))?,
         }),
         "Logs" => read_logs(entry),
+        "Profile" => read_profile(entry),
         other => Err(bad(context_not_served_message(other))),
     }
+}
+
+/// `readProfile`: the service, the function, its file and kind, and its window (or how far
+/// back it looks), and the window it is compared with.
+fn read_profile(entry: &Map<String, Value>) -> Result<ContextInput, DbError> {
+    let service_id = read_record_id(entry.get("serviceId"), "service")?;
+    let function_name = read_text(
+        entry.get("functionName"),
+        "A function name",
+        MAX_FUNCTION_NAME_LENGTH,
+    )?;
+    let file_name = match entry.get("fileName").and_then(Value::as_str).map(js_trim) {
+        Some(file) if !file.is_empty() => {
+            if utf16_len(file) > MAX_PATH_LENGTH {
+                return Err(bad(format!(
+                    "A file name can be at most {MAX_PATH_LENGTH} characters long."
+                )));
+            }
+            Some(file.to_string())
+        }
+        _ => None,
+    };
+    let profile_type = match entry
+        .get("profileType")
+        .and_then(Value::as_str)
+        .map(js_trim)
+    {
+        Some(kind) if !kind.is_empty() => {
+            if utf16_len(kind) > MAX_PROFILE_TYPE_LENGTH {
+                return Err(bad("That kind of profile is not one we know."));
+            }
+            Some(kind.to_string())
+        }
+        _ => None,
+    };
+    let window = if entry.contains_key("startTime") || entry.contains_key("endTime") {
+        let (start, end) = read_window(entry.get("startTime"), entry.get("endTime"))?;
+        ProfileWindowInput::Between(start, end)
+    } else {
+        let hours = match entry.get("hours").filter(|hours| !hours.is_null()) {
+            None => DEFAULT_PROFILE_WINDOW_IN_HOURS,
+            Some(hours) => {
+                let hours = hours
+                    .as_f64()
+                    .or_else(|| hours.as_str()?.trim().parse().ok());
+                LOG_WINDOWS_IN_HOURS
+                    .into_iter()
+                    .find(|window| hours == Some(*window as f64))
+                    .ok_or_else(|| bad("A profile can look back the last hour, day or week."))?
+            }
+        };
+        ProfileWindowInput::LastHours(hours)
+    };
+    let before = if entry.contains_key("beforeStartTime") || entry.contains_key("beforeEndTime") {
+        Some(read_window(
+            entry.get("beforeStartTime"),
+            entry.get("beforeEndTime"),
+        )?)
+    } else {
+        None
+    };
+    Ok(ContextInput::Profile(ProfileInput {
+        service_id,
+        function_name,
+        file_name,
+        profile_type,
+        window,
+        before,
+    }))
+}
+
+/// `readWindow`: two ISO times, in order, at most a week apart.
+fn read_window(
+    raw_start: Option<&Value>,
+    raw_end: Option<&Value>,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), DbError> {
+    let time = |raw: Option<&Value>| {
+        raw.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|time| time.with_timezone(&Utc))
+    };
+    let (Some(start), Some(end)) = (time(raw_start), time(raw_end)) else {
+        return Err(bad(
+            "A profile's time range needs a start and an end, as ISO timestamps.",
+        ));
+    };
+    if start >= end {
+        return Err(bad("A profile's time range must start before it ends."));
+    }
+    if end - start > chrono::Duration::days(MAX_PROFILE_WINDOW_DAYS) {
+        return Err(bad(format!(
+            "A profile's time range can be at most {MAX_PROFILE_WINDOW_DAYS} days long."
+        )));
+    }
+    Ok((start, end))
 }
 
 /// `readText`: trimmed, not empty, and at most `max` characters.
@@ -450,7 +598,8 @@ pub(crate) struct ContextBuilder<'a> {
     pub(crate) db: &'a PgService,
     pub(crate) props: &'a InteractionProps,
     pub(crate) project_id: Uuid,
-    /// What reads the traces and logs the person may read: none on a server without them.
+    /// What reads the traces, logs and profiles the person may read: none on a server without
+    /// them.
     pub(crate) telemetry: Option<&'a dyn TelemetryReads>,
 }
 
@@ -509,7 +658,104 @@ impl ContextBuilder<'_> {
                 )
                 .await?
             }
+            ContextInput::Profile(profile) => self.profile(profile).await?,
         })
+    }
+
+    /// `buildProfile`: one function of a service's profile, read as the person may read it.
+    async fn profile(&self, profile: &ProfileInput) -> Result<Value, DbError> {
+        let telemetry = self.telemetry("Profile")?;
+        let (start, end) = match profile.window {
+            ProfileWindowInput::Between(start, end) => (start, end),
+            ProfileWindowInput::LastHours(hours) => {
+                let end = Utc::now();
+                (end - chrono::Duration::hours(hours), end)
+            }
+        };
+        let ask = ProfileFunctionAsk {
+            service_id: profile.service_id,
+            function_name: &profile.function_name,
+            file_name: profile.file_name.as_deref(),
+            profile_type: profile.profile_type.as_deref(),
+            window: ProfileWindow { start, end },
+            before_window: profile
+                .before
+                .map(|(start, end)| ProfileWindow { start, end }),
+        };
+        let evidence = read_function(telemetry, self.props, self.project_id, &ask)
+            .await
+            .map_err(|error| {
+                telemetry::not_read(
+                    error,
+                    "That profile could not be read. You may not have access to profiles.",
+                )
+            })?;
+        let Some(evidence) = evidence else {
+            return Err(bad("That function took no time in this service's profiles in that time range. Pick a function shown in Profiles, or a longer time range."));
+        };
+        // The service's name for the label, when the person may read the service.
+        let service = self
+            .read(
+                "Service",
+                profile.service_id,
+                select_of(&["_id", "name"]),
+                "",
+            )
+            .await
+            .ok()
+            .and_then(|row| text_at(&row, "name"))
+            .filter(|name| !name.is_empty());
+        let label = match &service {
+            Some(service) => format!("Profile: {} in {service}", profile.function_name),
+            None => format!("Profile: {}", profile.function_name),
+        };
+        let lead = match &service {
+            Some(service) => {
+                format!("The continuous profile of {service}, for the function below:")
+            }
+            None => "The continuous profile, for the function below:".to_string(),
+        };
+        // As `get_profile_function` writes it: the evidence, and why its kind is read when CPU
+        // time was the default and the window had none.
+        let mut written = evidence.to_text();
+        let note = evidence.kind.note();
+        if !note.is_empty() {
+            written.push_str(&format!("\nNote:{note}"));
+        }
+        let text = ToolResultSerializer::redact_and_omit_embedded_data(
+            &written,
+            RedactionOptions::default(),
+        )
+        .text;
+        let mut item = Map::from_iter([
+            ("type".to_string(), json!("Profile")),
+            (
+                "label".to_string(),
+                json!(shorten(&label, RECORD_LABEL_LENGTH)),
+            ),
+            ("functionName".to_string(), json!(profile.function_name)),
+            ("startTime".to_string(), json!(to_iso_string(start))),
+            ("endTime".to_string(), json!(to_iso_string(end))),
+            (
+                "snapshot".to_string(),
+                json!(cap_snapshot(&format!("{lead}\n{text}"))),
+            ),
+            (
+                "serviceId".to_string(),
+                json!(profile.service_id.to_string()),
+            ),
+        ]);
+        if let Some(file) = &profile.file_name {
+            item.insert("fileName".to_string(), json!(file));
+        }
+        if let Some(kind) = &profile.profile_type {
+            item.insert("profileType".to_string(), json!(kind));
+        }
+        if let Some((start, end)) = profile.before {
+            item.insert("beforeStartTime".to_string(), json!(to_iso_string(start)));
+            item.insert("beforeEndTime".to_string(), json!(to_iso_string(end)));
+        }
+        Ok(Value::Object(item))
     }
 
     /// What reads telemetry for a piece of `kind`, or why none is added here.
@@ -847,6 +1093,35 @@ mod tests {
             refusal(json!([{ "type": "Trace", "traceId": "abc" }])),
             "A trace ID is 32 (or 16) hexadecimal characters, as it appears on the trace's page."
         );
+        let service = "c0de1000-0000-4000-8000-0000000000e9";
+        assert_eq!(
+            refusal(json!([{ "type": "Profile", "serviceId": "x", "functionName": "f" }])),
+            "Pick the service to add."
+        );
+        assert_eq!(
+            refusal(json!([{ "type": "Profile", "serviceId": service, "functionName": " " }])),
+            "A function name cannot be empty."
+        );
+        assert_eq!(
+            refusal(
+                json!([{ "type": "Profile", "serviceId": service, "functionName": "f", "hours": 3 }])
+            ),
+            "A profile can look back the last hour, day or week."
+        );
+        assert_eq!(
+            refusal(json!([{
+                "type": "Profile", "serviceId": service, "functionName": "f",
+                "startTime": "2026-12-10T10:00:00.000Z", "endTime": "2026-12-10T09:00:00.000Z",
+            }])),
+            "A profile's time range must start before it ends."
+        );
+        assert_eq!(
+            refusal(json!([{
+                "type": "Profile", "serviceId": service, "functionName": "f",
+                "startTime": "2026-12-01T00:00:00.000Z", "endTime": "2026-12-10T00:00:00.000Z",
+            }])),
+            "A profile's time range can be at most 7 days long."
+        );
         let eleven: Vec<Value> = (0..11)
             .map(|n| json!({ "type": "Note", "text": format!("note {n}") }))
             .collect();
@@ -854,6 +1129,34 @@ mod tests {
             refusal(Value::Array(eleven)),
             "A request can carry at most 10 pieces of context."
         );
+    }
+
+    #[test]
+    fn a_profile_is_read_with_its_window_or_the_last_hour() -> Result<(), DbError> {
+        let service = Uuid::from_u128(9);
+        let items = read_list(Some(&json!([
+            { "type": "Profile", "serviceId": service.to_string(), "functionName": "parse", "fileName": " src/parse.ts " },
+            { "type": "Profile", "serviceId": service.to_string(), "functionName": "parse", "fileName": "src/parse.ts" },
+            {
+                "type": "Profile", "serviceId": service.to_string(), "functionName": "parse",
+                "profileType": "memory", "startTime": "2026-12-10T09:00:00.000Z", "endTime": "2026-12-10T10:00:00.000Z",
+                "beforeStartTime": "2026-12-09T09:00:00.000Z", "beforeEndTime": "2026-12-09T10:00:00.000Z",
+            },
+        ])))?;
+        // The same function in the last hour is one piece of context.
+        assert_eq!(items.len(), 2);
+        let ContextInput::Profile(first) = &items[0] else {
+            return Err(DbError::BadData(format!("{:?}", items[0])));
+        };
+        assert_eq!(first.file_name.as_deref(), Some("src/parse.ts"));
+        assert_eq!(first.window, ProfileWindowInput::LastHours(1));
+        let ContextInput::Profile(second) = &items[1] else {
+            return Err(DbError::BadData(format!("{:?}", items[1])));
+        };
+        assert_eq!(second.profile_type.as_deref(), Some("memory"));
+        assert!(matches!(second.window, ProfileWindowInput::Between(..)));
+        assert!(second.before.is_some());
+        Ok(())
     }
 
     #[test]

@@ -2,10 +2,14 @@
 //! (`correlation.rs`).
 //!
 //! Matches `Common/Utils/Telemetry/EntityKey.ts`, `DatabaseCallEntityKeys.ts`,
-//! `MessagingEntityKeys.ts`, `OpenStackTraceEntityKeys.ts`, and
-//! `CloudMonitoredResources.ts` byte-for-byte.
+//! `MessagingEntityKeys.ts` and `OpenStackTraceEntityKeys.ts` byte-for-byte.
 
 use crate::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
+use ou_databases::resolver::{
+    call_target as database_call_target, ADDRESS_ATTRIBUTES as DATABASE_ADDRESS_ATTRIBUTES,
+    PORT_ATTRIBUTES as DATABASE_PORT_ATTRIBUTES, SYSTEM_ATTRIBUTES as DATABASE_SYSTEM_ATTRIBUTES,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -381,19 +385,20 @@ pub fn extract_resource_entity_keys(
         push_key(entity_key(project_id, EntityType::XcpNgPool, &id));
     }
 
-    // OpenStack Cloud / Hypervisor / Instance.
+    // OpenStack Cloud / Hypervisor / Instance: a hypervisor by `openstack.hypervisor.name`, as
+    // `TelemetryEntity` keyed it and the Dashboard reads it.
     let os_cloud = non_empty_attr(resource_attrs, "openstack.cloud.name");
     if let Some(cloud) = os_cloud {
         let mut id = BTreeMap::new();
         id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         push_key(entity_key(project_id, EntityType::OpenStackCloud, &id));
     }
-    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.hostname") {
+    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.name") {
         let mut id = BTreeMap::new();
         if let Some(cloud) = os_cloud {
             id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         }
-        id.insert("openstack.hypervisor.hostname".to_string(), hv.to_string());
+        id.insert("openstack.hypervisor.name".to_string(), hv.to_string());
         push_key(entity_key(project_id, EntityType::OpenStackHypervisor, &id));
     }
     if let Some(inst) = non_empty_attr(resource_attrs, "openstack.instance.id") {
@@ -492,29 +497,59 @@ fn is_scrubbed_or_loopback(value: &str) -> bool {
 // 1. DatabaseCallEntityKeys
 // ============================================================================
 
-/// Default TCP ports by database system for endpoint canonicalization.
-fn default_port_for_db_system(system: &str) -> Option<u16> {
-    match system.trim().to_ascii_lowercase().as_str() {
-        "postgresql" | "postgres" | "cockroachdb" => Some(5432),
-        "mysql" | "mariadb" => Some(3306),
-        "mssql" | "sqlserver" => Some(1433),
-        "redis" | "valkey" => Some(6379),
-        "mongodb" | "mongo" => Some(27017),
-        "clickhouse" => Some(8123),
-        "elasticsearch" | "opensearch" => Some(9200),
-        "cassandra" => Some(9042),
-        "oracle" => Some(1521),
-        "memcached" => Some(11211),
-        _ => None,
-    }
+/// The resource a row was sent with, as its `resource.` attributes hold it
+/// (`DatabaseCallerSource`): who calls the database.
+fn database_caller(attrs: &BTreeMap<String, String>) -> CallerContext {
+    let resource: BTreeMap<String, String> = attrs
+        .iter()
+        .filter_map(|(key, value)| {
+            Some((key.strip_prefix("resource.")?.to_string(), value.clone()))
+        })
+        .collect();
+    CallerContext::of(&resource)
 }
 
-/// Per-request memoized database endpoint entity key resolver for `SPAN_KIND_CLIENT`
-/// spans (`db.system.name` / `db.system`) and `db.client.*` metrics.
+/// `buildMemoKey`: every input the resolver reads, so two calls that could reach two
+/// databases never share an answer. The SQL Server instance is the one it works out, and
+/// only for SQL Server (`readMemoInstanceName`).
+fn database_memo_key(
+    attrs: &BTreeMap<String, String>,
+    caller: &CallerContext,
+) -> Vec<Option<String>> {
+    let attribute = |key: &str| attrs.get(key).cloned();
+    let instance = DATABASE_SYSTEM_ATTRIBUTES
+        .iter()
+        .filter_map(|key| attrs.get(*key))
+        .find_map(|system| database_instance_name(system, &attribute));
+    [
+        caller.kubernetes_namespace.clone(),
+        caller.kubernetes_cluster_name.clone(),
+        caller.host_name.clone(),
+        Some(caller.is_ephemeral.to_string()),
+        Some(caller.runs_in_kubernetes.to_string()),
+    ]
+    .into_iter()
+    .chain(
+        DATABASE_SYSTEM_ATTRIBUTES
+            .iter()
+            .chain(DATABASE_ADDRESS_ATTRIBUTES.iter())
+            .chain(DATABASE_PORT_ATTRIBUTES.iter())
+            .map(|key| attrs.get(*key).cloned()),
+    )
+    .chain([instance])
+    .collect()
+}
+
+/// The keys of the databases rows call (`DatabaseCallEntityKeys.ts`): each `CLIENT` span
+/// with `db.system.name` or `db.system`, and each `db.client.*` reading, gets the key of the
+/// database it reaches, worked out by Node's resolver (`resolveDatabaseCallTarget`) from the
+/// row's attributes and the resource that sent it. A database's page finds the calls made
+/// to it by that key. One per request: the answers are remembered, since a request's rows
+/// usually call a handful of databases.
 #[derive(Debug)]
 pub struct DatabaseCallEntityKeys {
     project_id: String,
-    memo: HashMap<(String, String, Option<u16>, String), Option<String>>,
+    memo: HashMap<Vec<Option<String>>, Option<String>>,
 }
 
 impl DatabaseCallEntityKeys {
@@ -528,56 +563,38 @@ impl DatabaseCallEntityKeys {
         }
     }
 
-    /// Resolves a database endpoint entity key from flattened row attributes.
+    /// `getEntityKey`: the key of the database a row's attributes say it calls; none for a
+    /// row that names no engine, or no address that is one database (a loopback name, a
+    /// scrubbed value, a name only the caller's own machine resolves).
     pub fn resolve_key(&mut self, attrs: &BTreeMap<String, String>) -> Option<String> {
-        let system = non_empty_attr(attrs, "db.system.name")
-            .or_else(|| non_empty_attr(attrs, "db.system"))?;
-
-        let raw_addr = non_empty_attr(attrs, "server.address")
-            .or_else(|| non_empty_attr(attrs, "net.peer.name"))
-            .or_else(|| non_empty_attr(attrs, "db.server.address"))?;
-        if is_scrubbed_or_loopback(raw_addr) {
+        // `hasDatabaseSystem`: nothing else is read of a row that names no engine.
+        if !DATABASE_SYSTEM_ATTRIBUTES
+            .iter()
+            .any(|key| attrs.get(*key).is_some_and(|value| !value.is_empty()))
+        {
             return None;
         }
-        let host = raw_addr.trim().to_ascii_lowercase();
-
-        let explicit_port = non_empty_attr(attrs, "server.port")
-            .or_else(|| non_empty_attr(attrs, "net.peer.port"))
-            .and_then(|p| p.parse::<u16>().ok())
-            .filter(|&p| p > 0);
-        let port = explicit_port.or_else(|| default_port_for_db_system(system));
-
-        // Qualify cluster-local addresses with k8s.cluster.name if present.
-        let k8s_cluster = if !host.contains('.') || host.ends_with(".svc.cluster.local") {
-            non_empty_attr(attrs, "resource.k8s.cluster.name")
-                .or_else(|| non_empty_attr(attrs, "k8s.cluster.name"))
-        } else {
-            None
-        };
-
-        let memo_key = (
-            system.to_ascii_lowercase(),
-            host.clone(),
-            port,
-            k8s_cluster.unwrap_or("").to_string(),
-        );
+        let caller = database_caller(attrs);
+        let memo_key = database_memo_key(attrs, &caller);
         if let Some(cached) = self.memo.get(&memo_key) {
             return cached.clone();
         }
-
-        let key = Some(key_for_database_endpoint(
-            &self.project_id,
-            &host,
-            port,
-            k8s_cluster,
-        ));
+        let attribute = |key: &str| attrs.get(key).cloned();
+        let key = database_call_target(&attribute, &caller).map(|target| {
+            key_for_database_endpoint(
+                &self.project_id,
+                &target.endpoint.host,
+                target.endpoint.port,
+                target.endpoint.kubernetes_cluster_name.as_deref(),
+            )
+        });
         if self.memo.len() < Self::MAX_MEMO {
             self.memo.insert(memo_key, key.clone());
         }
         key
     }
 
-    /// Appends database entity key to a `SPAN_KIND_CLIENT` span row if applicable.
+    /// `appendToClientSpanRow`: a `CLIENT` span's database key, added once.
     pub fn append_to_span(&mut self, span: &mut SpanItemV3) -> bool {
         if span.kind.as_deref() != Some("SPAN_KIND_CLIENT") {
             return false;
@@ -592,7 +609,8 @@ impl DatabaseCallEntityKeys {
         true
     }
 
-    /// Appends database entity key to a `db.client.*` metric row if applicable.
+    /// `appendToDatabaseClientMetricRow`: a `db.client.*` reading's database key, added
+    /// once.
     pub fn append_to_metric(&mut self, metric: &mut MetricItemV3) -> bool {
         if !metric.name.starts_with("db.client.") {
             return false;
@@ -861,218 +879,4 @@ impl OpenStackTraceEntityKeys {
         span.entity_keys.extend(to_add);
         added
     }
-}
-
-// ============================================================================
-// 4. CloudMonitoredResources (AWS CloudWatch, Azure Monitor, GCP Cloud Monitoring)
-// ============================================================================
-
-/// Cloud monitoring telemetry provider source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum CloudMonitoringSource {
-    /// AWS CloudWatch metric streams / receivers.
-    AwsCloudWatch,
-    /// Azure Monitor receiver.
-    AzureMonitor,
-    /// GCP Cloud Monitoring receiver.
-    GoogleCloudMonitoring,
-}
-
-/// Discovered cloud resource extracted from a cloud-monitoring metric datapoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudMonitoredResource {
-    /// Cloud monitoring source.
-    pub source: CloudMonitoringSource,
-    /// Stable dedup identity key.
-    pub identity_key: String,
-    /// Resource provider (`"aws"`, `"azure"`, `"gcp"`).
-    pub provider: String,
-    /// Resource type (e.g. `"AWS/EC2"`, `"microsoft.compute/virtualmachines"`, `"gce_instance"`).
-    pub resource_type: String,
-    /// Cloud resource identifier (instance ID, Azure ARM resource ID, GCP instance ID, etc.).
-    pub resource_id: String,
-    /// Optional cloud account / subscription / project ID.
-    pub account_id: Option<String>,
-    /// Optional cloud region / location.
-    pub region: Option<String>,
-}
-
-/// Bounded per-request cloud monitored resource discovery collector.
-#[derive(Debug, Default)]
-pub struct CloudMonitoredResources {
-    resources: BTreeMap<String, CloudMonitoredResource>,
-}
-
-impl CloudMonitoredResources {
-    /// Maximum distinct resources collected per ingest request.
-    pub const MAX_RESOURCES_PER_REQUEST: usize = 5_000;
-
-    /// Creates an empty collector.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Inspects a FINAL metric row (post-drop/scrub/pipeline) and records any
-    /// discovered AWS CloudWatch, Azure Monitor, or GCP Cloud Monitoring resource.
-    pub fn observe_metric(&mut self, metric: &MetricItemV3) -> bool {
-        let Some(res) = resolve_cloud_monitored_resource(&metric.name, &metric.attributes) else {
-            return false;
-        };
-        if !self.resources.contains_key(&res.identity_key)
-            && self.resources.len() < Self::MAX_RESOURCES_PER_REQUEST
-        {
-            self.resources.insert(res.identity_key.clone(), res);
-        }
-        true
-    }
-
-    /// Returns all distinct cloud resources discovered in this request.
-    pub fn resources(&self) -> Vec<CloudMonitoredResource> {
-        self.resources.values().cloned().collect()
-    }
-}
-
-/// Pure cloud-resource resolver for AWS CloudWatch, Azure Monitor, and GCP Cloud Monitoring.
-pub fn resolve_cloud_monitored_resource(
-    metric_name: &str,
-    attrs: &BTreeMap<String, String>,
-) -> Option<CloudMonitoredResource> {
-    // 1. Azure Monitor (`azure.resource_id` or `resource_id` starting with `/subscriptions/`)
-    if let Some(arm_id) = non_empty_attr(attrs, "azure.resource_id")
-        .or_else(|| non_empty_attr(attrs, "resource_id"))
-        .filter(|id| id.to_ascii_lowercase().starts_with("/subscriptions/"))
-    {
-        if is_scrubbed_or_loopback(arm_id) {
-            return None;
-        }
-        let lower = arm_id.to_ascii_lowercase();
-        let parts: Vec<&str> = lower.split('/').collect();
-        let sub_id = parts.get(2).map(|s| (*s).to_string());
-        let resource_type = parts
-            .iter()
-            .position(|&p| p == "providers")
-            .and_then(|idx| {
-                let ns = parts.get(idx + 1)?;
-                let typ = parts.get(idx + 2)?;
-                Some(format!("{ns}/{typ}"))
-            })
-            .unwrap_or_else(|| "azure.resource".to_string());
-        return Some(CloudMonitoredResource {
-            source: CloudMonitoringSource::AzureMonitor,
-            identity_key: format!("azure|{lower}"),
-            provider: "azure".to_string(),
-            resource_type,
-            resource_id: arm_id.to_string(),
-            account_id: non_empty_attr(attrs, "azure.subscription_id")
-                .map(ToString::to_string)
-                .or(sub_id),
-            region: non_empty_attr(attrs, "location")
-                .or_else(|| non_empty_attr(attrs, "resource.cloud.region"))
-                .map(ToString::to_string),
-        });
-    }
-
-    // 2. AWS CloudWatch (`aws.cloudwatch.namespace` or `resource.service.namespace` starting with `AWS/`)
-    if let Some(ns) = non_empty_attr(attrs, "aws.cloudwatch.namespace").or_else(|| {
-        non_empty_attr(attrs, "resource.service.namespace").filter(|s| s.starts_with("AWS/"))
-    }) {
-        let mut dims: Vec<(String, String)> = Vec::new();
-        for (k, v) in attrs {
-            if let Some(dim) = k.strip_prefix("aws.cloudwatch.dimension.") {
-                if !v.trim().is_empty() && !is_scrubbed_or_loopback(v) {
-                    dims.push((dim.to_string(), v.trim().to_string()));
-                }
-            }
-        }
-        if dims.is_empty() {
-            for candidate in [
-                "InstanceId",
-                "DBInstanceIdentifier",
-                "FunctionName",
-                "LoadBalancer",
-                "ClusterName",
-                "QueueName",
-                "BucketName",
-            ] {
-                if let Some(v) = non_empty_attr(attrs, candidate) {
-                    if !is_scrubbed_or_loopback(v) {
-                        dims.push((candidate.to_string(), v.to_string()));
-                    }
-                }
-            }
-        }
-        if dims.is_empty() {
-            return None;
-        }
-        dims.sort_by(|a, b| a.0.cmp(&b.0));
-        let resource_id = dims
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let account_id = non_empty_attr(attrs, "resource.cloud.account.id")
-            .or_else(|| non_empty_attr(attrs, "cloud.account.id"))
-            .map(ToString::to_string);
-        let region = non_empty_attr(attrs, "resource.cloud.region")
-            .or_else(|| non_empty_attr(attrs, "cloud.region"))
-            .map(ToString::to_string);
-        let identity_key = format!(
-            "aws|{}|{}|{}|{}",
-            account_id.as_deref().unwrap_or(""),
-            region.as_deref().unwrap_or(""),
-            ns.to_ascii_lowercase(),
-            resource_id.to_ascii_lowercase()
-        );
-        return Some(CloudMonitoredResource {
-            source: CloudMonitoringSource::AwsCloudWatch,
-            identity_key,
-            provider: "aws".to_string(),
-            resource_type: ns.to_string(),
-            resource_id,
-            account_id,
-            region,
-        });
-    }
-
-    // 3. GCP Cloud Monitoring (`resource.gcp.resource_type` or `resource.cloud.provider == gcp`)
-    let is_gcp = non_empty_attr(attrs, "resource.cloud.provider")
-        .is_some_and(|p| p.eq_ignore_ascii_case("gcp"))
-        || non_empty_attr(attrs, "resource.gcp.resource_type").is_some()
-        || metric_name.starts_with("gcp.");
-    if is_gcp {
-        let resource_type = non_empty_attr(attrs, "resource.gcp.resource_type")
-            .or_else(|| non_empty_attr(attrs, "gcp.resource_type"))
-            .unwrap_or("gcp.resource");
-        let resource_id = non_empty_attr(attrs, "resource.host.id")
-            .or_else(|| non_empty_attr(attrs, "resource.gcp.gce.instance.id"))
-            .or_else(|| non_empty_attr(attrs, "resource.cloud.resource_id"))
-            .or_else(|| non_empty_attr(attrs, "resource.faas.name"))?;
-        if is_scrubbed_or_loopback(resource_id) {
-            return None;
-        }
-        let account_id = non_empty_attr(attrs, "resource.cloud.account.id")
-            .or_else(|| non_empty_attr(attrs, "resource.gcp.project_id"))
-            .map(ToString::to_string);
-        let region = non_empty_attr(attrs, "resource.cloud.region")
-            .or_else(|| non_empty_attr(attrs, "resource.cloud.availability_zone"))
-            .map(ToString::to_string);
-        let identity_key = format!(
-            "gcp|{}|{}|{}",
-            account_id.as_deref().unwrap_or(""),
-            resource_type.to_ascii_lowercase(),
-            resource_id.to_ascii_lowercase()
-        );
-        return Some(CloudMonitoredResource {
-            source: CloudMonitoringSource::GoogleCloudMonitoring,
-            identity_key,
-            provider: "gcp".to_string(),
-            resource_type: resource_type.to_string(),
-            resource_id: resource_id.to_string(),
-            account_id,
-            region,
-        });
-    }
-
-    None
 }

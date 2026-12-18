@@ -915,15 +915,6 @@ pub const PROCESS_MIXED_AFTER_MS: i64 = 10 * 60 * 1000;
 /// The most hosts a finding names for one role.
 const HOSTS_NAMED_AT_MOST: usize = 5;
 
-/// Docker Compose's setting for each role's Node.js heap (`COMPOSE_HEAP_SETTINGS`).
-fn compose_heap_setting(role: &str) -> &'static str {
-    match role {
-        "worker" => "WORKER_NODE_MAX_HEAP_MB",
-        "telemetry-writer" => "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
-        _ => "APP_NODE_MAX_HEAP_MB",
-    }
-}
-
 /// Docker Compose's service for each role (`COMPOSE_SERVICES`), with the
 /// critical workers `docker-compose.scale.yml` runs.
 fn compose_service(role: &str) -> &'static str {
@@ -953,15 +944,6 @@ fn helm_component(role: &str) -> &'static str {
 fn fix_values(role: &str, host: &str, install_kind: InstallKind) -> Vec<(&'static str, String)> {
     let is_quickstart = install_kind == InstallKind::DockerComposeQuickstart;
     vec![
-        (
-            "setting",
-            if is_quickstart {
-                "APP_NODE_MAX_HEAP_MB"
-            } else {
-                compose_heap_setting(role)
-            }
-            .to_string(),
-        ),
         ("component", helm_component(role).to_string()),
         (
             "service",
@@ -1113,9 +1095,8 @@ fn each_of_the_last_reports(view: &ProcessView, is_so: impl Fn(&ProcessSample) -
 ///   [`PROCESS_EVENT_LOOP_BLOCKED_MS`], in each of its last reports;
 /// - a role no process reports any more, whose last ones did not stop.
 ///
-/// A run that ended out of memory is said with where to read why it
-/// stopped: the Node release's memory fix names the Node.js heap's
-/// settings, which this release's processes do not have.
+/// A run that ended out of memory is said with how to give the process
+/// more memory, and any other with where to read why it stopped.
 pub fn process_findings(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<HealthFinding> {
     let catalogue = catalogue();
     let now_ms = time_of(&fleet.checked_at).unwrap_or_default();
@@ -1240,7 +1221,14 @@ pub fn process_findings(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<
             },
             install_kind,
         )
-        .fix(&fix_for("processLogFix", install_kind));
+        .fix(&fix_for(
+            if is_out_of_memory {
+                "processMemoryFix"
+            } else {
+                "processLogFix"
+            },
+            install_kind,
+        ));
         if let Some(words) = words {
             built = built.words(catalogue.word(words));
         }
@@ -2117,12 +2105,16 @@ mod tests {
             found[0].sentence,
             "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown, probably out of memory: it last used 97% of its memory."
         );
-        // Where to read why: the Node release's memory fix names the
-        // Node.js heap, which this release's processes do not have.
+        // How to give it more memory, with no Node.js heap to raise (#14756).
         assert_eq!(
             found[0].fix_sentence.as_deref(),
-            Some("Read what it logged before it stopped: kubectl logs --previous oneuptime-app-1.")
+            Some("Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.")
         );
+        let compose = findings_of(&fleet_of(&views, &records), InstallKind::DockerCompose);
+        assert!(compose[0]
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.starts_with("Give the server more memory.")));
     }
 
     #[test]
@@ -2257,7 +2249,7 @@ mod tests {
         assert!(found[0]
             .fix_sentence
             .as_deref()
-            .is_some_and(|fix| fix.contains("raise APP_NODE_MAX_HEAP_MB in config.env")));
+            .is_some_and(|fix| fix.starts_with("Give the server more memory.")));
         // This release's processes say no heap.
         assert!(findings_of(
             &fleet_of(&[view("boot-now")], &[]),

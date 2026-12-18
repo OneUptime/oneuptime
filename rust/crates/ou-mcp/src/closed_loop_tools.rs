@@ -3,7 +3,8 @@
 //! of the caller's project - the marker deploy regressions and incidents are lined up against -
 //! `list_ai_insights`, which lists OneUptime AI's insights as far as the caller may read them
 //! and the AI runs that triaged and fixed them, and `list_auto_remediation_suggestions`, which
-//! lists the fixes OneUptime AI proposed for the incidents and alerts the caller sees.
+//! lists the fixes OneUptime AI proposed for the incidents and alerts the caller sees, and
+//! `confirm_or_dismiss_insight`, which records whether an insight the caller may read was real.
 //!
 //! As in Node, a tool runs as its caller - a project's API key, or a client signed in to a
 //! project with read and write access - and in that project alone: never as the Master API Key,
@@ -21,7 +22,9 @@
 //! and `Unexpected argument(s)` names what it refuses in that order.
 
 use chrono::{DateTime, Utc};
-use ou_ai::{RedactionOptions, ToolResultSerializer};
+use ou_ai::{
+    AiInsightAction, AiPipelineStore, PgAiPipelinesStore, RedactionOptions, ToolResultSerializer,
+};
 use ou_base_api::AuthResolver;
 use ou_db_ch::change_events::{
     change_event_attr, DEFAULT_CHANGE_EVENT_TYPE, MAX_CHANGE_EVENT_AGE_IN_DAYS,
@@ -32,6 +35,7 @@ use ou_db_ch::change_events::{
 };
 use ou_db_ch::format_clickhouse_datetime64;
 use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader};
+use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
 use ou_db_pg::{find_table, CountBy, DbError, FindBy, PgRow, PgService, ScopePredicate};
 use ou_sandbox::js::date as js_date;
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
@@ -139,6 +143,7 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
         RECORD_DEPLOYMENT_TOOL_NAME
             | LIST_AI_INSIGHTS_TOOL_NAME
             | LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME
+            | CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME
     )
 }
 
@@ -201,6 +206,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         required_permissions: Vec::new(),
         readable_columns: Vec::new(),
         is_analytics: false,
+    }, McpToolDescriptor {
+        name: CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME.to_owned(),
+        description: "Record a Confirmed or Dismissed verdict on an AI Insight. Dismissing closes the insight; confirming a dismissed insight reopens it.".to_owned(),
+        input_schema: confirm_or_dismiss_insight_input_schema(),
+        // `writeToolAnnotations({ idempotent: true, openWorld: false })`.
+        annotations: ToolAnnotations {
+            title: "Confirm or Dismiss AI Insight".to_owned(),
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
     }]
 }
 
@@ -253,6 +277,8 @@ pub(crate) struct ClosedLoopTools<'a> {
     pub(crate) api: Option<&'a dyn McpApiClient>,
     /// The dashboard's address (`DashboardClientUrl`), which an answer links what it recorded to.
     pub(crate) dashboard_base_url: Option<&'a str>,
+    /// The products this server switches off; all are on without it.
+    pub(crate) products: Option<&'a ServerProducts>,
 }
 
 impl ClosedLoopTools<'_> {
@@ -269,6 +295,9 @@ impl ClosedLoopTools<'_> {
             LIST_AI_INSIGHTS_TOOL_NAME => Some(self.list_ai_insights(ctx, arguments).await),
             LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME => {
                 Some(self.list_auto_remediation_suggestions(ctx, arguments).await)
+            }
+            CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME => {
+                Some(self.confirm_or_dismiss_insight(ctx, arguments).await)
             }
             _ => None,
         }
@@ -1231,6 +1260,154 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
+// `confirm_or_dismiss_insight` (`handleConfirmOrDismissInsight`)
+// ============================================================================
+
+/// `confirm_or_dismiss_insight`: records whether an insight was real.
+pub const CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME: &str = "confirm_or_dismiss_insight";
+
+/// The arguments `confirm_or_dismiss_insight` takes: its input schema's properties.
+const CONFIRM_OR_DISMISS_INSIGHT_ARGUMENTS: [&str; 2] = ["insightId", "verdict"];
+
+/// What an insight read for a verdict says when the caller does not see it (`NotFoundException`).
+const INSIGHT_NOT_FOUND: &str = "AI Insight not found (or you do not have access to it).";
+
+fn confirm_or_dismiss_insight_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "insightId": { "type": "string", "description": "AIInsight UUID." },
+            "verdict": { "type": "string", "enum": INSIGHT_VERDICTS },
+        },
+        "required": ["insightId", "verdict"],
+        "additionalProperties": false,
+    })
+}
+
+/// `readRequiredUuid`: a UUID the tool cannot run without.
+fn read_required_uuid(arguments: &Map<String, Value>, key: &str) -> Result<Uuid, McpToolFailure> {
+    read_optional_uuid(arguments, key)?.ok_or_else(|| refusal(400, format!("'{key}' is required.")))
+}
+
+impl ClosedLoopTools<'_> {
+    /// `confirm_or_dismiss_insight` (`handleConfirmOrDismissInsight`): the caller's verdict on
+    /// an insight they may read - its AI runs included (`AIRunOutputReadFilter`) - recorded as
+    /// `AIInsightService.applyHumanVerdict` records it: Dismissed closes the insight, Confirmed
+    /// reopens one that was dismissed.
+    async fn confirm_or_dismiss_insight(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME,
+            &CONFIRM_OR_DISMISS_INSIGHT_ARGUMENTS,
+            arguments,
+        )?;
+        let Some(auth) = self.auth else {
+            return Err(McpToolFailure::from(not_run_message(
+                CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, FAMILY).await?;
+        // `ServerProducts.assertProductIsOn(ProductKey.AIInsights)`.
+        if let Some(products) = self.products {
+            if let Some(off) = products.first_off(&[ProductKey::AIInsights]).await {
+                return Err(refusal(403, product_off_message(off)));
+            }
+        }
+        let insight_id = read_required_uuid(arguments, "insightId")?;
+        let verdict =
+            read_optional_enum(arguments, "verdict", &INSIGHT_VERDICTS)?.ok_or_else(|| {
+                refusal(
+                    400,
+                    "verdict is required and must be \"Confirmed\" or \"Dismissed\".",
+                )
+            })?;
+
+        // The insight as the caller reads it, in their project, and only if they may read the
+        // AI runs that triaged and fixed it (`AIRunOutputReadFilter.applyToRunKey`).
+        let reader = AiRunReader::of(&caller.props);
+        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
+            true => Vec::new(),
+            false => INSIGHT_RUN_KEYS
+                .iter()
+                .map(|column| {
+                    ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
+                        column: (*column).to_owned(),
+                        reader: reader.clone(),
+                    })
+                })
+                .collect(),
+        };
+        let table = find_table("AIInsight")
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let query = Map::from_iter([
+            ("_id".to_owned(), json!(insight_id.to_string())),
+            ("projectId".to_owned(), json!(caller.project_id)),
+        ]);
+        let mut find = FindBy::new(query, caller.props.clone());
+        find.select = Some(
+            ["_id", "projectId", "title", "status"]
+                .into_iter()
+                .map(|column| (column.to_owned(), json!(true)))
+                .collect(),
+        );
+        find.limit = 1;
+        find.narrowed_by = narrowing;
+        let found = self
+            .service
+            .find_with(table, find)
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
+        let seen = found.rows.first().is_some_and(|row| {
+            row.get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_none_or(|project| project.eq_ignore_ascii_case(&caller.project_id))
+        });
+        if !seen {
+            return Err(refusal(404, INSIGHT_NOT_FOUND));
+        }
+
+        // `AIInsightService.applyHumanVerdict`, as the insights' own store applies it.
+        let pool = self
+            .service
+            .primary_pool()
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let store = PgAiPipelinesStore::new(pool.clone());
+        let updated = store
+            .apply_insight_action(
+                &insight_id.to_string(),
+                AiInsightAction::Verdict {
+                    verdict: verdict.to_owned(),
+                    user_id: caller.props.user_id.clone(),
+                },
+            )
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?
+            .ok_or_else(|| refusal(404, INSIGHT_NOT_FOUND))?;
+
+        let id = insight_id.to_string();
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!("AI Insight {verdict}: {id}")),
+        )]);
+        let sub_path = format!("ai/insights/{}", encode_uri_component(&id));
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        Ok(json!({
+            "success": true,
+            "tool": CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME,
+            "insightId": id,
+            "verdict": verdict,
+            "status": updated.status,
+            "citation": citation,
+        }))
+    }
+}
+
+// ============================================================================
 // Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
 // ============================================================================
 
@@ -1587,16 +1764,91 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_names_the_arguments_the_tool_takes() {
-        let schema = record_deployment_input_schema();
-        let mut named: Vec<&str> = schema["properties"]
-            .as_object()
-            .map(|properties| properties.keys().map(String::as_str).collect())
-            .unwrap_or_default();
-        named.sort_unstable();
-        let mut taken = RECORD_DEPLOYMENT_ARGUMENTS.to_vec();
-        taken.sort_unstable();
-        assert_eq!(named, taken);
+    fn each_schema_names_the_arguments_its_tool_takes() {
+        let tools: [(&str, Value, &[&str]); 4] = [
+            (
+                RECORD_DEPLOYMENT_TOOL_NAME,
+                record_deployment_input_schema(),
+                &RECORD_DEPLOYMENT_ARGUMENTS,
+            ),
+            (
+                LIST_AI_INSIGHTS_TOOL_NAME,
+                list_ai_insights_input_schema(),
+                &LIST_AI_INSIGHTS_ARGUMENTS,
+            ),
+            (
+                LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+                list_suggestions_input_schema(),
+                &LIST_SUGGESTIONS_ARGUMENTS,
+            ),
+            (
+                CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME,
+                confirm_or_dismiss_insight_input_schema(),
+                &CONFIRM_OR_DISMISS_INSIGHT_ARGUMENTS,
+            ),
+        ];
+        for (tool, schema, arguments) in tools {
+            let mut named: Vec<&str> = schema["properties"]
+                .as_object()
+                .map(|properties| properties.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            named.sort_unstable();
+            let mut taken = arguments.to_vec();
+            taken.sort_unstable();
+            assert_eq!(named, taken, "{tool}");
+            assert_eq!(schema["additionalProperties"], json!(false), "{tool}");
+        }
+        // Every tool listed is one this module runs, and the reverse.
+        let listed: Vec<String> = closed_loop_tool_descriptors()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(listed.len(), 4);
+        assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
+    }
+
+    #[test]
+    fn a_verdict_is_read_as_node_reads_it() -> TestResult {
+        let schema = confirm_or_dismiss_insight_input_schema();
+        assert_eq!(schema["required"], json!(["insightId", "verdict"]));
+        assert_eq!(
+            schema["properties"]["verdict"]["enum"],
+            json!(["Confirmed", "Dismissed"])
+        );
+        let message = |failure: McpToolFailure| failure.message;
+        let refusal = |failure: McpToolFailure| (failure.status_code, failure.message);
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(
+            read_required_uuid(
+                &arguments(json!({ "insightId": format!(" {id} ") })),
+                "insightId"
+            )
+            .map_err(message)?,
+            Uuid::parse_str(id)?
+        );
+        // `readRequiredUuid`: absent, `null` and empty are all missing.
+        for missing in [
+            json!({}),
+            json!({ "insightId": null }),
+            json!({ "insightId": "" }),
+        ] {
+            assert_eq!(
+                read_required_uuid(&arguments(missing), "insightId")
+                    .err()
+                    .map(refusal),
+                Some((Some(400), "'insightId' is required.".to_owned()))
+            );
+        }
+        assert_eq!(
+            read_optional_enum(
+                &arguments(json!({ "verdict": " DISMISSED " })),
+                "verdict",
+                &INSIGHT_VERDICTS
+            )
+            .map_err(message)?,
+            Some("Dismissed")
+        );
+        Ok(())
     }
 
     #[test]

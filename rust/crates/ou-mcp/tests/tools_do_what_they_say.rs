@@ -149,6 +149,7 @@ const RUN_HERE: &[&str] = &[
     "record_deployment",
     "list_ai_insights",
     "list_auto_remediation_suggestions",
+    "confirm_or_dismiss_insight",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -169,6 +170,7 @@ const RUN_HERE: &[&str] = &[
     "query_alerts",
     "search_alerts",
     "get_alert_timeline",
+    "get_ai_investigation",
     "query_monitors",
     "query_slos",
     "query_on_call_policies",
@@ -337,6 +339,10 @@ fn the_investigating_tools_are_offered_read_only_and_in_nodes_toolsets() -> Test
         ("query_alerts", &["alerts"]),
         ("search_alerts", &["alerts"]),
         ("get_alert_timeline", &["alerts"]),
+        (
+            "get_ai_investigation",
+            &["incidents", "alerts", "closed-loop"],
+        ),
         ("query_monitors", &["monitors"]),
         ("query_slos", &["slos"]),
         ("query_on_call_policies", &["on-call"]),
@@ -1082,5 +1088,42 @@ fn list_auto_remediation_suggestions_is_offered_read_only_in_nodes_toolsets() ->
     assert!(catalog
         .resolve_callable_tool("list_auto_remediations", None, read_only)
         .is_err());
+    Ok(())
+}
+
+#[test]
+fn confirm_or_dismiss_insight_is_offered_as_a_write_of_the_closed_loop_toolset() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("confirm_or_dismiss_insight")
+        .ok_or("confirm_or_dismiss_insight")?;
+    // `writeToolAnnotations({ idempotent: true, openWorld: false })`.
+    assert_eq!(tool.access, McpToolAccess::Write);
+    assert!(tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Confirm or Dismiss AI Insight");
+    assert!(!tool.annotations.read_only_hint);
+    assert!(tool.annotations.destructive_hint);
+    assert!(tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    assert_eq!(catalog.domain_toolsets_of(tool), vec!["closed-loop"]);
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "confirm_or_dismiss_insight")
+    };
+    for toolset in ["closed-loop", "all"] {
+        assert!(
+            listed(Some(&[toolset]), WritePolicy::default()),
+            "{toolset}"
+        );
+    }
+    // A read-only server does not offer it; it is not in the core listing.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    assert!(!listed(Some(&["closed-loop"]), read_only));
+    assert!(!listed(None, WritePolicy::default()));
     Ok(())
 }

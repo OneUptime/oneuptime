@@ -1317,17 +1317,13 @@ MQTT_INGEST_ENABLED=false
 
 ## 記憶體上限
 
-在 Docker 可用記憶體少於 16 GB 的伺服器上，`npm start` 會為每個服務設定各自的記憶體上限，並寫入 `config.env`。如此一來，在負載高峰時，單一服務會在自己的上限內運作，而不會耗盡整台伺服器的記憶體。連同 PostgreSQL 的共用緩衝區，這些上限合計約占記憶體的五分之四，`npm start` 會輸出它設定的值。
+在 Docker 可用記憶體少於 16 GB 的伺服器上，`npm start` 會為 ClickHouse、Valkey 和 `probe-1` 設定各自的記憶體上限，並寫入 `config.env`。OneUptime 自己的服務已不再執行 Node.js，也沒有可設定的上限：`npm start` 改為替每個服務保留一份記憶體，數量與其 Node.js 堆積原有的相同。如此一來，在負載高峰時，單一服務會在自己的上限內運作，而不會耗盡整台伺服器的記憶體。連同 PostgreSQL 的共用緩衝區和保留的份額，這些上限合計約占記憶體的五分之四，`npm start` 會輸出它設定的值。
 
 | 設定 | 限制的對象 | 占記憶體的比例 | 至少 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆積，單位 MB | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，單位位元組 | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆積，單位 MB | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整個 `probe-1`：它的 Node.js 程序和合成執行所用的瀏覽器 | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆積，單位 MB | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` 的 Node.js 堆積，單位 MB | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整個 `probe-1`：探測器本身和合成執行所用的瀏覽器 | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台設定它的伺服器上都是 2048 MB：足以容納探測器和一次最多 1.5 GiB 的合成執行，因此 `probe-1` 一次只進行一次合成執行，啟動時日誌會說明這一點。它不計入那五分之四，因為一次執行的瀏覽器通常佔用 600 到 900 MiB，且只在執行期間佔用記憶體。只要 `config.env` 設定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不給 `probe-1` 設定上限，並在每次啟動時提示：18.3.0 及更早版本的 `config.env` 將它們設為 `4` 和 `1610612736`，即同時進行四次執行、每次最多 1.5 GiB，2048 MB 容納不下。清空這兩項即可設定該上限。
 
@@ -1335,21 +1331,14 @@ MQTT_INGEST_ENABLED=false
 
 `npm start` 也會把它計算上限時依據的記憶體以 `ONEUPTIME_MEMORY_SIZED_FOR` 寫入 `config.env`。當 Docker 的記憶體變動超過 5% 時（例如你調整了伺服器的大小），它會重新計算每個仍保有它所寫入之值的上限。記憶體在 16 GB 以上且未使用擴展覆寫設定時，它會清空這些上限，讓每個服務重新採用自己的預設值。它會輸出它變更的每個上限。你變更過的上限會保持你設定的值；當它少於 `npm start` 會給的值的一半時，`npm start` 會在每次啟動時提示。
 
-需要超出上限記憶體的 Node.js 服務會在日誌中留下 `JavaScript heap out of memory` 並停止，然後重新啟動。如果它反覆重新啟動，`npm run doctor` 會指出需要調高的設定。ClickHouse 會拒絕會使其超出上限的查詢，已滿的 Valkey 會拒絕寫入，遙測的傳送端會重試這些寫入。`probe-2` 使用 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 會把它留給你設定。
+ClickHouse 會拒絕會使其超出上限的查詢，已滿的 Valkey 會拒絕寫入，遙測的傳送端會重試這些寫入。18.8.0 之前的 `config.env` 可能仍保留著 `npm start` 寫入的 Node.js 堆積，例如 `APP_NODE_MAX_HEAP_MB`：由於已沒有任何元件讀取它們，`npm start` 會清空仍是其寫入值的每一項，而你自己設定的值，伺服器會指名提示。
 
-使用擴展覆寫設定時，`npm start` 會在每台伺服器上（包括 16 GB 以上的伺服器）計算這些上限，並一併計算覆寫設定中 `worker`、`critical-worker` 和 `telemetry-writer` 服務的堆積。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（空白時為 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 則使用 1 GB 的共用緩衝區。因此其他服務分得的比例較小，每個副本各算一份堆積，而 ClickHouse 取用記憶體 85% 中剩下的部分。任何堆積都不會超過映像檔本身的預設值 8096 MB。
+使用擴展覆寫設定時，`npm start` 會在每台伺服器上（包括 16 GB 以上的伺服器）計算這些上限，並為覆寫設定中 `worker`、`critical-worker` 和 `telemetry-writer` 服務的每個副本保留一份記憶體。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（空白時為 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 則使用 1 GB 的共用緩衝區。因此各服務的份額較小，而 ClickHouse 取用記憶體 85% 中剩下的部分。任何服務保留的記憶體都不會超過 8096 MB。
 
 | 設定 | 限制的對象 | 占記憶體的比例 | 至少 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆積，單位 MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | 每個 `worker` 的 Node.js 堆積，單位 MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | 每個 `critical-worker` 的 Node.js 堆積，單位 MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | 每個 `telemetry-writer` 的 Node.js 堆積，單位 MB | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，單位位元組 | 85% 中剩下的部分 | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆積，單位 MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整個 `probe-1`：它的 Node.js 程序和合成執行所用的瀏覽器 | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆積，單位 MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | 每個 `global-runner` 的 Node.js 堆積，單位 MB | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整個 `probe-1`：探測器本身和合成執行所用的瀏覽器 | 1/8 | 2048 MB |
 
 在 16 GB 的伺服器上，每一層都以兩個副本執行時，這些上限合計為記憶體的 85%。`probe-1` 在 16 GB 的伺服器上一次進行一次合成執行，在 32 GB 上同時進行兩次，在 64 GB 上同時進行四次。當 `WORKER_REPLICAS`、`CRITICAL_WORKER_REPLICAS` 或 `TELEMETRY_WRITER_REPLICAS` 執行更多副本，使上限超過記憶體的十分之九時，`npm start` 會指出要調低的設定。在 16 GB 以上的伺服器上移除覆寫設定後，`npm start` 會清空它寫入的上限。
 
@@ -1403,7 +1392,7 @@ DATABASE_PORT=6432
 
 `worker` 容器只啟動佇列背景工作程式（`APP_ROLE=worker`），`telemetry-writer` 容器只啟動遙測端點（`APP_ROLE=telemetry-writer`）：兩者都不提供 API、介面或文件，也不監聽透過 gRPC 的 OTLP 或 MQTT。如需讓其中之一同時啟動 API、介面與文件，請在 `config.env` 中設定 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。`critical-worker` 容器只啟動關鍵佇列的背景工作程式（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`），不論 `config.env` 中的 `WORKER_QUEUES` 為其他容器指定了什麼。
 
-使用這個覆寫設定時，`npm start` 會依伺服器計算每個服務的記憶體上限，包括 `worker` 和 `telemetry-writer` 的堆積，如上方記憶體上限一節所述。
+使用這個覆寫設定時，`npm start` 會依伺服器計算記憶體上限，並為每個 `worker`、`critical-worker` 和 `telemetry-writer` 保留一份記憶體，如上方記憶體上限一節所述。
 
 你也可以直接在 `config.env` 中透過 `POSTGRES_SHARED_BUFFERS`、`POSTGRES_EFFECTIVE_CACHE_SIZE`、`POSTGRES_MAX_CONNECTIONS`、`POSTGRES_WORK_MEM`、`POSTGRES_MAINTENANCE_WORK_MEM`、`POSTGRES_AUTOVACUUM_WORK_MEM`、`POSTGRES_AUTOVACUUM_MAX_WORKERS`、`CLICKHOUSE_MAX_CONCURRENT_QUERIES`、`CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`、`CLICKHOUSE_MARK_CACHE_SIZE`、`CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 微調資料存放區的上限，以及 Valkey 的記憶體：在這個覆寫設定下是 `SCALE_VALKEY_MAX_MEMORY`（空白時為 `4gb`），而不是 `VALKEY_MAX_MEMORY`。
 
@@ -1915,7 +1904,7 @@ echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/Wit
 
 PostgreSQL 可能有回應，但 OneUptime 的查詢卻失敗：OneUptime 自己的連線集區中的每條連線都被緩慢或遭封鎖的查詢占用，因此每個查詢都在等待連線，然後失敗。這時 OneUptime 健康狀態會在連線集區之外自行開啟一條連線，並說明 PostgreSQL 有回應但連線集區已滿。它的 PostgreSQL 鎖定等待和長時間交易項目會指出造成阻礙的工作階段：請先結束這些工作階段。檢查開始時和結束時連線集區都已滿、且有查詢在等待時，即使查詢仍能通過，也值得查看。
 
-每個容器的連線集區有 `DATABASE_MAX_OPEN_CONNECTIONS` 條連線，預設為 20。如果 OneUptime 需要更多，請在 `config.env` 中調高它，但不要超過 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`，預設為 500），並為每個容器的連線集區留出空間，然後執行 `npm start`。
+每個容器的連線集區有 `DATABASE_MAX_OPEN_CONNECTIONS` 條連線，預設為 50。如果 OneUptime 需要更多，請在 `config.env` 中調高它，但不要超過 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`，預設為 500），並為每個容器的連線集區留出空間，然後執行 `npm start`。
 :::
 
 :::details PostgreSQL 的磁碟快滿了

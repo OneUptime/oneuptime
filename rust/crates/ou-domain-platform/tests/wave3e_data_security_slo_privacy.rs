@@ -49,6 +49,29 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the test that raises an SLO's alerts runs on: each record is created through the
+/// records service, whose hooks create more inside its create - its feed, its owners, its
+/// on-call policy's pages - so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 const TEST_SECRET: &str = "wave3e-secret-key-0123456789abcdef";
 
 /// The test's customer database is on the loopback the egress guard keeps every worker off: a
@@ -501,8 +524,12 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
 // Metric, Burn Rate Alert + Auto-Resolve, and Policy Tier Deploy Freeze
 // ============================================================================
 
-#[tokio::test]
-async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers() -> TestResult {
+#[test]
+fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers() -> TestResult {
+    on_a_deep_stack(unified_slo_evaluator)
+}
+
+async fn unified_slo_evaluator() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };

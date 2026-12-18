@@ -1,10 +1,11 @@
 //! Downtime-aware liveness, auto-archive, container-database discovery, and
 //! stale-resource sweeps (`#14440` Finding 4):
 //! - `DatabaseServer:DiscoverContainerDatabases`
-//! - `DatabaseServer:CleanupStaleResources`
 //! - `Cloud:CleanupStaleResources`
-//! - `MessageQueue:CleanupStaleResources`
 //! - `Rum:CleanupStaleResources`
+//!
+//! `DatabaseServer:CleanupStaleResources` and `MessageQueue:CleanupStaleResources` run here too,
+//! from [`crate::database_cleanup`].
 //!
 //! Uses ONE canonical set of lowercase collector statuses (`STATUS_CONNECTED`,
 //! `STATUS_DISCONNECTED`), `ReceivingCoverage` gap math over `"InstanceReceivingPeriod"`
@@ -13,6 +14,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -41,7 +43,6 @@ pub const MESSAGE_QUEUE_CLEANUP_JOB: &str = "MessageQueue:CleanupStaleResources"
 pub const RUM_CLEANUP_JOB: &str = "Rum:CleanupStaleResources";
 
 const DEFAULT_COLLECTOR_STALE_MINUTES: i64 = 15;
-const DATABASE_COLLECTOR_LAG_MINUTES: i64 = 7;
 const DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES: i64 = 60;
 const DEFAULT_AUTO_ARCHIVE_DAYS: i64 = 7;
 /// How many days an app of App Platforms that sends nothing stays listed
@@ -50,7 +51,6 @@ const DEFAULT_APP_RETENTION_DAYS: i64 = 30;
 /// The minutes of an hour in whose run the apps are pruned (`isAppPruneTick`): the job runs
 /// every five.
 const APP_PRUNE_MINUTES: u32 = 5;
-const MANUAL_RESTORE_GRACE_DAYS: i64 = 30;
 const PAGE_LIMIT: i64 = 500;
 const MEMBER_FRESHNESS_MINUTES: i64 = 15;
 
@@ -91,11 +91,11 @@ impl DomainJobExecutor for LivenessSweepsExecutor {
                 discover_container_databases(&self.deps, &ctx.deadline).await?
             }
             DATABASE_SERVER_CLEANUP_JOB => {
-                cleanup_stale_database_servers(&self.deps, &ctx.deadline).await?
+                crate::database_cleanup::cleanup_stale_database_servers(&self.deps).await?
             }
             CLOUD_CLEANUP_JOB => cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?,
             MESSAGE_QUEUE_CLEANUP_JOB => {
-                cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
+                crate::database_cleanup::cleanup_stale_message_queues(&self.deps).await?
             }
             RUM_CLEANUP_JOB => cleanup_stale_rum_applications(&self.deps, &ctx.deadline).await?,
             other => {
@@ -445,6 +445,8 @@ struct DiscoveredDbWorkload {
     database_identifier: String,
     display_name: String,
     db_system: &'static str,
+    /// What found it, as Node's `DatabaseServerDiscoverySource` names it (`kubernetes`,
+    /// `docker`, `podman`): the Databases list's filter, its Overview and its feed line read it.
     discovery_source: &'static str,
     k8s_cluster_id: Option<Uuid>,
     k8s_namespace: Option<String>,
@@ -457,11 +459,86 @@ struct DiscoveredDbWorkload {
     member_keys: HashSet<String>,
 }
 
+/// The live, unarchived databases of a project that discovery made (every
+/// row but those added by hand), as ou-telemetry counts them against
+/// `DATABASE_SERVER_AUTO_CREATE_BUDGET`.
+const COUNT_AUTO_CREATED_DATABASE_SERVERS_SQL: &str = r#"SELECT COUNT(*)::bigint FROM "DatabaseServer" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = false AND COALESCE("discoverySource", '') <> 'manual'"#;
+
+/// How many databases one run of the discovery may still create for each
+/// project (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500, 0 none, as
+/// Node's `DiscoverContainerDatabases` held it): each project counted once a
+/// run, and every row the run creates added.
+#[derive(Debug)]
+struct DatabaseCreateBudget {
+    budget: u64,
+    counts: HashMap<Uuid, u64>,
+    said: HashSet<Uuid>,
+}
+
+impl DatabaseCreateBudget {
+    fn from_env(deps: &ExecutorDeps) -> Self {
+        let mut warnings = Vec::new();
+        let budget = deps.env.parse_int(
+            "DATABASE_SERVER_AUTO_CREATE_BUDGET",
+            500,
+            Some(0),
+            None,
+            &mut warnings,
+        );
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        Self {
+            budget: u64::try_from(budget).unwrap_or(500),
+            counts: HashMap::new(),
+            said: HashSet::new(),
+        }
+    }
+
+    /// Whether the run may create another database for `project_id`; says,
+    /// once a run a project, when it may not.
+    async fn allows(&mut self, pool: &PgPool, project_id: Uuid) -> Result<bool, HandlerError> {
+        if self.budget == 0 {
+            return Ok(false);
+        }
+        let count = match self.counts.get(&project_id) {
+            Some(count) => *count,
+            None => {
+                let count: i64 = sqlx::query_scalar(COUNT_AUTO_CREATED_DATABASE_SERVERS_SQL)
+                    .bind(project_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(failed)?;
+                let count = u64::try_from(count).unwrap_or(0);
+                self.counts.insert(project_id, count);
+                count
+            }
+        };
+        let allows = count < self.budget;
+        if !allows && self.said.insert(project_id) {
+            tracing::warn!(
+                %project_id,
+                "Project {project_id} reached its auto-create budget (DATABASE_SERVER_AUTO_CREATE_BUDGET={}); the databases found in its containers are not added. Raise the budget, or archive databases it no longer needs.",
+                self.budget
+            );
+        }
+        Ok(allows)
+    }
+
+    /// The run created a database for `project_id`.
+    fn created(&mut self, project_id: Uuid) {
+        if let Some(count) = self.counts.get_mut(&project_id) {
+            *count = count.saturating_add(1);
+        }
+    }
+}
+
 async fn upsert_discovered_database_workload(
     pool: &PgPool,
     project_id: Uuid,
     w: &DiscoveredDbWorkload,
     now: DateTime<Utc>,
+    budget: &mut DatabaseCreateBudget,
 ) -> Result<u64, HandlerError> {
     let mut keys: Vec<String> = w.member_keys.iter().cloned().collect();
     keys.sort();
@@ -510,13 +587,17 @@ async fn upsert_discovered_database_workload(
     if w.instance_count <= 0 {
         return Ok(0);
     }
+    if !budget.allows(pool, project_id).await? {
+        return Ok(0);
+    }
 
     let id = Uuid::new_v4();
     let display: String = w.display_name.chars().take(100).collect();
     let slug = format!("{}-{}", slugify(&display), &id.simple().to_string()[..8]);
     let port = default_port_for_db_system(w.db_system);
 
-    let inserted = sqlx::query(
+    // The row's id: the new one when it was added, the one already there when not.
+    let written: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO "DatabaseServer" (
                "_id", "createdAt", "updatedAt", "version", "projectId",
                "name", "slug", "databaseIdentifier", "workloadIdentifier",
@@ -544,7 +625,8 @@ async fn upsert_discovered_database_workload(
                "lastSeenAt" = GREATEST(COALESCE("DatabaseServer"."lastSeenAt", EXCLUDED."lastSeenAt"), EXCLUDED."lastSeenAt"),
                "instanceCount" = EXCLUDED."instanceCount",
                "memberEntityKeys" = EXCLUDED."memberEntityKeys",
-               "updatedAt" = EXCLUDED."updatedAt""#,
+               "updatedAt" = EXCLUDED."updatedAt"
+           RETURNING "_id""#,
     )
     .bind(id)
     .bind(project_id)
@@ -565,11 +647,16 @@ async fn upsert_discovered_database_workload(
     .bind(now)
     .bind(w.instance_count)
     .bind(w.latest_seen_at)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
     .map_err(failed)?;
 
-    Ok(inserted.rows_affected())
+    if written == Some(id) {
+        budget.created(project_id);
+        // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered.
+        write_discovered_line_in(pool, "DatabaseServer", &id.to_string()).await;
+    }
+    Ok(u64::from(written.is_some()))
 }
 
 /// Real `DatabaseServer:DiscoverContainerDatabases` (`#14440` Finding 4):
@@ -587,6 +674,7 @@ pub async fn discover_container_databases(
     }
     let now = Utc::now();
     let mut touched = 0u64;
+    let mut budget = DatabaseCreateBudget::from_env(deps);
 
     // ------------------------------------------------------------------
     // 1. Connected Kubernetes clusters
@@ -680,7 +768,7 @@ pub async fn discover_container_databases(
                     database_identifier: wk_ident,
                     display_name: format!("{wk_name} ({ns})"),
                     db_system,
-                    discovery_source: "kubernetes-inventory",
+                    discovery_source: "kubernetes",
                     k8s_cluster_id: Some(cluster_id),
                     k8s_namespace: Some(ns.clone()),
                     workload_kind: Some(wk_kind.to_string()),
@@ -701,7 +789,8 @@ pub async fn discover_container_databases(
         let seen_wk_ids: Vec<String> = workloads.keys().cloned().collect();
         for w in workloads.values() {
             touched = touched.saturating_add(
-                upsert_discovered_database_workload(&deps.pool, project_id, w, now).await?,
+                upsert_discovered_database_workload(&deps.pool, project_id, w, now, &mut budget)
+                    .await?,
             );
         }
 
@@ -735,14 +824,14 @@ pub async fn discover_container_databases(
             "DockerResource",
             "dockerHostId",
             "docker",
-            "docker-inventory",
+            "docker",
         ),
         (
             "PodmanHost",
             "PodmanResource",
             "podmanHostId",
             "podman",
-            "podman-inventory",
+            "podman",
         ),
     ] {
         if deadline.has_passed() {
@@ -853,7 +942,14 @@ pub async fn discover_container_databases(
             let seen_wk_ids: Vec<String> = workloads.keys().cloned().collect();
             for w in workloads.values() {
                 touched = touched.saturating_add(
-                    upsert_discovered_database_workload(&deps.pool, project_id, w, now).await?,
+                    upsert_discovered_database_workload(
+                        &deps.pool,
+                        project_id,
+                        w,
+                        now,
+                        &mut budget,
+                    )
+                    .await?,
                 );
             }
 
@@ -881,108 +977,7 @@ pub async fn discover_container_databases(
     Ok(touched)
 }
 
-// ============================================================================
-// 2. DatabaseServer:CleanupStaleResources
-// ============================================================================
-
-/// Marks quiet `DatabaseServer` collectors `'disconnected'` after
-/// `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` (default 15m) + 7m lag via
-/// `ReceivingCoverage`, AND auto-archives non-manual `DatabaseServer` rows
-/// unseen for `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` (default 7d; respecting
-/// 30-day `manuallyRestoredAt` grace).
-pub async fn cleanup_stale_database_servers(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let collector_stale_mins = read_positive_env_i64(
-        deps,
-        "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
-        DEFAULT_COLLECTOR_STALE_MINUTES,
-    ) + DATABASE_COLLECTOR_LAG_MINUTES;
-    let disconnect_cutoff =
-        compute_receiving_silence_cutoff(&deps.pool, collector_stale_mins, now).await;
-
-    let disconnected = sqlx::query(
-        r#"UPDATE "DatabaseServer"
-           SET "otelCollectorStatus" = $1,
-               "updatedAt" = $3
-           WHERE "deletedAt" IS NULL
-             AND "otelCollectorStatus" = $2
-             AND "collectorLastSeenAt" IS NOT NULL
-             AND "collectorLastSeenAt" < $4"#,
-    )
-    .bind(STATUS_DISCONNECTED)
-    .bind(STATUS_CONNECTED)
-    .bind(now)
-    .bind(disconnect_cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let mut total = disconnected.rows_affected();
-
-    // Auto-archive stale non-manual DatabaseServer rows.
-    if let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "DATABASE_SERVER_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) {
-        let archive_cutoff = now - ChronoDuration::days(archive_days);
-        let restore_grace_cutoff = now - ChronoDuration::days(MANUAL_RESTORE_GRACE_DAYS);
-        loop {
-            if deadline.has_passed() {
-                break;
-            }
-            let archived = sqlx::query(
-                r#"UPDATE "DatabaseServer"
-                   SET "isArchived" = TRUE,
-                       "archivedAt" = $1,
-                       "autoArchivedAt" = $1,
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id"
-                       FROM "DatabaseServer"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND "discoverySource" IS NOT NULL
-                         AND "discoverySource" <> 'manual'
-                         AND COALESCE("otelCollectorStatus", '') <> $2
-                         AND ("manuallyRestoredAt" IS NULL OR "manuallyRestoredAt" < $3)
-                         AND (
-                             "lastSeenAt" IS NOT NULL
-                             OR "collectorLastSeenAt" IS NOT NULL
-                             OR "workloadLastSeenAt" IS NOT NULL
-                         )
-                         AND GREATEST(
-                             COALESCE("lastSeenAt", '1970-01-01T00:00:00Z'::timestamptz),
-                             COALESCE("collectorLastSeenAt", '1970-01-01T00:00:00Z'::timestamptz),
-                             COALESCE("workloadLastSeenAt", '1970-01-01T00:00:00Z'::timestamptz)
-                         ) < $4
-                       ORDER BY "_id" ASC
-                       LIMIT $5
-                   )"#,
-            )
-            .bind(now)
-            .bind(STATUS_CONNECTED)
-            .bind(restore_grace_cutoff)
-            .bind(archive_cutoff)
-            .bind(PAGE_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let n = archived.rows_affected();
-            total = total.saturating_add(n);
-            if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-                break;
-            }
-        }
-    }
-
-    Ok(total)
-}
+// 2. DatabaseServer:CleanupStaleResources: `crate::database_cleanup`.
 
 // ============================================================================
 // 3. Cloud:CleanupStaleResources
@@ -1268,73 +1263,7 @@ pub async fn prune_unseen_apps(
     Ok(total)
 }
 
-// ============================================================================
-// 4. MessageQueue:CleanupStaleResources
-// ============================================================================
-
-/// Auto-archives non-manual `MessageQueue` rows (`discoverySource IS NOT NULL AND
-/// discoverySource <> 'manual'`, matching real values `'traces'` and `'broker-metrics'`)
-/// unseen for `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` (default 7d; respecting 30-day
-/// `manuallyRestoredAt` grace), without a 500-row cap.
-pub async fn cleanup_stale_message_queues(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::days(archive_days);
-    let restore_grace_cutoff = now - ChronoDuration::days(MANUAL_RESTORE_GRACE_DAYS);
-    let mut total = 0u64;
-
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let res = sqlx::query(
-            r#"UPDATE "MessageQueue"
-               SET "isArchived" = TRUE,
-                   "archivedAt" = $1,
-                   "autoArchivedAt" = $1,
-                   "updatedAt" = $1
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "MessageQueue"
-                   WHERE "deletedAt" IS NULL
-                     AND COALESCE("isArchived", FALSE) = FALSE
-                     AND "discoverySource" IS NOT NULL
-                     AND "discoverySource" <> 'manual'
-                     AND ("manuallyRestoredAt" IS NULL OR "manuallyRestoredAt" < $2)
-                     AND "lastSeenAt" IS NOT NULL
-                     AND "lastSeenAt" < $3
-                   ORDER BY "_id" ASC
-                   LIMIT $4
-               )"#,
-        )
-        .bind(now)
-        .bind(restore_grace_cutoff)
-        .bind(cutoff)
-        .bind(PAGE_LIMIT)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        let n = res.rows_affected();
-        total = total.saturating_add(n);
-        if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-            break;
-        }
-    }
-
-    Ok(total)
-}
+// 4. MessageQueue:CleanupStaleResources: `crate::database_cleanup`.
 
 // ============================================================================
 // 5. Rum:CleanupStaleResources

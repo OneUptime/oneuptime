@@ -20,10 +20,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheError, CacheMode, DistributedLock, LocalCacheBackend,
-    LockLease, PubSubBackend, ValkeyCacheBackend, ValkeyTls,
+    AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
+    LocalCacheBackend, LockLease, PacedAttempt, PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts,
+    ValkeyTls,
 };
-use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
+use ou_config::{
+    ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
+    PostgresSettings,
+};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
 use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -35,7 +39,7 @@ use crate::AppError;
 
 /// How many connections the app's PostgreSQL pool opens at most when
 /// `DATABASE_MAX_OPEN_CONNECTIONS` does not say ([`ou_config::postgres_pool_size`]).
-pub const POSTGRES_POOL_SIZE: u32 = 20;
+pub const POSTGRES_POOL_SIZE: u32 = 50;
 
 /// How long a ClickHouse request may take.
 pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -129,6 +133,18 @@ impl AtomicCacheBackend for AppCache {
         match self {
             Self::Valkey(v) => v.increment_by_with_expiry(key, delta, ttl).await,
             Self::Local(l) => l.increment_by_with_expiry(key, delta, ttl).await,
+        }
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        match self {
+            Self::Valkey(v) => v.start_paced_attempt(key, now_ms, pace).await,
+            Self::Local(l) => l.start_paced_attempt(key, now_ms, pace).await,
         }
     }
 }
@@ -240,16 +256,18 @@ impl Datastores {
         let mut settings = DatastoreConfig::from_env(env);
         let pool_size =
             ou_config::postgres_pool_size(env, POSTGRES_POOL_SIZE, &mut settings.warnings);
+        // What is wrong with a share's setting is said here, once.
+        ConnectionShares::from_env(env, pool_size, &mut settings.warnings);
+        // The session settings and timings of Node's pool, and how long
+        // Valkey may take, when they are set (#14400).
+        let session = PostgresSessionSettings::from_env(env, &mut settings.warnings);
+        let valkey_timeouts = ValkeyTimeouts::from_env(env, &mut settings.warnings);
         for warning in &settings.warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         let postgres_tls = PostgresTlsInfo::from_settings(&settings.postgres);
-        let postgres = PgPoolOptions::new()
-            .max_connections(pool_size)
-            .acquire_timeout(Duration::from_millis(
-                settings.postgres.connect_timeout_ms.max(1),
-            ))
-            .connect_lazy_with(postgres_options(&settings.postgres));
+        let postgres = server_pool_options(pool_size, &settings.postgres, &session)
+            .connect_lazy_with(server_postgres_options(&settings.postgres, &session));
         // The limits of each read tier, for every query of the process: its
         // statements carry them (#14400).
         for warning in ou_db_ch::configure_query_guardrail_tiers(env) {
@@ -267,7 +285,9 @@ impl Datastores {
                 (None, Arc::new(LocalCacheBackend::new(max_capacity)))
             }
             CacheMode::Valkey { url, tls } => (
-                Some(Arc::new(connect_valkey(&url, &tls, valkey_wait).await?)),
+                Some(Arc::new(
+                    connect_valkey(&url, &tls, valkey_timeouts, valkey_wait).await?,
+                )),
                 Arc::new(LocalCacheBackend::new(LOCAL_CACHE_CAPACITY)),
             ),
         };
@@ -280,6 +300,13 @@ impl Datastores {
             blob,
             local_cache,
         })
+    }
+
+    /// How this process shares its PostgreSQL pool between its queue jobs, the
+    /// probes' requests for work and everything else (#14723).
+    pub fn connection_shares(&self, env: &EnvSource) -> ConnectionShares {
+        let pool_size = self.postgres.options().get_max_connections();
+        ConnectionShares::from_env(env, pool_size, &mut Vec::new())
     }
 
     /// Unified cache/lock/pubsub handle: Valkey when configured, otherwise
@@ -390,6 +417,31 @@ pub fn blob_store_with_fallbacks(
         }
         Err(error) => Err(AppError::Datastore(format!("BlobStore: {error}"))),
     }
+}
+
+/// The options of the server's own pool: at most `pool_size` connections,
+/// waiting `DATABASE_CONNECTION_TIMEOUT_MS` for one, and keeping them as
+/// `session` says (`DATABASE_IDLE_TIMEOUT_MS`, `DATABASE_CONNECTION_MAX_LIFETIME_MS`).
+pub fn server_pool_options(
+    pool_size: u32,
+    settings: &PostgresSettings,
+    session: &PostgresSessionSettings,
+) -> PgPoolOptions {
+    let pool = PgPoolOptions::new()
+        .max_connections(pool_size)
+        .acquire_timeout(Duration::from_millis(settings.connect_timeout_ms.max(1)));
+    ou_db_pg::session::with_pool_timings(pool, session)
+}
+
+/// How the server's own pool connects: as [`postgres_options`], each
+/// connection asking for `session`'s settings (`DATABASE_STATEMENT_TIMEOUT_MS`,
+/// `DATABASE_LOCK_TIMEOUT_MS` and the rest) as Node's pool did. `oneuptime
+/// migrate`'s pools never ask for them.
+pub fn server_postgres_options(
+    settings: &PostgresSettings,
+    session: &PostgresSessionSettings,
+) -> PgConnectOptions {
+    ou_db_pg::session::with_session_settings(postgres_options(settings), session)
 }
 
 /// How the app connects to the PostgreSQL in `settings`: its TLS as Node's
@@ -623,10 +675,12 @@ pub fn valkey_endpoint_label(url: &str) -> String {
 }
 
 /// Connects to the Valkey at `url`, trying again each second until `wait`
-/// has passed, as Node's boot waits for Redis.
+/// has passed, as Node's boot waits for Redis; each connection and command
+/// held to `timeouts` (`VALKEY_CONNECT_TIMEOUT_MS`, `VALKEY_COMMAND_TIMEOUT_MS`).
 pub async fn connect_valkey(
     url: &str,
     tls: &ValkeyTls,
+    timeouts: ValkeyTimeouts,
     wait: Duration,
 ) -> Result<ValkeyCacheBackend, AppError> {
     let endpoint = valkey_endpoint_label(url);
@@ -635,7 +689,7 @@ pub async fn connect_valkey(
         let left = deadline.saturating_duration_since(Instant::now());
         let attempt = tokio::time::timeout(
             left.max(Duration::from_secs(1)),
-            ValkeyCacheBackend::connect_with_tls(url, tls),
+            ValkeyCacheBackend::connect_with(url, tls, timeouts),
         )
         .await;
         let error = match attempt {

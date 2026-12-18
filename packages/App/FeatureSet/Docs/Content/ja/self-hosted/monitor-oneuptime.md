@@ -336,9 +336,11 @@ OneUptime が自身について記録するすべてのメトリクスを、測�
 
 メトリクスは、OneUptime が最初に記録したときに現れます。プローブのメトリクスはプローブにだけ現れ、ジョブのメトリクスはジョブが実行されたときに現れます。
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP リクエスト
 
-OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。
+OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,7 @@ OneUptime のサーバーが応答するすべてのリクエストと、ほか�
 
 ### バックグラウンドジョブとキュー
 
-OneUptime が Valkey のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。
+OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -362,7 +364,7 @@ OneUptime が Valkey のキューに入れ、バックグラウンドで実行�
 | `worker.job.wait.duration` | ヒストグラム | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 各ジョブがワーカーに開始されるまでキューで待った時間 |
 | `worker.job.retry.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 失敗した試行の後に再び開始されたジョブ |
 | `worker.job.stalled.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | 終わる前にワーカーがロックの更新をやめたジョブ |
-| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | Valkey への接続が切れたなど、キューのワーカー自体のエラー |
+| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL への接続が切れたなど、キューのワーカー自体のエラー |
 | `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (キュー用 Valkey がない間に拒否されたものなど) の `error` |
 | `queue.size` | ゲージ | `1` | `messaging.system`, `messaging.destination.name`, `state` | 現在各キューにあるジョブ。`state` は `waiting`、`active`、`delayed`、`failed` など |
 
@@ -427,6 +429,8 @@ OneUptime のすべてのプロセスがこれらを記録します。Prometheus
 | `process.runtime.nodejs.uptime` | ゲージ | `s` | — | プロセスが動いている時間 |
 
 ### ヘルスチェック、ログ、障害
+
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |

@@ -143,8 +143,8 @@ La parte superior de **Estado de OneUptime**, `npm run doctor` y `HelmChart/Publ
 
 Una ejecución que terminó sin un apagado limpio fue detenida a la fuerza: casi siempre por quedarse sin memoria, a veces por una comprobación de estado fallida o un nodo perdido. Cuando su último uso de memoria fue del 90 % o más, OneUptime dice que probablemente se quedó sin memoria. Para dar más memoria a un proceso:
 
-- **Docker Compose:** aumenta `APP_NODE_MAX_HEAP_MB` en `config.env` (`WORKER_NODE_MAX_HEAP_MB` o `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` para esos contenedores) y después ejecuta `npm start`. En un servidor pequeño, activa en su lugar el perfil de poca RAM: define `ONEUPTIME_COMPOSE_OVERLAY=low-ram` y `SERVER_PRODUCTS=monitoring-and-status-pages` en `config.env` y después ejecuta `npm start`. Lee lo que registró un contenedor antes de detenerse con `docker compose logs app`.
-- **Kubernetes:** aumenta `app.nodeMaxHeapMb` y `app.resources.limits.memory` en tus valores (lo mismo bajo `worker`, `telemetryWriter` o `ingest` para esos pods) y después ejecuta `helm upgrade`. Lee lo que registró un pod antes de su último reinicio con `kubectl logs --previous <pod>`.
+- **Docker Compose:** Los contenedores de OneUptime no tienen límite de memoria, así que dale más memoria al servidor. En un servidor pequeño, activa en su lugar el perfil de poca RAM: define `ONEUPTIME_COMPOSE_OVERLAY=low-ram` y `SERVER_PRODUCTS=monitoring-and-status-pages` en `config.env` y después ejecuta `npm start`. Lee lo que registró un contenedor antes de detenerse con `docker compose logs app`.
+- **Kubernetes:** aumenta `app.resources.limits.memory` en tus valores (lo mismo bajo `worker`, `telemetryWriter` o `ingest` para esos pods) y después ejecuta `helm upgrade`. Lee lo que registró un pod antes de su último reinicio con `kubectl logs --previous <pod>`.
 
 Con Valkey caído, la página no puede listar los procesos, y Estado de OneUptime los incluye entre las comprobaciones que no pudo ejecutar.
 

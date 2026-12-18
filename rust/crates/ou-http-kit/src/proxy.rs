@@ -47,8 +47,6 @@ impl ProxyConfig {
             "CLICKHOUSE_READ_HOST",
             "VALKEY_HOST",
             "REDIS_HOST",
-            "VALKEY_QUEUE_HOST",
-            "REDIS_QUEUE_HOST",
         ];
         let own_service_hosts = own_keys
             .iter()

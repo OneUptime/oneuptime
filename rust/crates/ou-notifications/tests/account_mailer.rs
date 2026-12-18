@@ -7,8 +7,9 @@ mod logs_support;
 use async_trait::async_trait;
 use logs_support::Logs;
 use ou_auth::account_mail::{
-    AccountMail, AccountMailError, AccountMailKind, AccountMailer, ExtendedAccountMail,
-    ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
+    AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
+    AccountSecurityMail, ExtendedAccountMail, ExtendedAccountMailKind, SsoSignInProjectLink,
+    StatusPageEmailDelivery,
 };
 use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_db_pg::{DbError, PgRow};
@@ -559,5 +560,123 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
         }
     }
     assert_eq!(sent.lock().len(), 6);
+    Ok(())
+}
+
+/// What an account's owner is told was done with their account: each email says what, when, from
+/// where and on which device, and leads to where they can act on it.
+#[tokio::test]
+async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        ..StubEmailStore::default()
+    });
+    let service = MailService::new(
+        store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    let origin = RequestOriginEmailVars {
+        requested_at: "Dec 15, 2026, 1:00 AM UTC".to_string(),
+        request_ip_address: "203.0.113.42".to_string(),
+        request_location: "Austin, Texas, US".to_string(),
+        request_device: "Chrome 130 on macOS".to_string(),
+    };
+    let reset = "https://oneuptime.test/accounts/forgot-password";
+    let two_factor = "https://oneuptime.test/dashboard/user-profile/two-factor-auth";
+    let wrong = |is_link_sign_in| AccountSecurityEvent::WrongTwoFactorCodes {
+        in_a_row: 5,
+        is_link_sign_in,
+    };
+    let used = |remaining| AccountSecurityEvent::BackupCodeUsed { remaining };
+    let wrong_subject = "Wrong two factor codes were entered for your OneUptime account";
+    let used_subject = "A backup code was used to sign in to your OneUptime account";
+    let cases = [
+        (
+            wrong(false),
+            wrong_subject,
+            "Someone entered the password",
+            reset,
+        ),
+        (
+            wrong(true),
+            wrong_subject,
+            "someone can read your email",
+            reset,
+        ),
+        (
+            used(9),
+            used_subject,
+            "You can see how many backup codes",
+            two_factor,
+        ),
+        (
+            used(2),
+            used_subject,
+            "You are running low on backup codes",
+            two_factor,
+        ),
+        (
+            used(0),
+            used_subject,
+            "That was your last backup code",
+            two_factor,
+        ),
+        (
+            AccountSecurityEvent::BackupCodesCreated { count: 10 },
+            "Backup codes were created for your OneUptime account",
+            "Codes issued:",
+            two_factor,
+        ),
+    ];
+    for (event, subject, words, page) in cases {
+        let mail = AccountSecurityMail {
+            to: "ada@example.com".to_string(),
+            event,
+            origin: origin.clone(),
+        };
+        mailer.send_security(mail).await;
+        let messages = sent.lock();
+        let last = messages.last().ok_or("no email")?;
+        assert_eq!(last.subject, subject, "{event:?}");
+        let shown = [
+            words,
+            page,
+            "Dec 15, 2026, 1:00 AM UTC",
+            "203.0.113.42",
+            "Austin, Texas, US",
+            "Chrome 130 on macOS",
+        ];
+        for words in shown {
+            assert!(
+                last.html.contains(words),
+                "{event:?} {words}: {}",
+                last.html
+            );
+        }
+    }
+    assert_eq!(sent.lock().len(), 6);
+
+    // A link somebody asked for says where they asked from.
+    let link = "https://oneuptime.test/accounts/reset-password/tok-reset";
+    let mail = AccountMail {
+        kind: AccountMailKind::ForgotPassword,
+        to: "ada@example.com".to_string(),
+        subject: "Password Reset Request for OneUptime".to_string(),
+        link: Some(link.to_string()),
+    };
+    mailer.send_asked_from(mail, origin).await;
+    let messages = sent.lock();
+    let last = messages.last().ok_or("no email")?;
+    for words in [link, "203.0.113.42", "Chrome 130 on macOS"] {
+        assert!(last.html.contains(words), "{words}: {}", last.html);
+    }
     Ok(())
 }

@@ -612,7 +612,7 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let unchecked = ah_body["unchecked"]
         .as_array()
         .ok_or("expected unchecked")?;
-    assert!(unchecked.iter().any(|u| u["check"] == "host-checks"
+    assert!(unchecked.iter().any(|u| u["check"] == "server-setup"
         && u["words"] == "Could not be checked: {{error}}"
         && u["sentence"]
             == "Could not be checked: this OneUptime release does not make this check yet"
@@ -620,6 +620,13 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert!(unchecked
         .iter()
         .all(|u| !checked.contains(&u["check"].as_str().unwrap_or_default())));
+    // The queues are in PostgreSQL (#14694): there is no queue Valkey, so it is
+    // neither said to be checked nor listed as a check this release does not make.
+    assert!(!checked.contains(&"queue-valkey"), "{ah_body}");
+    assert!(
+        unchecked.iter().all(|u| u["check"] != "queue-valkey"),
+        "{ah_body}"
+    );
     assert_eq!(ah_body["version"]["current"], ou_config::BUILD_VERSION);
     assert_eq!(ah_body["installKind"], "unknown");
     assert!(ah_body["products"]["switchableCount"].as_u64().unwrap_or(0) > 0);
@@ -1711,6 +1718,51 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     assert_eq!(hc_body["received"], true);
     assert_eq!(hc_body["findings"], 1);
 
+    // OneUptime Health says what the doctor found, in its words, under "Seen from the host",
+    // and the card's line of its report.
+    let (st_seen, _, seen) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert_eq!(st_seen, StatusCode::OK);
+    assert!(seen["checked"]
+        .as_array()
+        .is_some_and(|checked| checked.iter().any(|check| check == "host-checks")));
+    let disk_low = seen["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings
+                .iter()
+                .find(|finding| finding["id"] == "host-check-disk-low")
+        })
+        .ok_or_else(|| format!("no host-check-disk-low in {seen}"))?;
+    assert_eq!(disk_low["level"], "warn");
+    assert_eq!(disk_low["title"], "Seen from the host");
+    assert_eq!(
+        disk_low["sentence"],
+        "On the server, npm run doctor found: disk: Disk low."
+    );
+    assert_eq!(seen["hostChecks"][0]["source"], "host");
+    assert_eq!(seen["hostChecks"][0]["everyMinutes"], 15);
+    assert_eq!(seen["hostChecks"][0]["isOverdue"], false);
+    // The doctors that ask check the host themselves: they are not told it twice.
+    let (st_asked, _, asked) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/doctor",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_asked, StatusCode::OK);
+    assert!(asked["findings"].as_array().is_some_and(|findings| findings
+        .iter()
+        .all(|finding| finding["id"] != "host-check-disk-low")));
+
     let (st_hc_stop, _, hc_stop) = send(
         &router,
         Method::POST,
@@ -1721,6 +1773,21 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     .await?;
     assert_eq!(st_hc_stop, StatusCode::OK);
     assert_eq!(hc_stop["forgotten"], true);
+    // Its schedule turned off, nothing of it is said.
+    let (_, _, forgotten) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert!(forgotten["findings"]
+        .as_array()
+        .is_some_and(|findings| findings
+            .iter()
+            .all(|finding| finding["id"] != "host-check-disk-low")));
+    assert!(forgotten.get("hostChecks").is_none());
 
     // 5. POST /api/admin/health/address-check
     let (st_addr, _, addr_body) = send(
@@ -3646,5 +3713,95 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
             .len(),
         1
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn global_probes_that_stopped_are_read_with_what_they_leave_of_their_monitors() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Probes Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("probes-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "priority") VALUES ($1, NOW(), NOW(), 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (only_eu, both) = (Uuid::new_v4(), Uuid::new_v4());
+    for (monitor, slug) in [(only_eu, "only-eu"), (both, "both")] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId") VALUES ($1, NOW(), NOW(), 1, $2, $3, $3, 'Website', $4)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(slug)
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+    }
+    let (us, eu, never, old) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query(
+        r#"
+        INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+        VALUES ($1, NOW(), NOW(), 1, 'k1', 'Probe-US', 'probe-us', '18.7.0', true, 'connected', NOW()),
+               ($2, NOW(), NOW(), 1, 'k2', 'Probe-EU', 'probe-eu', '18.7.0', true, 'disconnected', NOW() - INTERVAL '10 minutes'),
+               ($3, NOW(), NOW(), 1, 'k3', 'Never', 'never', '18.7.0', true, 'disconnected', NULL),
+               ($4, NOW(), NOW(), 1, 'k4', 'Old key', 'old-key', '18.7.0', true, 'disconnected', NOW() - INTERVAL '40 days')
+        "#,
+    )
+    .bind(us)
+    .bind(eu)
+    .bind(never)
+    .bind(old)
+    .execute(&pool)
+    .await?;
+    // The EU probe checks both monitors; the US probe, which reports, one of them.
+    for (probe, monitor) in [(eu, only_eu), (eu, both), (us, both)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("_id", "createdAt", "updatedAt", "version", "projectId", "probeId", "monitorId", "isEnabled")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(probe)
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
+    }
+
+    let facts = ou_admin::global_probes_disconnected::read_global_probes_disconnected(
+        &pool,
+        chrono::Utc::now(),
+    )
+    .await?;
+    assert_eq!(
+        facts
+            .reporting
+            .iter()
+            .map(|probe| probe.id)
+            .collect::<Vec<_>>(),
+        vec![us]
+    );
+    // Never reported: not stopped; a month silent with no monitor: a row left behind.
+    assert_eq!(facts.disconnected.len(), 1, "{facts:?}");
+    let stopped = &facts.disconnected[0];
+    assert_eq!((stopped.id, stopped.name.as_str()), (eu, "Probe-EU"));
+    assert_eq!((stopped.monitors, stopped.unchecked), (2, 1));
     Ok(())
 }

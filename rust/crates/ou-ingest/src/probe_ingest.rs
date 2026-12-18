@@ -633,19 +633,19 @@ impl ProbeIngestState {
         self
     }
 
-    /// Holds the probes' requests for work to `limiter`, whose lanes are then read as
-    /// OneUptime's own metrics.
     /// Keeps each probe's last pending count in `cache` (Valkey, or the process's own).
     pub fn with_pending_count_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.pending_counts = PendingCounts::in_cache(cache);
         self
     }
 
+    /// Holds the probes' requests for work to `limiter`, whose lanes are then read as
+    /// OneUptime's own metrics, and by the scheduling view whichever of the two was given first.
     pub fn with_scheduling_limiter(mut self, limiter: ProbeSchedulingLimiter) -> Self {
         let limiter = Arc::new(limiter);
         observe_scheduling_lanes(&limiter);
         self.scheduling_limiter = limiter;
-        self
+        self.observing_scheduling_lanes()
     }
 
     /// Whether a heartbeat of this probe was written (or is being written)
@@ -2650,6 +2650,7 @@ async fn probe_syslog(
                             .map(ToString::to_string),
                         msg_id: None,
                         structured_data: HashMap::new(),
+                        structured_data_raw: None,
                     };
                     rows.push(syslog_to_log_row(&project_id, &parsed));
                     continue;

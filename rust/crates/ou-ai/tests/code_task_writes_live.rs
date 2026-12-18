@@ -85,6 +85,8 @@ impl LlmCompletionBackend for NoModel {
 struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
+    /// The Code routes' state, for what other pages start through it.
+    state: Arc<CodeTaskApiState>,
     code: Router,
     agents: Router,
     pipelines: Arc<PgAiPipelinesStore>,
@@ -181,7 +183,7 @@ async fn harness_with(
         })
     };
     let (owner, viewer) = (token(OWNER)?, token(VIEWER)?);
-    let state = adjust(
+    let state = Arc::new(adjust(
         CodeTaskApiState::new(
             auth.clone(),
             Arc::clone(&service),
@@ -193,7 +195,7 @@ async fn harness_with(
         ),
         service,
         pool.clone(),
-    );
+    ));
     let pipelines = Arc::new(
         PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
     );
@@ -221,7 +223,8 @@ async fn harness_with(
     Ok(Some(Harness {
         _db: db,
         pool,
-        code: build_code_task_router(Arc::new(state)),
+        code: build_code_task_router(Arc::clone(&state)),
+        state,
         agents,
         pipelines,
         owner,
@@ -273,6 +276,12 @@ impl FakeGitHub {
                 ("GET", "/repos/acme/web/git/trees/abc1234?recursive=1") => {
                     json!({ "tree": [{ "type": "blob", "path": "lib/cart.ts" }] })
                 }
+                ("GET", "/repos/acme/api/git/trees/main?recursive=1") => json!({
+                    "tree": [
+                        { "type": "blob", "path": "terraform/checkout/main.tf" },
+                        { "type": "blob", "path": "terraform/network.tf" },
+                    ],
+                }),
                 _ => {
                     return (
                         StatusCode::NOT_FOUND,
@@ -1330,6 +1339,73 @@ impl TelemetryReads for FakeTelemetry {
         }])
     }
 
+    async fn profile_types(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.read(
+            props,
+            format!("{project_id} profile types {}", body["serviceIds"]),
+        )?;
+        Ok(json!({ "profileTypes": [
+            { "profileType": "cpu", "unit": "nanoseconds", "sampleCount": "400", "profileCount": 4 },
+        ] }))
+    }
+
+    async fn function_list(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.read(
+            props,
+            format!(
+                "{project_id} functions {} by {}",
+                body["profileTypes"], body["sortBy"]
+            ),
+        )?;
+        Ok(json!({ "functions": [
+            { "functionName": "handler", "fileName": "src/handler.ts", "totalValue": 100_000_000 },
+            { "functionName": "parse", "fileName": "src/parse.ts", "totalValue": 100_000_000 },
+            { "functionName": "parse", "fileName": "src/legacy/parse.ts", "totalValue": 1_000_000 },
+        ] }))
+    }
+
+    async fn function_focus(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.read(
+            props,
+            format!(
+                "{project_id} focus {} {} {}",
+                body["functionName"], body["fileName"], body["profileTypes"]
+            ),
+        )?;
+        if body["functionName"] != json!("parse") {
+            return Ok(json!({ "totalValue": 0, "windowTotal": 0, "callees": {}, "callers": {} }));
+        }
+        Ok(json!({
+            "functionName": "parse", "fileName": "src/parse.ts", "lineNumber": 12,
+            "selfValue": 10_000_000, "totalValue": 100_000_000, "sampleCount": 40,
+            "windowTotal": 400_000_000, "windowSampleCount": 160, "truncated": false,
+            "callees": {
+                "functionName": "parse", "fileName": "src/parse.ts", "selfValue": 10_000_000, "totalValue": 100_000_000,
+                "children": [
+                    { "functionName": "JSON.parse", "fileName": "node:internal/json", "selfValue": 60_000_000, "totalValue": 60_000_000, "children": [] },
+                ],
+            },
+            "callers": { "children": [
+                { "functionName": "handler", "fileName": "src/handler.ts", "selfValue": 0, "totalValue": 100_000_000, "children": [] },
+            ] },
+        }))
+    }
+
     async fn log_lines(
         &self,
         props: &InteractionProps,
@@ -1430,6 +1506,118 @@ async fn a_trace_and_a_log_search_go_with_a_request_as_the_person_may_read_them(
     assert_eq!(
         body["error"],
         json!("That trace could not be read. You may not have access to traces.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_profile_goes_with_a_request_as_the_person_may_read_it() -> TestResult {
+    let telemetry = Arc::new(FakeTelemetry::default());
+    let reads = Arc::clone(&telemetry) as Arc<dyn TelemetryReads>;
+    let h = ou_testkit::or_skip!(
+        harness_with(move |state, _, _| state.with_telemetry(Arc::clone(&reads))).await?
+    );
+    let service = "c0de1000-0000-4000-8000-0000000000e7";
+    let ask = |context: Value| json!({ "repositoryId": REPO_WEB, "message": "Make it lighter", "context": context });
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{
+                "type": "Profile", "serviceId": service, "functionName": "parse", "fileName": "src/parse.ts",
+                "startTime": "2026-12-10T09:00:00.000Z", "endTime": "2026-12-10T10:00:00.000Z",
+            }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = h.run(body["taskId"].as_str().ok_or("no taskId")?).await?;
+    let item = json_at(&row, "taskContext")["request"]["context"][0].clone();
+    assert_eq!(item["type"], json!("Profile"));
+    assert_eq!(item["label"], json!("Profile: parse"));
+    assert_eq!(item["fileName"], json!("src/parse.ts"));
+    assert_eq!(item["startTime"], json!("2026-12-10T09:00:00.000Z"));
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    for part in [
+        "The continuous profile, for the function below:\nFunction: parse\nFile: src/parse.ts:12",
+        "Whose code: the application's own code",
+        "Own-code time: 18% (70 ms)",
+        "- 25%: handler (src/handler.ts)",
+        "- 15%: JSON.parse (node:internal/json) (the language runtime)",
+    ] {
+        assert!(snapshot.contains(part), "no {part:?} in {snapshot}");
+    }
+    assert!(!snapshot.contains("also ran in"), "{snapshot}");
+    // Read as the person who asks: the kinds, then the function in CPU time.
+    let asked = std::mem::take(&mut *telemetry.asked.lock());
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked.iter().all(|(who, _)| who.as_deref() == Some(OWNER)));
+    assert!(
+        asked[1]
+            .1
+            .ends_with("focus \"parse\" \"src/parse.ts\" [\"cpu\"]"),
+        "{asked:?}"
+    );
+
+    // With no file named, the one the function takes the most time in, and the others.
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Profile", "serviceId": service, "functionName": "parse", "hours": 24 }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = h.run(body["taskId"].as_str().ok_or("no taskId")?).await?;
+    let item = json_at(&row, "taskContext")["request"]["context"][0].clone();
+    assert_eq!(item.get("fileName"), None);
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    for part in [
+        "File: src/parse.ts:12",
+        "A function of the same name also ran in: src/legacy/parse.ts",
+    ] {
+        assert!(snapshot.contains(part), "no {part:?} in {snapshot}");
+    }
+    let asked = std::mem::take(&mut *telemetry.asked.lock());
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(
+        asked[1]
+            .1
+            .ends_with("functions [\"cpu\"] by \"totalValue\""),
+        "{asked:?}"
+    );
+    assert!(
+        asked[2]
+            .1
+            .ends_with("focus \"parse\" \"src/parse.ts\" [\"cpu\"]"),
+        "{asked:?}"
+    );
+
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Profile", "serviceId": service, "functionName": "idle" }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That function took no time in this service's profiles in that time range. Pick a function shown in Profiles, or a longer time range.")
+    );
+    telemetry
+        .refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Profile", "serviceId": service, "functionName": "parse" }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That profile could not be read. You may not have access to profiles.")
     );
     Ok(())
 }
@@ -1808,5 +1996,156 @@ async fn try_again_is_held_to_thirty_presses_in_fifteen_minutes() -> TestResult 
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// A person of the project, as a request of theirs is made, holding `permission`.
+fn person(user: &str, permission: &str) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user, Some(PROJ));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJ.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// A task another page starts (a saving's pull request) is the person's own, queued in the
+/// repository picked with the request as written, and held to what asking in Code is.
+#[tokio::test]
+async fn a_task_another_page_starts_is_queued_as_its_persons_request() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    let message = "Make this cloud cost saving in the infrastructure code that declares the resource (Terraform), so the next deploy keeps it: Remove the old snapshot backup (snap-0abc).\n\nIt saves about 3.00\u{a0}USD a month.";
+    let (task_id, repository) = h
+        .state
+        .start_task(
+            &person(OWNER, "ProjectOwner"),
+            project,
+            Uuid::parse_str(REPO_WEB)?,
+            message,
+        )
+        .await?;
+    assert_eq!(repository, "acme/web");
+    let row = h.run(&task_id.to_string()).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Queued"));
+    assert_eq!(
+        text(&row, "codeFixTaskType").as_deref(),
+        Some("CodeRequest")
+    );
+    assert_eq!(text(&row, "userId").as_deref(), Some(OWNER));
+    assert_eq!(text(&row, "codeRepositoryId").as_deref(), Some(REPO_WEB));
+    assert_eq!(
+        json_at(&row, "taskContext")["request"],
+        json!({ "message": message, "context": [] })
+    );
+    assert!(
+        text(&row, "title").is_some_and(|title| title.starts_with("Make this cloud cost saving"))
+    );
+
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1::uuid"#)
+            .bind(PROJ)
+            .fetch_one(&h.pool)
+            .await
+    };
+    let before = runs().await?;
+    // A repository the person may not read, or may not ask AI in, starts nothing.
+    let gone = h
+        .state
+        .start_task(
+            &person(OWNER, "ProjectOwner"),
+            project,
+            Uuid::new_v4(),
+            message,
+        )
+        .await;
+    assert!(matches!(gone, Err(DbError::NotFound(_))), "{gone:?}");
+    let viewer = h
+        .state
+        .start_task(
+            &person(VIEWER, "Viewer"),
+            project,
+            Uuid::parse_str(REPO_WEB)?,
+            message,
+        )
+        .await;
+    assert!(viewer.is_err(), "{viewer:?}");
+    assert_eq!(runs().await?, before);
+    Ok(())
+}
+
+/// The repository that declares a cloud resource is the one whose code is named after it, its
+/// tree read through the project's GitHub App installation; one nothing points to is never
+/// the best.
+#[tokio::test]
+async fn the_repository_that_declares_a_resource_is_the_one_its_code_is_named_after() -> TestResult
+{
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(harness_with(|state, _, _| state.with_github_app(app)).await?);
+    // Both repositories are the project's installation's, so AI can work in either.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&h.pool)
+        .await?;
+    let terraform = ou_code_host::declared_code::read_declared_code(Some("Terraform"))
+        .ok_or("Terraform is code")?;
+    let tags = serde_json::Map::new();
+    let candidates = h
+        .state
+        .declared_code_candidates(
+            Uuid::parse_str(PROJ)?,
+            &terraform,
+            ou_code_host::declared_code::DeclaredResource {
+                name: "checkout",
+                tags: &tags,
+                additional_names: &[],
+            },
+        )
+        .await?;
+    let ranked: Vec<(String, &str, Vec<String>)> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.repository.full_name(),
+                candidate.reason.as_str(),
+                candidate.matched_paths.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ranked,
+        vec![
+            (
+                "acme/api".to_string(),
+                "has-named-file",
+                vec!["terraform/checkout/main.tf".to_string()]
+            ),
+            ("acme/web".to_string(), "no-evidence", Vec::new()),
+        ]
+    );
+    assert_eq!(
+        ou_code_host::declared_code::best(&candidates)
+            .map(|candidate| candidate.repository.id.as_str()),
+        Some(REPO_API)
+    );
+    // Asked of a resource nothing names: no best.
+    let candidates = h
+        .state
+        .declared_code_candidates(
+            Uuid::parse_str(PROJ)?,
+            &ou_code_host::declared_code::read_declared_code(Some("Bicep"))
+                .ok_or("Bicep is code")?,
+            ou_code_host::declared_code::DeclaredResource {
+                name: "checkout",
+                tags: &tags,
+                additional_names: &[],
+            },
+        )
+        .await?;
+    assert_eq!(ou_code_host::declared_code::best(&candidates), None);
     Ok(())
 }

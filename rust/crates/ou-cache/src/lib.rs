@@ -7,6 +7,10 @@
 //! [`redis_semaphore`] holds Node's `Semaphore` locks and permit pools (redis-semaphore's
 //! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
+mod paced_attempts;
+
+pub use paced_attempts::{AttemptPace, PacedAttempt};
+
 use async_trait::async_trait;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
@@ -14,6 +18,7 @@ use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
+use paced_attempts::{millis, read_answer, AttemptsInARow, START_PACED_ATTEMPT_LUA};
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::pki_types::pem::PemObject;
@@ -75,6 +80,62 @@ pub struct ValkeyTls {
     pub cert: Option<String>,
     /// The client certificate's private key (`*_TLS_KEY`).
     pub key: Option<String>,
+}
+
+/// How long a connection to Valkey may take, and a command on it
+/// (`VALKEY_CONNECT_TIMEOUT_MS` and `VALKEY_COMMAND_TIMEOUT_MS`, or Node's
+/// `REDIS_*` names, the `VALKEY_` one winning, #14400).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValkeyTimeouts {
+    /// The TCP connection and its TLS handshake (default 10 s, as ioredis's
+    /// `connectTimeout` and fred's own).
+    pub connect: Duration,
+    /// A command on the command client, never on the subscriber: none when
+    /// unset or 0, as before (Node's default was 10 s).
+    pub command: Option<Duration>,
+}
+
+impl Default for ValkeyTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_millis(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
+            command: None,
+        }
+    }
+}
+
+/// How long a connection to Valkey may take when nothing says (ms).
+pub const DEFAULT_VALKEY_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+impl ValkeyTimeouts {
+    /// The timeouts `env` sets: the connect timeout a whole number of 1 or
+    /// more, the command timeout of 0 or more; else the default, with a
+    /// warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let connect = env.parse_int(
+            &cache_setting_name(env, "CONNECT_TIMEOUT_MS"),
+            i64::try_from(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            warnings,
+        );
+        let command = env.parse_int(
+            &cache_setting_name(env, "COMMAND_TIMEOUT_MS"),
+            0,
+            Some(0),
+            None,
+            warnings,
+        );
+        Self {
+            connect: Duration::from_millis(
+                u64::try_from(connect).unwrap_or(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
+            ),
+            command: u64::try_from(command)
+                .ok()
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
+        }
+    }
 }
 
 /// Default Valkey/Redis Sentinel TCP port (`DEFAULT_REDIS_SENTINEL_PORT`).
@@ -457,6 +518,21 @@ pub trait AtomicCacheBackend: Send + Sync {
             "atomic increment_if_below is not supported by this backend".to_string(),
         ))
     }
+
+    /// Counts one more attempt under `key` at `now_ms` (milliseconds since the epoch), unless
+    /// the wait the attempts before it began is still running: whether it may go on
+    /// ([`PacedAttempt`]). [`CacheBackend::delete`] forgets them all.
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let _ = (key, now_ms, pace);
+        Err(CacheError::Backend(
+            "paced attempts are not supported by this backend".to_string(),
+        ))
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -719,6 +795,42 @@ impl AtomicCacheBackend for LocalCacheBackend {
             _ => Ok(None),
         }
     }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let now = Instant::now();
+        let mut decided = None;
+        self.cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| {
+                let held = held.filter(|held| now < held.value().expires_at);
+                let counted = match &held {
+                    None => Ok(AttemptsInARow::default()),
+                    Some(held) => {
+                        AttemptsInARow::from_value(&held.value().value).ok_or_else(|| {
+                            CacheError::Backend("the attempts in a row cannot be read".to_string())
+                        })
+                    }
+                };
+                std::future::ready(counted.map(|counted| {
+                    let (after, attempt) = counted.attempt(now_ms, pace);
+                    decided = Some(attempt);
+                    match attempt {
+                        PacedAttempt::Waiting { .. } => Op::Nop,
+                        PacedAttempt::Allowed { .. } => Op::Put(TimedEntry {
+                            value: after.to_value(),
+                            expires_at: now + pace.forgotten_after,
+                        }),
+                    }
+                }))
+            })
+            .await?;
+        decided.ok_or_else(|| CacheError::Backend("the attempt was not counted".to_string()))
+    }
 }
 
 #[async_trait]
@@ -883,10 +995,26 @@ impl ValkeyCacheBackend {
     /// when a CA or client certificate holds no PEM certificate, or a key no PEM private
     /// key.
     pub async fn connect_with_tls(url: &str, tls: &ValkeyTls) -> Result<Self, CacheError> {
+        Self::connect_with(url, tls, ValkeyTimeouts::default()).await
+    }
+
+    /// Connects as [`connect_with_tls`](Self::connect_with_tls) does, each
+    /// connection taking at most `timeouts.connect`, and each command of the
+    /// command client `timeouts.command`; the subscriber's wait for messages
+    /// is never cut short.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect_with_tls`](Self::connect_with_tls).
+    pub async fn connect_with(
+        url: &str,
+        tls: &ValkeyTls,
+        timeouts: ValkeyTimeouts,
+    ) -> Result<Self, CacheError> {
         let config = valkey_config(url, tls)?;
-        let client = Builder::from_config(config.clone()).build()?;
+        let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
         client.init().await?;
-        let subscriber = Builder::from_config(config).build()?;
+        let subscriber = client_builder(config, timeouts.connect, None).build()?;
         subscriber.init().await?;
         Ok(Self { client, subscriber })
     }
@@ -1083,6 +1211,18 @@ const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])
 
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
+
+/// A builder of a client of `config` whose connections take at most
+/// `connect`, and its commands `command` (none: no limit).
+fn client_builder(config: Config, connect: Duration, command: Option<Duration>) -> Builder {
+    let mut builder = Builder::from_config(config);
+    builder
+        .with_connection_config(|connection| connection.connection_timeout = connect)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = command.unwrap_or(Duration::ZERO);
+        });
+    builder
+}
 
 /// The client configuration for `url`. fred gives a TLS URL a connector made with
 /// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
@@ -1376,6 +1516,28 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
             .await?;
         Ok(u64::try_from(count).ok())
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let seconds = pace.forgotten_after.as_secs().max(1);
+        let args = vec![
+            now_ms,
+            i64::from(pace.before_waiting),
+            millis(pace.first_wait),
+            millis(pace.longest_wait),
+            i64::try_from(seconds).unwrap_or(i64::MAX),
+        ];
+        let answer: Vec<i64> = self
+            .client
+            .eval(START_PACED_ATTEMPT_LUA, vec![key], args)
+            .await?;
+        read_answer(&answer)
+            .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
     }
 }
 

@@ -4,9 +4,13 @@
 
 mod aws_security_hub;
 mod cloudflare;
+mod crowdsec;
+mod crowdsec_scenarios;
 mod crowdstrike_falcon;
+mod google_secops;
 mod google_workspace;
 mod microsoft;
 mod okta;
 mod splunk_and_elastic;
 mod support;
+mod udm;

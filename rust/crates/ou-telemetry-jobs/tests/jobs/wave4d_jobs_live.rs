@@ -193,6 +193,19 @@ async fn apps_that_sent_nothing_for_a_month_go(pool: &PgPool, pid: Uuid) -> Test
     Ok(())
 }
 
+/// A database's feed lines: their kind, what they say, and what they say beside.
+async fn database_feed(
+    pool: &PgPool,
+    database_id: Uuid,
+) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "databaseServerFeedEventType", "feedInfoInMarkdown", COALESCE("moreInformationInMarkdown", '') FROM "DatabaseServerFeed" WHERE "databaseServerId" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(database_id)
+    .fetch_all(pool)
+    .await
+}
+
 async fn run_registered(
     reg: &DomainExecutorRegistry,
     job_name: &str,
@@ -491,7 +504,8 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     a_person_s_restore_and_archive_stand(&pool, &reg, pid).await?;
     apps_that_sent_nothing_for_a_month_go(&pool, pid).await?;
 
-    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d, preserves `'manual'`!
+    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d and still named
+    //    as discovery named it, preserves `'manual'`!
     let mq_trace_id = Uuid::new_v4();
     let mq_manual_id = Uuid::new_v4();
     sqlx::query(
@@ -500,7 +514,7 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
                "name", "slug", "queueIdentifier", "messagingSystem", "destinationName",
                "discoverySource", "lastSeenAt", "isArchived"
            ) VALUES
-               ($1, NOW(), NOW(), 1, $3, 'orders-topic', 'orders-topic', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
+               ($1, NOW(), NOW(), 1, $3, 'orders', 'orders', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
                ($2, NOW(), NOW(), 1, $3, 'manual-topic', 'manual-topic', 'kafka:manual', 'kafka', 'manual', 'manual', $4, FALSE)"#,
     )
     .bind(mq_trace_id)
@@ -592,9 +606,40 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     let db_id: Uuid = db_row.try_get("_id")?;
     assert_eq!(db_row.try_get::<String, _>("dbSystem")?, "postgresql");
     assert_eq!(db_row.try_get::<Option<i32>, _>("instanceCount")?, Some(1));
+    // Filed under Kubernetes, in Node's words (`DatabaseServerDiscoverySource`, #15136).
     assert_eq!(
         db_row.try_get::<Option<String>, _>("discoverySource")?,
-        Some("kubernetes-inventory".to_string())
+        Some("kubernetes".to_string())
+    );
+    // Its feed says it was found, once, and where, as Node's `DatabaseServerService` wrote it.
+    let told = database_feed(&pool, db_id).await?;
+    let first = told
+        .first()
+        .map(|(kind, line, more)| (kind.as_str(), line.as_str(), more.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line, more)| kind == "DatabaseServerCreated"
+                && line.starts_with("🤖 [Database ")
+                && line.contains(&format!("/databases/{db_id}) was created automatically: detected from the pods of StatefulSet data/pg-primary on Kubernetes cluster prod-k8s"))
+                && more.contains("**Discovered from**: Kubernetes")),
+        "{told:?}"
+    );
+    // The container a Docker host runs is filed under Docker, and its line names the host.
+    let (docker_db, docker_source): (Uuid, Option<String>) = sqlx::query_as(
+        r#"SELECT "_id", "discoverySource" FROM "DatabaseServer" WHERE "projectId" = $1 AND "dockerHostId" = $2"#,
+    )
+    .bind(pid)
+    .bind(docker_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(docker_source.as_deref(), Some("docker"));
+    let told = database_feed(&pool, docker_db).await?;
+    assert!(
+        told.len() == 1
+            && told.first().is_some_and(|(_, line, more)| line
+                .contains("was created automatically: detected from container cache-redis on Docker host docker-db-host")
+                && more.contains("**Discovered from**: Docker")),
+        "{told:?}"
     );
 
     // Age collectorLastSeenAt + lastSeenAt past 10 days -> CleanupStaleResources disconnects AND auto-archives!
@@ -625,5 +670,73 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     );
     assert!(db_after.try_get::<bool, _>("isArchived")?);
 
+    Ok(())
+}
+
+/// The migration that files the databases earlier releases found in a pod or a container under
+/// Node's values again (#15136): `kubernetes-inventory`, `docker-inventory` and
+/// `podman-inventory` become `kubernetes`, `docker` and `podman`, and no other row changes.
+#[tokio::test]
+async fn the_migration_files_found_databases_under_nodes_sources() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let rows = [
+        ("kubernetes-inventory", Some("kubernetes")),
+        ("docker-inventory", Some("docker")),
+        ("podman-inventory", Some("podman")),
+        ("collector", Some("collector")),
+        ("manual", Some("manual")),
+    ];
+    let mut ids = Vec::new();
+    for (index, (source, _)) in rows.iter().enumerate() {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "databaseIdentifier", "dbSystem", "discoverySource")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $3, $3, 'postgresql', $4)"#,
+        )
+        .bind(id)
+        .bind(pid)
+        .bind(format!("db-{index}"))
+        .bind(*source)
+        .execute(&pool)
+        .await?;
+        ids.push(id);
+    }
+    let unsourced = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "databaseIdentifier", "dbSystem")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'db-none', 'db-none', 'db-none', 'postgresql')"#,
+    )
+    .bind(unsourced)
+    .bind(pid)
+    .execute(&pool)
+    .await?;
+
+    let migration = include_str!(
+        "../../../ou-db-pg/migrations/1809354500000-DatabaseServerDiscoverySourceAsNode.sql"
+    );
+    sqlx::raw_sql(migration).execute(&pool).await?;
+    // Run twice, as an interrupted upgrade may: nothing more changes.
+    sqlx::raw_sql(migration).execute(&pool).await?;
+
+    let source_of = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "discoverySource" FROM "DatabaseServer" WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    for (id, (before, after)) in ids.iter().zip(rows) {
+        assert_eq!(
+            source_of(*id).await?.as_deref(),
+            after,
+            "a database first filed as {before}"
+        );
+    }
+    assert_eq!(source_of(unsourced).await?, None);
     Ok(())
 }

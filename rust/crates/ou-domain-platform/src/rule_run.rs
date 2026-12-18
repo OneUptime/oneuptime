@@ -8,13 +8,13 @@
 //! ([`crate::rule_run_permission`]).
 //!
 //! The rules' engines are the server's to hand in ([`RuleRuns`]): a kind of rule none of them
-//! runs is refused, saying so.
+//! runs is refused as Node's `RuleRunner` refused one its registry had no engine for.
 
 use crate::service_map_details::{
     ok, read_body, request_id_of, thrown, wire_answer, PROJECT_NOT_FOUND,
 };
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Unserved};
+use crate::unserved::{first_refusal, Check, Envelope};
 use crate::RequestHeaders;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -27,15 +27,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Who may run a rule, and the answer for the kinds of rule no engine here runs.
-static RULE_RUN: Unserved = Unserved::thrown(
-    &[
-        Check::RuleTableProductOn,
-        Check::TenantScoped,
-        Check::RuleRunPermission,
-    ],
-    "Running a rule of this kind is not served by this OneUptime server yet.",
-);
+/// What Node's route asks of its caller before a run: a product the rule's table serves that
+/// is on, a project, and the permissions running the rule needs.
+const RULE_RUN_CHECKS: &[Check] = &[
+    Check::RuleTableProductOn,
+    Check::TenantScoped,
+    Check::RuleRunPermission,
+];
+
+/// The answer to a kind of rule no engine runs (`RuleRunner.runPass` with no definition).
+pub const RULE_CANNOT_BE_RUN: &str = "This rule cannot be run.";
 
 /// One pass of a run, as it was asked for.
 #[derive(Debug, Clone)]
@@ -120,17 +121,16 @@ async fn run(
 ) -> Result<Response, Response> {
     let refused = |message: &str| thrown(ExceptionCode::BadDataException, message);
     let body = read_body(body)?;
-    if let Some(refusal) = RULE_RUN
-        .refuse_caller_with_state(state, headers, params, &body)
-        .await
+    let checks = RULE_RUN_CHECKS;
+    if let Some(refusal) =
+        first_refusal(checks, Envelope::Thrown, state, headers, params, &body).await
     {
         return Err(refusal);
     }
     let param = |name: &str| params.get(name).map(String::as_str).unwrap_or_default();
     let rule_type = param("ruleType");
     let Some(engines) = state.rule_runs.as_ref().filter(|runs| runs.runs(rule_type)) else {
-        let answer = RULE_RUN.answer_with_state(state, headers, params, &body);
-        return Err(answer.await);
+        return Err(refused(RULE_CANNOT_BE_RUN));
     };
     let props = headers
         .props()

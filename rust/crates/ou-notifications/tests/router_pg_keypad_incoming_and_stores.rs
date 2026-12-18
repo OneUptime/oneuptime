@@ -17,8 +17,8 @@ use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -27,18 +27,20 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::{
-    sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState,
+    sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState, TwilioStatusCallback,
+    TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
 use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
 use router_support::{
-    post_json, post_json_with_headers, router, send, FakeProvider, RecordingMailTransport,
-    TestAuthFixture, TestResult,
+    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider,
+    RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const PUBLIC_BASE: &str = "https://oneuptime.example.com";
@@ -1304,5 +1306,390 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         .execute(&pool)
         .await;
 
+    Ok(())
+}
+
+/// What the incidents domain was asked to answer, and answers: the page passes on, but is
+/// never acknowledged by this fake.
+#[derive(Debug, Default)]
+struct RecordedAnswers {
+    asked: parking_lot::Mutex<Vec<(&'static str, Uuid)>>,
+}
+
+#[async_trait]
+impl OnCallKeypadAnswers for RecordedAnswers {
+    async fn acknowledge(&self, timeline_id: Uuid, _: &[&str], _: &str) -> Result<bool, DbError> {
+        self.asked.lock().push(("acknowledge", timeline_id));
+        Ok(false)
+    }
+
+    async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
+        self.asked.lock().push(("pass on", timeline_id));
+        Ok(true)
+    }
+}
+
+/// Once the server has handed the notification router the incidents domain's answers, a key
+/// pressed on the router's own keypad route is answered by them - not by writing the page's
+/// rows here: a 1 the domain did not take is said to be not acknowledged, and leaves the rows
+/// as they were; a 2 it passed on is said to be escalated.
+#[tokio::test]
+async fn keypad_presses_are_answered_by_the_incidents_domain_once_it_is_set() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let svc = pg_service(&pool);
+    let (project_id, user_id, policy_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (exec_id, exec_tl_id, user_log_id, tl_id) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let twilio_token = "project-specific-twilio-auth-token-4321";
+    seed_project(&pool, project_id, "Keypad Answers Project").await?;
+    seed_user(
+        &pool,
+        user_id,
+        &format!("oncall-{}@example.com", user_id.simple()),
+        true,
+    )
+    .await?;
+    seed_call_sms_config(
+        &pool,
+        Uuid::new_v4(),
+        project_id,
+        "AC22222222222222222222222222222222",
+        twilio_token,
+        "+14155550122",
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Primary On-Call', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("ocp-{}", policy_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "status",
+               "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(exec_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId",
+               "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(exec_tl_id)
+    .bind(project_id)
+    .bind(exec_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId",
+               "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
+               "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(user_log_id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(exec_id)
+    .bind(exec_tl_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
+               "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status",
+               "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 'Sent', 'Call placed', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(tl_id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(user_log_id)
+    .bind(exec_id)
+    .bind(exec_tl_id)
+    .execute(&pool)
+    .await?;
+
+    let recorded = Arc::new(RecordedAnswers::default());
+    let relay = OnCallKeypadAnswersRelay::default();
+    assert!(relay.fill(Arc::clone(&recorded) as Arc<dyn OnCallKeypadAnswers>));
+    let app = router(
+        NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            keypad_signing_secret: KEYPAD_SECRET.to_owned(),
+            keypad_answers: relay,
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), svc, None),
+    );
+    let mut answers = Map::new();
+    answers.insert(
+        "1".to_owned(),
+        json!({ "sayMessage": "You have acknowledged this incident. Good bye." }),
+    );
+    answers.insert(
+        "2".to_owned(),
+        json!({ "sayMessage": "You escalated this incident. Good bye." }),
+    );
+    // A keypad token always carries what any other key is answered with.
+    answers.insert(
+        "default".to_owned(),
+        json!({ "sayMessage": "Invalid input. Good bye." }),
+    );
+    // Each press is of a call of its own: its token names its own voice, so the two differ.
+    let press = |digit: &str, voice: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        let token = sign_on_call_keypad_token(
+            KEYPAD_SECRET,
+            &tl_id.to_string(),
+            &answers,
+            None,
+            Some(voice),
+            Utc::now(),
+        )
+        .ok_or("failed to sign the keypad token")?;
+        let path = format!("/api/notification/call/gather-input/{tl_id}?token={token}");
+        let public = format!("{PUBLIC_BASE}/notification/call/gather-input/{tl_id}?token={token}");
+        let digits = BTreeMap::from([("Digits".to_owned(), vec![digit.to_owned()])]);
+        signed_twilio_form_request(&path, &public, twilio_token, &digits)
+    };
+
+    let acknowledged = send(&app, press("1", "Polly.Joanna-Neural")?).await?;
+    assert_eq!(acknowledged.status, StatusCode::OK);
+    assert!(
+        acknowledged.text().contains("could not be acknowledged"),
+        "{}",
+        acknowledged.text()
+    );
+    let status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
+            .bind(tl_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Sent", "the router wrote nothing itself");
+
+    let escalated = send(&app, press("2", "Polly.Matthew-Neural")?).await?;
+    assert_eq!(escalated.status, StatusCode::OK);
+    assert!(
+        escalated.text().contains("You escalated this incident."),
+        "{}",
+        escalated.text()
+    );
+    assert_eq!(
+        *recorded.asked.lock(),
+        vec![("acknowledge", tl_id), ("pass on", tl_id)]
+    );
+    Ok(())
+}
+
+// ============================================================================
+// #14998 — Twilio's status callbacks checked, and counted, by the server's own checks
+// ============================================================================
+
+/// A callback as the server's checks were handed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckedCallback {
+    callback: TwilioStatusCallback,
+    log_id: String,
+    project_id: Option<String>,
+    original_url: String,
+    params: Vec<(String, String)>,
+    url_secrets: Vec<String>,
+    signature: Option<String>,
+}
+
+/// The server's own checks (`ou_domain_incidents::twilio::TwilioStatusCallbackSignatures`) as
+/// the router sees them: what each callback was, and the answer the test sets.
+#[derive(Debug)]
+struct RecordingChecks {
+    answer: Mutex<Result<bool, String>>,
+    checked: Mutex<Vec<CheckedCallback>>,
+}
+
+impl RecordingChecks {
+    fn answering(&self, answer: Result<bool, String>) -> Result<(), String> {
+        *self.answer.lock().map_err(|err| err.to_string())? = answer;
+        Ok(())
+    }
+
+    fn checked(&self) -> Result<Vec<CheckedCallback>, String> {
+        Ok(self.checked.lock().map_err(|err| err.to_string())?.clone())
+    }
+}
+
+#[async_trait]
+impl TwilioStatusCallbackChecks for RecordingChecks {
+    async fn is_signed(&self, request: TwilioStatusCallbackRequest<'_>) -> Result<bool, String> {
+        self.checked
+            .lock()
+            .map_err(|err| err.to_string())?
+            .push(CheckedCallback {
+                callback: request.callback,
+                log_id: request.log_id.to_owned(),
+                project_id: request.project_id.map(str::to_owned),
+                original_url: request.original_url.to_owned(),
+                params: request.params.to_vec(),
+                url_secrets: request
+                    .url_secrets
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                signature: request
+                    .headers
+                    .get("x-twilio-signature")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
+            });
+        self.answer.lock().map_err(|err| err.to_string())?.clone()
+    }
+}
+
+/// A callback Twilio posted to `path`, with a signature only the server's checks judge.
+fn twilio_callback(path: &str, form: &str) -> Result<Request<Body>, Box<dyn std::error::Error>> {
+    Ok(Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("x-twilio-signature", "c2lnbmVk")
+        .body(Body::from(form.to_owned()))?)
+}
+
+async fn log_status(pool: &PgPool, table: &str, id: Uuid) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "status" FROM "{table}" WHERE "_id" = $1"#
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+}
+
+#[tokio::test]
+async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    seed_project(&pool, project_id, "Twilio Callbacks Project").await?;
+    let (sms_log_id, sms_token) = (Uuid::new_v4(), "sms-callback-token-0123456789abcdef");
+    sqlx::query(
+        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "status", "statusCallbackToken")
+           VALUES ($1, 1, $2, '+14155550999', 'Sending', $3)"#,
+    )
+    .bind(sms_log_id)
+    .bind(project_id)
+    .bind(sms_token)
+    .execute(&pool)
+    .await?;
+    let (call_log_id, call_token) = (Uuid::new_v4(), "call-callback-token-0123456789abcdef");
+    sqlx::query(
+        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "callData", "status", "statusCallbackToken")
+           VALUES ($1, 1, $2, '+14155550999', '{}'::jsonb, 'Calling', $3)"#,
+    )
+    .bind(call_log_id)
+    .bind(project_id)
+    .bind(call_token)
+    .execute(&pool)
+    .await?;
+
+    let checks = Arc::new(RecordingChecks {
+        answer: Mutex::new(Ok(false)),
+        checked: Mutex::new(Vec::new()),
+    });
+    let app = router(
+        NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_status_callback_checks: Some(Arc::clone(&checks) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let sms_path = format!("/api/notification/sms/status-callback/{sms_log_id}/{sms_token}");
+    let delivered = "MessageStatus=delivered&AccountSid=AC0123&MessageStatus=delivered";
+
+    // Refused by the checks: 403, and the SMS left as it was.
+    let refused = send(&app, twilio_callback(&sms_path, delivered)?).await?;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(log_status(&pool, "SmsLog", sms_log_id).await?, "Sending");
+    // They were handed the callback whole: its kind, its log and project, the URL it was
+    // made at, what it posted as posted, its signature, and the token a reason leaves out.
+    assert_eq!(
+        checks.checked()?,
+        [CheckedCallback {
+            callback: TwilioStatusCallback::SmsStatus,
+            log_id: sms_log_id.to_string(),
+            project_id: Some(project_id.to_string()),
+            original_url: sms_path.clone(),
+            params: vec![
+                ("MessageStatus".to_owned(), "delivered".to_owned()),
+                ("AccountSid".to_owned(), "AC0123".to_owned()),
+                ("MessageStatus".to_owned(), "delivered".to_owned()),
+            ],
+            url_secrets: vec![sms_token.to_owned()],
+            signature: Some("c2lnbmVk".to_owned()),
+        }]
+    );
+
+    // Signed, as the checks say: the status is written.
+    checks.answering(Ok(true))?;
+    let signed = send(&app, twilio_callback(&sms_path, delivered)?).await?;
+    assert_eq!(signed.status, StatusCode::OK);
+    assert_eq!(log_status(&pool, "SmsLog", sms_log_id).await?, "Delivered");
+
+    // A call's status, and voicemail answering it, each on its own kind.
+    let call_path = format!("/call/status-callback/{call_log_id}/{call_token}");
+    let busy = send(&app, twilio_callback(&call_path, "CallStatus=busy")?).await?;
+    assert_eq!(busy.status, StatusCode::OK);
+    assert_eq!(log_status(&pool, "CallLog", call_log_id).await?, "Busy");
+    checks.answering(Ok(false))?;
+    let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{call_token}");
+    let machine = send(
+        &app,
+        twilio_callback(&amd_path, "AnsweredBy=machine_start")?,
+    )
+    .await?;
+    assert_eq!(machine.status, StatusCode::FORBIDDEN);
+    let checked = checks.checked()?;
+    assert_eq!(
+        checked
+            .iter()
+            .map(|checked| (checked.callback, checked.original_url.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (TwilioStatusCallback::SmsStatus, sms_path.as_str()),
+            (TwilioStatusCallback::SmsStatus, sms_path.as_str()),
+            (TwilioStatusCallback::CallStatus, call_path.as_str()),
+            (
+                TwilioStatusCallback::CallAnsweringMachine,
+                amd_path.as_str()
+            ),
+        ]
+    );
+    assert_eq!(checked[3].log_id, call_log_id.to_string());
+    assert_eq!(checked[3].url_secrets, [call_token.to_owned()]);
+
+    // When the accounts cannot be read: Node's 500, which Twilio sends the callback again on,
+    // and the call left as it was.
+    checks.answering(Err("the configs cannot be read".to_owned()))?;
+    let unread = send(&app, twilio_callback(&call_path, "CallStatus=completed")?).await?;
+    assert_unexplained(&unread)?;
+    assert_eq!(log_status(&pool, "CallLog", call_log_id).await?, "Busy");
+
+    // A token that is not the log's is refused before any signature is checked: such a
+    // request says nothing of Twilio's callbacks, so it is not counted.
+    checks.answering(Ok(true))?;
+    let wrong_token = format!("/api/notification/sms/status-callback/{sms_log_id}/not-the-token");
+    let forged = send(&app, twilio_callback(&wrong_token, delivered)?).await?;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    assert_eq!(checks.checked()?.len(), 5);
     Ok(())
 }

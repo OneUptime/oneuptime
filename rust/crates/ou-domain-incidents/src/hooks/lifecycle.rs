@@ -22,10 +22,14 @@ use crate::rules::{
     on_incident_state_changed_sla, refresh_open_records_for_reminder_rule,
     refresh_reminder_schedule, ReminderRecordKind,
 };
-use crate::state::{is_acknowledged_among, is_resolved_among, StateTimelineRecordKind};
+use crate::state::{
+    is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
+};
 use crate::state_timeline::{StateTimelineEngine, StateTransitionSideEffects};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::investigation_grading::{start_grading_on_resolve, GradedSubject};
+use ou_ai::ProjectLlm;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
@@ -204,7 +208,9 @@ pub(crate) fn extract_and_check_state_change_side_effects(
 
 /// Applies validated `privateNote`, `publicNote`, and `writtenRootCause` side effects
 /// through `ctx.service` as the caller (`caller_props`) so public note approval policies,
-/// feed items, and subscriber notifications all execute cleanly.
+/// feed items, and subscriber notifications all execute cleanly. Answers whether the written
+/// root cause was saved (`StateChangeRootCause.save`): the investigation of a record the change
+/// resolves is graded against it then.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_state_change_side_effects(
     ctx: HookContext<'_>,
@@ -214,10 +220,11 @@ pub(crate) async fn apply_state_change_side_effects(
     starts_at_val: Option<&Value>,
     caller_props: &InteractionProps,
     effects: &StateTransitionSideEffects,
-) {
+) -> bool {
     if project_id.is_empty() || record_id.is_empty() {
-        return;
+        return false;
     }
+    let mut is_root_cause_written = false;
     let posted_at = starts_at_val
         .filter(|v| !v.is_null())
         .cloned()
@@ -235,18 +242,19 @@ pub(crate) async fn apply_state_change_side_effects(
         if let (Some(tbl_name), Ok(rec_uuid)) = (parent_table_name, Uuid::parse_str(record_id)) {
             if let Ok(tbl) = table(tbl_name) {
                 let patch = object([("rootCause", json!(rc))]);
-                if let Err(err) = ctx
+                match ctx
                     .service
                     .update_one_by_id(tbl, rec_uuid, patch, None, caller_props)
                     .await
                 {
-                    tracing::error!(
+                    Ok(_) => is_root_cause_written = true,
+                    Err(err) => tracing::error!(
                         table = tbl_name,
                         record_id,
                         project_id,
                         error = %err,
                         "Failed saving writtenRootCause side effect after state change"
-                    );
+                    ),
                 }
             }
         }
@@ -324,6 +332,50 @@ pub(crate) async fn apply_state_change_side_effects(
             }
         }
     }
+    is_root_cause_written
+}
+
+/// What grading OneUptime AI's investigation of a record that a change resolves needs
+/// (`InvestigationGrader.gradeInvestigationOnResolve`, which Node's state timelines start).
+#[derive(Debug, Default)]
+pub(crate) struct ResolveGrading {
+    /// The project's AI service, once the server handed it over.
+    pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The state the record was in before this change.
+    pub(crate) state_before: Option<String>,
+    /// The root cause written with the change, when it was saved.
+    pub(crate) written_root_cause: Option<String>,
+}
+
+impl ResolveGrading {
+    /// Starts the grade, off the change, when it resolves the record: from a state that is not
+    /// resolved, or from none, into one that is. Moving on from one resolved state to another
+    /// is no new resolve.
+    fn start_if_resolving(
+        &self,
+        pool: &PgPool,
+        states: &[StateDefinition],
+        project_id: Uuid,
+        subject: GradedSubject,
+        is_resolved: bool,
+    ) {
+        let was_resolved = self
+            .state_before
+            .as_deref()
+            .is_some_and(|before| is_resolved_among(states, before));
+        if !is_resolved || was_resolved {
+            return;
+        }
+        if let Some(llm) = self.project_llm.clone() {
+            start_grading_on_resolve(
+                pool.clone(),
+                llm,
+                project_id,
+                subject,
+                self.written_root_cause.clone(),
+            );
+        }
+    }
 }
 
 // ============================================================================
@@ -348,6 +400,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
     starts_at: DateTime<Utc>,
     had_before: bool,
     actor_user_id: Option<&str>,
+    grading: &ResolveGrading,
 ) -> Vec<MovedRecord> {
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
         Ok(s) => s,
@@ -442,6 +495,14 @@ pub(crate) async fn run_incident_state_change_follow_ups(
             );
         }
     }
+    // OneUptime AI's investigation of it is graded against the root cause people wrote.
+    grading.start_if_resolving(
+        pool,
+        &states,
+        project_id,
+        GradedSubject::Incident(incident_id),
+        is_resolved,
+    );
 
     // 5. Refresh unresolved reminder schedule.
     if let Err(err) = refresh_reminder_schedule(
@@ -474,6 +535,7 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     alert_id: Uuid,
     new_state_id: Uuid,
     starts_at: DateTime<Utc>,
+    grading: &ResolveGrading,
 ) {
     let alert_states = match load_state_definitions(pool, "AlertState", project_id).await {
         Ok(s) => s,
@@ -483,7 +545,8 @@ pub(crate) async fn run_alert_state_change_follow_ups(
         }
     };
 
-    if is_resolved_among(&alert_states, &new_state_id.to_string()) {
+    let is_resolved = is_resolved_among(&alert_states, &new_state_id.to_string());
+    if is_resolved {
         if let Err(err) =
             maybe_resolve_linked_incidents_for_alert(ctx, pool, project_id, alert_id, starts_at)
                 .await
@@ -496,6 +559,15 @@ pub(crate) async fn run_alert_state_change_follow_ups(
             );
         }
     }
+    // OneUptime AI's investigation of it is graded against the root cause people wrote, as an
+    // incident's is.
+    grading.start_if_resolving(
+        pool,
+        &alert_states,
+        project_id,
+        GradedSubject::Alert(alert_id),
+        is_resolved,
+    );
 
     if let Err(err) = refresh_reminder_schedule(
         pool,
