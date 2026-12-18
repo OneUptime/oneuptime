@@ -223,7 +223,11 @@ fn problem_of(list: &Shape<'_>) -> Option<&'static str> {
     {
         return Some(messages::DESCRIPTION_TOO_LONG);
     }
-    let Some(source) = list.source.as_str().filter(|source| SOURCES.contains(source)) else {
+    let Some(source) = list
+        .source
+        .as_str()
+        .filter(|source| SOURCES.contains(source))
+    else {
         return Some(messages::CHOOSE_SOURCE);
     };
     if source == SOURCE_FEED {
@@ -456,7 +460,8 @@ impl SecurityWatchlistHooks {
             }
             Err(_) => None,
         };
-        feed.map(|_| ()).ok_or_else(|| bad_data(messages::CHOOSE_FEED))
+        feed.map(|_| ())
+            .ok_or_else(|| bad_data(messages::CHOOSE_FEED))
     }
 
     /// `assertProjectHasRoom`.

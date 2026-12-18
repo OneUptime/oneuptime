@@ -146,10 +146,10 @@ use security_record_hooks::{
     SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityUserErasureRequestHooks,
 };
 use security_telemetry_source::SecurityTelemetrySourceHooks;
+use security_watchlist::SecurityWatchlistHooks;
 use slo_hooks::{
     SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
 };
-use security_watchlist::SecurityWatchlistHooks;
 use std::sync::Arc;
 use threat_intel_feed::ThreatIntelFeedHooks;
 

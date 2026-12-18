@@ -5,8 +5,7 @@
 //! `SecurityWatchlistService` is the reference.
 
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_platform::security_data_hooks::security_watchlist::{
     messages, SecurityWatchlistHooks,
@@ -98,25 +97,27 @@ async fn count(pool: &PgPool, project: Uuid) -> TestResult<i64> {
 
 /// A list as stored: its name, description, address, schedule, feed and whether it is due to be
 /// read.
-async fn stored(
-    pool: &PgPool,
-    id: Uuid,
-) -> TestResult<(
+type Stored = (
     String,
     Option<String>,
     Option<String>,
     Option<String>,
     Option<Uuid>,
     bool,
-)> {
-    let (name, description, url, schedule, feed, next): (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<Uuid>,
-        Option<chrono::DateTime<chrono::Utc>>,
-    ) = sqlx::query_as(
+);
+
+/// A list's row as read, with when it is next read.
+type StoredRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+async fn stored(pool: &PgPool, id: Uuid) -> TestResult<Stored> {
+    let (name, description, url, schedule, feed, next): StoredRow = sqlx::query_as(
         r#"SELECT "name", "description", "importUrl", "importSchedule", "threatIntelFeedId", "nextImportAt"
            FROM "SecurityWatchlist" WHERE "_id" = $1"#,
     )
@@ -196,9 +197,7 @@ async fn a_watchlist_is_saved_as_the_form_checks_it() -> TestResult {
     assert_eq!(stored(&pool, follows).await?.4, Some(feed));
 
     // What a create refuses, in Node's words, stores nothing.
-    let url_list = |url: &str| {
-        json!({ "name": "url_list", "entityType": "Domain", "source": "URL", "importUrl": url })
-    };
+    let url_list = |url: &str| json!({ "name": "url_list", "entityType": "Domain", "source": "URL", "importUrl": url });
     for (data, words) in [
         (json!({ "entityType": "User" }), messages::ENTER_NAME),
         (
@@ -234,8 +233,14 @@ async fn a_watchlist_is_saved_as_the_form_checks_it() -> TestResult {
             messages::CHOOSE_FEED,
         ),
         (url_list(""), messages::ENTER_URL),
-        (url_list("lists.example.com/d.txt"), messages::URL_NOT_AN_ADDRESS),
-        (url_list("http://lists.example.com/d.txt"), messages::URL_NOT_HTTPS),
+        (
+            url_list("lists.example.com/d.txt"),
+            messages::URL_NOT_AN_ADDRESS,
+        ),
+        (
+            url_list("http://lists.example.com/d.txt"),
+            messages::URL_NOT_HTTPS,
+        ),
         (
             url_list("https://me:secret@lists.example.com/d.txt"),
             messages::URL_HAS_CREDENTIALS,
@@ -297,7 +302,11 @@ async fn an_edit_keeps_the_list_s_source_and_a_name_its_readers_read() -> TestRe
     // What an edit refuses changes nothing.
     for (id, data, words) in [
         (by_hand, json!({ "name": " " }), messages::ENTER_NAME),
-        (by_hand, json!({ "name": "vip-users" }), messages::NAME_CHARACTERS),
+        (
+            by_hand,
+            json!({ "name": "vip-users" }),
+            messages::NAME_CHARACTERS,
+        ),
         (
             by_hand,
             json!({ "importUrl": "https://lists.example.com/vips.txt" }),
@@ -313,13 +322,21 @@ async fn an_edit_keeps_the_list_s_source_and_a_name_its_readers_read() -> TestRe
             json!({ "threatIntelFeed": { "_id": feed.to_string() } }),
             messages::URL_FOLLOWS_NO_FEED,
         ),
-        (from_url, json!({ "importSchedule": "Every Week" }), messages::CHOOSE_SCHEDULE),
+        (
+            from_url,
+            json!({ "importSchedule": "Every Week" }),
+            messages::CHOOSE_SCHEDULE,
+        ),
         (
             from_url,
             json!({ "importUrl": "http://lists.example.com/ips.txt" }),
             messages::URL_NOT_HTTPS,
         ),
-        (follows, json!({ "threatIntelFeedId": null }), messages::CHOOSE_FEED),
+        (
+            follows,
+            json!({ "threatIntelFeedId": null }),
+            messages::CHOOSE_FEED,
+        ),
     ] {
         assert_eq!(refusal(update(id, data.clone()).await), words, "{data}");
     }
