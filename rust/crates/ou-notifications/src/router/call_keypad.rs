@@ -36,6 +36,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::stores::NotificationDataStore;
+use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::voice_sms::{
     get_spoken_call_voice, to_spoken_text, verify_twilio_webhook_signature, CatalogCallVoice,
 };
@@ -595,6 +596,7 @@ pub struct PgCallKeypadHandler {
     pool: PgPool,
     data_store: Arc<dyn NotificationDataStore>,
     replay_guard: Arc<dyn KeypadReplayGuard>,
+    keypad_answers: OnCallKeypadAnswersRelay,
 }
 
 impl fmt::Debug for PgCallKeypadHandler {
@@ -614,7 +616,17 @@ impl PgCallKeypadHandler {
             pool,
             data_store,
             replay_guard,
+            keypad_answers: OnCallKeypadAnswersRelay::default(),
         }
+    }
+
+    /// The same, answering a key through `answers` once the server fills it - the incidents
+    /// domain, as a key pressed on the call of its own keypad route is answered - rather than
+    /// writing the page's rows itself.
+    #[must_use]
+    pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
+        self.keypad_answers = answers;
+        self
     }
 
     async fn load_timeline_item(&self, item_id: &str) -> Result<Option<TimelineRow>, DbError> {
@@ -1030,6 +1042,8 @@ struct TimelineRow {
 enum PassOnOutcome {
     Escalated,
     AlreadyAcknowledged,
+    /// The incidents domain passed nothing on: the page was answered, passed on or over.
+    NotEscalated,
 }
 
 /// Verifies `X-Twilio-Signature` against any candidate auth token.
@@ -1133,7 +1147,19 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                     Ok(true) => {}
                     Ok(false) | Err(_) => return KeypadPressResponse::forbidden(),
                 }
-                let acked = match self.acknowledge_in_pg(&item).await {
+                let acknowledged = match self.keypad_answers.get() {
+                    Some(answers) => {
+                        answers
+                            .acknowledge(
+                                item.id,
+                                &ACKNOWLEDGEMENT_MOVES_ON_FROM,
+                                KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE,
+                            )
+                            .await
+                    }
+                    None => self.acknowledge_in_pg(&item).await,
+                };
+                let acked = match acknowledged {
                     Ok(acked) => acked,
                     Err(e) => {
                         tracing::error!("Failed to acknowledge on-call item from keypad: {e}");
@@ -1155,7 +1181,17 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                     Ok(true) => {}
                     Ok(false) | Err(_) => return KeypadPressResponse::forbidden(),
                 }
-                let sentence = match self.pass_on_in_pg(&item).await {
+                let passed_on = match self.keypad_answers.get() {
+                    Some(answers) => answers.pass_on(item.id).await.map(|passed_on| {
+                        if passed_on {
+                            PassOnOutcome::Escalated
+                        } else {
+                            PassOnOutcome::NotEscalated
+                        }
+                    }),
+                    None => self.pass_on_in_pg(&item).await,
+                };
+                let sentence = match passed_on {
                     Ok(PassOnOutcome::Escalated) => {
                         let from_token = keypad_answer_text(&verified.answers, Some("2"));
                         if from_token.is_empty()
@@ -1171,6 +1207,10 @@ impl CallKeypadHandler for PgCallKeypadHandler {
                     }
                     Ok(PassOnOutcome::AlreadyAcknowledged) => format!(
                         "This {} is already acknowledged, so there is nothing to escalate. Good bye.",
+                        item.record_noun
+                    ),
+                    Ok(PassOnOutcome::NotEscalated) => format!(
+                        "Nothing was escalated: this {} is acknowledged or escalated already, or its policy stopped paging. Good bye.",
                         item.record_noun
                     ),
                     Err(e) => {
