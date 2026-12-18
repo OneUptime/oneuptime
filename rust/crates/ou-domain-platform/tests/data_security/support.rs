@@ -1,0 +1,268 @@
+//! What these tests share: the deps of a server on a database of its own, running the hooks the
+//! server registers and mailing to a mailbox, and the records a project starts with.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::IncidentsHookDeps;
+use ou_domain_platform::data_security::executor::DataSecurityExecutor;
+use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::DashboardUrl;
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::queues::QueueName;
+use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Every email the server sent.
+#[derive(Debug, Default)]
+pub struct Mailbox(Mutex<Vec<EmailMessage>>);
+
+impl Mailbox {
+    /// Who was mailed, about what, in what words.
+    pub fn sent(&self) -> Vec<(String, String, String)> {
+        self.0
+            .lock()
+            .iter()
+            .map(|message| {
+                (
+                    message.to.clone(),
+                    message.subject.clone(),
+                    message.html.clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+struct Transports(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for Transports {
+    fn provider_name(&self) -> &'static str {
+        "DataSecurityTestMailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0 .0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Transports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Transports(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Transports(Arc::clone(&self.0)))
+    }
+}
+
+/// A server on a database of its own, with one project.
+pub struct Harness {
+    _database: ou_testkit::TestPgDatabase,
+    pub pool: PgPool,
+    pub deps: ExecutorDeps,
+    pub mailbox: Arc<Mailbox>,
+    pub project: Uuid,
+}
+
+impl Harness {
+    /// The server, or none when no test PostgreSQL is configured.
+    pub async fn start() -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &SecurityDataHookDeps::new(Some(pool.clone()), None)
+                .with_dashboard_url(DashboardUrl::new(true, "app.example.com")),
+        )?;
+        // The alerts and incidents an issue raises are made as the server makes them: numbered,
+        // in their first state.
+        ou_domain_incidents::hooks::register_model_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::default().with_postgres(pool.clone()),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let mailbox = Arc::new(Mailbox::default());
+        let mail = MailService::new(
+            Arc::new(PgEmailStore::new(Arc::clone(&service))),
+            Arc::new(Transports(Arc::clone(&mailbox))),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings {
+                branding: None,
+                is_billing_enabled: false,
+                server_support_email: None,
+                year: None,
+            },
+            "https://app.example.com/admin".to_string(),
+        );
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            service,
+            Arc::new(LocalCacheBackend::new(1_000)),
+        )
+        .with_env(Arc::new(EnvSource::from_pairs([
+            ("HOST", "app.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+        ])))
+        .with_mail_service(Arc::new(mail));
+        let project = Uuid::new_v4();
+        let harness = Self {
+            _database: database,
+            pool,
+            deps,
+            mailbox,
+            project,
+        };
+        harness
+            .run(&[
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{project}', 1, 'Shop', 'shop')"#,
+                r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES
+                   ('00000000-0000-0000-0000-000000000000', 1) ON CONFLICT DO NOTHING"#,
+                r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP',
+                     "smtpHost" = 'smtp.test.local', "smtpPort" = 587,
+                     "smtpFromEmail" = 'alerts@example.com', "smtpFromName" = 'OneUptime'"#,
+                r##"INSERT INTO "AlertSeverity" ("version", "projectId", "name", "slug", "color", "order")
+                   VALUES (1, '{project}', 'Critical', 'critical', '#ff0000', 1)"##,
+                r##"INSERT INTO "AlertState" ("version", "projectId", "name", "color", "order",
+                                              "isCreatedState", "isAcknowledgedState", "isResolvedState")
+                   VALUES (1, '{project}', 'Identified', '#ff0000', 1, true, false, false),
+                          (1, '{project}', 'Acknowledged', '#ffff00', 2, false, true, false),
+                          (1, '{project}', 'Resolved', '#00ff00', 3, false, false, true)"##,
+                r##"INSERT INTO "SecurityCaseStatus" ("version", "projectId", "name", "slug", "color",
+                                                      "isNewStatus", "isClosedStatus", "order")
+                   VALUES (1, '{project}', 'New', 'new', '#ff0000', true, false, 1),
+                          (1, '{project}', 'Closed', 'closed', '#00ff00', false, true, 2)"##,
+                r##"INSERT INTO "SecurityCasePriority" ("version", "projectId", "name", "slug", "color",
+                                                        "isCriticalPriority", "isLowPriority", "order")
+                   VALUES (1, '{project}', 'Critical', 'critical', '#ff0000', true, false, 1),
+                          (1, '{project}', 'Low', 'low', '#00ff00', false, true, 2)"##,
+            ])
+            .await?;
+        Ok(Some(harness))
+    }
+
+    /// Runs `statements`, `{project}` standing for the project.
+    pub async fn run(&self, statements: &[&str]) -> TestResult {
+        for statement in statements {
+            let statement = statement.replace("{project}", &self.project.to_string());
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The first column of each row `sql` reads, as JSON; `{project}` stands for the project.
+    pub async fn read(&self, sql: &str) -> TestResult<Vec<Value>> {
+        let sql = format!(
+            "SELECT to_jsonb(found) FROM ({}) AS found",
+            sql.replace("{project}", &self.project.to_string())
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// A user who is an accepted member of the project.
+    pub async fn member(&self, email: &str) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        self.run(&[
+            &format!(
+                r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified")
+                   VALUES ('{id}', 1, '{email}', 'Ada', '{id}', true)"#
+            ),
+            &format!(
+                r#"INSERT INTO "TeamMember" ("version", "projectId", "userId", "hasAcceptedInvitation")
+                   VALUES (1, '{{project}}', '{id}', true)"#
+            ),
+        ])
+        .await?;
+        Ok(id)
+    }
+
+    /// Runs the job `name` as the worker does, with `data`.
+    pub async fn job(&self, name: &str, data: Value) -> TestResult<String> {
+        let spec = find_job_spec(name, false).ok_or_else(|| format!("no job {name}"))?;
+        let ctx = WorkerJobContext::new(
+            name,
+            QueueName::Worker,
+            json!({ "jobName": name, "data": data }),
+            JobDeadline::with_timeout(Duration::from_secs(60)),
+        );
+        Ok(DataSecurityExecutor::new(self.deps.clone())
+            .execute(spec, &ctx)
+            .await?
+            .summary)
+    }
+
+    /// The jobs queued so far, by name and what they are about; none of them any more.
+    pub async fn take_jobs(&self) -> TestResult<Vec<(String, Value)>> {
+        let jobs: Vec<Value> = sqlx::query_scalar(r#"DELETE FROM "ou_jobs" RETURNING "payload""#)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut jobs: Vec<(String, Value)> = jobs
+            .into_iter()
+            .map(|job| {
+                (
+                    job["jobName"].as_str().unwrap_or_default().to_string(),
+                    job["data"].clone(),
+                )
+            })
+            .collect();
+        jobs.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(jobs)
+    }
+}
+
+/// A moment, from its RFC 3339 text (a text that is none reads as the epoch, which no test
+/// expects).
+pub fn at(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|moment| moment.with_timezone(&Utc))
+        .unwrap_or_default()
+}
+
+/// The rows of `values`' `column`, as text.
+pub fn texts<'a>(values: &'a [Value], column: &str) -> Vec<&'a str> {
+    values
+        .iter()
+        .map(|value| value[column].as_str().unwrap_or_default())
+        .collect()
+}

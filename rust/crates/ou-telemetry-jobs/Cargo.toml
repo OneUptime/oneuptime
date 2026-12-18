@@ -18,6 +18,7 @@ ou-cache.workspace = true
 ou-config.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-telemetry.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }

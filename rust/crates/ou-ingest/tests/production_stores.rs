@@ -16,6 +16,7 @@ use ou_ingest::auth::{
 };
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
 use ou_ingest::secondary;
+use ou_ingest::secondary_decoders::resolve_kubernetes_cluster_id;
 use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, ValkeyDedupStore};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
@@ -167,6 +168,29 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     .fetch_one(&pool)
     .await?;
     assert_eq!(svc_count, 1);
+    // Described by its name, and told on its feed, as Node's ingest made one.
+    let description: Option<String> =
+        sqlx::query_scalar(r#"SELECT description FROM "Service" WHERE "_id" = $1::uuid"#)
+            .bind(&service_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(description.as_deref(), Some("web-frontend"));
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "serviceFeedEventType", "feedInfoInMarkdown" FROM "ServiceFeed" WHERE "serviceId" = $1::uuid"#,
+    )
+    .bind(&service_id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "ServiceCreated"
+                && line.starts_with("🤖 [Service web-frontend](")
+                && line.ends_with(&format!("/service/{service_id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
 
     let content_rows: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "TelemetrySourceMapContent" WHERE "projectId" = $1 AND "serviceId" = $2::uuid"#,
@@ -303,6 +327,43 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
 /// blob for `(service, version, bundle_path)` must NEVER serve that stale file
 /// ahead of a fresher upload persisted in PostgreSQL `TelemetrySourceMapContent`
 /// by another replica.
+#[tokio::test]
+async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_feed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?.to_string();
+    let id = resolve_kubernetes_cluster_id(Some(&pool), &project_id, "prod-eu").await;
+    // Found again, in another case: the same cluster.
+    assert_eq!(
+        resolve_kubernetes_cluster_id(Some(&pool), &project_id, "PROD-EU").await,
+        id
+    );
+    let clusters: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(clusters, 1);
+    // Its feed says how it came, once, as Node's `KubernetesClusterService` wrote it.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "kubernetesClusterFeedEventType", "feedInfoInMarkdown" FROM "KubernetesClusterFeed" WHERE "kubernetesClusterId" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "KubernetesClusterCreated"
+                && line.starts_with("🤖 [Kubernetes Cluster prod-eu](")
+                && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
