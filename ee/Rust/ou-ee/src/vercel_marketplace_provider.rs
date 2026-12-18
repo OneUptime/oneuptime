@@ -510,7 +510,7 @@ impl VercelProvider {
             public_origin: format!("{protocol}://{host}"),
             records: None,
             server_products_env: (
-                env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default(),
+                env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default().to_string(),
                 env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut Vec::new()),
             ),
         }
