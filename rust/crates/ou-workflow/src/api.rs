@@ -16,8 +16,10 @@ use crate::template::RefreshNowRefusal;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, OriginalUri, Path, RawQuery, State,
+    },
+    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -31,12 +33,14 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
+use ou_security::ClusterKeyAuthorization;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -123,6 +127,11 @@ pub struct WorkflowState {
     /// signed-in users (`user-token` cookie or `Authorization: Bearer`), API keys, and MCP
     /// delegation tokens on member routes.
     pub auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// The server's cluster key check, whose wrong-key limit every route that takes the
+    /// cluster key keeps (`WrongClusterKeyLimit`: 10 different wrong keys per 15 minutes per
+    /// address, in the counter every server shares). `None` counts nothing, as for a state of
+    /// tests.
+    pub cluster_key_authorization: Option<Arc<ClusterKeyAuthorization>>,
 }
 
 impl fmt::Debug for WorkflowState {
@@ -164,6 +173,7 @@ impl WorkflowState {
             huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
             auth_resolver: None,
+            cluster_key_authorization: None,
         }
     }
 
@@ -329,6 +339,23 @@ pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
         .collect()
 }
 
+/// The connection's address, when the server handed it over (`ConnectInfo`): who a client is
+/// counted as when no trusted proxy wrote its address.
+struct ClientPeer(Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip()),
+        ))
+    }
+}
+
 /// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts). The header is
 /// named through `CLUSTER_KEY_HEADER`: ou-http-kit's `cluster_key` module alone writes its name
 /// (packages/Common's ClusterKeyGuard).
@@ -353,15 +380,18 @@ const INVALID_CLUSTER_KEY_MESSAGE: &str = "Invalid cluster key provided";
 
 /// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`, which refuses with a 400
 /// (BadDataException) a request that names the key in its URL, sends none, sends a value
-/// the repository ships, or sends a wrong one.
+/// the repository ships, or sends a wrong one; and with a 429 a client that sent too many
+/// different wrong keys (`WrongClusterKeyLimit`), whichever key it carries, once its key was
+/// compared. `peer` is the connection's address, which the client is counted as when no
+/// trusted proxy wrote one.
 ///
-/// Not ported here: the limit on wrong keys a client may send (`WrongClusterKeyLimit`),
-/// and the key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from
-/// its token signing key - this refuses every key then. ou-security's
-/// `ClusterKeyAuthorization` has both; ou-workflow does not depend on it.
-fn verify_cluster_key(
+/// The key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from its token
+/// signing key is the server's to hand over as `cluster_key`
+/// ([`ClusterKeyAuthorization::installation_cluster_key`]); without it, every key is refused.
+async fn verify_cluster_key(
     state: &WorkflowState,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
     raw_query: Option<&str>,
 ) -> Result<(), Response> {
     let names_the_key = express_query(raw_query).keys().any(|name| {
@@ -414,6 +444,17 @@ fn verify_cluster_key(
         presented.len() == expected.len()
             && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
     });
+    // Too many different wrong keys from this client: refused, whichever key this request
+    // carries. A service that still holds an old key sends that one key, so it is never
+    // refused for it, and a private network address is never counted.
+    if let Some(authorization) = &state.cluster_key_authorization {
+        if let Some(refusal) = authorization
+            .refusal_for_wrong_keys(headers, peer, &presented, accepted)
+            .await
+        {
+            return Err(refusal);
+        }
+    }
     if !accepted {
         return Err(json_err(
             StatusCode::BAD_REQUEST,
@@ -947,9 +988,10 @@ async fn handle_update_workflow(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
     RawQuery(raw_query): RawQuery,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
 ) -> Response {
-    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers).await)
+    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers, peer).await)
 }
 
 /// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first, then the
@@ -960,8 +1002,9 @@ async fn update_workflow(
     workflow_id: &str,
     raw_query: Option<&str>,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
 ) -> Result<Response, Response> {
-    verify_cluster_key(state, headers, raw_query)?;
+    verify_cluster_key(state, headers, peer, raw_query).await?;
     let workflow = state
         .store
         .get_workflow(workflow_id)
@@ -2503,10 +2546,11 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
 async fn handle_incoming_email_delivery(
     State(state): State<Arc<WorkflowState>>,
     RawQuery(raw_query): RawQuery,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    answer(deliver_email(&state, raw_query.as_deref(), &headers, &raw_body).await)
+    answer(deliver_email(&state, raw_query.as_deref(), &headers, peer, &raw_body).await)
 }
 
 /// `{ "status": <IncomingEmailTriggerDeliveryStatus> }`.
@@ -2524,10 +2568,11 @@ async fn deliver_email(
     state: &WorkflowState,
     raw_query: Option<&str>,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
-    verify_cluster_key(state, headers, raw_query)?;
+    verify_cluster_key(state, headers, peer, raw_query).await?;
     let secret_key = match body.get("secretKey") {
         Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
         _ => String::new(),
@@ -2578,6 +2623,7 @@ async fn handle_model_trigger(
     Path((project_id, model_id, event)): Path<(String, String, String)>,
     OriginalUri(uri): OriginalUri,
     RawQuery(raw_query): RawQuery,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
@@ -2592,7 +2638,7 @@ async fn handle_model_trigger(
         &record_event,
         &uri,
         raw_query.as_deref(),
-        &headers,
+        (&headers, peer),
         &raw_body,
     );
     answer(triggered.await)
@@ -2611,7 +2657,7 @@ async fn model_trigger(
     record_event: &RecordEvent,
     uri: &str,
     raw_query: Option<&str>,
-    headers: &HeaderMap,
+    (headers, peer): (&HeaderMap, Option<IpAddr>),
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
@@ -2626,7 +2672,7 @@ async fn model_trigger(
             &format!("Page not found - {uri}"),
         ));
     };
-    verify_cluster_key(state, headers, raw_query)?;
+    verify_cluster_key(state, headers, peer, raw_query).await?;
 
     let data = body.get("data");
     let record_is_private_flag = data

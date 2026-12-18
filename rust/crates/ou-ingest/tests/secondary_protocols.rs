@@ -11,8 +11,10 @@ use ou_ingest::auth::{
 };
 use ou_ingest::secondary::{
     self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
-    MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED, MQTT_CONNACK_BAD_CREDENTIALS,
-    MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES, PUBSUB_MAX_WIRE_BYTES,
+    FIREHOSE_TOO_LARGE_MESSAGE, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
+    MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
+    PUBSUB_MAX_WIRE_BYTES, PUBSUB_TOO_LARGE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE,
+    WRONG_STREAM_KEY_MESSAGE,
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
 use ou_network_events::syslog::message::parse_syslog_message;
@@ -3648,6 +3650,207 @@ async fn a_secondary_route_reads_no_body_before_its_key_is_accepted() -> TestRes
         let got = app.clone().oneshot(req).await?.status();
         assert_eq!(got, status, "airbyte {key}");
     }
+    Ok(())
+}
+
+/// What `app` answers, over a real connection, a request whose body comes in chunks with no
+/// length - `sent` of it, and never the chunk that ends it: an answer that comes was given with
+/// the rest of the body unread. `None` when none came, the server still waiting for more of it.
+async fn answer_with_the_rest_unsent(
+    app: axum::Router,
+    head: &str,
+    sent: &[u8],
+) -> Result<Option<(u16, Value)>, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
+    let (mut reading, mut writing) = TcpStream::connect(address).await?.into_split();
+    let mut request = head.as_bytes().to_vec();
+    for chunk in sent.chunks(16 * 1024) {
+        request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        request.extend_from_slice(chunk);
+        request.extend_from_slice(b"\r\n");
+    }
+    // Written beside the read, and held open after: the body never ends.
+    let writer = tokio::spawn(async move {
+        let _ = writing.write_all(&request).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(writing);
+    });
+    let mut answer: Vec<u8> = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buffer = [0u8; 8192];
+        while complete_answer_length(&answer).is_none_or(|length| answer.len() < length) {
+            match reading.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => answer.extend_from_slice(&buffer[..read]),
+            }
+        }
+    })
+    .await;
+    writer.abort();
+    server.abort();
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let Some(status) = text
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+    else {
+        return Ok(None);
+    };
+    let body = text
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    Ok(Some((status, body)))
+}
+
+/// How long an answer is - its head and the body its Content-Length gives - once its head is in.
+fn complete_answer_length(answer: &[u8]) -> Option<usize> {
+    let head_end = answer.windows(4).position(|four| four == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&answer[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(head_end + length)
+}
+
+/// A request line and headers announcing a body sent in chunks, with `extra` headers.
+fn chunked_head(path: &str, extra: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: oneuptime.test\r\nTransfer-Encoding: chunked\r\n{extra}\r\n"
+    )
+}
+
+/// A cloud stream's sender is known before a byte of its body is read (Node's
+/// `readCloudStreamBody`): a Firehose delivery with a key of no connection, or a Pub/Sub push
+/// whose token holds none, is refused while its body has not even been sent; a known sender's
+/// body is read no further than a delivery may be - 4 MiB for Firehose, 1 MiB for Pub/Sub - and
+/// refused at the chunk that passes it, with the rest unsent.
+#[tokio::test]
+async fn a_cloud_streams_sender_is_known_before_its_body_is_read() -> TestResult {
+    let (state, store, _buffer, _, oidc) = TelemetryState::in_memory();
+    store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
+    store.upsert_cloud_stream(CloudStreamConnection::gcp(
+        "gcp-1",
+        "proj-1",
+        "gcp-aud-key",
+        "push@proj.iam.gserviceaccount.com",
+    ));
+    oidc.register_token(
+        "good-oidc-jwt",
+        OidcClaims {
+            audience: "gcp-aud-key".to_string(),
+            email: "push@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    let app = secondary::router(state);
+
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &chunked_head(
+            "/aws-firehose/v1/metrics",
+            "x-amz-firehose-access-key: no-connections-key\r\n",
+        ),
+        b"",
+    )
+    .await?
+    .ok_or("a delivery with a wrong key waited for its body")?;
+    assert_eq!(status, 401);
+    assert_eq!(answer["errorMessage"], WRONG_STREAM_KEY_MESSAGE);
+
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &chunked_head(
+            "/telemetry/aws-firehose/v1/logs",
+            "x-amz-firehose-access-key: fh-secret\r\n",
+        ),
+        &vec![b'x'; FIREHOSE_MAX_WIRE_BYTES + 16 * 1024],
+    )
+    .await?
+    .ok_or("a delivery past 4 MiB was read on")?;
+    assert_eq!(status, 413);
+    assert_eq!(answer["errorMessage"], FIREHOSE_TOO_LARGE_MESSAGE);
+
+    for authorization in ["", "Authorization: Bearer not-a-token-of-any-key\r\n"] {
+        let (status, answer) = answer_with_the_rest_unsent(
+            app.clone(),
+            &chunked_head("/gcp-pubsub/v1/logs", authorization),
+            b"",
+        )
+        .await?
+        .ok_or("a push with no key waited for its body")?;
+        assert_eq!(status, 401, "{authorization}");
+        assert_eq!(answer["error"], PUBSUB_WRONG_KEY_MESSAGE);
+    }
+
+    let (status, answer) = answer_with_the_rest_unsent(
+        app,
+        &chunked_head(
+            "/telemetry/gcp-pubsub/v1/logs",
+            "Authorization: Bearer good-oidc-jwt\r\n",
+        ),
+        &vec![b'x'; PUBSUB_MAX_WIRE_BYTES + 16 * 1024],
+    )
+    .await?
+    .ok_or("a push past 1 MiB was read on")?;
+    assert_eq!(status, 413);
+    assert_eq!(answer["error"], PUBSUB_TOO_LARGE_MESSAGE);
+    Ok(())
+}
+
+/// A Fivetran delivery's body is read only to check the signature over it, of a delivery whose
+/// URL names a key that is there and that carries a signature (`verifyFivetranDelivery`): one
+/// whose URL names no key, or that carries no signature, is refused with its body unsent; a
+/// delivery signed with the key is read and taken.
+#[tokio::test]
+async fn a_fivetran_delivery_is_read_only_once_its_key_and_signature_are_there() -> TestResult {
+    const KEY_ID: &str = "6f1d4f62-8d6a-4b8e-9d8e-2f0f3c1b5a7e";
+    let (state, store, _buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        KEY_ID,
+        "proj-1",
+        "fivetran-webhook-secret",
+    ));
+    let app = secondary::router(state);
+    let refusal = "This delivery is not signed with the ingestion key the URL names. Set the Fivetran webhook's secret to the ingestion key whose ID is in the URL.";
+
+    for (path, extra) in [
+        (
+            "/fivetran/v1/webhook/0b8f2a8e-5c4d-4f6e-8a1b-3c2d1e0f9a8b".to_string(),
+            "x-fivetran-signature-256: 00\r\n",
+        ),
+        (format!("/fivetran/v1/webhook/{KEY_ID}"), ""),
+    ] {
+        let (status, answer) =
+            answer_with_the_rest_unsent(app.clone(), &chunked_head(&path, extra), b"")
+                .await?
+                .ok_or("a delivery naming no key, or unsigned, waited for its body")?;
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(answer["message"], refusal);
+    }
+
+    let delivery = br#"{"event":"sync_end","data":{"status":"SUCCESSFUL"}}"#;
+    let signature = hmac_sha256_hex(b"fivetran-webhook-secret", delivery);
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/telemetry/fivetran/v1/webhook/{KEY_ID}"))
+            .header("x-fivetran-signature-256", signature)
+            .body(Body::from(delivery.to_vec()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(serde_json::from_slice::<Value>(&body)?["accepted"], 1);
     Ok(())
 }
 

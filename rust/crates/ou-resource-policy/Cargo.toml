@@ -1,0 +1,21 @@
+[package]
+name = "ou-resource-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Pure policy: no I/O, no server crates. What OneUptime AI may run on an
+# infrastructure resource (a host, a container host, a hypervisor, a cluster,
+# a database, a cloud account), as Node's resource command policy decided it
+# (packages/Common/Utils/AiRemediation/Resource). The resource AI agent
+# (`oneuptime-agent`, built for Linux, macOS and Windows) enforces it before it
+# spawns anything, so it must build on every system the agent is published for.
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+# The fixtures the TypeScript policy wrote (Scripts/RustCodegen/GenerateResourcePolicyFixtures.js).
+serde_json.workspace = true

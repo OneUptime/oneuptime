@@ -383,3 +383,191 @@ async fn a_second_signal_while_signing_off_forces_the_runner_out(
     server.abort();
     Ok(())
 }
+
+/// The Runner's own binary in its one-step mode, as a global Runner starts it for each step.
+fn step_process_command() -> ou_runbook::js_step_process::StepProcessCommand {
+    ou_runbook::js_step_process::StepProcessCommand {
+        program: env!("CARGO_BIN_EXE_oneuptime-runner").into(),
+        args: vec![ou_runbook::js_step_process::RUN_JAVASCRIPT_STEP_FLAG.to_string()],
+        own_users: false,
+    }
+}
+
+/// A program standing in for the step's process: a shell running `script`.
+fn shell_step(script: &str) -> ou_runbook::js_step_process::StepProcessCommand {
+    ou_runbook::js_step_process::StepProcessCommand {
+        program: "/bin/sh".into(),
+        args: vec!["-c".to_string(), script.to_string()],
+        own_users: false,
+    }
+}
+
+/// A global Runner runs each JavaScript step in a process of its own (Node's
+/// `runJavaScriptInOwnProcess`): the step's script runs in the Runner's binary started for it,
+/// its HTTP goes through the Runner on the step's channel, and its result comes back as an own
+/// Runner's would; a project's own Runner runs the same step in its own process.
+#[tokio::test]
+async fn a_global_runners_javascript_step_runs_in_a_process_of_its_own(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_runbook::runner_runtime::{JsStepEvaluator, RunnerJsStepEvaluator};
+    let evaluator = ou_runbook::js_step_process::ProcessJsStepEvaluator::trusting_this_process(
+        step_process_command(),
+    );
+    let args = serde_json::json!({ "inputs": { "name": "world" } });
+    let script = "console.log('hello ' + args.inputs.name); return { answer: 42 };";
+    let ran = evaluator
+        .evaluate(script, &args, true, std::time::Duration::from_secs(10))
+        .await;
+    assert!(ran.success, "{:?}", ran.error_message);
+    assert_eq!(ran.output, "hello world\nReturn: {\n  \"answer\": 42\n}");
+
+    // What the script throws is the step's error, as in the Runner's own process.
+    let threw = evaluator
+        .evaluate(
+            "throw new Error('no such order');",
+            &args,
+            true,
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+    assert!(!threw.success);
+    assert_eq!(threw.error_message.as_deref(), Some("no such order"));
+
+    // Its HTTP is made by the Runner, through the guard a global Runner holds steps to: a
+    // private address is refused, and the step is told so in a global Runner's words, which
+    // only the Runner's side of the channel knows.
+    let refused = evaluator
+        .evaluate(
+            "await axios.get('http://10.0.0.1:9/');",
+            &args,
+            true,
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+    assert!(!refused.success);
+    let message = refused.error_message.unwrap_or_default();
+    assert!(
+        message.contains("Global Runners reach the internet only"),
+        "{message}"
+    );
+
+    // The Runner's evaluator: a global Runner's step in its own process, a project's own
+    // Runner's in the Runner's.
+    let runner = RunnerJsStepEvaluator::with_step_process(
+        ou_runbook::runner_runtime::process_trust_roots(),
+        step_process_command(),
+    );
+    for is_global_runner in [true, false] {
+        let ran = runner
+            .evaluate(
+                script,
+                &args,
+                is_global_runner,
+                std::time::Duration::from_secs(10),
+            )
+            .await;
+        assert!(ran.success, "{is_global_runner}: {:?}", ran.error_message);
+        assert!(ran.output.starts_with("hello world"));
+    }
+    Ok(())
+}
+
+/// The step's process has none of the Runner's environment - only a PATH, a language and the
+/// host settings Node passed through - and starts in `/` (`getSandboxEnvironment`).
+#[tokio::test]
+async fn a_steps_process_gets_none_of_the_runners_settings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let evaluator = ou_runbook::js_step_process::ProcessJsStepEvaluator::trusting_this_process(
+        shell_step(
+            r#"read request; printf '{"kind":"result","success":true,"output":"key=%s tz=%s lang=%s path=%s cwd=%s","errorMessage":null}\n' "$ONEUPTIME_SECRET" "$TZ" "$LANG" "$PATH" "$(pwd)""#,
+        ),
+    );
+    let runners_environment = std::collections::BTreeMap::from([
+        (
+            "ONEUPTIME_SECRET".to_string(),
+            "the-runners-key".to_string(),
+        ),
+        (
+            "ONEUPTIME_URL".to_string(),
+            "https://oneuptime.example".to_string(),
+        ),
+        ("TZ".to_string(), "Europe/Berlin".to_string()),
+        ("PATH".to_string(), "/opt/runner/bin".to_string()),
+    ]);
+    let ran = evaluator
+        .evaluate_from_environment(
+            "return 1;",
+            &serde_json::json!({}),
+            std::time::Duration::from_secs(10),
+            &runners_environment,
+        )
+        .await;
+    assert!(ran.success, "{:?}", ran.error_message);
+    assert_eq!(
+        ran.output,
+        format!(
+            "key= tz=Europe/Berlin lang=C.UTF-8 path={} cwd=/",
+            ou_runbook::js_step_process::DEFAULT_SANDBOX_PATH
+        )
+    );
+    Ok(())
+}
+
+/// A step's process is held to its deadline and to what it may send: one that runs past its
+/// time is stopped, one that writes anything but its channel's messages is stopped, one whose
+/// reply is larger than a result may be is stopped, and one that ends with no result is told
+/// so - each in Node's words.
+#[tokio::test]
+async fn a_steps_process_is_stopped_at_its_deadline_and_at_what_it_may_send(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_runbook::js_step_process::{
+        ProcessJsStepEvaluator, STEP_ENDED_WITHOUT_RESULT_MESSAGE,
+        STEP_HTTP_CHANNEL_MISUSED_MESSAGE, STEP_RAN_OUT_OF_TIME_MESSAGE,
+        STEP_REPLY_TOO_LARGE_MESSAGE,
+    };
+    let run = |script: &str| {
+        let evaluator = ProcessJsStepEvaluator::trusting_this_process(shell_step(script))
+            .with_deadline_grace(std::time::Duration::from_millis(500));
+        async move {
+            evaluator
+                .evaluate_from_environment(
+                    "return 1;",
+                    &serde_json::json!({}),
+                    std::time::Duration::from_millis(200),
+                    &std::collections::BTreeMap::new(),
+                )
+                .await
+        }
+    };
+    let started = std::time::Instant::now();
+    let slept = run("read request; sleep 30").await;
+    assert_eq!(
+        slept.error_message.as_deref(),
+        Some(STEP_RAN_OUT_OF_TIME_MESSAGE)
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+
+    let misused = run("read request; echo not-a-message").await;
+    assert_eq!(
+        misused.error_message.as_deref(),
+        Some(STEP_HTTP_CHANNEL_MISUSED_MESSAGE)
+    );
+
+    let too_large = run(
+        r#"read request; printf '{"kind":"result","success":true,"output":"'; head -c 1100000 /dev/zero | tr '\0' a; printf '","errorMessage":null}\n'"#,
+    )
+    .await;
+    assert_eq!(
+        too_large.error_message.as_deref(),
+        Some(STEP_REPLY_TOO_LARGE_MESSAGE)
+    );
+
+    let ended = run("read request; exit 3").await;
+    assert_eq!(
+        ended.error_message,
+        Some(format!(
+            "{STEP_ENDED_WITHOUT_RESULT_MESSAGE} (exit code 3)."
+        ))
+    );
+    Ok(())
+}
