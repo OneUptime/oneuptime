@@ -4379,7 +4379,7 @@ project's owners about its custom domains' certificates (#12983).
 {{- if .DatabaseMaxOpenConnections }}
 # Per-pod PostgreSQL pool ceiling. Resolved per service at the call site
 # (service override | deployment.databaseMaxOpenConnections | unset). Unset
-# falls back to the app's built-in default (20). Lower this to make a
+# falls back to the app's built-in default (50). Lower this to make a
 # connection-pooled / capped backend (e.g. pgbouncer in session mode, or a
 # managed DB) effective — see HelmChart/Docs/Postgres.md.
 - name: DATABASE_MAX_OPEN_CONNECTIONS

@@ -1915,7 +1915,7 @@ echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/Wit
 
 PostgreSQL が応答していても、OneUptime のクエリが失敗することがあります: OneUptime 自身のプールのすべての接続が遅いクエリやブロックされたクエリに占有されているため、各クエリは接続を待って失敗します。そのとき OneUptime のヘルスは、プールの外で独自の接続を一つ開き、PostgreSQL は応答しているがプールが満杯であると示します。PostgreSQL のロック待ちと長いトランザクションの検出結果が、妨げになっているセッションを示します: まずそれらを終了してください。確認の開始時にも終了時にも満杯で、クエリが待っていたプールは、クエリがまだ通っていても確認する価値があります。
 
-各コンテナーのプールは `DATABASE_MAX_OPEN_CONNECTIONS` 個の接続 (既定で 20) を持ちます。OneUptime にもっと必要な場合は、すべてのコンテナーのプールが収まるよう PostgreSQL の `max_connections` (`POSTGRES_MAX_CONNECTIONS`、既定で 500) の範囲内で、`config.env` でこれを引き上げてから、`npm start` を実行します。
+各コンテナーのプールは `DATABASE_MAX_OPEN_CONNECTIONS` 個の接続 (既定で 50) を持ちます。OneUptime にもっと必要な場合は、すべてのコンテナーのプールが収まるよう PostgreSQL の `max_connections` (`POSTGRES_MAX_CONNECTIONS`、既定で 500) の範囲内で、`config.env` でこれを引き上げてから、`npm start` を実行します。
 :::
 
 :::details PostgreSQL のディスクがいっぱいになりつつある

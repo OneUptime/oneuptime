@@ -1915,7 +1915,7 @@ Hvis det sker igen, så tjek, at autovacuum er slået til, for PostgreSQL og for
 
 PostgreSQL kan svare, mens OneUptimes forespørgsler fejler: hver forbindelse i OneUptimes egen pulje er optaget af langsomme eller blokerede forespørgsler, så hver forespørgsel venter på en og fejler. OneUptime-tilstand åbner så en forbindelse for sig selv uden for puljen og siger, at puljen er fuld, mens PostgreSQL svarer. Dens PostgreSQL-låseventetider og lange transaktioner nævner de sessioner, der står i vejen: afslut dem først. En pulje, der var fuld, da tjekket begyndte, og da det sluttede, med forespørgsler, der venter, er værd at se på, selv mens dens forespørgsler stadig kommer igennem.
 
-Hver containers pulje har `DATABASE_MAX_OPEN_CONNECTIONS` forbindelser, 20 som standard. Hvis OneUptime har brug for flere, så hæv den i `config.env` inden for PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 som standard) med plads til hver containers pulje, og kør derefter `npm start`.
+Hver containers pulje har `DATABASE_MAX_OPEN_CONNECTIONS` forbindelser, 50 som standard. Hvis OneUptime har brug for flere, så hæv den i `config.env` inden for PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`, 500 som standard) med plads til hver containers pulje, og kør derefter `npm start`.
 :::
 
 :::details PostgreSQL's disk er ved at blive fyldt

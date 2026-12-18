@@ -112,6 +112,17 @@ pub const BUILT_IN_TEAM_OWNERS_MESSAGE: &str =
 pub const TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE: &str =
     "This team should have at least 1 member who has accepted the invitation.";
 
+/// Refusal of an update that marks a membership not accepted (Node's
+/// `TeamMemberService.onBeforeUpdate`): leaving goes through the delete, which ends what the
+/// membership gave.
+pub const TEAM_MEMBER_LEAVE_THROUGH_DELETE_MESSAGE: &str =
+    "An accepted team membership must be removed through the leave flow.";
+
+/// Refusal of an update that accepts somebody else's invitation (Node's
+/// `TeamMemberService.onBeforeUpdate`).
+pub const TEAM_MEMBER_ONLY_INVITEE_ACCEPTS_MESSAGE: &str =
+    "Only the person invited can accept an invitation to a team.";
+
 /// Refusal when mutating teams while SCIM Push Groups manages the project.
 pub const SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE: &str =
     "Cannot create teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
@@ -1206,13 +1217,30 @@ impl ModelHooks for ProjectHooks {
 
     /// Announces `SignInRulesChanged` / `ProjectBlockChanged` so cached project
     /// standing (`PgAuthResolver`) immediately reflects `requireSsoForLogin`,
-    /// `requireSsoWithSsoProviderId`, and `isBlocked` updates.
+    /// `requireSsoWithSsoProviderId`, and `isBlocked` updates. A project's
+    /// ingestion budgets, or whether it publishes its usage as metrics, apply at
+    /// once to this server's ingest, and within a minute on every other's
+    /// (`clearProjectCache`, `forgetProject`).
     async fn on_update_success(
         &self,
         _ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        let data = &on_update.update_by.data;
+        let budgets_changed = ou_telemetry::PROJECT_BUDGET_COLUMNS
+            .iter()
+            .any(|column| data.contains_key(*column));
+        let usage_metrics_changed = data.contains_key("publishTelemetryUsageMetrics");
+        for id in updated_ids {
+            let project_id = id.to_string();
+            if budgets_changed {
+                ou_telemetry::forget_project_budgets(&project_id);
+            } else if usage_metrics_changed {
+                ou_telemetry::forget_project_attribution(&project_id);
+            }
+        }
+
         let sign_in_changed = on_update.update_by.data.contains_key("requireSsoForLogin")
             || on_update
                 .update_by
@@ -2927,10 +2955,17 @@ impl ModelHooks for TeamMemberHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let became_accepted =
-            update_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+        // What the write sets the flag to, read as the write binds it.
+        let accepts = update_by
+            .data
+            .get("hasAcceptedInvitation")
+            .and_then(ou_db_pg::query::written_boolean);
+        if !update_by.props.is_root && !update_by.props.is_master_admin {
+            check_acceptance_change(ctx, &mut update_by, accepts).await?;
+        }
+        let became_accepted = accepts == Some(true);
         let affects_permissions = update_by.data.contains_key("hasAcceptedInvitation")
             || update_by.data.contains_key("teamId")
             || update_by.data.contains_key("team");
@@ -3193,6 +3228,52 @@ impl ModelHooks for TeamMemberHooks {
     ) -> Result<(), DbError> {
         self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
+}
+
+/// Node's `TeamMemberService.onBeforeUpdate`, for a caller who is neither OneUptime itself nor a
+/// master admin. A membership is left through its delete, which takes away what it gave - its
+/// notification settings, its on-call places, calendar feeds and cached permissions - and a
+/// write that marks it not accepted would skip all of that: refused, whether it was accepted or
+/// not. And an invitation is accepted by the person invited alone, as an accepted membership is
+/// created only for oneself: the inviter's permission to change memberships, and `CurrentUser`
+/// on the column, which every signed-in person holds, would otherwise let anyone pull somebody
+/// into the project, and into whatever its teams grant, without them ever agreeing. The rows
+/// the acceptance writes are read as the caller may write them, and the update held to them.
+async fn check_acceptance_change(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+    accepts: Option<bool>,
+) -> Result<(), DbError> {
+    if accepts == Some(false) {
+        return Err(DbError::NotAuthorized(
+            TEAM_MEMBER_LEAVE_THROUGH_DELETE_MESSAGE.to_string(),
+        ));
+    }
+    if accepts != Some(true) && !update_by.data.contains_key("invitationAcceptedAt") {
+        return Ok(());
+    }
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("userId".to_string(), Value::Bool(true)),
+    ]);
+    let memberships = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    let caller = update_by.props.user_id.as_deref();
+    let accepts_for_another = memberships.iter().any(|membership| {
+        let invited = membership.get("userId").and_then(relation_id::read);
+        !matches!(
+            (caller, invited.as_deref()),
+            (Some(caller), Some(invited)) if caller.eq_ignore_ascii_case(invited)
+        )
+    });
+    if accepts_for_another {
+        return Err(DbError::NotAuthorized(
+            TEAM_MEMBER_ONLY_INVITEE_ACCEPTS_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Returns true when `project_id` has an active `ProjectSCIM` row with `enablePushGroups = true`.
