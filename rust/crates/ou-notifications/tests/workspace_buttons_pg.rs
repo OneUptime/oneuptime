@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use ou_db_pg::workspace_messaging::{
     WorkspaceButton, WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks,
@@ -27,7 +27,12 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// Every request the workspaces got, as (method, body).
 type Requests = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// A Slack and a Mattermost in one server, which take every message.
+/// The Mattermost team the project is connected to, and its "on-call" channel.
+const MATTERMOST_TEAM: &str = "teamteamteamteamteamteam01";
+const MATTERMOST_CHANNEL: &str = "oncalloncalloncalloncall01";
+
+/// A Slack and a Mattermost in one server, which take every message; each has a channel called
+/// "on-call".
 async fn start_workspaces() -> TestResult<(String, Requests)> {
     let requests: Requests = Arc::new(Mutex::new(Vec::new()));
     async fn slack(
@@ -38,15 +43,26 @@ async fn start_workspaces() -> TestResult<(String, Requests)> {
         let said =
             serde_json::from_slice(&body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&body)));
         requests.lock().push((method, said));
-        Json(json!({ "ok": true, "ts": "1700000000.000100" }))
+        Json(json!({
+            "ok": true,
+            "ts": "1700000000.000100",
+            "channels": [{ "id": "C_ON_CALL", "name": "on-call" }],
+        }))
+    }
+    async fn mattermost_channel(Path((team, name)): Path<(String, String)>) -> Json<Value> {
+        Json(json!({ "id": MATTERMOST_CHANNEL, "name": name, "team_id": team, "type": "O" }))
     }
     async fn mattermost(State(requests): State<Requests>, Json(said): Json<Value>) -> Json<Value> {
         requests.lock().push(("posts".to_string(), said));
-        Json(json!({ "id": "post1" }))
+        Json(json!({ "id": "postpostpostpostpostpost01" }))
     }
     let app = Router::new()
         .route("/api/{method}", post(slack))
         .route("/api/v4/posts", post(mattermost))
+        .route(
+            "/api/v4/teams/{team}/channels/name/{name}",
+            get(mattermost_channel),
+        )
         .with_state(Arc::clone(&requests));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -109,8 +125,9 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
         },
     ));
 
-    // A project connected to Slack and Mattermost, with a policy that posts to a channel of
-    // each.
+    // A project connected to Slack (with its bot's user, which posting as the bot needs) and
+    // Mattermost, with a policy whose rules post to the "on-call" channel of each, named as the
+    // Dashboard saves them.
     let (project, policy) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
@@ -127,10 +144,12 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
     .bind(project)
     .execute(&pool)
     .await?;
-    let mattermost_token = json!({ "serverUrl": url, "accessToken": "mm-token" }).to_string();
-    for (workspace, token, channel) in [
-        ("Slack", "xoxb-acme", "C_ON_CALL"),
-        ("Mattermost", mattermost_token.as_str(), "on-call"),
+    let mattermost_token =
+        json!({ "serverUrl": url, "accessToken": "mm-token", "teamId": MATTERMOST_TEAM })
+            .to_string();
+    for (workspace, token, misc) in [
+        ("Slack", "xoxb-acme", json!({ "botUserId": "U_ONEUPTIME" })),
+        ("Mattermost", mattermost_token.as_str(), json!({})),
     ] {
         add(
             &service,
@@ -140,7 +159,7 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
                 "workspaceType": workspace,
                 "workspaceProjectId": "T_ACME",
                 "authToken": token,
-                "miscData": {},
+                "miscData": misc,
             }),
         )
         .await?;
@@ -152,7 +171,7 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
         .bind(Uuid::new_v4())
         .bind(project)
         .bind(workspace)
-        .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelIds": [channel] }))
+        .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "on-call" }))
         .execute(&pool)
         .await?;
     }

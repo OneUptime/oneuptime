@@ -21,14 +21,24 @@ use crate::cloud_reads::resource_sync::{
 };
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
+use crate::device_management::check_ins::{record_connection_reads, ReadConnection, ReadWent};
+use crate::device_management::device::Provider;
+use crate::device_management::runner::{FleetOutcome, FleetReader};
+use crate::device_management::settings;
+use crate::device_management::sync::Owner;
+use crate::device_management::transport::Guarded;
 use crate::live_clients::{
-    test_device_management_connection, LiveCloudConnectionClient, LiveControllerProber,
-    CLOUD_CONNECTION_READ_QUEUE, DEVICE_MANAGEMENT_READ_QUEUE, NETWORK_CONTROLLER_READ_QUEUE,
-    WORKER_QUEUE_NAME,
+    connection_read_job, LiveCloudConnectionClient, CLOUD_CONNECTION_READ_QUEUE,
+    DEVICE_MANAGEMENT_READ_QUEUE, NETWORK_CONTROLLER_READ_QUEUE, WORKER_QUEUE_NAME,
 };
-use crate::state::{CloudConnectionClient, ControllerProber};
+use crate::network_controller::runner::{
+    is_telemetry_allowed, ControllerReader, ReadOutcome, DEFAULT_READ_INTERVAL,
+};
+use crate::state::CloudConnectionClient;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, Utc};
+use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -38,7 +48,7 @@ use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -106,8 +116,10 @@ fn iso(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Sweeps due enabled connections for `table` and queues named `<job_name>` jobs onto `"Worker"`,
-/// advancing `nextPullAt` to each connection's own interval WITHOUT faking `lastPulledAt`.
+/// Claims the enabled connections of `table` whose read is due and queues a `job_name` job for
+/// each (`DueConnectionReads.claimAndQueue`): `nextPullAt` moves one of the connection's own
+/// intervals on, and nothing says the connection was read. One another server is claiming is
+/// left to it, and one whose job could not be queued is due again at once.
 pub async fn enqueue_due_connection_reads(
     pool: &PgPool,
     table: &str,
@@ -122,7 +134,7 @@ pub async fn enqueue_due_connection_reads(
     }
 
     let select_sql = format!(
-        r#"SELECT "_id", "projectId", "provider", "config"
+        r#"SELECT "_id", "projectId", "provider", "config", "nextPullAt"
            FROM "{table}"
            WHERE "deletedAt" IS NULL
              AND "isEnabled" = TRUE
@@ -131,15 +143,20 @@ pub async fn enqueue_due_connection_reads(
            ORDER BY "_id" ASC
            LIMIT $3"#
     );
-    let update_sql = format!(
-        r#"UPDATE "{table}"
-           SET "nextPullAt" = $2
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    let claim_sql = format!(
+        r#"UPDATE "{table}" SET "nextPullAt" = $2
+           WHERE "_id" IN (
+             SELECT "_id" FROM "{table}"
+             WHERE "_id" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
+               AND ("nextPullAt" IS NULL OR "nextPullAt" <= $3)
+             FOR NO KEY UPDATE SKIP LOCKED
+           )"#
     );
+    let release_sql =
+        format!(r#"UPDATE "{table}" SET "nextPullAt" = $3 WHERE "_id" = $1 AND "nextPullAt" = $2"#);
 
     let mut cursor = Uuid::nil();
     let mut queued = 0u64;
-    let minute_bucket = now.timestamp() / 60;
 
     loop {
         let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
@@ -159,36 +176,33 @@ pub async fn enqueue_due_connection_reads(
             let project_id: Uuid = row.try_get("projectId")?;
             let provider: String = row.try_get("provider").unwrap_or_default();
             let config: Option<Value> = row.try_get("config").unwrap_or(None);
+            let previous: Option<DateTime<Utc>> = row.try_get("nextPullAt")?;
 
             let interval_min =
                 configured_read_interval_minutes(&provider, config.as_ref(), default_interval_min);
-            let next_pull_at = now + ChronoDuration::minutes(interval_min);
-
-            sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
+            // As the database keeps it, so the release finds it.
+            let claimed_until = (now + ChronoDuration::minutes(interval_min)).trunc_subsecs(3);
+            let claimed = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
                 .bind(id)
-                .bind(next_pull_at)
+                .bind(claimed_until)
+                .bind(now)
                 .execute(pool)
-                .await?;
+                .await?
+                .rows_affected();
+            if claimed == 0 {
+                continue;
+            }
 
-            let mut job = EnqueueJob::new(
-                WORKER_QUEUE_NAME,
-                json!({
-                    "jobName": job_name,
-                    "data": {
-                        "connectionId": id.to_string(),
-                        id_field: id.to_string(),
-                        "projectId": project_id.to_string(),
-                    },
-                }),
-            );
-            job.idempotency_key = Some(format!(
-                "{}:{}:{}",
-                job_name.to_ascii_lowercase(),
-                id,
-                minute_bucket
-            ));
+            let job =
+                connection_read_job(job_name, id_field, &id.to_string(), &project_id.to_string());
             if let Err(err) = queue.enqueue(&job).await {
                 tracing::warn!("Could not enqueue {job_name} for {id}: {err}");
+                sqlx::query(sqlx::AssertSqlSafe(release_sql.as_str()))
+                    .bind(id)
+                    .bind(claimed_until)
+                    .bind(previous)
+                    .execute(pool)
+                    .await?;
                 continue;
             }
             queued += 1;
@@ -993,244 +1007,75 @@ async fn record_failed_read(
     Ok(())
 }
 
-/// Reads a single `NetworkControllerConnection` (Meraki) and records truthful read status.
-pub async fn read_single_controller_connection(
+/// Claims the device management connections whose read is due and queues their jobs, and
+/// records for each how long since it was last read (`DeviceManagementScheduler`'s
+/// `enqueueDueConnections`): so the alert of a connection nothing can read any more still
+/// rises. One that was never scheduled has nothing due of it yet.
+pub async fn enqueue_due_fleet_reads(
     pool: &PgPool,
-    connection_id: Uuid,
-    encryption_secret: &str,
-    meraki_base_url_override: Option<&str>,
+    clickhouse: Option<&ClickHouseClient>,
+    env: &EnvSource,
     now: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "projectId", "provider", "config", "isEnabled"
-           FROM "NetworkControllerConnection"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(connection_id)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(row) = row else {
-        return Ok(false);
-    };
-    let is_enabled: bool = row.try_get("isEnabled").unwrap_or(false);
-    if !is_enabled {
-        return Ok(false);
-    }
-    let project_id: Uuid = row.try_get("projectId")?;
-    let provider: String = row.try_get("provider").unwrap_or_default();
-    let config: Option<Value> = row.try_get("config").unwrap_or(None);
-    let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 15);
-
-    let prober = match meraki_base_url_override {
-        Some(base) => LiveControllerProber::with_meraki_base_url(pool.clone(), base)
-            .with_encryption_secrets(encryption_secret, None),
-        None => {
-            LiveControllerProber::new(pool.clone()).with_encryption_secrets(encryption_secret, None)
-        }
-    };
-    let payload = json!({
-        "connectionId": connection_id.to_string(),
-        "_projectId": project_id.to_string(),
-        "_encryptionSecret": encryption_secret,
-    });
-    let outcome = match prober.test_connection(&payload).await {
-        Ok(val) => val,
-        Err(err) => json!({
-            "provider": provider,
-            "status": "fail",
-            "failureKind": "unavailable",
-            "message": err.to_string(),
-            "durationMs": 0,
-        }),
-    };
-
-    let status = outcome
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("fail");
-    let failure_kind = outcome.get("failureKind").and_then(Value::as_str);
-    let message = outcome
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("Network controller read failed.");
-    let duration_ms = outcome
-        .get("durationMs")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let next_pull = next_pull_after_outcome(now, interval_min, status, failure_kind);
-
-    if matches!(status, "pass" | "warn") {
-        let summary = json!({
-            "status": if status == "warn" { "partial" } else { "ok" },
-            "finishedAt": iso(now),
-            "durationMs": duration_ms,
-            "networkCount": outcome.get("networkCount").cloned().unwrap_or_else(|| json!(0)),
-            "applianceCount": outcome.get("applianceCount").cloned().unwrap_or_else(|| json!(0)),
-            "warnings": if status == "warn" { json!([message]) } else { json!([]) },
-        });
-        sqlx::query(
-            r#"UPDATE "NetworkControllerConnection"
-               SET "lastPulledAt" = $2,
-                   "lastSuccessfulPullAt" = $2,
-                   "lastError" = NULL,
-                   "lastPullResult" = $3,
-                   "nextPullAt" = $4,
-                   "updatedAt" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(connection_id)
-        .bind(now)
-        .bind(summary)
-        .bind(next_pull)
-        .execute(pool)
-        .await?;
-    } else {
-        let summary = json!({
-            "status": "failed",
-            "failureKind": failure_kind.unwrap_or("unavailable"),
-            "message": message,
-            "finishedAt": iso(now),
-            "durationMs": duration_ms,
-            "warnings": [],
-        });
-        sqlx::query(
-            r#"UPDATE "NetworkControllerConnection"
-               SET "lastPulledAt" = $2,
-                   "lastError" = $3,
-                   "lastPullResult" = $4,
-                   "nextPullAt" = $5,
-                   "updatedAt" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(connection_id)
-        .bind(now)
-        .bind(message)
-        .bind(summary)
-        .bind(next_pull)
-        .execute(pool)
-        .await?;
-    }
-    Ok(true)
-}
-
-/// Reads a single `DeviceManagementConnection` (Esper/Intune/Workspace ONE/SOTI) and records
-/// truthful read status.
-pub async fn read_single_mdm_connection(
-    pool: &PgPool,
-    connection_id: Uuid,
-    encryption_secret: &str,
-    base_url_override: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "projectId", "provider", "config", "isEnabled"
+) -> Result<u64, sqlx::Error> {
+    let due = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "provider", "config", "createdAt",
+             "lastSuccessfulPullAt", "lastError"
            FROM "DeviceManagementConnection"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+           WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE
+             AND "nextPullAt" IS NOT NULL AND "nextPullAt" <= $1"#,
     )
-    .bind(connection_id)
-    .fetch_optional(pool)
+    .bind(now)
+    .fetch_all(pool)
     .await?;
-
-    let Some(row) = row else {
-        return Ok(false);
-    };
-    let is_enabled: bool = row.try_get("isEnabled").unwrap_or(false);
-    if !is_enabled {
-        return Ok(false);
-    }
-    let project_id: Uuid = row.try_get("projectId")?;
-    let provider: String = row.try_get("provider").unwrap_or_default();
-    let config: Option<Value> = row.try_get("config").unwrap_or(None);
-    let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 15);
-
-    let payload = json!({ "connectionId": connection_id.to_string() });
-    let outcome = match test_device_management_connection(
-        Some(pool),
-        &project_id.to_string(),
-        &payload,
-        Some(encryption_secret),
-        None,
-        base_url_override,
+    let queued = enqueue_due_connection_reads(
+        pool,
+        "DeviceManagementConnection",
+        MDM_READ_ONE_JOB,
+        "deviceManagementConnectionId",
+        settings::DEFAULT_READ_INTERVAL,
+        now,
     )
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => json!({
-            "provider": provider,
-            "status": "fail",
-            "failureKind": "unavailable",
-            "message": err.to_string(),
-            "durationMs": 0,
-        }),
-    };
-
-    let status = outcome
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("fail");
-    let failure_kind = outcome.get("failureKind").and_then(Value::as_str);
-    let message = outcome
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("Device management read failed.");
-    let duration_ms = outcome
-        .get("durationMs")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let next_pull = next_pull_after_outcome(now, interval_min, status, failure_kind);
-
-    if matches!(status, "pass" | "warn") {
-        let summary = json!({
-            "status": "ok",
-            "finishedAt": iso(now),
-            "durationMs": duration_ms,
-            "deviceCount": outcome.get("deviceCount").cloned().unwrap_or_else(|| json!(0)),
-            "warnings": [],
-        });
-        sqlx::query(
-            r#"UPDATE "DeviceManagementConnection"
-               SET "lastPulledAt" = $2,
-                   "lastSuccessfulPullAt" = $2,
-                   "lastError" = NULL,
-                   "lastPullResult" = $3,
-                   "nextPullAt" = $4,
-                   "updatedAt" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(connection_id)
-        .bind(now)
-        .bind(summary)
-        .bind(next_pull)
-        .execute(pool)
-        .await?;
-    } else {
-        let summary = json!({
-            "status": "failed",
-            "failureKind": failure_kind.unwrap_or("unavailable"),
-            "message": message,
-            "finishedAt": iso(now),
-            "durationMs": duration_ms,
-            "warnings": [],
-        });
-        sqlx::query(
-            r#"UPDATE "DeviceManagementConnection"
-               SET "lastPulledAt" = $2,
-                   "lastError" = $3,
-                   "lastPullResult" = $4,
-                   "nextPullAt" = $5,
-                   "updatedAt" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(connection_id)
-        .bind(now)
-        .bind(message)
-        .bind(summary)
-        .bind(next_pull)
-        .execute(pool)
-        .await?;
+    .await?;
+    let mut allowed: HashMap<Uuid, bool> = HashMap::new();
+    let mut reads = Vec::new();
+    for row in &due {
+        let project_id: Uuid = row.try_get("projectId")?;
+        let is_allowed = match allowed.get(&project_id) {
+            Some(is_allowed) => *is_allowed,
+            None => {
+                let is_allowed = is_telemetry_allowed(pool, env, project_id).await?;
+                allowed.insert(project_id, is_allowed);
+                is_allowed
+            }
+        };
+        if !is_allowed {
+            continue;
+        }
+        let config: Option<Value> = row.try_get("config")?;
+        let provider: String = row.try_get("provider")?;
+        let connection = ReadConnection {
+            owner: Owner {
+                project_id,
+                connection_id: row.try_get("_id")?,
+            },
+            name: row.try_get("name")?,
+            provider: Provider::read(&provider),
+            interval_minutes: settings::read_interval(config.as_ref()),
+            created_at: row.try_get("createdAt")?,
+            last_successful_read_at: row.try_get("lastSuccessfulPullAt")?,
+        };
+        reads.push((connection, ReadWent::Due(row.try_get("lastError")?)));
     }
-    Ok(true)
+    let recorded = match clickhouse {
+        Some(clickhouse) => record_connection_reads(pool, clickhouse, &reads, now).await,
+        None => Err("this server has no telemetry store.".to_string()),
+    };
+    if let Err(error) = recorded {
+        tracing::error!(
+            "Device management connections due for a read: how long since each last read could not be recorded for their alerts: {error}"
+        );
+    }
+    Ok(queued)
 }
 
 /// Sweeps enabled Azure streaming connections (`LOWER("provider") = 'azure'`,
@@ -1409,7 +1254,7 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                     "NetworkControllerConnection",
                     CONTROLLER_READ_ONE_JOB,
                     "networkControllerConnectionId",
-                    15,
+                    DEFAULT_READ_INTERVAL,
                     now,
                 )
                 .await
@@ -1429,22 +1274,32 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                             .to_string(),
                     });
                 };
-                let ran =
-                    read_single_controller_connection(&self.deps.pool, cid, enc_secret, None, now)
-                        .await
-                        .map_err(failed)?;
-                Ok(JobExecutionResult {
-                    records_processed: u64::from(ran),
-                    summary: format!("Processed NetworkControllerConnection:Read for {cid}."),
+                let reader = ControllerReader {
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    env: &self.deps.env,
+                    meraki: None,
+                };
+                Ok(match reader.run(cid, now).await.map_err(failed)? {
+                    ReadOutcome::Skipped => JobExecutionResult {
+                        records_processed: 0,
+                        summary: format!("Skipped NetworkControllerConnection:Read for {cid}."),
+                    },
+                    ReadOutcome::Ran(summary) => JobExecutionResult {
+                        records_processed: summary.rows_written,
+                        summary: format!(
+                            "Read network controller connection {cid}: {}, {} row(s) of traffic stored.",
+                            summary.status.as_str(),
+                            summary.rows_written
+                        ),
+                    },
                 })
             }
             MDM_READ_DUE_JOB => {
-                let n = enqueue_due_connection_reads(
+                let n = enqueue_due_fleet_reads(
                     &self.deps.pool,
-                    "DeviceManagementConnection",
-                    MDM_READ_ONE_JOB,
-                    "deviceManagementConnectionId",
-                    15,
+                    self.deps.clickhouse.as_ref(),
+                    &self.deps.env,
                     now,
                 )
                 .await
@@ -1463,12 +1318,34 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                             .to_string(),
                     });
                 };
-                let ran = read_single_mdm_connection(&self.deps.pool, cid, enc_secret, None, now)
-                    .await
-                    .map_err(failed)?;
-                Ok(JobExecutionResult {
-                    records_processed: u64::from(ran),
-                    summary: format!("Processed DeviceManagementConnection:Read for {cid}."),
+                // `shouldBlockPrivateAddresses`: always on OneUptime Cloud.
+                let blocks_private_addresses = self.deps.billing_enabled
+                    || self.deps.env.parse_switch(
+                        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+                        false,
+                        false,
+                        &mut Vec::new(),
+                    );
+                let reader = FleetReader {
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    env: &self.deps.env,
+                    transport: Arc::new(Guarded::new(blocks_private_addresses)),
+                    longest_pause: None,
+                };
+                Ok(match reader.run(cid, now).await.map_err(failed)? {
+                    FleetOutcome::Skipped => JobExecutionResult {
+                        records_processed: 0,
+                        summary: format!("Skipped DeviceManagementConnection:Read for {cid}."),
+                    },
+                    FleetOutcome::Ran(summary) => JobExecutionResult {
+                        records_processed: summary.device_count,
+                        summary: format!(
+                            "Read device management connection {cid}: {}, {} device(s).",
+                            summary.status.as_str(),
+                            summary.device_count
+                        ),
+                    },
                 })
             }
             EVENT_HUBS_READ_DUE_JOB => {

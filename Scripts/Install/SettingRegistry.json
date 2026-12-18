@@ -519,7 +519,7 @@
     {"name":"CLOUD_APP_RETENTION_DAYS","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"CLOUD_INSTANCE_STALE_MINUTES","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
-    {"name":"CLOUD_RESOURCE_AUTO_CREATE_BUDGET","group":"features","type":"integer","default":"5000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"CLOUD_RESOURCE_AUTO_CREATE_BUDGET","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DOCKER_INVENTORY_STALE_MINUTES","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DOCKER_SWARM_INVENTORY_STALE_MINUTES","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"FORM_CNAME_RECORD","group":"features","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},

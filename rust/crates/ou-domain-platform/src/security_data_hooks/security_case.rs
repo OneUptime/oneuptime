@@ -488,42 +488,6 @@ impl SecurityCaseHooks {
     }
 }
 
-/// Builds initial pending step results from a playbook's `steps` JSON array.
-pub(crate) fn build_initial_step_results(steps: &[Value]) -> Vec<Value> {
-    steps
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let step_id = step
-                .get("id")
-                .or_else(|| step.get("stepId"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("step-{}", idx + 1));
-            let title = step
-                .get("title")
-                .or_else(|| step.get("name"))
-                .or_else(|| step.get("action"))
-                .and_then(Value::as_str)
-                .unwrap_or("Playbook Step")
-                .to_string();
-            let action = step
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            json!({
-                "stepId": step_id,
-                "stepIndex": idx,
-                "title": title,
-                "action": action,
-                "status": "Pending",
-                "targets": [],
-            })
-        })
-        .collect()
-}
-
 #[async_trait]
 impl ModelHooks for SecurityCaseHooks {
     async fn on_before_create(

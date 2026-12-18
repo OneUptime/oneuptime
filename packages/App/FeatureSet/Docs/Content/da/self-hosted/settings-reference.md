@@ -621,7 +621,7 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `CLOUD_APP_RETENTION_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | The live cloud resources a cloud connection's reads may add to a project on their own; archived ones do not count. 0 adds none. | a whole number, 0 or more | `5000` |  | npm start / helm upgrade |
+| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_SWARM_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `FORM_CNAME_RECORD` |  | text |  |  | npm start / helm upgrade |

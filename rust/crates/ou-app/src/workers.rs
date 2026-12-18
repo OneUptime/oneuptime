@@ -369,6 +369,7 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
+    ou_domain_security::register_executors(&mut executors, &deps);
     register_wave4_executors(
         &mut executors,
         pool.clone(),

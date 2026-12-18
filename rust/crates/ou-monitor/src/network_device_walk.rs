@@ -7,7 +7,8 @@
 //! 4. CAS out-of-order `NetworkDevice` inventory, `systemInfo`, `entityInfo`, LLDP/CDP,
 //!    and accurate `interfacesUp`/`interfacesDown` sync (skipping `monitoringMethod == 'Monitor'`)
 //! 5. `NetworkInterface` upsert + unmonitored interface pruning before metrics & evaluation
-//! 6. `NetworkEndpoint` upsert + uplink filtering + CAS ARP MAC learning
+//! 6. The discovered devices its tables show (`ou_domain_core::network_endpoints`) and the
+//!    MACs its ARP table teaches (`ou_domain_core::network_mac_learning`)
 //! 7. ClickHouse `MetricItemV3` write (`save_walk_metrics`)
 //! 8. Monitor fan-out with top-level `isOnline`, `responseTimeInMs`, `isTimeout`.
 
@@ -21,10 +22,13 @@ use crate::snmp_tables::{
     materialize_table_snapshots, merge_table_snapshots, resolve_effective_tables,
 };
 use crate::snmp_transceivers::merge_transceiver_snapshot;
-use crate::snmp_trap_routing::{canonicalize_ip_or_host, find_monitors_for_network_device};
+use crate::snmp_trap_routing::find_monitors_for_network_device;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
+use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
+use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -171,9 +175,6 @@ pub async fn process_network_device_poll(
     let project_id: Uuid = dev_row.try_get("projectId")?;
     let device_name: String = dev_row
         .try_get::<Option<String>, _>("name")?
-        .unwrap_or_default();
-    let device_hostname: String = dev_row
-        .try_get::<Option<String>, _>("hostname")?
         .unwrap_or_default();
     let site_id: Option<Uuid> = dev_row.try_get("siteId")?;
     let prev_walk_log: Option<Value> = dev_row.try_get("lastWalkLog")?;
@@ -471,23 +472,51 @@ pub async fn process_network_device_poll(
 
         if cas.rows_affected() > 0 {
             result.inventory_updated = true;
+            // What the device answered is what its maker is worked out of.
+            if last_snmp_seen_at.is_some() {
+                if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
+                    tracing::error!(
+                        "The maker of network device {device_id} was not worked out again after its poll: {err}"
+                    );
+                }
+            }
 
-            // 5. NetworkEndpoint upsert & CAS ARP MAC learning.
-            if let Some(snmp_ref) = snmp {
-                let effective_lldp = lldp_neighbors.as_ref().or(prev_lldp.as_ref());
-                let effective_cdp = cdp_neighbors.as_ref().or(prev_cdp.as_ref());
-                result.endpoints_upserted = upsert_network_endpoints_and_learn_mac(
-                    pool,
-                    project_id,
-                    device_id,
-                    &device_hostname,
-                    site_id,
-                    snmp_ref,
-                    effective_lldp,
-                    effective_cdp,
-                    received_at,
-                )
-                .await;
+            // 5. What is plugged into the device, and the MACs its ARP table teaches: only when
+            // the walk read either table. A protocol whose neighbours it could not read has
+            // the stored ones stand in.
+            let walked_endpoints = snmp.filter(|snmp| {
+                snmp.get("fdbEntries").is_some_and(Value::is_array)
+                    || snmp.get("arpEntries").is_some_and(Value::is_array)
+            });
+            if let Some(snmp_ref) = walked_endpoints {
+                let seen = read_walk(Walk {
+                    snmp: snmp_ref,
+                    lldp: lldp_neighbors.as_ref().or(prev_lldp.as_ref()),
+                    cdp: cdp_neighbors.as_ref().or(prev_cdp.as_ref()),
+                });
+                match write_walk(pool, project_id, device_id, site_id, &seen, received_at).await {
+                    Ok(counts) => result.endpoints_upserted = counts.written,
+                    Err(err) => tracing::error!(
+                        "Failed to update the discovered devices from the walk of network device {device_id}: {err}"
+                    ),
+                }
+                let bindings: Vec<(String, String)> = seen
+                    .addresses
+                    .iter()
+                    .map(|(mac, seen)| (mac.clone(), seen.address.clone()))
+                    .collect();
+                let reader = Reader::NetworkDevice {
+                    id: device_id,
+                    name: device_name.clone(),
+                };
+                if let Err(err) =
+                    learn_from_bindings(pool, project_id, site_id, &bindings, &reader, received_at)
+                        .await
+                {
+                    tracing::error!(
+                        "Failed to learn device MAC addresses from the ARP table of network device {device_id}: {err}"
+                    );
+                }
             }
         } else {
             result.skipped_out_of_order = true;
@@ -766,284 +795,6 @@ async fn upsert_network_interfaces(
     }
 
     (upserted, unmonitored)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn upsert_network_endpoints_and_learn_mac(
-    pool: &PgPool,
-    project_id: Uuid,
-    device_id: Uuid,
-    device_hostname: &str,
-    site_id: Option<Uuid>,
-    snmp: &Value,
-    lldp: Option<&Value>,
-    cdp: Option<&Value>,
-    received_at: DateTime<Utc>,
-) -> usize {
-    let arp_entries = snmp
-        .get("arpEntries")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let fdb_entries = snmp
-        .get("fdbEntries")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    if arp_entries.is_empty() && fdb_entries.is_empty() {
-        return 0;
-    }
-
-    // Build own MAC set + interface name map + LLDP/CDP uplink index set.
-    let mut own_macs: HashSet<String> = HashSet::new();
-    let mut iface_names: HashMap<i32, String> = HashMap::new();
-    if let Some(ifaces) = snmp.get("interfaces").and_then(Value::as_array) {
-        for iface in ifaces {
-            if let Some(idx) = iface_index(iface) {
-                if let Some(n) = iface.get("name").and_then(Value::as_str) {
-                    iface_names.insert(idx, n.to_string());
-                }
-            }
-            if let Some(mac) = iface
-                .get("macAddress")
-                .and_then(Value::as_str)
-                .and_then(normalize_mac)
-            {
-                own_macs.insert(mac);
-            }
-        }
-    }
-
-    let mut uplink_indexes: HashSet<i32> = HashSet::new();
-    let mut uplink_names: HashSet<String> = HashSet::new();
-    if let Some(arr) = lldp.and_then(Value::as_array) {
-        for n in arr {
-            if let Some(p) = n
-                .get("localPortNum")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                uplink_indexes.insert(p);
-            }
-            if let Some(pn) = n.get("localPortName").and_then(Value::as_str) {
-                uplink_names.insert(pn.to_ascii_lowercase());
-            }
-        }
-    }
-    if let Some(arr) = cdp.and_then(Value::as_array) {
-        for n in arr {
-            if let Some(p) = n
-                .get("localInterfaceIndex")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                uplink_indexes.insert(p);
-            }
-            if let Some(pn) = n.get("localInterfaceName").and_then(Value::as_str) {
-                uplink_names.insert(pn.to_ascii_lowercase());
-            }
-        }
-    }
-
-    // Map MAC -> IP from ARP + learn MAC for matching NetworkDevice hostnames in project.
-    let mut ip_by_mac: HashMap<String, String> = HashMap::new();
-    let mut mac_by_ip: HashMap<String, String> = HashMap::new();
-    for arp in arp_entries {
-        let Some(mac) = arp
-            .get("macAddress")
-            .and_then(Value::as_str)
-            .and_then(normalize_mac)
-        else {
-            continue;
-        };
-        let ip =
-            canonicalize_ip_or_host(arp.get("ipAddress").and_then(Value::as_str).unwrap_or(""));
-        if !ip.is_empty() {
-            ip_by_mac.entry(mac.clone()).or_insert_with(|| ip.clone());
-            mac_by_ip.entry(ip).or_insert(mac);
-        }
-    }
-
-    // CAS ARP MAC learning onto project NetworkDevices (`WHERE macAddress IS NULL OR isMacAddressLearned = TRUE`).
-    let device_canon = canonicalize_ip_or_host(device_hostname);
-    for (ip, mac) in &mac_by_ip {
-        if *ip == device_canon {
-            continue;
-        }
-        let _ = sqlx::query(
-            r#"UPDATE "NetworkDevice"
-               SET "macAddress" = $3,
-                   "isMacAddressLearned" = TRUE,
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND LOWER(TRIM("hostname")) = LOWER($2)
-                 AND ("macAddress" IS NULL OR "isMacAddressLearned" = TRUE)"#,
-        )
-        .bind(project_id)
-        .bind(ip)
-        .bind(mac)
-        .execute(pool)
-        .await;
-    }
-
-    // Upsert non-uplink, non-self FDB endpoints (plus ARP-only endpoints when FDB empty).
-    let mut seen_macs: HashSet<String> = HashSet::new();
-    let mut upserted = 0usize;
-
-    for fdb in fdb_entries {
-        let Some(mac) = fdb
-            .get("macAddress")
-            .and_then(Value::as_str)
-            .and_then(normalize_mac)
-        else {
-            continue;
-        };
-        if own_macs.contains(&mac) || !seen_macs.insert(mac.clone()) {
-            continue;
-        }
-        let if_idx = fdb
-            .get("interfaceIndex")
-            .or_else(|| fdb.get("bridgePort"))
-            .and_then(Value::as_i64)
-            .and_then(|v| i32::try_from(v).ok());
-        if let Some(idx) = if_idx {
-            if uplink_indexes.contains(&idx) {
-                continue;
-            }
-            if let Some(name) = iface_names.get(&idx) {
-                if uplink_names.contains(&name.to_ascii_lowercase()) {
-                    continue;
-                }
-            }
-        }
-        let port_name = if_idx.and_then(|idx| iface_names.get(&idx).cloned());
-        let vlan_id = fdb
-            .get("vlanId")
-            .and_then(Value::as_i64)
-            .and_then(|v| i32::try_from(v).ok());
-        let ip = ip_by_mac.get(&mac).cloned();
-        if upsert_one_endpoint(
-            pool,
-            project_id,
-            &mac,
-            ip.as_deref(),
-            Some(device_id),
-            if_idx,
-            port_name.as_deref(),
-            vlan_id,
-            site_id,
-            "fdb",
-            received_at,
-        )
-        .await
-        {
-            upserted += 1;
-        }
-    }
-
-    for (mac, ip) in &ip_by_mac {
-        if own_macs.contains(mac) || !seen_macs.insert(mac.clone()) {
-            continue;
-        }
-        if upsert_one_endpoint(
-            pool,
-            project_id,
-            mac,
-            Some(ip.as_str()),
-            Some(device_id),
-            None,
-            None,
-            None,
-            site_id,
-            "arp",
-            received_at,
-        )
-        .await
-        {
-            upserted += 1;
-        }
-    }
-
-    upserted
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn upsert_one_endpoint(
-    pool: &PgPool,
-    project_id: Uuid,
-    mac: &str,
-    ip: Option<&str>,
-    device_id: Option<Uuid>,
-    interface_index: Option<i32>,
-    port_name: Option<&str>,
-    vlan_id: Option<i32>,
-    site_id: Option<Uuid>,
-    source: &str,
-    seen_at: DateTime<Utc>,
-) -> bool {
-    let existing_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "NetworkEndpoint"
-           WHERE "projectId" = $1 AND LOWER("macAddress") = LOWER($2) AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(mac)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let res = if let Some(eid) = existing_id {
-        sqlx::query(
-            r#"UPDATE "NetworkEndpoint"
-               SET "ipAddress" = COALESCE($2, "ipAddress"),
-                   "attachedNetworkDeviceId" = COALESCE($3, "attachedNetworkDeviceId"),
-                   "attachedInterfaceIndex" = COALESCE($4, "attachedInterfaceIndex"),
-                   "attachedPortName" = COALESCE($5, "attachedPortName"),
-                   "vlanId" = COALESCE($6, "vlanId"),
-                   "siteId" = COALESCE($7, "siteId"),
-                   "attachmentSource" = $8,
-                   "lastSeenAt" = $9,
-                   "attachmentSeenAt" = $9,
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1"#,
-        )
-        .bind(eid)
-        .bind(ip)
-        .bind(device_id)
-        .bind(interface_index)
-        .bind(port_name)
-        .bind(vlan_id)
-        .bind(site_id)
-        .bind(source)
-        .bind(seen_at)
-        .execute(pool)
-        .await
-    } else {
-        sqlx::query(
-            r#"INSERT INTO "NetworkEndpoint"
-               ("_id", "version", "projectId", "macAddress", "ipAddress", "attachedNetworkDeviceId",
-                "attachedInterfaceIndex", "attachedPortName", "vlanId", "siteId",
-                "attachmentSource", "firstSeenAt", "lastSeenAt", "attachmentSeenAt",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $11, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(mac)
-        .bind(ip)
-        .bind(device_id)
-        .bind(interface_index)
-        .bind(port_name)
-        .bind(vlan_id)
-        .bind(site_id)
-        .bind(source)
-        .bind(seen_at)
-        .execute(pool)
-        .await
-    };
-    res.is_ok()
 }
 
 /// Builds ClickHouse `MetricItemV3` points (`primaryEntityType = "NetworkDevice"`) for one

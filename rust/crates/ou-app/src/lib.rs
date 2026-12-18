@@ -60,6 +60,7 @@ pub mod realtime;
 pub mod receiving;
 pub mod remediation_jobs;
 pub mod rule_runs;
+pub mod savings_code_tasks;
 pub mod telemetry_import;
 mod trial_features;
 pub mod workers;

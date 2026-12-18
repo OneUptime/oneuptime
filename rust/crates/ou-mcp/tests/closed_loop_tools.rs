@@ -22,14 +22,16 @@ use ou_base_api::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
 use ou_mcp::catalog::McpToolFailure;
 use ou_mcp::closed_loop_tools::{
-    LIST_AI_INSIGHTS_TOOL_NAME, LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
-    READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME,
+    CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME, LIST_AI_INSIGHTS_TOOL_NAME,
+    LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME, READ_ONLY_CONNECTION_REFUSAL,
+    RECORD_DEPLOYMENT_TOOL_NAME,
 };
 use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
@@ -354,16 +356,16 @@ fn mcp(pool: &PgPool, client: ClickHouseClient) -> Result<Mcp, Box<dyn std::erro
     })
 }
 
-/// Calls `record_deployment` with `arguments` over `/mcp` as `api_key`: whether it failed, and
-/// what it said.
-async fn record(
+/// Calls `tool` with `arguments` over `/mcp` as `api_key`: whether it failed, and what it said.
+async fn call_tool(
     app: &Router,
     api_key: &str,
+    tool: &str,
     arguments: Value,
 ) -> Result<(bool, Value), Box<dyn std::error::Error>> {
     let body = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": RECORD_DEPLOYMENT_TOOL_NAME, "arguments": arguments }
+        "params": { "name": tool, "arguments": arguments }
     });
     let request = Request::builder()
         .method(Method::POST)
@@ -383,18 +385,25 @@ async fn record(
     ))
 }
 
-/// Calls `record_deployment` as a client signed in to project A with `token`.
-async fn record_signed_in(
+/// Calls `record_deployment` with `arguments` over `/mcp` as `api_key`.
+async fn record(
+    app: &Router,
+    api_key: &str,
+    arguments: Value,
+) -> Result<(bool, Value), Box<dyn std::error::Error>> {
+    call_tool(app, api_key, RECORD_DEPLOYMENT_TOOL_NAME, arguments).await
+}
+
+/// Calls `tool` with `arguments` as `user_id`, a client signed in to project A with `token`,
+/// which may write when `can_write` says so.
+async fn call_signed_in(
     backend: &PgMcpBackend,
-    token: &str,
-    can_write: bool,
-    user_id: &str,
+    tool: &str,
+    (token, can_write, user_id): (&str, bool, &str),
     arguments: Value,
 ) -> Result<Result<Value, McpToolFailure>, Box<dyn std::error::Error>> {
     let catalog = McpCatalog::build_from_schema_ir();
-    let tool = catalog
-        .find_tool(RECORD_DEPLOYMENT_TOOL_NAME)
-        .ok_or(RECORD_DEPLOYMENT_TOOL_NAME)?;
+    let descriptor = catalog.find_tool(tool).ok_or(tool)?;
     let ctx = ToolExecutionContext {
         project_id: Some(PROJECT_A.to_string()),
         user_id: Some(user_id.to_string()),
@@ -405,7 +414,7 @@ async fn record_signed_in(
     };
     let arguments = arguments.as_object().cloned().unwrap_or_default();
     Ok(backend
-        .execute_tool_reporting_status(&catalog, tool, &arguments, &ctx)
+        .execute_tool_reporting_status(&catalog, descriptor, &arguments, &ctx)
         .await)
 }
 
@@ -733,10 +742,15 @@ async fn a_caller_or_arguments_node_refused_record_nothing() -> TestResult {
             "You are no longer a member of the project this MCP client is connected to.",
         ),
     ] {
-        let failure = record_signed_in(&mcp.backend, token, can_write, user, change.clone())
-            .await?
-            .err()
-            .ok_or("a caller that may not record a change recorded one")?;
+        let failure = call_signed_in(
+            &mcp.backend,
+            RECORD_DEPLOYMENT_TOOL_NAME,
+            (token, can_write, user),
+            change.clone(),
+        )
+        .await?
+        .err()
+        .ok_or("a caller that may not record a change recorded one")?;
         assert_eq!(failure.status_code, Some(status), "{failure:?}");
         assert_eq!(failure.message, error);
         assert_eq!(failure.details, None);
@@ -745,9 +759,14 @@ async fn a_caller_or_arguments_node_refused_record_nothing() -> TestResult {
     assert!(change_events(&client, BLOCKED_PROJECT).await?.is_empty());
 
     // Its member, signed in with read and write access, records it as itself.
-    let recorded = record_signed_in(&mcp.backend, WRITER_TOKEN, true, USER, change)
-        .await?
-        .map_err(|failure| failure.message)?;
+    let recorded = call_signed_in(
+        &mcp.backend,
+        RECORD_DEPLOYMENT_TOOL_NAME,
+        (WRITER_TOKEN, true, USER),
+        change,
+    )
+    .await?
+    .map_err(|failure| failure.message)?;
     assert_eq!(recorded["title"], json!("Rolled back checkout"));
     assert_eq!(recorded["eventType"], json!("rollback"));
     let rows = change_events(&client, PROJECT_A).await?;
@@ -949,32 +968,13 @@ async fn ai_run(
     Ok(id)
 }
 
-/// Calls `list_ai_insights` over `/mcp` as `api_key`: whether it failed, and what it said.
+/// Calls `list_ai_insights` over `/mcp` as `api_key`.
 async fn list_insights(
     app: &Router,
     api_key: &str,
     arguments: Value,
 ) -> Result<(bool, Value), Box<dyn std::error::Error>> {
-    let body = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": LIST_AI_INSIGHTS_TOOL_NAME, "arguments": arguments }
-    });
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json")
-        .header(HEADER_X_API_KEY, api_key)
-        .body(Body::from(body.to_string()))?;
-    let response = app.clone().oneshot(request).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await?.to_bytes();
-    let answer: Value = serde_json::from_slice(&bytes)?;
-    let result = &answer["result"];
-    Ok((
-        result["isError"].as_bool().unwrap_or(false),
-        result["structuredContent"].clone(),
-    ))
+    call_tool(app, api_key, LIST_AI_INSIGHTS_TOOL_NAME, arguments).await
 }
 
 /// The titles of the insights an answer lists, in order.
@@ -1085,21 +1085,9 @@ async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_
     assert_eq!(titles(&read_only), ["Checkout exceptions spiked"]);
 
     // The person whose chat triaged one reads it too, counted.
-    let catalog = McpCatalog::build_from_schema_ir();
-    let tool = catalog
-        .find_tool(LIST_AI_INSIGHTS_TOOL_NAME)
-        .ok_or(LIST_AI_INSIGHTS_TOOL_NAME)?;
-    let signed_in = ToolExecutionContext {
-        project_id: Some(PROJECT_A.to_string()),
-        user_id: Some(USER.to_string()),
-        is_oauth: true,
-        delegation_token: Some(READ_ONLY_TOKEN.to_string()),
-        can_write: false,
-        ..ToolExecutionContext::default()
-    };
-    let theirs = backend
-        .execute_tool_reporting_status(&catalog, tool, &serde_json::Map::new(), &signed_in)
-        .await
+    let signed_in = (READ_ONLY_TOKEN, false, USER);
+    let theirs = call_signed_in(&backend, LIST_AI_INSIGHTS_TOOL_NAME, signed_in, json!({}))
+        .await?
         .map_err(|failure| format!("{failure:?}"))?;
     assert_eq!(
         titles(&theirs),
@@ -1196,33 +1184,19 @@ async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_
 // `list_auto_remediation_suggestions`
 // ============================================================================
 
-/// Calls `list_auto_remediation_suggestions` over `/mcp` as `api_key`: whether it failed, and
-/// what it said.
+/// Calls `list_auto_remediation_suggestions` over `/mcp` as `api_key`.
 async fn list_suggestions(
     app: &Router,
     api_key: &str,
     arguments: Value,
 ) -> Result<(bool, Value), Box<dyn std::error::Error>> {
-    let body = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME, "arguments": arguments }
-    });
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri("/mcp")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json")
-        .header(HEADER_X_API_KEY, api_key)
-        .body(Body::from(body.to_string()))?;
-    let response = app.clone().oneshot(request).await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await?.to_bytes();
-    let answer: Value = serde_json::from_slice(&bytes)?;
-    let result = &answer["result"];
-    Ok((
-        result["isError"].as_bool().unwrap_or(false),
-        result["structuredContent"].clone(),
-    ))
+    call_tool(
+        app,
+        api_key,
+        LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+        arguments,
+    )
+    .await
 }
 
 /// The ids of the suggestions an answer lists, in order.
@@ -1461,32 +1435,19 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
     );
 
     // The person named on the private incident sees its suggestion, and their chat's.
-    let catalog = McpCatalog::build_from_schema_ir();
-    let tool = catalog
-        .find_tool(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME)
-        .ok_or(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME)?;
-    let signed_in = ToolExecutionContext {
-        project_id: Some(PROJECT_A.to_string()),
-        user_id: Some(USER.to_string()),
-        is_oauth: true,
-        delegation_token: Some(READ_ONLY_TOKEN.to_string()),
-        can_write: false,
-        ..ToolExecutionContext::default()
-    };
-    let theirs = backend
-        .execute_tool_reporting_status(&catalog, tool, &serde_json::Map::new(), &signed_in)
-        .await
+    let signed_in = (READ_ONLY_TOKEN, false, USER);
+    let tool = LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME;
+    let theirs = call_signed_in(&backend, tool, signed_in, json!({}))
+        .await?
         .map_err(|failure| format!("{failure:?}"))?;
     assert_eq!(
         suggestion_ids(&theirs),
         [from_chat.as_str(), &on_alert, &on_private, &on_public],
         "{theirs}"
     );
-    let about_private =
-        serde_json::Map::from_iter([("incidentId".to_owned(), json!(private_incident))]);
-    let one = backend
-        .execute_tool_reporting_status(&catalog, tool, &about_private, &signed_in)
-        .await
+    let about_private = json!({ "incidentId": private_incident });
+    let one = call_signed_in(&backend, tool, signed_in, about_private)
+        .await?
         .map_err(|failure| format!("{failure:?}"))?;
     assert_eq!(suggestion_ids(&one), [on_private.as_str()], "{one}");
     assert_eq!(
@@ -1556,5 +1517,228 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
         assert!(failed, "{answer}");
         assert!(answer.get("suggestions").is_none(), "{answer}");
     }
+    Ok(())
+}
+
+// ============================================================================
+// `confirm_or_dismiss_insight`
+// ============================================================================
+
+/// Calls `confirm_or_dismiss_insight` over `/mcp` as `api_key`.
+async fn judge(
+    app: &Router,
+    api_key: &str,
+    arguments: Value,
+) -> Result<(bool, Value), Box<dyn std::error::Error>> {
+    call_tool(
+        app,
+        api_key,
+        CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME,
+        arguments,
+    )
+    .await
+}
+
+/// An insight's verdict, whom it names, whether it is dated, and the insight's status, as
+/// stored.
+type StoredVerdict = (Option<String>, Option<Uuid>, bool, String);
+
+async fn verdict_of(pool: &PgPool, id: &str) -> Result<StoredVerdict, Box<dyn std::error::Error>> {
+    let (verdict, by, at, status): (Option<String>, Option<Uuid>, Option<DateTime<Utc>>, String) =
+        sqlx::query_as(
+            r#"SELECT "humanVerdict", "humanVerdictByUserId", "humanVerdictAt", "status"
+               FROM "AIInsight" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(id)?)
+        .fetch_one(pool)
+        .await?;
+    Ok((verdict, by, at.is_some(), status))
+}
+
+#[tokio::test]
+async fn a_verdict_is_given_on_an_insight_the_caller_may_read_and_on_no_other() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    member(&pool).await?;
+    let chat = ai_run(&pool, "Chat", Some(USER)).await?;
+    let spike = insight(&pool, PROJECT_A, "Checkout exceptions spiked", 1, json!({})).await?;
+    let from_chat = insight(
+        &pool,
+        PROJECT_A,
+        "Cart latency regressed",
+        1,
+        json!({ "triageAiRunId": chat }),
+    )
+    .await?;
+    let billing = insight(&pool, PROJECT_B, "Billing exceptions spiked", 1, json!({})).await?;
+    let Mcp { app, backend, keys } = mcp(&pool, client)?;
+
+    // An API key confirms one: the verdict is kept and dated, names no person, and the insight
+    // stays open.
+    let (failed, confirmed) = judge(
+        &app,
+        &keys.writer_a,
+        json!({ "insightId": spike, "verdict": " confirmed " }),
+    )
+    .await?;
+    assert!(!failed, "{confirmed}");
+    assert_eq!(
+        confirmed,
+        json!({
+            "success": true, "tool": CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME, "insightId": spike,
+            "verdict": "Confirmed", "status": "Detected",
+            "citation": {
+                "label": format!("AI Insight Confirmed: {spike}"),
+                "url": format!("{DASHBOARD}/{PROJECT_A}/ai/insights/{spike}"),
+            },
+        })
+    );
+    assert_eq!(
+        verdict_of(&pool, &spike).await?,
+        (
+            Some("Confirmed".to_owned()),
+            None,
+            true,
+            "Detected".to_owned()
+        )
+    );
+    // Dismissing closes it; confirming it again reopens it, where an insight with no AI fix
+    // opens.
+    let (_, dismissed) = judge(
+        &app,
+        &keys.writer_a,
+        json!({ "insightId": spike, "verdict": "Dismissed" }),
+    )
+    .await?;
+    assert_eq!(dismissed["status"], json!("Dismissed"));
+    assert_eq!(verdict_of(&pool, &spike).await?.3, "Dismissed");
+    let (_, reopened) = judge(
+        &app,
+        &keys.writer_a,
+        json!({ "insightId": spike, "verdict": "Confirmed" }),
+    )
+    .await?;
+    assert_eq!(reopened["status"], json!("ActionRequired"));
+    assert_eq!(verdict_of(&pool, &spike).await?.3, "ActionRequired");
+
+    // A person signed in with write access is named on the verdict they give, on the insight
+    // their own chat triaged; a read-only connection gives none.
+    let tool = CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME;
+    let dismiss_theirs = json!({ "insightId": from_chat, "verdict": "Dismissed" });
+    let read_only = (READ_ONLY_TOKEN, false, USER);
+    let refused = call_signed_in(&backend, tool, read_only, dismiss_theirs.clone())
+        .await?
+        .err()
+        .ok_or("a read-only connection gave a verdict")?;
+    assert_eq!(refused.status_code, Some(403), "{refused:?}");
+    assert_eq!(refused.message, READ_ONLY_CONNECTION_REFUSAL);
+    assert_eq!(verdict_of(&pool, &from_chat).await?.0, None);
+    let writer = (WRITER_TOKEN, true, USER);
+    let answer = call_signed_in(&backend, tool, writer, dismiss_theirs)
+        .await?
+        .map_err(|failure| format!("{failure:?}"))?;
+    assert_eq!(answer["status"], json!("Dismissed"), "{answer}");
+    assert_eq!(
+        verdict_of(&pool, &from_chat).await?,
+        (
+            Some("Dismissed".to_owned()),
+            Some(Uuid::parse_str(USER)?),
+            true,
+            "Dismissed".to_owned()
+        )
+    );
+
+    // The insight a person's chat triaged is not the API key's to judge, nor is another
+    // project's: neither is found, and each is left as it was.
+    let theirs_before = verdict_of(&pool, &from_chat).await?;
+    let billing_before = verdict_of(&pool, &billing).await?;
+    for id in [&from_chat, &billing] {
+        let (failed, answer) = judge(
+            &app,
+            &keys.writer_a,
+            json!({ "insightId": id, "verdict": "Confirmed" }),
+        )
+        .await?;
+        assert!(failed, "{answer}");
+        assert_eq!(answer["statusCode"], json!(404), "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!("AI Insight not found (or you do not have access to it).")
+        );
+    }
+    assert_eq!(verdict_of(&pool, &from_chat).await?, theirs_before);
+    assert_eq!(verdict_of(&pool, &billing).await?, billing_before);
+
+    // What Node refused, refused in its words.
+    for (arguments, error) in [
+        (
+            json!({ "insightId": spike }),
+            "verdict is required and must be \"Confirmed\" or \"Dismissed\".",
+        ),
+        (
+            json!({ "insightId": spike, "verdict": "Maybe" }),
+            "Invalid 'verdict': \"Maybe\". Expected one of: Confirmed, Dismissed.",
+        ),
+        (
+            json!({ "verdict": "Confirmed" }),
+            "'insightId' is required.",
+        ),
+        (
+            json!({ "insightId": spike, "verdict": "Confirmed", "note": "real" }),
+            "Unexpected argument(s) for 'confirm_or_dismiss_insight': note.",
+        ),
+    ] {
+        let (failed, answer) = judge(&app, &keys.writer_a, arguments.clone()).await?;
+        assert!(failed, "{arguments}: {answer}");
+        assert_eq!(answer["statusCode"], json!(400), "{arguments}: {answer}");
+        assert_eq!(answer["error"], json!(error), "{arguments}: {answer}");
+    }
+    // A read-only key, a key of a blocked project and the Master API Key give no verdict, each
+    // told why as Node told it; nor does a Viewer, whose permissions do not read insights.
+    let stored = verdict_of(&pool, &spike).await?;
+    let dismiss = json!({ "insightId": spike, "verdict": "Dismissed" });
+    for (key, status, error) in [
+        (&keys.read_only_a, 403, READ_ONLY_CONNECTION_REFUSAL),
+        (&keys.blocked_project, 403, "This project has been blocked."),
+        (&keys.master, 401, "Invalid API Key."),
+    ] {
+        let (failed, answer) = judge(&app, key, dismiss.clone()).await?;
+        assert!(failed, "{answer}");
+        assert_eq!(
+            answer,
+            json!({
+                "success": false, "tool": CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME, "error": error,
+                "statusCode": status, "suggestion": suggestion_for_status(status, false),
+            })
+        );
+    }
+    let (failed, viewer) = judge(&app, &keys.viewer_a, dismiss.clone()).await?;
+    assert!(failed, "{viewer}");
+    assert_eq!(viewer["statusCode"], json!(403), "{viewer}");
+    assert_eq!(verdict_of(&pool, &spike).await?, stored);
+
+    // While AI Insights is off on this server, nobody gives one.
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let off =
+        backend
+            .clone()
+            .with_server_products(ServerProducts::new(service, "Incidents", false));
+    let refused = call_signed_in(&off, tool, writer, dismiss)
+        .await?
+        .err()
+        .ok_or("a verdict was given while AI Insights is off")?;
+    assert_eq!(refused.status_code, Some(403), "{refused:?}");
+    assert!(
+        refused
+            .message
+            .starts_with("AI Insights is switched off on this server."),
+        "{}",
+        refused.message
+    );
+    assert_eq!(verdict_of(&pool, &spike).await?, stored);
     Ok(())
 }
