@@ -3385,6 +3385,8 @@ async fn deliver_event_to_subscribers(
                             status_page_id: Some(page.id),
                             status_page_announcement_id: payload.announcement_id,
                             project_call_sms_config_id: page.call_sms_config_id,
+                            // The page's own SMS config or the server's, never the project's default.
+                            is_to_status_page_subscriber: true,
                             ..NotificationAbout::default()
                         };
 

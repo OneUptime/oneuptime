@@ -41,6 +41,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
+use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
@@ -50,7 +51,8 @@ use serde_json::Value;
 use crate::backup_api::build_pg_backup_router;
 use crate::billing::StripeBillingProvider;
 use crate::billing_hooks::{
-    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, VercelHookAccess,
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+    MarketplacePlanChanges, VercelHookAccess,
 };
 use crate::caller::EeAuth;
 use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
@@ -769,7 +771,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
                             Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
                             None => Arc::new(LocalCacheBackend::new(64)),
                         },
-                    );
+                    )
+                    // A resource's status page is made as one made in the Dashboard is.
+                    .with_records(context.database.service());
                     build_pg_cloud_marketplace_api_router(
                         Arc::clone(&marketplace_state),
                         auth.clone(),
@@ -833,6 +837,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
     ) -> Option<Arc<dyn BillingProvider>> {
         self.update_billing_hook_runtime(context.env, context.datastores);
         self.stripe_for(context.env, context.datastores)
+    }
+
+    fn project_billing_hooks(&self) -> Option<Arc<dyn CoreProjectBillingHooks>> {
+        Some(Arc::new(MarketplacePlanChanges::new(Arc::clone(
+            &self.billing_hook_runtime,
+        ))))
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {

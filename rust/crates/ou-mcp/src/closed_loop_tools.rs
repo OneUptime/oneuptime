@@ -66,6 +66,7 @@ use crate::catalog::{
     ToolAnnotations, ToolExecutionContext,
 };
 use crate::telemetry_tools::credential_headers;
+use crate::workflow_runs::{McpWorkflowRuns, WorkflowRunAsk};
 
 pub use crate::caller::READ_ONLY_CONNECTION_REFUSAL;
 
@@ -162,6 +163,7 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
             | START_CODE_TASK_TOOL_NAME
             | GET_AI_OUTCOMES_TOOL_NAME
             | TRIGGER_RUNBOOK_TOOL_NAME
+            | TRIGGER_WORKFLOW_TOOL_NAME
     )
 }
 
@@ -319,6 +321,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         required_permissions: Vec::new(),
         readable_columns: Vec::new(),
         is_analytics: false,
+    }, McpToolDescriptor {
+        name: TRIGGER_WORKFLOW_TOOL_NAME.to_owned(),
+        description: "Schedule an immediate Workflow execution in this project with optional trigger data and dry-run mode.".to_owned(),
+        input_schema: trigger_workflow_input_schema(),
+        // `writeToolAnnotations({ openWorld: true })`.
+        annotations: ToolAnnotations {
+            title: "Trigger Workflow".to_owned(),
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: true,
+        },
+        access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
     }]
 }
 
@@ -379,6 +400,9 @@ pub(crate) struct ClosedLoopTools<'a> {
     /// AI Results' readers, which `get_ai_outcomes` reads through; none on a server that does
     /// not serve AI Results.
     pub(crate) ai_outcomes: Option<&'a dyn McpAiOutcomes>,
+    /// The workflow service's way of starting a run by hand, which `trigger_workflow` starts
+    /// one through; none on a server that does not run workflows.
+    pub(crate) workflow_runs: Option<&'a dyn McpWorkflowRuns>,
 }
 
 impl ClosedLoopTools<'_> {
@@ -403,6 +427,7 @@ impl ClosedLoopTools<'_> {
             START_CODE_TASK_TOOL_NAME => Some(self.start_code_task(ctx, arguments).await),
             GET_AI_OUTCOMES_TOOL_NAME => Some(self.get_ai_outcomes(ctx, arguments).await),
             TRIGGER_RUNBOOK_TOOL_NAME => Some(self.trigger_runbook(ctx, arguments).await),
+            TRIGGER_WORKFLOW_TOOL_NAME => Some(self.trigger_workflow(ctx, arguments).await),
             _ => None,
         }
     }
@@ -2464,6 +2489,119 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
+// trigger_workflow (`handleTriggerWorkflow`)
+// ============================================================================
+
+/// `trigger_workflow`.
+pub const TRIGGER_WORKFLOW_TOOL_NAME: &str = "trigger_workflow";
+
+/// The arguments `trigger_workflow` takes (`additionalProperties: false`).
+const TRIGGER_WORKFLOW_ARGUMENTS: [&str; 4] = [
+    "workflowId",
+    "data",
+    "isDryRun",
+    "failOnUnresolvedReferences",
+];
+
+fn trigger_workflow_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "workflowId": { "type": "string", "description": "Workflow UUID." },
+            "data": {
+                "type": "object",
+                "description": "Trigger payload values.",
+                "additionalProperties": true,
+            },
+            "isDryRun": { "type": "boolean", "description": "Dry run without writes." },
+            "failOnUnresolvedReferences": {
+                "type": "boolean",
+                "description": "Fail on unresolved refs.",
+            },
+        },
+        "required": ["workflowId"],
+        "additionalProperties": false,
+    })
+}
+
+impl ClosedLoopTools<'_> {
+    /// `trigger_workflow` (`handleTriggerWorkflow`): queues a run of one of the caller's
+    /// project's workflows, as **Run Workflow** does, through the workflow service as the
+    /// caller - which holds it to what Node held it to: the permission to run workflows, the
+    /// workflow's project, what it runs as, its labels and owned scope
+    /// (`WorkflowRunAccess.assertMayRunWorkflow`), and the record a record trigger is named by,
+    /// looked up as the caller (`resolveRunRecordValues`).
+    async fn trigger_workflow(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            TRIGGER_WORKFLOW_TOOL_NAME,
+            &TRIGGER_WORKFLOW_ARGUMENTS,
+            arguments,
+        )?;
+        let (Some(auth), Some(workflow_runs)) = (self.auth, self.workflow_runs) else {
+            return Err(McpToolFailure::from(not_run_message(
+                TRIGGER_WORKFLOW_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, FAMILY).await?;
+        if let Some(products) = self.products {
+            if let Some(off) = products.first_off(&[ProductKey::Workflows]).await {
+                return Err(refusal(403, product_off_message(off)));
+            }
+        }
+        let workflow_id = read_required_uuid(arguments, "workflowId")?;
+        // `data`, when given, is a JSON object: null, a list and anything else are refused.
+        let data = match arguments.get("data") {
+            None => json!({}),
+            Some(Value::Object(data)) => Value::Object(data.clone()),
+            Some(_) => return Err(refusal(400, "'data' must be a JSON object.")),
+        };
+        let is_dry_run = arguments.get("isDryRun") == Some(&Value::Bool(true));
+        let fail_on_unresolved_references =
+            arguments.get("failOnUnresolvedReferences") == Some(&Value::Bool(true));
+
+        workflow_runs
+            .start_run(
+                &caller.props,
+                WorkflowRunAsk {
+                    workflow_id,
+                    data,
+                    is_dry_run,
+                    fail_on_unresolved_references,
+                },
+            )
+            .await
+            .map_err(|refused| redacted_refusal(refused.status, &refused.message))?;
+
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!("Workflow scheduled: {workflow_id}")),
+        )]);
+        if let Some(url) = dashboard_url(
+            self.dashboard_base_url,
+            &caller.project_id,
+            &format!(
+                "workflows/{}",
+                encode_uri_component(&workflow_id.to_string())
+            ),
+        ) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        Ok(json!({
+            "success": true,
+            "tool": TRIGGER_WORKFLOW_TOOL_NAME,
+            "workflowId": workflow_id.to_string(),
+            "status": "Scheduled",
+            "isDryRun": is_dry_run,
+            "citation": Value::Object(citation),
+        }))
+    }
+}
+
+// ============================================================================
 // Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
 // ============================================================================
 
@@ -2821,7 +2959,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 8] = [
+        let tools: [(&str, Value, &[&str]); 9] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -2862,6 +3000,11 @@ mod tests {
                 trigger_runbook_input_schema(),
                 &TRIGGER_RUNBOOK_ARGUMENTS,
             ),
+            (
+                TRIGGER_WORKFLOW_TOOL_NAME,
+                trigger_workflow_input_schema(),
+                &TRIGGER_WORKFLOW_ARGUMENTS,
+            ),
         ];
         for (tool, schema, arguments) in tools {
             let mut named: Vec<&str> = schema["properties"]
@@ -2879,7 +3022,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 8);
+        assert_eq!(listed.len(), 9);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
     }
 
