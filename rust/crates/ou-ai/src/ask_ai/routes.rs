@@ -27,6 +27,7 @@ use crate::governance::AI_DISABLED_MESSAGE;
 use crate::llm::is_js_white_space;
 use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
 
+use super::actions::{decisions_of, pending_action_ids, PermissionMode};
 use super::page_context::{collapse_white_space, is_uuid_text, utf16_prefix, RequestedPageContext};
 use super::prompt::{requested_reader_language, requested_timezone};
 use super::store::{AskAiStore, RunEvent};
@@ -34,7 +35,8 @@ use super::test_page::{
     is_test_page_of_offer, kind_of, offer_on_card, sent_of, with_test_page_sent,
 };
 use super::tools::offered_tool_names;
-use super::turn::{spawn_turn, TurnDeps, TurnRequest, TERMINAL_EVENT_SEQUENCE};
+use super::turn::{spawn_resume, spawn_turn, TurnDeps, TurnRequest, TERMINAL_EVENT_SEQUENCE};
+use crate::service::ProjectLlm;
 
 /// The longest question a person may ask (`MAX_USER_MESSAGE_LENGTH`).
 pub const MAX_USER_MESSAGE_LENGTH: usize = 8_000;
@@ -49,11 +51,6 @@ pub const STOPPED_BY_USER_TEXT: &str = "Stopped by user.";
 /// The permission modes a conversation can be in (`AIChatPermissionMode`), the default first.
 const PERMISSION_MODES: [&str; 3] = ["AskForApproval", "AutoRun", "ReadOnly"];
 
-/// What `respond-to-approval` answers when an answer written before this server does wait for
-/// an approval: this server runs no action that needs one.
-pub(crate) const APPROVALS_NOT_SERVED: &str =
-    "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.";
-
 /// Ask AI without the server's PostgreSQL database, which a server always has.
 const NEEDS_POSTGRES: &str =
     "Ask AI needs this server's PostgreSQL database, and this server was started without it.";
@@ -65,6 +62,19 @@ pub(crate) const NEEDS_AI_SERVICE: &str =
 /// A bad request, in Node's words.
 fn bad(message: &str) -> DbError {
     DbError::BadData(message.to_string())
+}
+
+/// What a turn needs from the server: Ask AI's rows, the project's AI service, the tools, and
+/// what its actions are made with.
+pub(crate) fn turn_deps(state: &AiState, store: AskAiStore, llm: Arc<dyn ProjectLlm>) -> TurnDeps {
+    TurnDeps {
+        store,
+        llm,
+        tools: Arc::clone(&state.observability_executor),
+        run_limits: state.run_limits_source(),
+        external_mcp: state.external_mcp_access(),
+        actions: state.action_deps(),
+    }
 }
 
 /// Whether a JSON value is one JavaScript reads as true.
@@ -310,7 +320,9 @@ async fn send(
     }
 
     let conversations = permissions_of("AIConversation")?;
-    let (conversation_id, llm_provider_id) = if is_truthy(body.get("conversationId")) {
+    let (conversation_id, llm_provider_id, permission_mode) = if is_truthy(
+        body.get("conversationId"),
+    ) {
         check_model_permissions(&conversations, props, DatabaseRequestType::Read)?;
         let found = match body_id(body, "conversationId") {
             Some(id) => {
@@ -341,6 +353,7 @@ async fn send(
         (
             conversation.id,
             requested_provider.or(conversation.llm_provider_id),
+            PermissionMode::parse(requested_mode.or(conversation.permission_mode.as_deref())),
         )
     } else {
         check_model_permissions(&conversations, props, DatabaseRequestType::Create)?;
@@ -356,7 +369,11 @@ async fn send(
                 requested_provider,
             )
             .await?;
-        (id, requested_provider)
+        (
+            id,
+            requested_provider,
+            PermissionMode::parse(Some(requested_mode.unwrap_or(PERMISSION_MODES[0]))),
+        )
     };
 
     // The run first, so the race below is read against it.
@@ -400,13 +417,7 @@ async fn send(
     store.touch_conversation(conversation_id).await?;
 
     spawn_turn(
-        TurnDeps {
-            store,
-            llm,
-            tools: Arc::clone(&state.observability_executor),
-            run_limits: state.run_limits_source(),
-            external_mcp: state.external_mcp_access(),
-        },
+        turn_deps(state, store, llm),
         TurnRequest {
             project_id,
             user_id,
@@ -420,6 +431,8 @@ async fn send(
             offered_tools: offered_tool_names(props, state.reads_telemetry()),
             shared_thread: None,
             may_use_mcp_servers: may_use_servers(props),
+            permission_mode,
+            props: props.clone(),
         },
     );
 
@@ -490,9 +503,10 @@ async fn own_message(
     Ok(conversation.map(|_| message))
 }
 
-/// `respond-to-approval`'s work. This server runs no action that needs an approval, so an
-/// answer it writes never waits for one; an answer written before that does is refused in
-/// words, after Node's checks.
+/// `respond-to-approval`'s work (Node's order): the caller's conversation and its answer that
+/// waits for approval, the decisions - one per action, or one for them all - and its run, then
+/// the turn resumed in the background with the decisions, as the person who decided: what an
+/// approved action makes is theirs, with their permissions, worded in the language they read.
 async fn respond(
     state: &AiState,
     props: &InteractionProps,
@@ -505,14 +519,20 @@ async fn respond(
         return Err(bad("conversationId and assistantMessageId are required."));
     }
     let store = store_of(state)?;
-    let conversation_id = own_conversation(
-        &store,
+    check_model_permissions(
+        &permissions_of("AIConversation")?,
         props,
-        project_id,
-        user_id,
-        body_id(body, "conversationId"),
-    )
-    .await?;
+        DatabaseRequestType::Read,
+    )?;
+    let conversation = match body_id(body, "conversationId") {
+        Some(id) => {
+            store
+                .find_conversation(project_id, id, pin_of(props, user_id))
+                .await?
+        }
+        None => None,
+    }
+    .ok_or_else(|| bad("Conversation not found."))?;
     let message = own_message(
         &store,
         props,
@@ -521,7 +541,7 @@ async fn respond(
         body_id(body, "assistantMessageId"),
     )
     .await?
-    .filter(|message| message.conversation_id == conversation_id)
+    .filter(|message| message.conversation_id == conversation.id)
     .ok_or_else(|| bad("Message not found."))?;
     let Some(ai_run_id) = message
         .ai_run_id
@@ -529,26 +549,112 @@ async fn respond(
     else {
         return Err(bad("This message is not waiting for approval."));
     };
-    let has_pending = message.tool_actions.iter().any(|action| {
-        action.get("status").and_then(Value::as_str) == Some("Pending")
-            && is_truthy(action.get("requiresApproval"))
-    });
-    if !has_pending {
+    let pending = pending_action_ids(&message.tool_actions);
+    if pending.is_empty() {
         return Err(bad(
             "There are no actions waiting for approval on this message.",
         ));
     }
-    let is_decided = body.get("decisions").is_some_and(Value::is_array)
-        || body.get("approved").is_some_and(Value::is_boolean);
-    if !is_decided {
+    let decisions = decisions_of(body, &pending)
+        .ok_or_else(|| bad("Provide either a `decisions` array or an `approved` boolean."))?;
+    if store.run_status(ai_run_id).await?.as_deref() != Some("WaitingForApproval") {
+        return Err(bad("This turn is no longer awaiting approval."));
+    }
+    let llm = state
+        .project_llm_service()
+        .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
+    spawn_resume(
+        turn_deps(state, store, llm),
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: conversation.id,
+            assistant_message_id: message.id,
+            ai_run_id,
+            llm_provider_id: conversation.llm_provider_id,
+            // The paused turn keeps its subject; its tools are built again for it.
+            page_context: RequestedPageContext::Keep,
+            language: requested_reader_language(body.get("language")),
+            timezone: requested_timezone(body.get("timezone")),
+            offered_tools: offered_tool_names(props, state.reads_telemetry()),
+            shared_thread: None,
+            may_use_mcp_servers: may_use_servers(props),
+            permission_mode: PermissionMode::parse(conversation.permission_mode.as_deref()),
+            props: props.clone(),
+        },
+        decisions,
+    );
+    Ok(json!({
+        "conversationId": conversation.id.to_string(),
+        "assistantMessageId": message.id.to_string(),
+        "aiRunId": ai_run_id.to_string(),
+    }))
+}
+
+/// An Ask AI answer's actions decided from the approval inbox (`AskAiApprovalAdapter.decide`):
+/// the caller's answer, as they may read it, that waits for approval in their conversation, its
+/// run still waiting, then the turn resumed in the background with what `decide` makes of the
+/// actions that wait, as the caller. The conversation, the answer and the run.
+pub(crate) async fn resume_from_inbox(
+    state: &AiState,
+    props: &InteractionProps,
+    (project_id, user_id): (Uuid, Uuid),
+    (conversation_id, message_id): (Option<Uuid>, Uuid),
+    decide: impl FnOnce(&[String]) -> Vec<super::actions::ActionDecision>,
+) -> Result<(Uuid, Uuid, Uuid), DbError> {
+    assert_ask_ai_is_on(state).await?;
+    let store = store_of(state)?;
+    let pin = pin_of(props, user_id);
+    let message = store
+        .find_message(project_id, message_id, pin)
+        .await?
+        .filter(|message| conversation_id.is_none_or(|id| id == message.conversation_id))
+        .ok_or_else(|| DbError::NotFound("Ask AI approval message not found.".to_string()))?;
+    let conversation = store
+        .find_conversation(project_id, message.conversation_id, pin)
+        .await?
+        .ok_or_else(|| DbError::NotFound("Conversation not found.".to_string()))?;
+    let Some(ai_run_id) = message
+        .ai_run_id
+        .filter(|_| message.status == "WaitingForApproval")
+    else {
+        return Err(bad("This message is not waiting for approval."));
+    };
+    let pending = pending_action_ids(&message.tool_actions);
+    if pending.is_empty() {
         return Err(bad(
-            "Provide either a `decisions` array or an `approved` boolean.",
+            "There are no actions waiting for approval on this message.",
         ));
     }
     if store.run_status(ai_run_id).await?.as_deref() != Some("WaitingForApproval") {
         return Err(bad("This turn is no longer awaiting approval."));
     }
-    Err(bad(APPROVALS_NOT_SERVED))
+    let decisions = decide(&pending);
+    let llm = state
+        .project_llm_service()
+        .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
+    spawn_resume(
+        turn_deps(state, store, llm),
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: conversation.id,
+            assistant_message_id: message.id,
+            ai_run_id,
+            llm_provider_id: conversation.llm_provider_id,
+            page_context: RequestedPageContext::Keep,
+            // The inbox sends no language: the records are worded in English.
+            language: Some("en"),
+            timezone: None,
+            offered_tools: offered_tool_names(props, state.reads_telemetry()),
+            shared_thread: None,
+            may_use_mcp_servers: may_use_servers(props),
+            permission_mode: PermissionMode::parse(conversation.permission_mode.as_deref()),
+            props: props.clone(),
+        },
+        decisions,
+    );
+    Ok((conversation.id, message.id, ai_run_id))
 }
 
 /// Stops a conversation's answer in flight (`ChatRunCancellation.cancelActiveRun`), its message
