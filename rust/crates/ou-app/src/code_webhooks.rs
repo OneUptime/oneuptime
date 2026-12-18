@@ -103,7 +103,8 @@ pub fn live(
             datastores.postgres.clone(),
             database.service(),
         )
-        .with_github_app(github_app.clone()),
+        .with_github_app(github_app.clone())
+        .with_code_hosts(Some(CodeHosts::guarded(database.service(), block_private))),
     );
     if let Some(github_app) = github_app {
         webhooks = webhooks.with_github_app(github_app, env.get_non_empty("GITHUB_APP_NAME"));

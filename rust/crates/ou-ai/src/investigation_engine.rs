@@ -21,7 +21,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::agentic::{LlmCompletionBackend, ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::agentic::{
+    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, LlmCompletionBackend,
+    ObservabilityToolExecutor, ToolCallInterruption, ToolExecutionOutcome,
+};
 use crate::ask_ai::page_context::utf16_prefix;
 use crate::ask_ai::tools::all_tools;
 use crate::external_mcp::toolkit::McpRunToolkit;
@@ -29,8 +32,8 @@ use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_T
 use crate::insights_api::flatten_summary;
 use crate::investigation_report::{derive_citation_target, humanize_tool_name, ReportCitation};
 use crate::llm::{
-    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LlmError, StopReason,
-    THINKING_ROOM_TOKENS,
+    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMToolDefinition, LlmError,
+    StopReason, THINKING_ROOM_TOKENS,
 };
 use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
@@ -238,6 +241,32 @@ impl LlmCompletionBackend for EngineLlm {
     }
 }
 
+/// A tool of the run's own, grafted onto its loop beside the read tools (Node's
+/// `ObservabilityAssistantExtraTool`): a fix's run says why it ends without a fix with one. It
+/// owns its own authorization.
+#[async_trait]
+pub(crate) trait RunTool: Send + Sync + std::fmt::Debug {
+    /// What the model is told of it.
+    fn definition(&self) -> LLMToolDefinition;
+    /// Runs it with what the model asked.
+    async fn execute(&self, arguments: &Map<String, Value>) -> RunToolOutcome;
+}
+
+/// What a run tool came to (Node's `ToolCallOutcome`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunToolOutcome {
+    /// Whether it did what it was asked.
+    pub(crate) success: bool,
+    /// What the model is shown (`textForLlm`).
+    pub(crate) text: String,
+    /// Why it failed, for the activity.
+    pub(crate) error_message: Option<String>,
+    /// How many rows it answered with.
+    pub(crate) row_count: usize,
+    /// What its citation is called, in place of its name's words.
+    pub(crate) citation_label: Option<String>,
+}
+
 /// The run's tools, each call with its activity and, when it answers, its citation.
 #[derive(Debug)]
 pub(crate) struct EngineTools {
@@ -245,6 +274,8 @@ pub(crate) struct EngineTools {
     inner: Arc<dyn ObservabilityToolExecutor>,
     /// The project's own MCP servers the run may use.
     mcp: Option<McpRunToolkit>,
+    /// The run's own tools.
+    run_tools: Vec<Arc<dyn RunTool>>,
     citations: Mutex<Vec<ReportCitation>>,
 }
 
@@ -258,46 +289,59 @@ impl EngineTools {
             activity,
             inner,
             mcp,
+            run_tools: Vec::new(),
             citations: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The same, with the run's own `tools`.
+    #[must_use]
+    pub(crate) fn with_run_tools(mut self, tools: Vec<Arc<dyn RunTool>>) -> Self {
+        self.run_tools = tools;
+        self
     }
 
     /// The citations minted so far, in order.
     pub(crate) fn citations(&self) -> Vec<ReportCitation> {
         self.citations.lock().clone()
     }
-}
 
-#[async_trait]
-impl ObservabilityToolExecutor for EngineTools {
-    async fn execute_observability_tool(
-        &self,
-        project_id: &str,
-        tool_name: &str,
-        arguments: &Map<String, Value>,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let tool_arguments = Value::Object(arguments.clone());
+    /// The run's own tools as the loop offers them: beside the read tools, each its own.
+    pub(crate) fn run_tool_definitions(&self) -> Vec<ExternalReadOnlyMcpTool> {
+        self.run_tools
+            .iter()
+            .map(|tool| ExternalReadOnlyMcpTool {
+                definition: tool.definition(),
+                // It changes nothing outside the run: the loop offers it as it offers a read.
+                is_read_only: true,
+                server_label: "OneUptime".to_string(),
+            })
+            .collect()
+    }
+
+    /// Writes the start of a call to the activity.
+    async fn started(&self, tool_name: &str, tool_arguments: &Value) {
         self.activity
             .emit(ActivityEvent {
                 event_type: "ToolCallStarted",
                 tool_name: Some(tool_name),
-                tool_arguments: Some(&tool_arguments),
+                tool_arguments: Some(tool_arguments),
                 ..ActivityEvent::default()
             })
             .await;
-        let started = Instant::now();
-        let executed = match self
-            .mcp
-            .as_ref()
-            .filter(|_| McpRunToolkit::is_tool(tool_name))
-        {
-            Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
-            None => {
-                self.inner
-                    .execute_observability_tool(project_id, tool_name, arguments)
-                    .await
-            }
-        };
+    }
+
+    /// Writes how a call ended to the activity and, for one that answered, mints its citation
+    /// and frames what it answered under it.
+    async fn ended(
+        &self,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+        tool_arguments: &Value,
+        started: Instant,
+        executed: Result<ToolExecutionOutcome, String>,
+        citation_label: Option<String>,
+    ) -> Result<ToolExecutionOutcome, String> {
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = match executed {
             Ok(outcome) if outcome.success => outcome,
@@ -314,7 +358,7 @@ impl ObservabilityToolExecutor for EngineTools {
                     .emit(ActivityEvent {
                         event_type: "ToolCallFailed",
                         tool_name: Some(tool_name),
-                        tool_arguments: Some(&tool_arguments),
+                        tool_arguments: Some(tool_arguments),
                         result_summary: Some(json!({
                             "durationInMs": duration_in_ms,
                             "errorMessage": error_message,
@@ -331,7 +375,7 @@ impl ObservabilityToolExecutor for EngineTools {
             RedactionOptions::default(),
         );
         let row_count = outcome.row_count.unwrap_or(0);
-        let label = humanize_tool_name(tool_name);
+        let label = citation_label.unwrap_or_else(|| humanize_tool_name(tool_name));
         let citation_id = {
             let mut citations = self.citations.lock();
             let id = format!("C{}", citations.len() + 1);
@@ -356,7 +400,7 @@ impl ObservabilityToolExecutor for EngineTools {
             .emit(ActivityEvent {
                 event_type: "ToolCallCompleted",
                 tool_name: Some(tool_name),
-                tool_arguments: Some(&tool_arguments),
+                tool_arguments: Some(tool_arguments),
                 result_summary: Some(summary),
                 citation_id: Some(&citation_id),
             })
@@ -367,6 +411,84 @@ impl ObservabilityToolExecutor for EngineTools {
             row_count: Some(row_count),
             error_message: None,
         })
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for EngineTools {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let tool_arguments = Value::Object(arguments.clone());
+        self.started(tool_name, &tool_arguments).await;
+        let started = Instant::now();
+        let executed = match self
+            .mcp
+            .as_ref()
+            .filter(|_| McpRunToolkit::is_tool(tool_name))
+        {
+            Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
+            None => {
+                self.inner
+                    .execute_observability_tool(project_id, tool_name, arguments)
+                    .await
+            }
+        };
+        self.ended(
+            tool_name,
+            arguments,
+            &tool_arguments,
+            started,
+            executed,
+            None,
+        )
+        .await
+    }
+}
+
+/// The run's own tools, which the loop calls as it calls any tool offered beside its reads.
+#[async_trait]
+impl ExternalMcpToolExecutor for EngineTools {
+    async fn execute_external_tool(
+        &self,
+        tool: &ExternalReadOnlyMcpTool,
+        arguments: &Map<String, Value>,
+        _run_deadline_at_ms: i64,
+    ) -> Result<ToolExecutionOutcome, ToolCallInterruption> {
+        let name = tool.definition.name.as_str();
+        let Some(run_tool) = self
+            .run_tools
+            .iter()
+            .find(|run_tool| run_tool.definition().name == name)
+        else {
+            return Err(ToolCallInterruption::Failed(format!(
+                "{name} is not one of this run's tools"
+            )));
+        };
+        let tool_arguments = Value::Object(arguments.clone());
+        self.started(name, &tool_arguments).await;
+        let started = Instant::now();
+        let outcome = run_tool.execute(arguments).await;
+        let citation_label = outcome.citation_label.clone();
+        let executed = Ok(ToolExecutionOutcome {
+            success: outcome.success,
+            text: outcome.text,
+            row_count: Some(outcome.row_count),
+            error_message: outcome.error_message,
+        });
+        self.ended(
+            name,
+            arguments,
+            &tool_arguments,
+            started,
+            executed,
+            citation_label,
+        )
+        .await
+        .map_err(ToolCallInterruption::Failed)
     }
 }
 
