@@ -1174,6 +1174,49 @@ impl VercelBilling<'_> {
         }
     }
 
+    /// Its project was deleted in OneUptime: the resource is deleted on Vercel too, which takes
+    /// its environment variables out of the Vercel projects connected to it, at their next
+    /// deployment (`VercelMarketplaceResources.onProjectDeleted`). The purchase is Cancelled
+    /// (`project-deleted`) and its connected projects forgotten. Best effort: the project is
+    /// gone whatever Vercel says. A resource Vercel deleted itself is Cancelled already, and
+    /// nothing is sent.
+    pub async fn on_project_deleted(&self, project_id: Uuid) -> Result<(), String> {
+        let row = sqlx::query(select_purchases!(
+            r#""projectId" = $1 AND "marketplace" = 'Vercel' AND "status" IS DISTINCT FROM 'Cancelled' LIMIT 1"#
+        ))
+        .bind(project_id)
+        .fetch_optional(self.marketplace.pool)
+        .await
+        .map_err(said)?;
+        let Some(purchase) = row.as_ref().and_then(purchase_of) else {
+            return Ok(());
+        };
+        let facts = MarketplacePurchaseFacts {
+            external_state: Some("project-deleted".to_string()),
+            ..MarketplacePurchaseFacts::default()
+        };
+        self.marketplace
+            .update_purchase(&purchase, &facts, Some(PurchaseStatus::Cancelled))
+            .await?;
+        sqlx::query(
+            r#"DELETE FROM "VercelMarketplaceConnection" WHERE "marketplaceSubscriptionId" = $1"#,
+        )
+        .bind(purchase.id)
+        .execute(self.marketplace.pool)
+        .await
+        .map_err(said)?;
+        let installation_id = purchase.external_customer_id.as_deref().unwrap_or_default();
+        let installation = self.find_installation(installation_id).await?;
+        let Some(credentials) = installation.and_then(|it| self.credentials(&it).ok()) else {
+            return Ok(());
+        };
+        let resource = &purchase.external_subscription_id;
+        if let Err(err) = self.api.delete_resource(&credentials, resource).await {
+            tracing::error!("Could not delete Vercel resource {resource} (installation {installation_id}) after its OneUptime project was deleted. Delete it in the team's Vercel dashboard: {}", err.message);
+        }
+        Ok(())
+    }
+
     /// The resource's ingestion key is turned off: its telemetry stops at once. Its project
     /// may already be gone, and the key with it.
     pub async fn stop_telemetry(&self, purchase: &MarketplacePurchase) {

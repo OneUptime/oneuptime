@@ -21,12 +21,17 @@
 use crate::billing::{
     BillingError, BillingProvider, BillingSettings, CustomerBusinessDetails, SubscriptionPlans,
 };
+use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
+use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::pg_billing::{PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE};
+use crate::pg_marketplace::PgMarketplaceStore;
+use crate::vercel_marketplace_api::VercelMarketplaceApi;
+use crate::vercel_marketplace_billing::VercelBilling;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_billing::{active_monitor_limit_refusal_message, ActiveMonitorPlanLimit};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::FreePlanLimits;
 use ou_db_pg::{
     CarryForward, CountBy, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
@@ -99,6 +104,29 @@ pub struct BillingHookRuntime {
     pub semaphore: Arc<Semaphore>,
     /// Configured subscription plans.
     pub plans: SubscriptionPlans,
+    /// The cloud marketplaces this server sells through, which bill a deleted project's last
+    /// usage.
+    pub marketplace_adapters: Arc<CloudMarketplaceAdapters>,
+    /// Vercel, on a server that sells through it: a resource whose project is deleted is
+    /// deleted there too.
+    pub vercel: Option<Arc<VercelHookAccess>>,
+}
+
+/// How the hooks call Vercel for an installation: its API, and the secrets its access tokens
+/// are encrypted with.
+pub struct VercelHookAccess {
+    pub api: VercelMarketplaceApi,
+    /// The server's `ENCRYPTION_SECRET`.
+    pub encryption_secret: String,
+    /// The one before it, during a rotation.
+    pub previous_encryption_secret: Option<String>,
+}
+
+/// Never prints a secret.
+impl fmt::Debug for VercelHookAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VercelHookAccess").finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for BillingHookRuntime {
@@ -121,6 +149,8 @@ impl Default for BillingHookRuntime {
             cache: None,
             semaphore: Arc::new(Semaphore::in_process()),
             plans: SubscriptionPlans::default(),
+            marketplace_adapters: Arc::new(CloudMarketplaceAdapters::default()),
+            vercel: None,
         }
     }
 }
@@ -1083,6 +1113,77 @@ struct DeletedProjectRowCarry {
     created_owner_email: Option<String>,
 }
 
+/// A marketplace bills a project's usage by the hour, after the hour: what a project it bills
+/// used since the last hourly report, and the balance top-ups bought since, are written down
+/// now, while the project is still there to be priced, and sent once the delete has moved on
+/// (`ProjectBillingHooks.beforeProjectsDelete`). A project billed by card has nothing to report.
+async fn bill_last_usage(runtime: &BillingHookRuntime, pool: &PgPool, project_id: Uuid) {
+    let billed_by: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "billingMarketplace" FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or_default();
+    if billed_by.flatten().is_none() {
+        return;
+    }
+    let local: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let cache = runtime.cache.clone().unwrap_or(local);
+    let billing = CloudMarketplaceBilling {
+        pool,
+        adapters: &runtime.marketplace_adapters,
+        plans: &runtime.plans,
+        semaphore: &runtime.semaphore,
+        cache: cache.as_ref(),
+    };
+    let Some(purchase) = billing.write_final_report_of_project(project_id).await else {
+        return;
+    };
+    let runtime = runtime.clone();
+    let pool = pool.clone();
+    // Not awaited: the delete goes on while the marketplace answers.
+    tokio::spawn(async move {
+        let billing = CloudMarketplaceBilling {
+            pool: &pool,
+            adapters: &runtime.marketplace_adapters,
+            plans: &runtime.plans,
+            semaphore: &runtime.semaphore,
+            cache: cache.as_ref(),
+        };
+        billing.send_waiting_reports(&purchase).await;
+    });
+}
+
+/// Deletes the Vercel resource whose project was just deleted
+/// (`VercelMarketplaceResources.onProjectDeleted`). Never fails the delete: what goes wrong
+/// is logged.
+async fn delete_vercel_resource(
+    runtime: &BillingHookRuntime,
+    vercel: &VercelHookAccess,
+    pool: &PgPool,
+    project_id: Uuid,
+) {
+    let local = LocalCacheBackend::new(64);
+    let billing = VercelBilling {
+        marketplace: CloudMarketplaceBilling {
+            pool,
+            adapters: &runtime.marketplace_adapters,
+            plans: &runtime.plans,
+            semaphore: &runtime.semaphore,
+            cache: runtime.cache.as_deref().unwrap_or(&local),
+        },
+        api: &vercel.api,
+        encryption_secret: &vercel.encryption_secret,
+        previous_encryption_secret: vercel.previous_encryption_secret.as_deref(),
+    };
+    if let Err(err) = billing.on_project_deleted(project_id).await {
+        tracing::error!(
+            "The Vercel resource of deleted project {project_id} could not be ended: {err}"
+        );
+    }
+}
+
 /// Enterprise `ModelHooks` layered onto `Project`:
 /// - `on_before_create` / `on_create_success`: validates & redeems `"PromoCode"` table entries
 ///   and applies reseller limits (`#14483` #1).
@@ -1378,6 +1479,9 @@ impl ModelHooks for ProjectBillingHooks {
             let Some(id) = extract_uuid_from_row(&row, "_id") else {
                 continue;
             };
+            if runtime.is_billing_enabled {
+                bill_last_usage(&runtime, pool, id).await;
+            }
             type SnapRow = (
                 String,
                 Option<String>,
@@ -1431,6 +1535,25 @@ impl ModelHooks for ProjectBillingHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let runtime = self.runtime.get();
+        // Every deleted project's marketplace purchase stops being reported against it: its
+        // last usage was billed before the delete. The purchase is the buyer's, on the
+        // marketplace: cancelled there, or linked to another project from its link
+        // (`MarketplacePurchases.unlinkProject`).
+        if let (true, Some(pool)) = (runtime.is_billing_enabled, runtime.pool.as_ref()) {
+            // A Vercel resource IS its project: deleting the project deletes the resource on
+            // Vercel too, before its purchase is unlinked.
+            if let Some(vercel) = runtime.vercel.as_deref() {
+                for &project_id in deleted_ids {
+                    delete_vercel_resource(&runtime, vercel, pool, project_id).await;
+                }
+            }
+            let store = PgMarketplaceStore::new(pool.clone());
+            for &project_id in deleted_ids {
+                if let Err(err) = store.unlink_project_subscription(project_id).await {
+                    tracing::error!("The marketplace purchase of deleted project {project_id} could not be unlinked from it: {err}");
+                }
+            }
+        }
         let (Some(pool), Some(snaps)) = (
             runtime.pool.as_ref(),
             on_delete
