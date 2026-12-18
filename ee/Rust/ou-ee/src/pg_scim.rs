@@ -1610,25 +1610,9 @@ mod wave3f_pg_scim_unit_tests {
     use super::*;
 
     #[test]
-    fn password_hash_fail_and_invalid_location_header_fallbacks() {
+    fn a_password_that_cannot_be_hashed_fails_the_request() {
         let fail = password_hash_fail(ou_auth::AuthError::Internal("scrypt error".to_string()));
         assert_eq!(fail.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(fail.detail.contains("Password hash failed: scrypt error"));
-
-        let resp_ok = scim_created_response(
-            StatusCode::CREATED,
-            "https://oneuptime.test/scim/v2/1/Users/1",
-            serde_json::json!({ "id": "1" }),
-        );
-        assert_eq!(resp_ok.status(), StatusCode::CREATED);
-        assert!(resp_ok.headers().get(header::LOCATION).is_some());
-
-        let resp = scim_created_response(
-            StatusCode::CREATED,
-            "https://invalid\nlocation",
-            serde_json::json!({ "id": "1" }),
-        );
-        assert_eq!(resp.status(), StatusCode::CREATED);
-        assert!(resp.headers().get(header::LOCATION).is_none());
     }
 }

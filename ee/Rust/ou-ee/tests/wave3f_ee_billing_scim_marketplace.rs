@@ -1313,7 +1313,9 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     assert!(hdrs.get(header::LOCATION).is_some());
     assert_eq!(jdoe["userName"], json!("jdoe"));
     assert_eq!(jdoe["externalId"], json!("ExtCase123"));
-    assert_eq!(jdoe["displayName"], json!("Jane Doe"));
+    // Answered with what the identity provider sent (no display name), its name formatted.
+    assert!(jdoe.get("displayName").is_none(), "{jdoe}");
+    assert_eq!(jdoe["name"]["formatted"], json!("Jane Doe"));
     assert!(jdoe.get("unassignedTeam").is_none());
     let jdoe_id = Uuid::parse_str(jdoe["id"].as_str().ok_or("jdoe id")?)?;
 
@@ -3123,10 +3125,18 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
-    assert!(mailer
-        .sent()
-        .iter()
-        .any(|m| m.template == "InviteMember.hbs" && m.to == "promo-ok@w3f.test"));
+    // The invitation goes out from the membership's own create, as every invitation does: the
+    // server's email log names it (no mail server here, so it is logged as not sent).
+    let invitations: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EmailLog"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "templateType" = 'InviteMember.hbs'
+             AND lower("toEmail") = 'promo-ok@w3f.test'"#,
+    )
+    .bind(scim_proj)
+    .bind(u_ok)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(invitations, 1);
     let linked_uid = linked_u["id"].as_str().ok_or("linked uid")?.to_string();
 
     // Duplicate by existing User with DIFFERENT userName -> 409 Conflict!

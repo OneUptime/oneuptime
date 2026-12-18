@@ -1440,7 +1440,8 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::OK
     );
-    // Below-plan POST Group -> 402; PUT Group -> 402; PATCH Group rename -> 402; PATCH Group replace members [] -> 200!
+    // Below-plan POST Group -> 402; a PUT Group that leaves its member out takes them out and
+    // keeps the group's name (200); PATCH Group rename -> 402; PATCH Group replace members [] -> 200!
     assert_eq!(
         send(
             &billing_id_app,
@@ -1453,18 +1454,17 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::PAYMENT_REQUIRED
     );
-    assert_eq!(
-        send(
-            &billing_id_app,
-            "PUT",
-            &format!("/scim/v2/{free_scim_id}/Groups/{free_gid}"),
-            &[free_auth],
-            Some(json!({"displayName":"Nope","members":[]}))
-        )
-        .await?
-        .0,
-        StatusCode::PAYMENT_REQUIRED
-    );
+    let (status, emptied) = send(
+        &billing_id_app,
+        "PUT",
+        &format!("/scim/v2/{free_scim_id}/Groups/{free_gid}"),
+        &[free_auth],
+        Some(json!({"displayName":"Nope","members":[]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{emptied}");
+    assert_eq!(emptied["displayName"], json!("FreeGrp"));
+    assert_eq!(emptied["members"].as_array().map(Vec::len).unwrap_or(0), 0);
     assert_eq!(
         send(
             &billing_id_app,

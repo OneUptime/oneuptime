@@ -554,8 +554,15 @@ async fn below_the_plan_access_is_still_taken_away() -> TestResult {
         (
             Method::PATCH,
             &user,
-            op(json!({ "displayName": "Countess" })),
+            op(json!({ "name": { "formatted": "Countess" } })),
             refused,
+        ),
+        // The name OneUptime keeps is the full name: a display name beside it changes nothing.
+        (
+            Method::PATCH,
+            &user,
+            op(json!({ "displayName": "Countess" })),
+            StatusCode::OK,
         ),
         (
             Method::PUT,
