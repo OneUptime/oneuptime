@@ -13,6 +13,7 @@ use crate::api::{
 };
 use crate::ask_ai;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
+use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::suggestion::Subject;
 use crate::billing::AiBilling;
 use crate::code_fix::agent_completion::{
@@ -88,16 +89,18 @@ use crate::service::{AiLogRequest, ProjectLlm};
 use crate::stack_frame_enricher;
 use crate::store::{
     is_unowned_global_provider, provider_for_metered_agent_path, AiAgentRecord, AiInsightAction,
-    AiLogStore, AiPipelineStore, AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate,
-    CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
-    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
-    ProjectAiStore, PullRequestRecord, RunCompletionUsage, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    AiLogStore, AiPipelineStore, AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionRecord,
+    AutoRemediationSuggestionUpdate, CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord,
+    CodeFixRunEnd, CodeWorkerKind, InMemoryAiPipelinesStore, LlmLogRecord,
+    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
+    RunCompletionUsage, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
     ProjectScopedToolExecutor, ToolCallerContext,
 };
+use crate::viewer::{Signal, Viewer};
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -108,7 +111,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
-use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, DistributedLock, LocalCacheBackend};
 use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
@@ -650,6 +653,10 @@ pub struct AiState {
     /// Where the repositories' lessons are kept, told to a coding agent with its task
     /// (`memoryBrief`); none tells none.
     lesson_store: Option<crate::code_fix::lessons::store::LessonStore>,
+    /// Where each person's reads of an AI fix's round and presses of Try again are counted
+    /// (`AutoRemediationRoundRateLimit`): Valkey, which every server shares, in production; none
+    /// counts nothing.
+    round_counters: Option<Arc<dyn AtomicCacheBackend>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -790,7 +797,19 @@ impl AiState {
             agent_client_ip: ClientIpResolver::default(),
             wrong_keys_shared: false,
             lesson_store: None,
+            round_counters: None,
         }
+    }
+
+    /// Counts each person's reads of an AI fix's round and presses of Try again in `counters`
+    /// (`AutoRemediationRoundRateLimit`), the counter Code's Try again counts in too.
+    #[must_use]
+    pub fn with_remediation_round_counters(
+        mut self,
+        counters: Arc<dyn AtomicCacheBackend>,
+    ) -> Self {
+        self.round_counters = Some(counters);
+        self
     }
 
     /// Counts the different wrong keys each client sends for an AI agent or a Runner on the
@@ -1503,6 +1522,19 @@ pub(crate) enum PipelineAccess {
     Write,
     Billing,
     MasterAdmin,
+    /// A member of the project, to read: the route reads its record with the person's own
+    /// permissions ([`crate::viewer::Viewer`]), as Node's route does, so no list is asked here.
+    MemberRead,
+    /// A member of the project, to change something: as [`Self::MemberRead`], and a read-only
+    /// credential is refused.
+    MemberWrite,
+}
+
+impl PipelineAccess {
+    /// Whether the route changes something, so a read-only credential is refused.
+    fn is_write(self) -> bool {
+        !matches!(self, Self::Read | Self::MemberRead)
+    }
 }
 
 pub(crate) fn holds_any_permission(
@@ -1574,7 +1606,7 @@ fn authorize_project(
     access: PipelineAccess,
 ) -> Result<(), AiError> {
     if props.is_root || props.is_master_admin {
-        if access != PipelineAccess::Read && props.is_read_only_credential {
+        if access.is_write() && props.is_read_only_credential {
             return Err(AiError::Forbidden(
                 "Read-only credentials cannot perform write operations.".to_string(),
             ));
@@ -1604,7 +1636,7 @@ fn authorize_project(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     };
-    if access != PipelineAccess::Read && props.is_read_only_credential {
+    if access.is_write() && props.is_read_only_credential {
         return Err(AiError::Forbidden(
             "Read-only credentials cannot perform write operations.".to_string(),
         ));
@@ -1614,6 +1646,8 @@ fn authorize_project(
         PipelineAccess::Write => AI_PIPELINE_WRITE_PERMISSIONS,
         PipelineAccess::Billing => &AI_RECHARGE_PERMISSIONS,
         PipelineAccess::MasterAdmin => &[],
+        // The route reads its record with the person's own permissions.
+        PipelineAccess::MemberRead | PipelineAccess::MemberWrite => return Ok(()),
     };
     let _ = tenant_access;
     if !holds_any_permission(props, target_project_id, required) {
@@ -1675,7 +1709,7 @@ fn authorize_optional_project(
     };
     if let Some(ref pid) = project_id {
         authorize_project(props, pid, access)?;
-    } else if access != PipelineAccess::Read && props.is_read_only_credential {
+    } else if access.is_write() && props.is_read_only_credential {
         return Err(AiError::Forbidden(
             "Read-only credentials cannot perform write operations.".to_string(),
         ));
@@ -2576,7 +2610,11 @@ async fn first_responder_page_now(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let project_id = require_authorized_project_id(
+        &body,
+        caller.as_ref(),
+        member_or(&state, caller.as_ref(), PipelineAccess::Write),
+    )?;
     let inc = opt_str(&body, "incidentId");
     let al = opt_str(&body, "alertId");
     let (is_alert, subject_id) = match (inc, al) {
@@ -2593,6 +2631,21 @@ async fn first_responder_page_now(
             ));
         }
     };
+    // The record read with the person's own permissions, paging on-call policies in its
+    // project, and a private record reached through its owners (Node's `AiFirstResponderAPI`).
+    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &project_id) {
+        let signal_of = |id: Uuid| {
+            if is_alert {
+                Signal::Alert(id)
+            } else {
+                Signal::Incident(id)
+            }
+        };
+        let Ok(id) = Uuid::parse_str(subject_id.trim()) else {
+            return Err(AiError::BadData(signal_of(Uuid::nil()).not_found()));
+        };
+        viewer.assert_may_page_now(signal_of(id)).await?;
+    }
     let explicit_reason = opt_str(&body, "reason").filter(|s| !s.trim().is_empty());
     let reason = if let Some(r) = explicit_reason {
         r.to_string()
@@ -2889,14 +2942,40 @@ pub(crate) async fn accessible_insight(
         .get_insight(insight_id)
         .await?
         .ok_or_else(|| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    let not_found = || AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string());
     authorize_resource_project(
         Some(body),
         caller,
         &insight.project_id,
-        PipelineAccess::Read,
+        member_or(state, caller, PipelineAccess::Read),
     )
-    .map_err(|_| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    .map_err(|_| not_found())?;
+    // Under the person's own permissions (`findAccessibleInsight`).
+    if let Some(viewer) = Viewer::of(state, caller, &insight.project_id) {
+        let id = Uuid::parse_str(&insight.id).map_err(|_| not_found())?;
+        if !viewer.reads("AIInsight", id).await? {
+            return Err(not_found());
+        }
+    }
     Ok(insight)
+}
+
+/// The access a route that reads its record with the person's own permissions asks of the
+/// project ([`Viewer`]): membership alone where it reads that way, else `coarse` - for a store
+/// not on PostgreSQL, or a router that asks nobody to sign in.
+pub(crate) fn member_or(
+    state: &AiState,
+    caller: Option<&InteractionProps>,
+    coarse: PipelineAccess,
+) -> PipelineAccess {
+    if caller.is_none() || state.pipeline_store.pg_service().is_none() {
+        return coarse;
+    }
+    if coarse.is_write() {
+        PipelineAccess::MemberWrite
+    } else {
+        PipelineAccess::MemberRead
+    }
 }
 
 /// A date as `BaseModel.toJSON` writes it.
@@ -3101,7 +3180,8 @@ async fn auto_remediation_dry_run(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     state
         .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
@@ -3116,12 +3196,31 @@ async fn auto_remediation_dry_run(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    // Asked by someone who could approve the fix: the same bar holds - reading the fix,
+    // starting runbook executions, reaching a private record, and an edit of every resource
+    // the plan changes (Node's `RemediationApproval.startDryRun`).
+    if let (Some(props), Some(service), Ok(fix), Ok(project)) = (
         caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Write,
-    )?;
+        state.pipeline_store.pg_service(),
+        Uuid::parse_str(suggestion_id.trim()),
+        Uuid::parse_str(&existing.project_id),
+    ) {
+        let person = Person {
+            service: &service,
+            props,
+        };
+        let subject = fix_signal(&existing).map(|signal| match signal {
+            Signal::Incident(id) => Subject::Incident(id),
+            Signal::Alert(id) => Subject::Alert(id),
+        });
+        person
+            .assert_may_decide(Decision::Approve, project, fix, subject)
+            .await?;
+        if let Some(plan) = CommandPlan::parse(existing.command_plan.as_ref()) {
+            person.assert_may_change_what(project, &plan).await?;
+        }
+    }
     if existing.status != "Suggested" {
         return Err(AiError::BadData(format!(
             "Dry run requires a 'Suggested' remediation (current status: '{}').",
@@ -3145,6 +3244,110 @@ async fn auto_remediation_dry_run(
 
 /// The service a person's permissions on a fix are read through. A server that has none decides
 /// about no fix.
+/// The incident or alert a fix is about.
+fn fix_signal(fix: &AutoRemediationSuggestionRecord) -> Option<Signal> {
+    let id = |id: &Option<String>| id.as_deref().and_then(|id| Uuid::parse_str(id).ok());
+    id(&fix.incident_id)
+        .map(Signal::Incident)
+        .or_else(|| id(&fix.alert_id).map(Signal::Alert))
+}
+
+/// The buckets a person's requests about an AI fix's round are counted in
+/// (`AutoRemediationRoundRateLimitBucket`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundBucket {
+    /// Reading what a fix's round did: polled by the Remediation step.
+    Read,
+    /// Try again, on a fix whose round stopped or on the record (Code's Try again too).
+    TryAgain,
+}
+
+impl RoundBucket {
+    /// Node's name for the bucket, in its keys.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::TryAgain => "try-again",
+        }
+    }
+
+    /// Requests one person may make in a window: 1,800 reads (a round at work read every 15
+    /// seconds holds 30 in view at once), 30 presses of Try again.
+    const fn per_user_limit(self) -> u64 {
+        match self {
+            Self::Read => 1800,
+            Self::TryAgain => 30,
+        }
+    }
+
+    /// What a refused request is told (`REMEDIATION_ROUND_READ_TOO_OFTEN`,
+    /// `getRemediationRoundTryAgainRefusal(TooManyTries)`).
+    const fn refusal(self) -> &'static str {
+        match self {
+            Self::Read => "You have read AI fixes too often in the last few minutes. Wait a few minutes, then try again.",
+            Self::TryAgain => crate::code_task::CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+        }
+    }
+}
+
+/// The window both buckets count in, in seconds.
+const ROUND_RATE_LIMIT_WINDOW_SECONDS: u64 = 15 * 60;
+
+/// Where the counts are kept (Node's keys, so Node's servers and these count together).
+const ROUND_RATE_LIMIT_KEY_PREFIX: &str = "autoremediationround:rl:";
+
+/// Counts one request of the signed-in person in `bucket` (`AutoRemediationRoundRateLimit`),
+/// before anything is read: `Err` with a 429 and `Retry-After` when they went over its limit this
+/// window. Every request is counted, a refused one included. A request that names nobody is not
+/// counted (its route refuses it), and a counter that cannot be reached lets it through.
+async fn count_round_request(
+    state: &AiState,
+    caller: Option<&InteractionProps>,
+    bucket: RoundBucket,
+) -> Result<(), AiError> {
+    let Some(counters) = state.round_counters.as_ref() else {
+        return Ok(());
+    };
+    let Some(user) = caller
+        .and_then(|props| props.user_id.as_deref())
+        .map(|user| user.trim().to_ascii_lowercase())
+        .filter(|user| Uuid::try_parse(user).is_ok_and(|id| id.hyphenated().to_string() == *user))
+    else {
+        return Ok(());
+    };
+    let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0);
+    let window_ms = ROUND_RATE_LIMIT_WINDOW_SECONDS * 1000;
+    let key = format!(
+        "{ROUND_RATE_LIMIT_KEY_PREFIX}{}:u:{user}:{}",
+        bucket.name(),
+        now_ms / window_ms
+    );
+    let ttl = std::time::Duration::from_secs(ROUND_RATE_LIMIT_WINDOW_SECONDS * 2);
+    match counters.increment_with_expiry(&key, ttl).await {
+        Ok(count) if count > bucket.per_user_limit() => {
+            if count == bucket.per_user_limit() + 1 {
+                tracing::warn!(
+                    "AutoRemediationRoundRateLimit: refused {} requests from user {user} for the rest of this window",
+                    bucket.name()
+                );
+            }
+            Err(AiError::TooManyRequestsRetryAfter {
+                message: bucket.refusal().to_string(),
+                retry_after_seconds: (window_ms - now_ms % window_ms).div_ceil(1000).max(1),
+            })
+        }
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "AutoRemediationRoundRateLimit: rate limit counter unavailable, allowing {} requests unthrottled",
+                bucket.name()
+            );
+            Ok(())
+        }
+    }
+}
+
 fn permissions_service(state: &AiState) -> Result<Arc<ou_db_pg::PgService>, AiError> {
     state.pipeline_store.pg_service().ok_or_else(|| {
         AiError::Internal(
@@ -3273,7 +3476,8 @@ async fn auto_remediation_save_as_runbook(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let acting_user = effective_user_id(&body, caller.as_ref());
     let suggestion_id = require_suggestion_id(&body)?;
 
@@ -3286,12 +3490,25 @@ async fn auto_remediation_save_as_runbook(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Write,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    // The fix read with the person's own permissions (`findReadableSuggestionId`).
+    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
+        let id = Uuid::parse_str(suggestion_id.trim())
+            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
+        viewer.assert_reads_fix(id).await?;
+    }
+    // The runbook is made with the person's own permissions (`VerifiedFixRunbookSave`).
+    if let (Some(props), Some(_)) = (caller.as_ref(), state.pipeline_store.pg_service()) {
+        let runbooks = crate::hooks::table("Runbook")?;
+        if !props.is_root
+            && !props.is_master_admin
+            && !holds_any_permission(props, &existing.project_id, runbooks.create_permissions())
+        {
+            return Err(AiError::Forbidden(
+                "You do not have permission to create runbooks in this project, so this fix cannot be saved as one.".to_string(),
+            ));
+        }
+    }
 
     let runbook_name = format!(
         "Saved Fix {}",
@@ -3357,7 +3574,13 @@ async fn auto_remediation_try_again(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    // Every Try again a person presses, this one and a round's.
+    count_round_request(&state, caller.as_ref(), RoundBucket::TryAgain).await?;
+    let project_id = require_authorized_project_id(
+        &body,
+        caller.as_ref(),
+        member_or(&state, caller.as_ref(), PipelineAccess::Write),
+    )?;
     state
         .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
@@ -3372,6 +3595,25 @@ async fn auto_remediation_try_again(
         return Err(AiError::BadData(
             "incidentId or alertId is required.".to_string(),
         ));
+    }
+    // The record read and changeable with the person's own permissions (`findTryAgainSubject`).
+    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &project_id) {
+        let signal = if let Some(id) = inc {
+            Uuid::parse_str(id.trim())
+                .map(Signal::Incident)
+                .map_err(|_| AiError::BadData("incidentId must be a valid ID.".to_string()))?
+        } else {
+            Uuid::parse_str(al.unwrap_or_default().trim())
+                .map(Signal::Alert)
+                .map_err(|_| AiError::BadData("alertId must be a valid ID.".to_string()))?
+        };
+        viewer.assert_reads(signal).await?;
+        if !viewer.may_change(signal).await? {
+            return Err(AiError::Forbidden(format!(
+                "You do not have permission to change this {}, so you cannot ask OneUptime AI to try fixing it again.",
+                signal.word()
+            )));
+        }
     }
 
     if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
@@ -3407,8 +3649,17 @@ async fn auto_remediation_round(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let _project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    count_round_request(&state, caller.as_ref(), RoundBucket::Read).await?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let suggestion_id = require_suggestion_id(&body)?;
+    // The fix read with the person's own permissions (`findRoundForViewer`).
+    let viewer = Viewer::of(&state, caller.as_ref(), &project_id);
+    if let Some(viewer) = &viewer {
+        let id = Uuid::parse_str(suggestion_id.trim())
+            .map_err(|_| AiError::BadData("suggestionId must be a fix's ID.".to_string()))?;
+        viewer.assert_reads_fix(id).await?;
+    }
     let existing = state
         .pipeline_store
         .get_remediation_suggestion(suggestion_id)
@@ -3418,12 +3669,7 @@ async fn auto_remediation_round(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Read,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
 
     let run = match existing.ai_run_id.as_deref() {
         Some(rid) => state.pipeline_store.get_run(rid).await?,
@@ -3444,10 +3690,15 @@ async fn auto_remediation_round(
                 .count()
         })
         .unwrap_or(0);
-    let may_try_again = run
+    let mut may_try_again = run
         .as_ref()
         .is_some_and(|r| matches!(r.status.as_str(), "Error" | "Stale" | "Cancelled"))
         && command_count == 0;
+    // Try again is offered only to someone who may change the fix's incident or alert
+    // (`canViewerChangeSubject`).
+    if let (true, Some(viewer), Some(signal)) = (may_try_again, &viewer, fix_signal(&existing)) {
+        may_try_again = viewer.may_change(signal).await?;
+    }
 
     Ok(Json(json!({
         "run": run,
@@ -3470,8 +3721,17 @@ async fn auto_remediation_round_try_again(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    count_round_request(&state, caller.as_ref(), RoundBucket::TryAgain).await?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let suggestion_id = require_suggestion_id(&body)?;
+    // The fix read with the person's own permissions (`findRoundForViewer`).
+    let viewer = Viewer::of(&state, caller.as_ref(), &project_id);
+    if let Some(viewer) = &viewer {
+        let id = Uuid::parse_str(suggestion_id.trim())
+            .map_err(|_| AiError::BadData("suggestionId must be a fix's ID.".to_string()))?;
+        viewer.assert_reads_fix(id).await?;
+    }
     let existing = state
         .pipeline_store
         .get_remediation_suggestion(suggestion_id)
@@ -3481,12 +3741,16 @@ async fn auto_remediation_round_try_again(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Write,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    // Only someone who may change the fix's incident or alert asks AI to try it again.
+    if let (Some(viewer), Some(signal)) = (&viewer, fix_signal(&existing)) {
+        if !viewer.may_change(signal).await? {
+            return Err(AiError::Forbidden(format!(
+                "You do not have permission to change this {}, so you cannot ask OneUptime AI to try this fix again.",
+                signal.word()
+            )));
+        }
+    }
 
     let already_applied = existing
         .command_plan
@@ -3570,7 +3834,8 @@ async fn auto_remediation_declared_code_owner(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let suggestion_id = require_suggestion_id(&body)?;
     let existing = state
         .pipeline_store
@@ -3581,12 +3846,13 @@ async fn auto_remediation_declared_code_owner(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Read,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    // The fix read with the person's own permissions (`findReadableSuggestionId`).
+    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
+        let id = Uuid::parse_str(suggestion_id.trim())
+            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
+        viewer.assert_reads_fix(id).await?;
+    }
     let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
     let repos = state
         .pipeline_store
@@ -3620,7 +3886,8 @@ async fn auto_remediation_declared_code_change(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let suggestion_id = require_suggestion_id(&body)?;
     let code_repo_id = opt_str(&body, "codeRepositoryId")
         .ok_or_else(|| AiError::BadData("codeRepositoryId is required.".to_string()))?;
@@ -3633,12 +3900,13 @@ async fn auto_remediation_declared_code_change(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Write,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    // The fix read with the person's own permissions (`findReadableSuggestionId`).
+    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
+        let id = Uuid::parse_str(suggestion_id.trim())
+            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
+        viewer.assert_reads_fix(id).await?;
+    }
     let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
     let task_id = Uuid::new_v4().to_string();
     let mut run = AiRunRecord::new(task_id.clone(), project_id, "CodeFix", "Queued");
@@ -3662,7 +3930,8 @@ async fn auto_remediation_declared_code_changes(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    let access = member_or(&state, caller.as_ref(), PipelineAccess::Read);
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
     let suggestion_id = require_suggestion_id(&body)?;
     let existing = state
         .pipeline_store
@@ -3673,12 +3942,13 @@ async fn auto_remediation_declared_code_changes(
                 "Auto-remediation suggestion '{suggestion_id}' not found."
             ))
         })?;
-    authorize_resource_project(
-        Some(&body),
-        caller.as_ref(),
-        &existing.project_id,
-        PipelineAccess::Read,
-    )?;
+    authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
+    // The fix read with the person's own permissions (`findReadableSuggestionId`).
+    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &existing.project_id) {
+        let id = Uuid::parse_str(suggestion_id.trim())
+            .map_err(|_| AiError::BadData("suggestionId is required.".to_string()))?;
+        viewer.assert_reads_fix(id).await?;
+    }
 
     let mut changes = Vec::new();
     if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {

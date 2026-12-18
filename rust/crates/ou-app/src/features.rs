@@ -2209,6 +2209,10 @@ fn ai(
         )),
         ClientIpResolver::from_env(context.env),
     );
+    // Each person's reads of an AI fix's round and presses of Try again, counted in Valkey
+    // with Code's Try again.
+    state_builder =
+        state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",

@@ -112,6 +112,7 @@ pub(crate) mod tool_frame;
 pub mod toolbox;
 pub mod unified_approval;
 pub mod usage;
+pub(crate) mod viewer;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
