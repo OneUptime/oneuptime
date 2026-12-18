@@ -275,6 +275,38 @@ impl StripeBillingProvider {
         Ok(invoice_id)
     }
 
+    /// Ends a subscription now and settles it on one final invoice: the metered usage it
+    /// has recorded and not yet invoiced, less a credit for the unused part of a period
+    /// paid in advance (`cancelSubscriptionWithFinalInvoice`). For a project whose billing
+    /// a cloud marketplace takes over: the card is charged for what it already owes, and
+    /// nothing after. A subscription Stripe no longer has needs nothing.
+    pub async fn cancel_subscription_with_final_invoice(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(), BillingError> {
+        let url = format!(
+            "{}/subscriptions/{subscription_id}?invoice_now=true&prorate=true",
+            self.api_base
+        );
+        let response = self
+            .client
+            .delete(&url)
+            .bearer_auth(&self.secret_key)
+            .header("Stripe-Version", PINNED_STRIPE_VERSION)
+            .send()
+            .await
+            .map_err(stripe_transport_error)?;
+        let status = response.status().as_u16();
+        let body_text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) || is_subscription_already_gone(status, &body_text) {
+            return Ok(());
+        }
+        Err(BillingError::StripeApi {
+            status,
+            message: stripe_error_message(&body_text),
+        })
+    }
+
     /// Stripe, asked as Node's provider asks it ([`StripeApi`]).
     fn api(&self) -> StripeApi<'_> {
         StripeApi {

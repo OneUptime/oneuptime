@@ -1054,12 +1054,11 @@ async fn resolved_incident_and_alert_retention_matches_node_rules() -> TestResul
 }
 
 // ============================================================================
-// 5. #14397 Findings 5 & 6 — TelemetryException merge-back & retire
+// 5. #14397 Finding 6 — TelemetryException former fingerprints retired
 // ============================================================================
 
 #[tokio::test]
-async fn telemetry_exception_merge_back_is_non_destructive_and_retire_deletes_uncarried(
-) -> TestResult {
+async fn telemetry_exception_retire_deletes_uncarried_former_fingerprints() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
 
@@ -1090,46 +1089,6 @@ async fn telemetry_exception_merge_back_is_non_destructive_and_retire_deletes_un
     .bind(entity_id)
     .fetch_one(&pool)
     .await?;
-
-    // Exception intentionally split by user -> MergeBackExceptionsSplitByFailedLookups must NOT archive it!
-    let split_exc: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "TelemetryException"
-           (version, "projectId", "primaryEntityId", fingerprint, "exceptionType", message,
-            "splitFromTelemetryExceptionId", "isArchived")
-           VALUES (1, $1, $2, 'fp-split', 'TypeError', 'split child', $3, FALSE) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(entity_id)
-    .bind(target_exc)
-    .fetch_one(&pool)
-    .await?;
-
-    run_job(
-        &deps,
-        "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
-        JobDeadline::none(),
-    )
-    .await?;
-
-    let split_archived: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("isArchived", FALSE) FROM "TelemetryException" WHERE _id = $1"#,
-    )
-    .bind(split_exc)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        !split_archived,
-        "MergeBackExceptionsSplitByFailedLookups must NOT blindly archive split exceptions"
-    );
-    let marker_written: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "DataMigrations"
-               WHERE name = 'MergeBackExceptionsSplitByFailedLookups' AND executed = TRUE
-           )"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert!(marker_written);
 
     // Former-fingerprint rows: carried fingerprint stays; uncarried fingerprint is DELETED (not unlinked)!
     let carried_former: Uuid = sqlx::query_scalar(

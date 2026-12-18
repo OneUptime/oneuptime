@@ -21,10 +21,10 @@ use ou_config::EnvSource;
 use ou_ee::cloud_marketplace_adapters::{
     aws_agreement_status, azure_subscription_facts, azure_subscription_status,
     current_google_entitlement, google_entitlement_status, is_google_entitlement_for,
-    AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
+    ActivationRefusal, AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
     CloudMarketplaceSettings, GoogleCloudMarketplaceAdapter, MarketplaceAdapter,
-    MarketplacePurchase, MarketplaceUsageRecord, MarketplaceUsageResult, PurchaseStatus,
-    UsageOutcome, VercelMarketplaceAdapter,
+    MarketplacePurchase, MarketplacePurchaseFacts, MarketplaceStatus, MarketplaceUsageRecord,
+    MarketplaceUsageResult, PurchaseStatus, UsageOutcome, VercelMarketplaceAdapter,
 };
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::CloudMarketplaceKind;
@@ -1199,4 +1199,381 @@ fn a_purchase_status_is_stored_and_reaches_its_project_in_node_s_words() {
         Some(PurchaseStatus::Cancelled)
     );
     assert_eq!(PurchaseStatus::parse("Refunded"), None);
+}
+
+/// What `activate` answered: Active with its facts, or the words the buyer is shown, or that
+/// the marketplace could not be asked (and whether the same request may be sent again).
+fn activated(
+    answer: Result<MarketplaceStatus, ActivationRefusal>,
+) -> Result<MarketplaceStatus, String> {
+    answer.map_err(|refusal| match refusal {
+        ActivationRefusal::Refused(words) => words.to_string(),
+        ActivationRefusal::Unreachable(err) => format!("unreachable: {}", err.message),
+    })
+}
+
+/// AWS activates a purchase itself: OneUptime confirms its agreement is active, and refuses,
+/// saying what to do, while AWS is still setting it up or once it ended
+/// (`AwsMarketplaceAdapter.activate`).
+#[tokio::test]
+async fn an_aws_purchase_is_set_up_only_while_its_agreement_is_active() -> TestResult {
+    let fake = FakeMarketplace::default();
+    let adapter = aws(&fake).await?;
+    let aws_purchase = purchase(CloudMarketplaceKind::Aws);
+    let setting_up =
+        "AWS is still setting up your subscription. Wait a minute, then reload this page.";
+    // No agreement to read it by yet, and none AWS has: still setting up.
+    let unread = MarketplacePurchase {
+        external_entitlement_id: None,
+        ..aws_purchase.clone()
+    };
+    assert_eq!(
+        activated(adapter.activate(&unread).await),
+        Err(setting_up.to_string())
+    );
+    assert!(fake.seen().is_empty());
+    fake.answer_json(404, json!({ "__type": "ResourceNotFoundException" }));
+    assert_eq!(
+        activated(adapter.activate(&aws_purchase).await),
+        Err(setting_up.to_string())
+    );
+    // Ended, or replaced by a successor that says where it stands: refused.
+    for status in ["CANCELLED", "RENEWED"] {
+        fake.answer_json(200, json!({ "agreementId": "agmt-1", "status": status }));
+        assert_eq!(
+            activated(adapter.activate(&aws_purchase).await),
+            Err("This AWS Marketplace subscription is no longer active. Subscribe to OneUptime on AWS Marketplace again to continue.".to_string()),
+            "{status}"
+        );
+    }
+    // Active: what the agreement says goes onto the purchase.
+    fake.answer_json(
+        200,
+        json!({ "agreementId": "agmt-1", "status": "ACTIVE", "proposalSummary": { "offerId": "offer-9" } }),
+    );
+    let active = activated(adapter.activate(&aws_purchase).await)?;
+    assert_eq!(active.status, PurchaseStatus::Active);
+    assert_eq!(active.facts.external_offer_id.as_deref(), Some("offer-9"));
+    assert_eq!(active.facts.external_state.as_deref(), Some("ACTIVE"));
+    let asked = fake.last().ok_or("a request")?;
+    assert_eq!(
+        asked.header("x-amz-target"),
+        "AWSMPCommerceService_v20200301.DescribeAgreement"
+    );
+    assert_eq!(asked.json(), json!({ "agreementId": "agmt-1" }));
+    // AWS not answering: not something the buyer can fix.
+    fake.answer_json(503, json!({ "__type": "ServiceUnavailableException" }));
+    let unreachable = activated(adapter.activate(&aws_purchase).await);
+    assert!(
+        unreachable.as_ref().is_err_and(|said| said
+            .starts_with("unreachable: AWS Marketplace DescribeAgreement failed (HTTP 503")),
+        "{unreachable:?}"
+    );
+    Ok(())
+}
+
+/// A Microsoft purchase waiting for its buyer is activated with its plan and quantity, which
+/// is when Microsoft starts billing it; one already subscribed is not activated again; one
+/// suspended, cancelled or gone is refused, saying what to do (`AzureMarketplaceAdapter.activate`).
+#[tokio::test]
+async fn a_microsoft_purchase_is_activated_as_its_buyer_sets_it_up() -> TestResult {
+    let (api, entra) = (FakeMarketplace::default(), FakeMarketplace::default());
+    let (adapter, _) = azure(&api, &entra).await?;
+    entra.answer_json(
+        200,
+        json!({ "access_token": "entra-token", "expires_in": 3600 }),
+    );
+    let azure_purchase = purchase(CloudMarketplaceKind::Azure);
+    let subscription = |status: &str| {
+        json!({
+            "id": "purchase-1",
+            "offerId": "oneuptime-cloud",
+            "planId": "pay-as-you-go",
+            "quantity": 3,
+            "saasSubscriptionStatus": status,
+            "purchaser": { "emailId": "buyer@acme.test", "tenantId": "acme-tenant" },
+        })
+    };
+
+    api.answer_json(200, subscription("PendingFulfillmentStart"));
+    api.answer_json(200, json!({}));
+    let active = activated(adapter.activate(&azure_purchase).await)?;
+    assert_eq!(active.status, PurchaseStatus::Active);
+    assert_eq!(active.facts.external_state.as_deref(), Some("Subscribed"));
+    assert_eq!(
+        active.facts.external_plan_id.as_deref(),
+        Some("pay-as-you-go")
+    );
+    assert_eq!(
+        active.facts.external_customer_id.as_deref(),
+        Some("acme-tenant")
+    );
+    let seen = api.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[1].method, "POST");
+    assert!(
+        seen[1]
+            .uri
+            .starts_with("/api/saas/subscriptions/purchase-1/activate?api-version=2018-08-31"),
+        "{}",
+        seen[1].uri
+    );
+    assert_eq!(seen[1].header("authorization"), "Bearer entra-token");
+    assert_eq!(
+        seen[1].json(),
+        json!({ "planId": "pay-as-you-go", "quantity": 3 })
+    );
+
+    // Already subscribed, or a status OneUptime has no word for: nothing to activate.
+    for status in ["Subscribed", "NotStarted"] {
+        api.clear();
+        api.answer_json(200, subscription(status));
+        let active = activated(adapter.activate(&azure_purchase).await)?;
+        assert_eq!(active.status, PurchaseStatus::Active, "{status}");
+        assert_eq!(api.seen().len(), 1, "{status}");
+    }
+
+    for (status, words) in [
+        ("Suspended", "Microsoft has suspended this subscription, usually because a payment did not go through. Resolve it in the Azure portal, then try again."),
+        ("Unsubscribed", "This subscription has been cancelled. Buy OneUptime again on Microsoft Marketplace to continue."),
+    ] {
+        api.answer_json(200, subscription(status));
+        assert_eq!(activated(adapter.activate(&azure_purchase).await), Err(words.to_string()));
+    }
+    api.answer_json(404, json!({}));
+    assert_eq!(
+        activated(adapter.activate(&azure_purchase).await),
+        Err("Microsoft no longer has this purchase. Open OneUptime from the Azure portal and select Configure account again.".to_string())
+    );
+    // Microsoft refuses the activation: not something the buyer can fix.
+    api.answer_json(200, subscription("PendingFulfillmentStart"));
+    api.answer_json(500, json!({ "message": "down" }));
+    let unreachable = activated(adapter.activate(&azure_purchase).await);
+    assert!(
+        unreachable
+            .as_ref()
+            .is_err_and(|said| said
+                .starts_with("unreachable: Microsoft Marketplace API request failed (POST")),
+        "{unreachable:?}"
+    );
+
+    // A plan without seats activates with its plan alone; seats are sent as JSON numbers are.
+    let api_origin = FakeMarketplace::default();
+    let origin = api_origin.serve().await?;
+    let client = AzureSaasApi::new(
+        marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT),
+        "tenant-of-the-offer",
+        "fulfillment-app",
+        "app-secret",
+    )
+    .with_origins(&origin, &entra.serve().await?);
+    entra.answer_json(200, json!({ "access_token": "entra-token" }));
+    client.activate("sub/one", None, None).await?;
+    client.activate("sub-two", Some("seats"), Some(2.5)).await?;
+    let seen = api_origin.seen();
+    assert!(
+        seen[0]
+            .uri
+            .starts_with("/api/saas/subscriptions/sub%2Fone/activate"),
+        "{}",
+        seen[0].uri
+    );
+    assert_eq!(seen[0].json(), json!({}));
+    assert_eq!(
+        seen[1].json(),
+        json!({ "planId": "seats", "quantity": 2.5 })
+    );
+    Ok(())
+}
+
+/// A Google Cloud purchase is set up by approving the account's sign-up and every order of
+/// this product waiting for approval; the order in force then bills it, read back with its
+/// usage reporting ID (`GoogleCloudMarketplaceAdapter.activate`).
+#[tokio::test]
+async fn a_google_purchase_is_approved_as_its_buyer_sets_it_up() -> TestResult {
+    let fake = FakeMarketplace::default();
+    let adapter = google(&fake, "oneuptime-marketplace").await?;
+    let google = google_purchase();
+    let entitlement = |id: &str, state: &str, product: &str, created: &str| {
+        json!({
+            "name": format!("providers/oneuptime-marketplace/entitlements/{id}"),
+            "account": "providers/oneuptime-marketplace/accounts/E-1234-ABCD",
+            "state": state,
+            "plan": "pay-as-you-go",
+            "productExternalName": product,
+            "usageReportingId": format!("project_number:{id}"),
+            "createTime": created,
+        })
+    };
+    fake.answer_json(
+        200,
+        json!({ "access_token": "ya29.token", "expires_in": 3599 }),
+    );
+    // The account's sign-up waits; so does its order of this product, beside an order of the
+    // provider's other product.
+    fake.answer_json(
+        200,
+        json!({ "name": "providers/oneuptime-marketplace/accounts/E-1234-ABCD", "state": "ACCOUNT_ACTIVE",
+                "approvals": [{ "name": "signup", "state": "PENDING" }, { "name": "other" }] }),
+    );
+    fake.answer_json(200, json!({}));
+    fake.answer_json(
+        200,
+        json!({ "entitlements": [
+            entitlement("ent-new", "ENTITLEMENT_ACTIVATION_REQUESTED", GOOGLE_SERVICE, "2026-12-10T09:00:00Z"),
+            entitlement("ent-k8s", "ENTITLEMENT_ACTIVATION_REQUESTED", "oneuptime-enterprise", "2026-12-11T09:00:00Z"),
+        ] }),
+    );
+    fake.answer_json(200, json!({}));
+    let active = activated(adapter.activate(&google).await)?;
+    assert_eq!(active.status, PurchaseStatus::Active);
+    assert_eq!(
+        active.facts.external_entitlement_id.as_deref(),
+        Some("ent-new")
+    );
+    assert_eq!(
+        active.facts.usage_reporting_id.as_deref(),
+        Some("project_number:ent-new")
+    );
+    assert_eq!(
+        active.facts.external_state.as_deref(),
+        Some("ENTITLEMENT_ACTIVE")
+    );
+    let asked: Vec<(String, String, Value)> = fake
+        .seen()
+        .iter()
+        .skip(1)
+        .map(|seen| (seen.method.clone(), seen.uri.clone(), seen.json()))
+        .collect();
+    assert_eq!(
+        asked,
+        vec![
+            ("GET".to_string(), "/procurement/v1/providers/oneuptime-marketplace/accounts/E-1234-ABCD".to_string(), Value::Null),
+            ("POST".to_string(), "/procurement/v1/providers/oneuptime-marketplace/accounts/E-1234-ABCD:approve".to_string(), json!({ "approvalName": "signup" })),
+            ("GET".to_string(), "/procurement/v1/providers/oneuptime-marketplace/entitlements?filter=account%3DE-1234-ABCD".to_string(), Value::Null),
+            ("POST".to_string(), "/procurement/v1/providers/oneuptime-marketplace/entitlements/ent-new:approve".to_string(), json!({})),
+        ]
+    );
+
+    // Approved meanwhile: Google refuses the approval (400), and reading the order shows it
+    // needs nothing more. An account approved already is not approved again.
+    fake.clear();
+    let approved = json!({ "approvals": [{ "name": "signup", "state": "APPROVED" }] });
+    fake.answer_json(200, approved.clone());
+    fake.answer_json(
+        200,
+        json!({ "entitlements": [entitlement("ent-new", "ENTITLEMENT_ACTIVATION_REQUESTED", GOOGLE_SERVICE, "2026-12-10T09:00:00Z")] }),
+    );
+    fake.answer_json(
+        400,
+        json!({ "error": { "code": 400, "status": "FAILED_PRECONDITION" } }),
+    );
+    fake.answer_json(
+        200,
+        entitlement(
+            "ent-new",
+            "ENTITLEMENT_ACTIVE",
+            GOOGLE_SERVICE,
+            "2026-12-10T09:00:00Z",
+        ),
+    );
+    assert_eq!(
+        activated(adapter.activate(&google).await)?.status,
+        PurchaseStatus::Active
+    );
+    assert_eq!(fake.seen().len(), 4);
+
+    // An approval refused while the order still waits, or for an order Google no longer has,
+    // and one Google cannot answer: not something the buyer can fix.
+    for (refused, read) in [
+        (
+            (400, json!({})),
+            Some((
+                200,
+                entitlement(
+                    "ent-new",
+                    "ENTITLEMENT_ACTIVATION_REQUESTED",
+                    GOOGLE_SERVICE,
+                    "x",
+                ),
+            )),
+        ),
+        ((400, json!({})), Some((404, json!({})))),
+        ((503, json!({})), None),
+    ] {
+        fake.answer_json(200, approved.clone());
+        fake.answer_json(
+            200,
+            json!({ "entitlements": [entitlement("ent-new", "ENTITLEMENT_ACTIVATION_REQUESTED", GOOGLE_SERVICE, "x")] }),
+        );
+        fake.answer_json(refused.0, refused.1);
+        if let Some((status, body)) = read {
+            fake.answer_json(status, body);
+        }
+        let failed = activated(adapter.activate(&google).await);
+        assert!(
+            failed.as_ref().is_err_and(
+                |said| said.starts_with("unreachable: Google Cloud API request failed (POST")
+            ),
+            "{failed:?}"
+        );
+    }
+
+    // No order yet, or the one in force ended: refused, saying what to do.
+    fake.answer_json(200, approved.clone());
+    fake.answer_json(200, json!({ "entitlements": [] }));
+    assert_eq!(
+        activated(adapter.activate(&google).await),
+        Err("Google Cloud has not finished creating your order yet. Wait a minute, then reload this page.".to_string())
+    );
+    fake.answer_json(200, approved.clone());
+    fake.answer_json(
+        200,
+        json!({ "entitlements": [entitlement("ent-old", "ENTITLEMENT_CANCELLED", GOOGLE_SERVICE, "x")] }),
+    );
+    assert_eq!(
+        activated(adapter.activate(&google).await),
+        Err("This Google Cloud Marketplace order is no longer active. Buy OneUptime again on Google Cloud Marketplace to continue.".to_string())
+    );
+    // An account Google no longer has.
+    fake.answer_json(404, json!({}));
+    assert_eq!(
+        activated(adapter.activate(&google).await),
+        Err("Google Cloud no longer has this purchase. Open OneUptime from Google Cloud Marketplace again.".to_string())
+    );
+    // Google not answering the account read: asked again later, nothing refused.
+    fake.answer_json(500, json!({}));
+    let unread = activated(adapter.activate(&google).await);
+    assert!(
+        unread.as_ref().is_err_and(
+            |said| said.starts_with("unreachable: Google Cloud API request failed (GET")
+        ),
+        "{unread:?}"
+    );
+    // An account ID that is not Google's is never put into a path.
+    let stray = MarketplacePurchase {
+        external_subscription_id: "../accounts/other".to_string(),
+        ..google_purchase()
+    };
+    let calls = fake.seen().len();
+    assert_eq!(
+        activated(adapter.activate(&stray).await),
+        Err("unreachable: Not a Google Cloud Marketplace account ID.".to_string())
+    );
+    assert_eq!(fake.seen().len(), calls);
+    Ok(())
+}
+
+/// A Vercel resource is active from the moment Vercel provisions it.
+#[tokio::test]
+async fn a_vercel_resource_is_active_as_provisioned() -> TestResult {
+    let active = activated(
+        VercelMarketplaceAdapter
+            .activate(&purchase(CloudMarketplaceKind::Vercel))
+            .await,
+    )?;
+    assert_eq!(active.status, PurchaseStatus::Active);
+    assert_eq!(active.facts, MarketplacePurchaseFacts::default());
+    Ok(())
 }

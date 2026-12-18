@@ -25,7 +25,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -54,6 +54,7 @@ use ou_ee::billing_hooks::{
     MONITOR_TABLE, PROJECT_TABLE, STATUS_PAGE_SUBSCRIBER_TABLE, STATUS_PAGE_TABLE,
     TELEMETRY_INGESTION_KEY_TABLE,
 };
+use ou_ee::cloud_marketplace_adapters::MarketplacePurchaseFacts;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
     LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
@@ -61,7 +62,7 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::CloudMarketplaceKind;
 use ou_ee::pg_governance::PgAuditLogRecorder;
-use ou_ee::pg_marketplace::{ClaimProjectTarget, PgMarketplaceStore};
+use ou_ee::pg_marketplace::{LinkTarget, PgMarketplaceStore, PurchaseLink};
 use ou_ee::pg_scim::PROJECT_SCIM_TABLE;
 use ou_ee::scim::{
     build_pg_scim_identity_router, hash_scim_bearer_token, PgScimApiState, PgScimStore,
@@ -1548,7 +1549,7 @@ async fn wave3f_marketplace_project_creation_seeds_full_defaults() -> TestResult
     .execute(&pool)
     .await?;
 
-    // 1. Cloud Marketplace CreateNew claim seeds Owners/Admin/Members teams, permissions, states, severities, checklist (#14486 #1)
+    // 1. A project made for a marketplace purchase seeds Owners/Admin/Members teams, permissions, states, severities, checklist (#14486 #1)
     let sub_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MarketplaceSubscription"
@@ -1558,20 +1559,35 @@ async fn wave3f_marketplace_project_creation_seeds_full_defaults() -> TestResult
     .bind(sub_id)
     .execute(&pool)
     .await?;
-
+    let scale = SubscriptionPlan::from_env_value("Scale,plan_scale_m,plan_scale_y,49,490,3,14");
     let created_pid = store
-        .complete_claim_target(
-            sub_id,
-            creator_id,
-            ClaimProjectTarget::CreateNew {
-                name: "AWS Seeded Project".into(),
-                plan_id: Some("plan_scale_m".into()),
+        .link_to_project(PurchaseLink {
+            purchase_id: sub_id,
+            marketplace: CloudMarketplaceKind::Aws,
+            user_id: creator_id,
+            target: LinkTarget::New {
+                name: "AWS Seeded Project",
+                plan: &scale,
             },
-            CloudMarketplaceKind::Aws,
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?
-        .ok_or("expected new project id")?;
+            facts: &MarketplacePurchaseFacts::default(),
+            now: Utc::now(),
+        })
+        .await?
+        .project_id;
+    let (plan_id, billed_by, trial_ends_at): (
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    ) = sqlx::query_as(
+        r#"SELECT "paymentProviderPlanId", "billingMarketplace", "trialEndsAt"
+               FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(created_pid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(plan_id.as_deref(), Some("plan_scale_m"));
+    assert_eq!(billed_by.as_deref(), Some("AWS"));
+    assert!(trial_ends_at.is_some_and(|ends| ends > Utc::now() + ChronoDuration::days(13)));
 
     for (table, min_rows) in [
         ("Team", 3i64),
