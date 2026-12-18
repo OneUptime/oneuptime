@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "لا يبحث هذا الخادم بعد عن الاستثناءات التي ليس لها تتبع مكدس.",
   "This server does not look for metrics to improve or missing metrics yet.": "لا يبحث هذا الخادم بعد عن مقاييس يمكن تحسينها أو مقاييس ناقصة.",
   "This server does not look through profiles for slow code yet.": "لا يبحث هذا الخادم بعد في ملفات التعريف عن التعليمات البرمجية البطيئة.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "لا يبحث هذا الخادم بعد في التتبعات عن العمليات البطيئة والفاشلة أو التتبع الناقص."
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "لا يبحث هذا الخادم بعد في التتبعات عن العمليات البطيئة والفاشلة أو التتبع الناقص.",
+  "Blocked Email Domains": "نطاقات البريد الإلكتروني المحظورة"
 }

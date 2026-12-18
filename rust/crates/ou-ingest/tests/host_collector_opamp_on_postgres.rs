@@ -621,6 +621,16 @@ impl Host {
     }
 }
 
+/// The lines of the feed of the host `host_id`: what each is, and what it says.
+async fn feed_of(pool: &PgPool, host_id: Uuid) -> TestResult<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "hostFeedEventType", "feedInfoInMarkdown" FROM "HostFeed" WHERE "hostId" = $1 ORDER BY "postedAt""#,
+    )
+    .bind(host_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 fn text(row: &sqlx::postgres::PgRow, column: &str) -> TestResult<Option<String>> {
     Ok(row.try_get::<Option<String>, _>(column)?)
 }
@@ -684,6 +694,18 @@ async fn a_host_added_with_the_install_command_gets_its_config_and_reports_it() 
 
     let row = host.host("web-01").await?;
     let host_id: Uuid = row.try_get("_id")?;
+    // Its feed says how it came, as Node's `HostService` wrote it when the collector made one.
+    let told = feed_of(&host.pool, host_id).await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "HostCreated"
+                && line.starts_with("🤖 [Host web-01](")
+                && line.ends_with(&format!("/host/{host_id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
     assert_eq!(text(&row, "name")?.as_deref(), Some("web-01"));
     assert_eq!(text(&row, "osType")?.as_deref(), Some("linux"));
     assert_eq!(text(&row, "hostArch")?.as_deref(), Some("amd64"));
@@ -934,6 +956,7 @@ async fn a_host_added_with_the_install_command_gets_its_config_and_reports_it() 
         .fetch_one(&host.pool)
         .await?;
     assert_eq!(hosts, 1, "one host, whatever its instance");
+    assert_eq!(feed_of(&host.pool, host_id).await?.len(), 1, "told once");
     Ok(())
 }
 
