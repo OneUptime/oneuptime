@@ -655,7 +655,7 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
         ("k8s.namespace.name", "billing"),
         ("k8s.deployment.name", "api-deploy"),
         ("openstack.cloud.name", "os-west"),
-        ("openstack.hypervisor.hostname", "hv-01"),
+        ("openstack.hypervisor.name", "hv-01"),
         ("openstack.instance.id", "inst-99"),
         ("oneuptime.database.server.id", "db-srv-1"),
     ]);
@@ -684,7 +684,7 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
         EntityType::OpenStackHypervisor,
         &attrs(&[
             ("openstack.cloud.name", "os-west"),
-            ("openstack.hypervisor.hostname", "hv-01")
+            ("openstack.hypervisor.name", "hv-01")
         ])
     )));
     assert!(extra_keys.contains(&entity_key(

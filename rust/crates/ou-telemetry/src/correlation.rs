@@ -380,19 +380,20 @@ pub fn extract_resource_entity_keys(
         push_key(entity_key(project_id, EntityType::XcpNgPool, &id));
     }
 
-    // OpenStack Cloud / Hypervisor / Instance.
+    // OpenStack Cloud / Hypervisor / Instance: a hypervisor by `openstack.hypervisor.name`, as
+    // `TelemetryEntity` keyed it and the Dashboard reads it.
     let os_cloud = non_empty_attr(resource_attrs, "openstack.cloud.name");
     if let Some(cloud) = os_cloud {
         let mut id = BTreeMap::new();
         id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         push_key(entity_key(project_id, EntityType::OpenStackCloud, &id));
     }
-    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.hostname") {
+    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.name") {
         let mut id = BTreeMap::new();
         if let Some(cloud) = os_cloud {
             id.insert("openstack.cloud.name".to_string(), cloud.to_string());
         }
-        id.insert("openstack.hypervisor.hostname".to_string(), hv.to_string());
+        id.insert("openstack.hypervisor.name".to_string(), hv.to_string());
         push_key(entity_key(project_id, EntityType::OpenStackHypervisor, &id));
     }
     if let Some(inst) = non_empty_attr(resource_attrs, "openstack.instance.id") {
