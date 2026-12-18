@@ -12,6 +12,11 @@ use ou_message_queues::discovery::{
     resolve_messaging_metric_discovery_rows, resolve_messaging_span_discovery_rows,
     DiscoveredMessageQueue, Evidence, MetricDiscoveryRow, SpanDiscoveryRow,
 };
+use ou_message_queues::discovery_sql::{
+    build_messaging_metric_discovery_sql, build_messaging_metric_projects_sql,
+    build_messaging_span_discovery_sql, message_queue_discovery_metric_names,
+    message_queue_discovery_query_settings, message_queue_late_metric_names, DiscoveryWindow,
+};
 use ou_message_queues::identity::{
     azure_namespace_from_host, build_message_queue_display_name, build_message_queue_identifier,
     canonicalize_broker_scope, parse_message_queue_identifier, to_message_queue_identity,
@@ -448,5 +453,59 @@ fn discovery_folds_a_window_s_rows_into_node_s_queues() -> TestResult {
             case["raw"]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_discovery_queries_are_node_s_word_for_word() -> TestResult {
+    let node: Value = serde_json::from_str(NODE)?;
+    let sql = &node["sql"];
+    let window = DiscoveryWindow {
+        project_id: text(&sql["window"]["projectId"]).to_string(),
+        start_sql: text(&sql["window"]["startSql"]).to_string(),
+        end_sql: text(&sql["window"]["endSql"]).to_string(),
+        max_rows: sql["window"]["maxRows"].as_i64().unwrap_or_default(),
+    };
+    assert_eq!(
+        build_messaging_span_discovery_sql(&window),
+        text(&sql["span"])
+    );
+    let tiny = DiscoveryWindow {
+        project_id: "o'brien\\x".to_string(),
+        max_rows: 0,
+        ..window.clone()
+    };
+    assert_eq!(
+        build_messaging_span_discovery_sql(&tiny),
+        text(&sql["spanTiny"])
+    );
+    assert_eq!(
+        build_messaging_metric_discovery_sql(&window),
+        text(&sql["metric"])
+    );
+    let seven = DiscoveryWindow {
+        max_rows: 7,
+        ..window.clone()
+    };
+    assert_eq!(
+        build_messaging_metric_discovery_sql(&seven),
+        text(&sql["metricTiny"])
+    );
+    assert_eq!(
+        build_messaging_metric_projects_sql(&window.start_sql, &window.end_sql, 1000),
+        text(&sql["projects"])
+    );
+    assert_eq!(
+        json!(message_queue_discovery_metric_names()),
+        sql["metricNames"]
+    );
+    assert_eq!(
+        json!(message_queue_late_metric_names()),
+        sql["lateMetricNames"]
+    );
+    assert_eq!(
+        message_queue_discovery_query_settings(),
+        text(&sql["settings"])
+    );
     Ok(())
 }

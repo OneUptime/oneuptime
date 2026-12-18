@@ -3,9 +3,11 @@
 //! sightings the same queue. Pure: no IO, so the ingest, the jobs and the routes share it.
 
 pub mod discovery;
+pub mod discovery_sql;
 pub mod identity;
 pub mod metric_catalog;
 pub mod metric_catalog_data;
 pub mod resolver;
+pub mod service;
 pub mod system;
 pub mod text;

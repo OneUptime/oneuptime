@@ -22,6 +22,12 @@ pub const MESSAGE_QUEUE_MIN_SPANS_ENV: &str = "MESSAGE_QUEUE_MIN_SPANS";
 /// `DEFAULT_MESSAGE_QUEUE_MIN_SPANS`.
 pub const DEFAULT_MESSAGE_QUEUE_MIN_SPANS: i64 = 3;
 
+/// `MESSAGE_QUEUE_AUTO_CREATE_BUDGET`.
+pub const MESSAGE_QUEUE_AUTO_CREATE_BUDGET_ENV: &str = "MESSAGE_QUEUE_AUTO_CREATE_BUDGET";
+
+/// `DEFAULT_AUTO_CREATE_BUDGET` of `MessageQueueService`.
+pub const DEFAULT_MESSAGE_QUEUE_AUTO_CREATE_BUDGET: i64 = 500;
+
 /// The spans or datapoints of a window per direction (`MessageQueueDirectionCounts`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DirectionCounts {
@@ -385,42 +391,25 @@ pub fn merge_discovered_message_queues(
 /// `getMessageQueueMinSpans`: the spans a destination needs inside one window before traces
 /// may create a queue for it on their own (`MESSAGE_QUEUE_MIN_SPANS`, default 3, at least 1).
 pub fn message_queue_min_spans(raw: Option<&str>) -> i64 {
-    let Some(raw) = raw.map(text::trim).filter(|raw| !raw.is_empty()) else {
-        return DEFAULT_MESSAGE_QUEUE_MIN_SPANS;
-    };
-    match js_number(raw) {
-        Some(parsed) if parsed.is_finite() && parsed.fract() == 0.0 => (parsed as i64).max(1),
-        _ => DEFAULT_MESSAGE_QUEUE_MIN_SPANS,
-    }
+    read_integer_setting(raw, DEFAULT_MESSAGE_QUEUE_MIN_SPANS, 1)
 }
 
-/// JavaScript's `Number(text)` of a trimmed, non-empty text: a decimal, or `0x`, `0o` and
-/// `0b` integers.
-fn js_number(text: &str) -> Option<f64> {
-    let radix = |prefix: [&str; 2], radix: u32| {
-        prefix
-            .iter()
-            .find_map(|prefix| text.strip_prefix(prefix))
-            .map(|digits| {
-                u64::from_str_radix(digits, radix)
-                    .ok()
-                    .map(|value| value as f64)
-            })
+/// `MessageQueueService.getAutoCreateBudget`: how many discovered queues a project may hold
+/// before discovery makes no more on its own (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, default
+/// 500, at least 0; 0 turns auto-creation off).
+pub fn message_queue_auto_create_budget(raw: Option<&str>) -> i64 {
+    read_integer_setting(raw, DEFAULT_MESSAGE_QUEUE_AUTO_CREATE_BUDGET, 0)
+}
+
+/// `readIntegerEnv`: unset, blank or not a whole number is the default, below the floor the
+/// floor.
+pub fn read_integer_setting(raw: Option<&str>, default: i64, min: i64) -> i64 {
+    let Some(raw) = raw.filter(|raw| !text::trim(raw).is_empty()) else {
+        return default;
     };
-    if let Some(value) = radix(["0x", "0X"], 16)
-        .or_else(|| radix(["0o", "0O"], 8))
-        .or_else(|| radix(["0b", "0B"], 2))
-    {
-        return value;
-    }
-    if text.contains(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'))
-        && text.trim_start_matches(['+', '-']) != "Infinity"
-    {
-        return None;
-    }
-    match text.trim_start_matches(['+', '-']) {
-        "Infinity" => Some(f64::INFINITY),
-        _ => text.parse::<f64>().ok(),
+    match text::js_number(raw) {
+        Some(parsed) if parsed.is_finite() && parsed.fract() == 0.0 => (parsed as i64).max(min),
+        _ => default,
     }
 }
 
