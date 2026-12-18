@@ -10,6 +10,7 @@
 //! region allowlist and the rule that a key's `token_uri` is on a Google host.
 
 mod client;
+pub mod closer;
 mod passes;
 
 use crate::catalog::{Provider, GOOGLE_SECOPS_REGIONS};
