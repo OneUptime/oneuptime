@@ -29,7 +29,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::llm_budgets::{
     utc_day_start, LLM_BUDGET_ID_ATTRIBUTE, LLM_BUDGET_MODEL_ATTRIBUTE,
     LLM_BUDGET_PERCENT_METRIC_NAME, LLM_BUDGET_PROVIDER_ATTRIBUTE, LLM_BUDGET_SERVICE_ID_ATTRIBUTE,
-    LLM_BUDGET_SPEND_METRIC_NAME, LLM_COST_BUDGETS_JOB_NAME,
+    LLM_BUDGET_SPEND_METRIC_NAME, LLM_COST_BUDGETS_JOB_NAME, LLM_PROVIDER_COST_METRIC_NAME,
 };
 use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
 use serde_json::{json, Map, Value};
@@ -530,6 +530,54 @@ async fn each_budget_counts_its_scope_s_ai_calls_and_usage_metrics_as_ingestion_
         },
     )
     .await?;
+    // A budget on one provider's model, named as the product titles the provider.
+    let openai_bill = seed_budget(
+        &pool,
+        project,
+        BudgetSeed {
+            name: "OpenAI's gpt-4o",
+            daily: 6.0,
+            llm_system: Some("OpenAI"),
+            llm_model: Some("gpt-4o"),
+            providers: true,
+            ..BudgetSeed::default()
+        },
+    )
+    .await?;
+    // What the project's provider accounts billed, as the connections' reads keep it: today
+    // OpenAI's gpt-4o and Anthropic, and yesterday's, which no budget counts today.
+    let bill = |provider: &str, model: &str, cost: f64, at: DateTime<Utc>| {
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project.to_string(),
+            "primaryEntityId": Uuid::new_v4().to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "name": LLM_PROVIDER_COST_METRIC_NAME,
+            "time": at.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            "timeUnixNano": u64::try_from(at.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0),
+            "metricPointType": "Sum",
+            "aggregationTemporality": "Delta",
+            "isMonotonic": false,
+            "value": cost,
+            "attributes": { "gen_ai.provider.name": provider, "gen_ai.request.model": model },
+            "attributeKeys": ["gen_ai.provider.name", "gen_ai.request.model"],
+            "entityKeys": [],
+            "retentionDate": (at + Duration::days(15)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        })
+    };
+    let mut bytes = Vec::new();
+    for row in [
+        bill("openai", "gpt-4o", 3.0, day_start),
+        bill("anthropic", "claude-opus-5-5", 1.5, day_start),
+        bill("openai", "gpt-4o", 100.0, day_start - Duration::days(1)),
+    ] {
+        bytes.extend_from_slice(&serde_json::to_vec(&row)?);
+        bytes.push(b'\n');
+    }
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", &bytes)
+        .await?;
     let sonnet = seed_budget(
         &pool,
         other,
@@ -563,11 +611,8 @@ async fn each_budget_counts_its_scope_s_ai_calls_and_usage_metrics_as_ingestion_
     );
     let result = registry.resolve(spec).execute(spec, &ctx).await?;
     assert_eq!(stub.execution_count(LLM_COST_BUDGETS_JOB_NAME), 0);
-    assert_eq!(result.records_processed, 3, "{}", result.summary);
-    assert_eq!(
-        result.summary,
-        "evaluated 3 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)"
-    );
+    assert_eq!(result.records_processed, 5, "{}", result.summary);
+    assert_eq!(result.summary, "evaluated 5 LLM cost budget(s)");
 
     // The support bot's calls (0.5 + 0.25), Claude Code's growth (4) and Codex's turns (0.75).
     let (spend, evaluated_at) = stamp(&pool, everything).await?;
@@ -578,8 +623,12 @@ async fn each_budget_counts_its_scope_s_ai_calls_and_usage_metrics_as_ingestion_
     // The agent's call on Sonnet (0.3) and Claude Code's points on it (0.7).
     let (spend, _) = stamp(&pool, sonnet).await?;
     assert!(close(spend, 1.0), "{spend:?}");
-    // Never a spend nobody measured.
-    assert_eq!(stamp(&pool, provider_bill).await?, (None, None));
+    // The provider accounts' bill today, of every provider (3 + 1.5), and of OpenAI's gpt-4o;
+    // never the app's own cost metrics, which the bill already holds.
+    let (spend, _) = stamp(&pool, provider_bill).await?;
+    assert!(close(spend, 4.5), "{spend:?}");
+    let (spend, _) = stamp(&pool, openai_bill).await?;
+    assert!(close(spend, 3.0), "{spend:?}");
 
     let mut published: Vec<(String, String, f64)> = gauges(&clickhouse, project)
         .await?
@@ -595,12 +644,19 @@ async fn each_budget_counts_its_scope_s_ai_calls_and_usage_metrics_as_ingestion_
                     attribute(LLM_BUDGET_PROVIDER_ATTRIBUTE),
                     Some("azure.ai.openai")
                 );
+            } else if budget == openai_bill.to_string() {
+                // A bill names no service: only the provider and the model.
+                assert_eq!(attribute(LLM_BUDGET_SERVICE_ID_ATTRIBUTE), None);
+                assert_eq!(attribute(LLM_BUDGET_PROVIDER_ATTRIBUTE), Some("OpenAI"));
+                assert_eq!(attribute(LLM_BUDGET_MODEL_ATTRIBUTE), Some("gpt-4o"));
             } else {
                 // A budget on the whole project names only itself.
                 assert_eq!(attributes.len(), 2, "{attributes:?}");
-                assert_eq!(
-                    attribute(LLM_BUDGET_ID_ATTRIBUTE),
-                    Some(everything.to_string().as_str())
+                assert!(
+                    [everything.to_string(), provider_bill.to_string()]
+                        .iter()
+                        .any(|id| attribute(LLM_BUDGET_ID_ATTRIBUTE) == Some(id.as_str())),
+                    "{attributes:?}"
                 );
             }
             (name, budget, value)
@@ -627,6 +683,26 @@ async fn each_budget_counts_its_scope_s_ai_calls_and_usage_metrics_as_ingestion_
             LLM_BUDGET_SPEND_METRIC_NAME.to_string(),
             azure.to_string(),
             0.25,
+        ),
+        (
+            LLM_BUDGET_PERCENT_METRIC_NAME.to_string(),
+            provider_bill.to_string(),
+            9.0,
+        ),
+        (
+            LLM_BUDGET_SPEND_METRIC_NAME.to_string(),
+            provider_bill.to_string(),
+            4.5,
+        ),
+        (
+            LLM_BUDGET_PERCENT_METRIC_NAME.to_string(),
+            openai_bill.to_string(),
+            50.0,
+        ),
+        (
+            LLM_BUDGET_SPEND_METRIC_NAME.to_string(),
+            openai_bill.to_string(),
+            3.0,
         ),
     ];
     expected.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));

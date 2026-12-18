@@ -595,7 +595,8 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
     let (deps, _cache) = deps(&pool, Vec::new());
     let project = seed_project(&pool).await?;
 
-    // Only a budget on the provider accounts: nothing to read, and the run says why.
+    // A budget on the provider accounts reads their bill from ClickHouse too: without it,
+    // nothing is stamped, and the run says why.
     let provider_bill = seed_budget(
         &pool,
         project,
@@ -607,13 +608,6 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
         },
     )
     .await?;
-    let result = run_job(&deps, LLM_COST_BUDGETS_JOB_NAME, JobDeadline::none()).await?;
-    assert_eq!(result.records_processed, 0);
-    assert_eq!(
-        result.summary,
-        "evaluated 0 LLM cost budget(s); 1 that count the connected provider accounts not evaluated: what the provider accounts billed is not summed yet (#14466)"
-    );
-
     let everything = seed_budget(
         &pool,
         project,
@@ -627,7 +621,7 @@ async fn without_clickhouse_no_budget_is_stamped_and_the_run_says_so() -> TestRe
     let refused = run_job_failing(&deps, LLM_COST_BUDGETS_JOB_NAME).await?;
     assert_eq!(
         refused.to_string(),
-        "job failed: Llm:EvaluateLlmCostBudgets reads the LLM telemetry from ClickHouse, which this process was not given; none of the 1 budget(s) was evaluated."
+        "job failed: Llm:EvaluateLlmCostBudgets reads the LLM telemetry from ClickHouse, which this process was not given; none of the 2 budget(s) was evaluated."
     );
     for budget in [provider_bill, everything] {
         assert_eq!(stamp(&pool, budget).await?, (None, None));
