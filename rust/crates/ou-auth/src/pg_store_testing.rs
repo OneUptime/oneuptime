@@ -114,20 +114,22 @@ impl PgIdentityStore {
     ) -> Result<(), AuthError> {
         sqlx::query(
             r#"INSERT INTO "GlobalConfig" ("_id", "disableSignup", "requireSsoForLogin",
-               "requireTwoFactorAuthForMasterAdmins", "disableMagicLinkLogin", "version",
-               "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, 1, now(), now())
+               "requireTwoFactorAuthForMasterAdmins", "disableMagicLinkLogin",
+               "blockedEmailDomains", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, 1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "disableSignup" = EXCLUDED."disableSignup",
                "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                "requireTwoFactorAuthForMasterAdmins" =
                EXCLUDED."requireTwoFactorAuthForMasterAdmins",
-               "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin""#,
+               "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin",
+               "blockedEmailDomains" = EXCLUDED."blockedEmailDomains""#,
         )
         .bind(Uuid::nil())
         .bind(settings.disable_signup)
         .bind(settings.is_sso_required)
         .bind(settings.require_two_factor_for_master_admins)
         .bind(settings.disable_magic_link_login)
+        .bind(settings.blocked_email_domains.as_deref())
         .execute(&self.pool)
         .await
         .map_err(failed)?;
