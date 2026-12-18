@@ -31,7 +31,7 @@ impl Action {
     }
 
     /// What a row says of one that worked.
-    fn done(self) -> &'static str {
+    pub(crate) fn done(self) -> &'static str {
         match self {
             Self::SendMessage => "Message posted to workspace channel",
             Self::CreateChannel => "Channel created successfully",
@@ -85,21 +85,48 @@ fn id(value: &str) -> Option<&str> {
     (!value.is_empty() && value.len() <= MAX_ID_LENGTH).then_some(value)
 }
 
-/// Writes the row. One that cannot be written is logged: what it says was done all the same.
-pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
-    let Ok(project_id) = Uuid::try_parse(&entry.record.project_id) else {
-        return;
-    };
+/// A row's columns, as they are written.
+struct Row<'a> {
+    project_id: Uuid,
+    /// The record it is about, by its kind: none for a rule's test.
+    record: Option<(WorkspaceEventType, Uuid)>,
+    workspace: WorkspaceType,
+    action: Action,
+    channel_id: &'a str,
+    channel_name: &'a str,
+    thread_id: Option<&'a str>,
+    message: Option<&'a str>,
+    user_id: Option<Uuid>,
+    status: &'static str,
+    status_message: &'a str,
+}
+
+/// What a row says was done when its writer says nothing more, as Node's
+/// `WorkspaceNotificationLogService` says it: a channel opened or not (`logCreateChannel`,
+/// `logCreateChannelError`), a person invited (`logInviteUser`).
+fn default_message(action: Action, status: &str, channel_name: &str) -> Option<String> {
+    match (action, status) {
+        (Action::CreateChannel, "Success") => {
+            Some(format!("Channel \"{channel_name}\" was created"))
+        }
+        (Action::CreateChannel, _) => Some(format!("Channel \"{channel_name}\" was not created")),
+        (Action::InviteUser, "Success") => {
+            Some(format!("User was invited to channel \"{channel_name}\""))
+        }
+        _ => None,
+    }
+}
+
+async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
+    let message = row
+        .message
+        .map(str::to_string)
+        .or_else(|| default_message(row.action, row.status, row.channel_name));
     let of = |kind: WorkspaceEventType| {
-        (entry.record.event_type == kind)
-            .then(|| Uuid::try_parse(&entry.record.id).ok())
-            .flatten()
+        row.record
+            .and_then(|(record_kind, id)| (record_kind == kind).then_some(id))
     };
-    let (status, status_message) = match entry.error {
-        None => ("Success", entry.action.done()),
-        Some(error) => ("Error", cut_to_length(error, MAX_TEXT_LENGTH)),
-    };
-    let written = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO "WorkspaceNotificationLog"
                ("_id", "projectId", "workspaceType", "channelId", "channelName", "threadId",
                 "message", "status", "statusMessage", "actionType", "userId",
@@ -110,16 +137,16 @@ pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
                    NOW(), NOW(), 1)"#,
     )
     .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(entry.workspace.as_str())
-    .bind(id(entry.channel_id))
-    .bind(cut_to_length(entry.channel_name, MAX_TEXT_LENGTH))
-    .bind(entry.thread_id.and_then(id))
-    .bind(entry.message)
-    .bind(status)
-    .bind(status_message)
-    .bind(entry.action.as_str())
-    .bind(entry.user_id.and_then(|id| Uuid::try_parse(id).ok()))
+    .bind(row.project_id)
+    .bind(row.workspace.as_str())
+    .bind(id(row.channel_id))
+    .bind(cut_to_length(row.channel_name, MAX_TEXT_LENGTH))
+    .bind(row.thread_id.and_then(id))
+    .bind(message)
+    .bind(row.status)
+    .bind(cut_to_length(row.status_message, MAX_TEXT_LENGTH))
+    .bind(row.action.as_str())
+    .bind(row.user_id)
     .bind(of(WorkspaceEventType::Incident))
     .bind(of(WorkspaceEventType::Alert))
     .bind(of(WorkspaceEventType::IncidentEpisode))
@@ -128,6 +155,37 @@ pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
     .bind(of(WorkspaceEventType::Monitor))
     .bind(of(WorkspaceEventType::OnCallDutyPolicy))
     .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+/// Writes the row. One that cannot be written is logged: what it says was done all the same.
+pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
+    let Ok(project_id) = Uuid::try_parse(&entry.record.project_id) else {
+        return;
+    };
+    let (status, status_message) = match entry.error {
+        None => ("Success", entry.action.done()),
+        Some(error) => ("Error", error),
+    };
+    let written = insert(
+        pool,
+        Row {
+            project_id,
+            record: Uuid::try_parse(&entry.record.id)
+                .ok()
+                .map(|id| (entry.record.event_type, id)),
+            workspace: entry.workspace,
+            action: entry.action,
+            channel_id: entry.channel_id,
+            channel_name: entry.channel_name,
+            thread_id: entry.thread_id,
+            message: entry.message,
+            user_id: entry.user_id.and_then(|id| Uuid::try_parse(id).ok()),
+            status,
+            status_message,
+        },
+    )
     .await;
     if let Err(error) = written {
         tracing::error!(
@@ -136,6 +194,60 @@ pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
             action = entry.action.as_str(),
             error = %error,
             "what was done in a workspace channel could not be written in Notification Logs"
+        );
+    }
+}
+
+/// What a rule's test did, or could not do, in a channel or a chat: the channel it opened, the
+/// person running it invited, the test message posted. The row names no record
+/// (`testRule`'s `notificationFor` is none).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TestEntry<'a> {
+    pub(crate) project_id: Uuid,
+    pub(crate) workspace: WorkspaceType,
+    pub(crate) action: Action,
+    pub(crate) channel_id: &'a str,
+    pub(crate) channel_name: &'a str,
+    pub(crate) thread_id: Option<&'a str>,
+    /// What the message said.
+    pub(crate) message: Option<&'a str>,
+    /// The person running the test, or invited by it.
+    pub(crate) user_id: Option<Uuid>,
+    /// What the row says of what was done, or why it was not.
+    pub(crate) outcome: Result<&'a str, &'a str>,
+}
+
+/// Writes a rule test's row. One that cannot be written is logged: it never hides what the test
+/// came to.
+pub(crate) async fn write_test(pool: &PgPool, entry: TestEntry<'_>) {
+    let (status, status_message) = match entry.outcome {
+        Ok(done) => ("Success", done),
+        Err(error) => ("Error", error),
+    };
+    let written = insert(
+        pool,
+        Row {
+            project_id: entry.project_id,
+            record: None,
+            workspace: entry.workspace,
+            action: entry.action,
+            channel_id: entry.channel_id,
+            channel_name: entry.channel_name,
+            thread_id: entry.thread_id,
+            message: entry.message,
+            user_id: entry.user_id,
+            status,
+            status_message,
+        },
+    )
+    .await;
+    if let Err(error) = written {
+        tracing::error!(
+            project_id = %entry.project_id,
+            workspace = entry.workspace.as_str(),
+            action = entry.action.as_str(),
+            error = %error,
+            "what a rule's test did could not be written in Notification Logs"
         );
     }
 }
@@ -170,4 +282,30 @@ pub(crate) async fn was_channel_refused(
     .bind(cut_to_length(channel_name, MAX_TEXT_LENGTH))
     .fetch_one(pool)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_channel_opened_and_a_person_invited_are_said_as_node_says_them() {
+        assert_eq!(
+            default_message(Action::CreateChannel, "Success", "inc-42").as_deref(),
+            Some("Channel \"inc-42\" was created")
+        );
+        assert_eq!(
+            default_message(Action::CreateChannel, "Error", "inc-42").as_deref(),
+            Some("Channel \"inc-42\" was not created")
+        );
+        assert_eq!(
+            default_message(Action::InviteUser, "Success", "inc-42").as_deref(),
+            Some("User was invited to channel \"inc-42\"")
+        );
+        assert_eq!(default_message(Action::InviteUser, "Error", "inc-42"), None);
+        assert_eq!(
+            default_message(Action::SendMessage, "Success", "inc-42"),
+            None
+        );
+    }
 }
