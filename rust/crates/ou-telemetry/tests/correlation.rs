@@ -379,22 +379,28 @@ fn a_call_is_keyed_by_the_database_node_s_resolver_finds() {
 fn messaging_entity_keys_spans_and_metrics() {
     let mut mq = MessagingEntityKeys::new("proj-1");
 
-    // 1. Producer span with Kafka topic
+    // 1. A producer span of a Kafka topic.
     let mut span = blank_span(
         "SPAN_KIND_PRODUCER",
         attrs(&[
             ("messaging.system", "kafka"),
-            ("messaging.destination.name", "orders.events"),
+            ("messaging.destination.name", "Orders.Events"),
             ("server.address", "kafka-0.prod"),
         ]),
     );
     assert!(mq.append_to_span(&mut span));
     assert_eq!(
-        span.entity_keys[0],
-        key_for_message_queue("proj-1", "kafka", "orders.events", None)
+        span.entity_keys,
+        vec![key_for_message_queue(
+            "proj-1",
+            "kafka",
+            "orders.events",
+            None
+        )]
     );
+    assert!(!mq.append_to_span(&mut span)); // deduped
 
-    // 2. SERVER span ignored
+    // 2. A messaging operation is never served.
     let mut srv = blank_span(
         "SPAN_KIND_SERVER",
         attrs(&[
@@ -404,16 +410,13 @@ fn messaging_entity_keys_spans_and_metrics() {
     );
     assert!(!mq.append_to_span(&mut srv));
 
-    // 3. Azure Service Bus with namespace scope and curated metric
+    // 3. A Service Bus client metric, keyed with its namespace.
     let mut az_metric = blank_metric(
         "messaging.client.operation.duration",
         attrs(&[
             ("messaging.system", "servicebus"),
             ("messaging.destination.name", "invoices"),
-            (
-                "azure.servicebus.namespace",
-                "corp-sb.servicebus.windows.net",
-            ),
+            ("server.address", "corp-sb.servicebus.windows.net"),
         ]),
     );
     assert!(MessagingEntityKeys::is_messaging_metric(
@@ -422,38 +425,33 @@ fn messaging_entity_keys_spans_and_metrics() {
     ));
     assert!(mq.append_to_metric(&mut az_metric));
     assert_eq!(
-        az_metric.entity_keys[0],
-        key_for_message_queue(
+        az_metric.entity_keys,
+        vec![key_for_message_queue(
             "proj-1",
             "servicebus",
             "invoices",
-            Some("corp-sb.servicebus.windows.net")
-        )
+            Some("corp-sb")
+        )]
     );
 
-    // 4. Broker metric (kafka.consumer.*) without messaging.system infers kafka
-    let mut broker_m = blank_metric(
-        "kafka.consumer.lag",
-        attrs(&[("topic", "payments-v2"), ("server.address", "broker-1")]),
+    // 4. A broker's curated metric names its queue without messaging.system.
+    let mut broker = blank_metric(
+        "rabbitmq.message.current",
+        attrs(&[
+            ("resource.rabbitmq.queue.name", "emails"),
+            ("state", "ready"),
+        ]),
     );
-    assert!(mq.append_to_metric(&mut broker_m));
-    assert_eq!(broker_m.entity_keys.len(), 1);
-
-    // 5. SQS queue name from AWS URL
-    let mut sqs_m = blank_metric(
-        "aws.sqs.approximate_number_of_messages_visible",
-        attrs(&[(
-            "url",
-            "https://sqs.us-east-1.amazonaws.com/123456789012/jobs-queue",
-        )]),
-    );
-    assert!(mq.append_to_metric(&mut sqs_m));
-    assert_eq!(sqs_m.entity_keys.len(), 1);
-
-    // 6. Temporary / redacted destinations skipped
+    assert!(mq.append_to_metric(&mut broker));
     assert_eq!(
-        mq.resolve_key(
-            Some("messaging.client.sent"),
+        broker.entity_keys,
+        vec![key_for_message_queue("proj-1", "rabbitmq", "emails", None)]
+    );
+
+    // 5. A temporary or scrubbed destination is no queue.
+    assert_eq!(
+        mq.metric_key(
+            "messaging.client.sent.messages",
             &attrs(&[
                 ("messaging.system", "rabbitmq"),
                 ("messaging.destination.temporary", "true"),
@@ -463,20 +461,105 @@ fn messaging_entity_keys_spans_and_metrics() {
         None
     );
     assert_eq!(
-        mq.resolve_key(
-            Some("messaging.client.sent"),
+        mq.span_key(
             &attrs(&[
                 ("messaging.system", "nats"),
                 ("messaging.destination.name", "[REDACTED]"),
             ]),
+            Some("SPAN_KIND_PRODUCER"),
         ),
         None
     );
-    // Unrelated metric ignored
+    // A metric that is no messaging metric is not read.
     assert!(!MessagingEntityKeys::is_messaging_metric(
         "cpu.usage",
         &BTreeMap::new()
     ));
+    assert!(MessagingEntityKeys::is_messaging_metric_name(
+        " Kafka.Consumer_Group.Lag_Sum "
+    ));
+}
+
+/// What Node's ingest stamped, for its own fixtures (`ou-message-queues`' parity fixture).
+const NODE_MESSAGING: &str =
+    include_str!("../../ou-message-queues/tests/fixtures/node_messaging.json");
+
+/// A fixture's attributes as this ingest keeps them: every value as text.
+fn stored_attributes(attributes: &serde_json::Value) -> BTreeMap<String, String> {
+    attributes
+        .as_object()
+        .map(|attributes| {
+            attributes
+                .iter()
+                .map(|(key, value)| {
+                    let text = match value {
+                        serde_json::Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    (key.clone(), text)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn messaging_keys_are_the_keys_node_s_ingest_stamped() -> Result<(), Box<dyn std::error::Error>> {
+    let node: serde_json::Value = serde_json::from_str(NODE_MESSAGING)?;
+    let ingest = &node["ingest"];
+    let project = ingest["projectId"].as_str().ok_or("a project")?;
+    let mut mq = MessagingEntityKeys::new(project);
+    let spans = node["spans"].as_array().ok_or("spans")?;
+    let span_keys = ingest["spans"].as_array().ok_or("span keys")?;
+    assert_eq!(spans.len(), span_keys.len());
+    for (fixture, expected) in spans.iter().zip(span_keys) {
+        let attributes = stored_attributes(&fixture["attributes"]);
+        let kind = fixture["kind"].as_str();
+        assert_eq!(
+            serde_json::json!(mq.span_key(&attributes, kind)),
+            *expected,
+            "{}",
+            fixture["name"]
+        );
+    }
+    let metrics = node["metrics"].as_array().ok_or("metrics")?;
+    let metric_keys = ingest["metrics"].as_array().ok_or("metric keys")?;
+    assert_eq!(metrics.len(), metric_keys.len());
+    for (fixture, expected) in metrics.iter().zip(metric_keys) {
+        let attributes = stored_attributes(&fixture["attributes"]);
+        let name = fixture["metricName"].as_str().unwrap_or_default();
+        assert_eq!(
+            serde_json::json!(mq.metric_key(name, &attributes)),
+            *expected,
+            "{}",
+            fixture["name"]
+        );
+    }
+    for case in ingest["metricNames"].as_array().ok_or("names")? {
+        let name = case["name"].as_str().unwrap_or_default();
+        assert_eq!(
+            serde_json::json!(MessagingEntityKeys::is_messaging_metric_name(name)),
+            case["isMessagingMetricName"],
+            "{name:?}"
+        );
+        assert_eq!(
+            serde_json::json!(MessagingEntityKeys::is_messaging_metric(
+                name,
+                &attrs(&[("messaging.system", "kafka")])
+            )),
+            case["withSystem"],
+            "{name:?}"
+        );
+        assert_eq!(
+            serde_json::json!(MessagingEntityKeys::is_messaging_metric(
+                name,
+                &attrs(&[("messaging.system", "")])
+            )),
+            case["withBlankSystem"],
+            "{name:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -551,32 +634,30 @@ fn correlation_edge_cases_memo_cache_and_brokers() -> TestResult {
     let mut sp_empty = blank_span("SPAN_KIND_CLIENT", BTreeMap::new());
     assert!(!db.append_to_span(&mut sp_empty));
 
-    // 3. MessagingEntityKeys: rabbitmq, gcp.pubsub, azure.servicebus, azure.eventhub, az.namespace,
-    //    memo cache hit, span/metric dedup, non-resolvable span/metric
+    // 3. MessagingEntityKeys: broker metrics of several systems, memo hits, span and metric
+    //    dedup, rows that name no queue
     let mut mq = MessagingEntityKeys::new("proj-1");
     for (mname, extra) in [
-        ("rabbitmq.messages.published", ("queue", "emails")),
-        ("gcp.pubsub.messages.acked", ("topic", "events")),
-        ("azure.servicebus.messages.active", ("queue", "orders")),
-        ("azure.eventhub.incoming.messages", ("topic", "telemetry")),
+        (
+            "rabbitmq.message.published",
+            ("resource.rabbitmq.queue.name", "emails"),
+        ),
+        ("kafka.consumer_group.lag_sum", ("topic", "events")),
     ] {
         let mut m = blank_metric(mname, attrs(&[extra]));
-        assert!(mq.append_to_metric(&mut m));
+        assert!(mq.append_to_metric(&mut m), "{mname}");
         assert!(!mq.append_to_metric(&mut m)); // deduped
     }
     let eh_attrs = attrs(&[
         ("az.namespace", "Microsoft.EventHub"),
-        ("messaging.destination", "clickstream"),
-        (
-            "messaging.azure.namespace",
-            "corp-eh.servicebus.windows.net",
-        ),
+        ("message_bus.destination", "clickstream"),
+        ("peer.address", "corp-eh.servicebus.windows.net"),
     ]);
     let ek1 = mq
-        .resolve_key(None, &eh_attrs)
+        .span_key(&eh_attrs, Some("SPAN_KIND_CONSUMER"))
         .ok_or("expected eventhub key")?;
     let ek2 = mq
-        .resolve_key(None, &eh_attrs)
+        .span_key(&eh_attrs, Some("SPAN_KIND_CONSUMER"))
         .ok_or("expected eventhub memo")?;
     assert_eq!(ek1, ek2);
 
@@ -587,7 +668,7 @@ fn correlation_edge_cases_memo_cache_and_brokers() -> TestResult {
     assert!(!mq.append_to_span(&mut sp_mq_empty));
     let mut m_mq_empty = blank_metric("kafka.consumer.lag", BTreeMap::new());
     assert!(!mq.append_to_metric(&mut m_mq_empty));
-    assert_eq!(mq.resolve_key(Some("other.metric"), &BTreeMap::new()), None);
+    assert_eq!(mq.metric_key("other.metric", &BTreeMap::new()), None);
 
     // 4. OpenStack: scrubbed attribute skipped
     let mut os = OpenStackTraceEntityKeys::new("proj-1");
@@ -633,7 +714,7 @@ fn resolvers_keep_resolving_once_their_memo_is_full() {
             ("messaging.destination.name", &topic),
         ]);
         assert_eq!(
-            mq.resolve_key(None, &mq_attrs),
+            mq.span_key(&mq_attrs, Some("SPAN_KIND_PRODUCER")),
             Some(key_for_message_queue("proj-1", "kafka", &topic, None))
         );
         let id = format!("vm-{i}");
@@ -678,12 +759,12 @@ fn messaging_systems_take_nodes_canonical_names() {
         ("amqp", "amqp"),
         ("ibmmq", "ibmmq"),
     ] {
-        let key = mq.resolve_key(
-            None,
+        let key = mq.span_key(
             &attrs(&[
                 ("messaging.system", raw),
                 ("messaging.destination.name", "orders"),
             ]),
+            Some("SPAN_KIND_PRODUCER"),
         );
         assert_eq!(
             key,
