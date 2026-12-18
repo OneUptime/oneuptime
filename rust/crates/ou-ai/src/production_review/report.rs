@@ -241,6 +241,114 @@ impl ProductionReviewSection {
     }
 }
 
+/// Whether a pull request is a fix a deploy freeze lets through
+/// (`ProductionReviewPullRequestClassification`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductionReviewPullRequestClassification {
+    /// A reliability fix, a bug fix or a hotfix, OneUptime AI's own fixes among them.
+    ReliabilityFix,
+    /// A revert or a rollback.
+    Revert,
+    /// A security fix.
+    SecurityFix,
+    /// Anything else: a freeze holds it.
+    FeatureOrStandard,
+}
+
+impl ProductionReviewPullRequestClassification {
+    /// As Node spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReliabilityFix => "reliability_fix",
+            Self::Revert => "revert",
+            Self::SecurityFix => "security_fix",
+            Self::FeatureOrStandard => "feature_or_standard",
+        }
+    }
+}
+
+/// How a review's check treats a feature pull request against a frozen SLO, as the repository
+/// or the pull request opts in (`ProductionReviewSloFreezeCheckEnforcement`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductionReviewSloFreezeCheckEnforcement {
+    /// A neutral check, and a callout in the comment.
+    #[default]
+    None,
+    /// The check asks for action.
+    ActionRequired,
+    /// The check fails.
+    Failure,
+}
+
+impl ProductionReviewSloFreezeCheckEnforcement {
+    /// As Node spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ActionRequired => "action_required",
+            Self::Failure => "failure",
+        }
+    }
+}
+
+/// An SLO of the services the change runs in that is frozen or burning
+/// (`ProductionReviewFrozenSloJSON`): aggregate, and never shown on a public repository's pull
+/// request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductionReviewFrozenSloJson {
+    pub slo_id: String,
+    pub slo_name: String,
+    /// The first of its services the repository serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+    pub deployments_allowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_tier_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_budget_remaining_percentage: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_burn_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_at: Option<String>,
+}
+
+/// The SLO error budget of the services the change runs in, when one is frozen or burns fast
+/// (`ProductionReviewSloBudgetJSON`), and whether the pull request is a fix exempt from it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductionReviewSloBudgetJson {
+    pub evaluated_slo_count: usize,
+    pub deployments_allowed: bool,
+    pub is_frozen: bool,
+    pub is_burn_rate_elevated: bool,
+    pub is_burn_rate_critical: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_policy_tier_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_burn_rate: Option<f64>,
+    pub frozen_slos: Vec<ProductionReviewFrozenSloJson>,
+    /// Those burning fast that are not frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burning_slos: Option<Vec<ProductionReviewFrozenSloJson>>,
+    pub is_exempt_pull_request: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exemption_classification: Option<ProductionReviewPullRequestClassification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exemption_reason: Option<String>,
+    /// A feature pull request against a frozen SLO.
+    pub flagged_as_feature_during_freeze: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_enforcement: Option<ProductionReviewSloFreezeCheckEnforcement>,
+    /// The check asks for action or fails on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalates_check: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -295,6 +403,85 @@ mod tests {
             operation.ok().map(|operation| operation.matched_by),
             Some(ProductionReviewOperationMatch::Route)
         );
+    }
+
+    #[test]
+    fn the_slo_budget_is_written_with_nodes_keys_and_values() {
+        let budget = ProductionReviewSloBudgetJson {
+            evaluated_slo_count: 2,
+            deployments_allowed: false,
+            is_frozen: true,
+            is_burn_rate_elevated: true,
+            is_burn_rate_critical: false,
+            active_policy_tier_name: Some("Budget exhausted".to_string()),
+            highest_burn_rate: Some(8.2),
+            frozen_slos: vec![ProductionReviewFrozenSloJson {
+                slo_id: "s-1".to_string(),
+                slo_name: "Checkout availability".to_string(),
+                service_id: Some("svc-1".to_string()),
+                service_name: None,
+                deployments_allowed: false,
+                policy_tier_name: None,
+                error_budget_remaining_percentage: Some(-1.5),
+                current_burn_rate: None,
+                frozen_at: Some("2026-12-07T14:30:00.000Z".to_string()),
+            }],
+            burning_slos: None,
+            is_exempt_pull_request: false,
+            exemption_classification: Some(
+                ProductionReviewPullRequestClassification::FeatureOrStandard,
+            ),
+            exemption_reason: None,
+            flagged_as_feature_during_freeze: true,
+            check_enforcement: Some(ProductionReviewSloFreezeCheckEnforcement::ActionRequired),
+            escalates_check: Some(true),
+        };
+        assert_eq!(
+            serde_json::to_value(&budget).ok(),
+            Some(json!({
+                "evaluatedSloCount": 2,
+                "deploymentsAllowed": false,
+                "isFrozen": true,
+                "isBurnRateElevated": true,
+                "isBurnRateCritical": false,
+                "activePolicyTierName": "Budget exhausted",
+                "highestBurnRate": 8.2,
+                "frozenSlos": [{
+                    "sloId": "s-1",
+                    "sloName": "Checkout availability",
+                    "serviceId": "svc-1",
+                    "deploymentsAllowed": false,
+                    "errorBudgetRemainingPercentage": -1.5,
+                    "frozenAt": "2026-12-07T14:30:00.000Z"
+                }],
+                "isExemptPullRequest": false,
+                "exemptionClassification": "feature_or_standard",
+                "flaggedAsFeatureDuringFreeze": true,
+                "checkEnforcement": "action_required",
+                "escalatesCheck": true
+            }))
+        );
+        for classification in [
+            ProductionReviewPullRequestClassification::ReliabilityFix,
+            ProductionReviewPullRequestClassification::Revert,
+            ProductionReviewPullRequestClassification::SecurityFix,
+            ProductionReviewPullRequestClassification::FeatureOrStandard,
+        ] {
+            assert_eq!(
+                serde_json::to_value(classification).ok(),
+                Some(json!(classification.as_str()))
+            );
+        }
+        for enforcement in [
+            ProductionReviewSloFreezeCheckEnforcement::None,
+            ProductionReviewSloFreezeCheckEnforcement::ActionRequired,
+            ProductionReviewSloFreezeCheckEnforcement::Failure,
+        ] {
+            assert_eq!(
+                serde_json::to_value(enforcement).ok(),
+                Some(json!(enforcement.as_str()))
+            );
+        }
     }
 
     #[test]
