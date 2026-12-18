@@ -3536,7 +3536,7 @@ async fn dashboard_header_counts(
         count_or_zero_if_unauthorized(|| async {
             let query = json_object([
                 ("projectId", json!(pid)),
-                ("status", json!("WaitingForApproval")),
+                ("status", json!("Waiting for Approval")),
             ]);
             Ok(service
                 .count_by(
@@ -4054,7 +4054,7 @@ async fn read_home_overview_signal_pg(
                 .without_unreadable_columns(run_table, &raw_select, props);
             let query = json_object([
                 ("projectId", json!(project_id)),
-                ("status", json!("WaitingForApproval")),
+                ("status", json!("Waiting for Approval")),
             ]);
             read_home_overview_page(
                 service,

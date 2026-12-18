@@ -12,6 +12,7 @@ pub mod aws_security_hub;
 pub mod cloudflare;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
+pub mod google_secops;
 pub mod google_workspace;
 pub mod microsoft_365_audit;
 pub mod microsoft_defender_xdr;
@@ -19,6 +20,7 @@ pub mod microsoft_entra_id;
 pub mod microsoft_sentinel;
 pub mod okta;
 pub mod splunk;
+pub mod udm;
 
 use crate::log_parsers::ocsf::{ocsf_category_for_class_uid, OcsfSeverity};
 use crate::normalized_event::NormalizedEvent;
