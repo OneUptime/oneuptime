@@ -20,6 +20,7 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
+use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::state::NotificationDispatcher;
@@ -38,6 +39,9 @@ use ou_workers::consumers::record_created_follow_up::{
 };
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::monitor_status_follow_up::{
+    follow_up_status_changes, MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB,
+};
 use ou_workers::queues::QueueName;
 use ou_workers::{ExecutorDeps, PgQueueBackend};
 use parking_lot::Mutex;
@@ -161,6 +165,16 @@ struct World {
 
 impl World {
     async fn new() -> TestResult<Option<Self>> {
+        Self::build(false).await
+    }
+
+    /// A project whose monitors' statuses are changed through their hooks, as the app registers
+    /// them (`ou_domain_core::monitor_status_hooks`).
+    async fn with_monitor_status_hooks() -> TestResult<Option<Self>> {
+        Self::build(true).await
+    }
+
+    async fn build(monitor_status_hooks: bool) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -190,6 +204,13 @@ impl World {
             .with_workspace_messaging(relay.clone())
             .with_dashboard_url(DashboardUrl::new(true, "ou.test"));
         register_model_hooks(&mut hooks, &deps)?;
+        if monitor_status_hooks {
+            register_monitor_status_hooks(
+                &mut hooks,
+                Arc::new(LocalCacheBackend::new(1_000)),
+                DashboardUrl::new(true, "ou.test"),
+            )?;
+        }
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
@@ -420,6 +441,27 @@ impl World {
         Ok(())
     }
 
+    /// Creates a record as `user`, a member of the project, as the Dashboard does.
+    async fn create_as(&self, table: &str, row: Value, user: Uuid) -> TestResult<String> {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        let created = self
+            .service
+            .create_with(
+                table,
+                CreateBy::new(row.as_object().cloned().unwrap_or_default(), props),
+            )
+            .await?;
+        Ok(created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no id")?
+            .to_string())
+    }
+
     /// Deletes a record as `user`, a member of the project, as the Dashboard does.
     async fn delete_as(&self, table: &str, id: &str, user: Uuid) -> TestResult {
         let table = find_table(table).ok_or("no such table")?;
@@ -483,14 +525,50 @@ impl World {
         .await
     }
 
-    async fn run_job(&self, job: &str, kind: FollowUpHandlerKind, payload: Value) -> TestResult {
+    /// The worker's stores, posting through the relay as the app wires it.
+    fn executor_deps(&self) -> ExecutorDeps {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
-        let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
+        ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
             .with_env(EnvSource::from_pairs([
                 ("HOST", "ou.test"),
                 ("HTTP_PROTOCOL", "https"),
             ]))
-            .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
+            .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>)
+    }
+
+    /// Runs the queued follow-up jobs of the monitor's status changes, oldest first, as the
+    /// worker runs them: each files its status change in the monitor's feed and posts it.
+    async fn run_status_follow_ups(&self, monitor: &str) -> TestResult<usize> {
+        let jobs: Vec<(i64, Value)> = sqlx::query_as(
+            r#"SELECT "id", "payload" FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = $1 AND "status" = 'queued'
+                 AND "payload"->'data'->>'monitorId' ILIKE $2
+               ORDER BY "id""#,
+        )
+        .bind(MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB)
+        .bind(monitor)
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, payload) in &jobs {
+            let ctx = WorkerJobContext::new(
+                MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB,
+                QueueName::Worker,
+                payload.clone(),
+                JobDeadline::none(),
+            );
+            follow_up_status_changes(&self.executor_deps(), &ctx)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            sqlx::query(r#"UPDATE "ou_jobs" SET "status" = 'completed' WHERE "id" = $1"#)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(jobs.len())
+    }
+
+    async fn run_job(&self, job: &str, kind: FollowUpHandlerKind, payload: Value) -> TestResult {
+        let deps = self.executor_deps();
         let consumer = RecordCreatedFollowUpConsumer::new(deps, kind);
         let ctx = WorkerJobContext::new(
             job,
@@ -1516,5 +1594,104 @@ async fn an_on_call_policys_rules_are_applied_before_it_is_announced() -> TestRe
     .await?;
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(&label_name), "{said:?}");
+    Ok(())
+}
+
+/// A new monitor's first status is filed right under "Monitor Created" in its feed and posted
+/// right after it in its channel, by its status's follow-up job; a status a person sets later is
+/// filed and posted the same way, opening with them (`MonitorService.onCreateSuccess`'s
+/// `changeMonitorStatus`, `MonitorStatusTimelineService.createStatusChangeFeedItem`).
+#[tokio::test]
+async fn a_monitors_first_status_is_posted_right_after_it_is_announced_and_its_changes_after_it(
+) -> TestResult {
+    let Some(world) = World::with_monitor_status_hooks().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule_for(
+            "Monitor",
+            "Slack",
+            json!({ "shouldCreateNewChannel": true }),
+        )
+        .await?;
+    world.seed_monitor_status().await?;
+    let down = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                   "priority", "isOperationalState", "isOfflineState")
+               VALUES ('{down}', 1, '{}', 'Offline', 'offline', '#ef4444', 2, FALSE, TRUE)"#,
+            world.project
+        ))
+        .await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let monitor = world
+        .create(
+            "Monitor",
+            json!({ "projectId": world.project, "name": "Checkout API", "monitorType": "Manual" }),
+            json!({}),
+        )
+        .await?;
+    let link = format!(
+        "https://ou.test/dashboard/{}/monitors/{monitor}",
+        world.project
+    );
+
+    // Its first status's job runs before its channel is open: what it posts waits for it.
+    assert_eq!(world.run_status_follow_ups(&monitor).await?, 1);
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorStatusChanged")
+        .await?;
+    assert_eq!(
+        said,
+        [(
+            format!("🟢 Changed Monitor **[Checkout API]({link}) State** to **Operational**"),
+            "#22c55e".to_string(),
+        )]
+    );
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before its channel and its Created message"
+    );
+
+    world.run_follow_up(&monitor).await?;
+    let posts = world.sent_soon("chat.postMessage", 2).await;
+    assert!(posts.len() >= 2, "{posts:?}");
+    assert!(words(&posts[0]).contains("Monitor Created"), "{posts:?}");
+    let first_status = words(&posts[1]);
+    assert!(
+        first_status.contains("Changed Monitor") && first_status.contains("Operational"),
+        "{first_status}"
+    );
+
+    // Ana marks it offline: the change is filed and posted, opening with her.
+    let before = posts.len();
+    world
+        .create_as(
+            "MonitorStatusTimeline",
+            json!({ "projectId": world.project, "monitorId": monitor, "monitorStatusId": down }),
+            ana,
+        )
+        .await?;
+    assert_eq!(world.run_status_follow_ups(&monitor).await?, 1);
+    let said = world
+        .entries(MONITOR_FEED, &monitor, "MonitorStatusChanged")
+        .await?;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(
+        said[1],
+        (
+            format!("🔴 Changed Monitor **[Checkout API]({link}) State** to **Offline**"),
+            "#ef4444".to_string(),
+        )
+    );
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    let offline = posts[before..]
+        .iter()
+        .map(words)
+        .find(|said| said.contains("Offline"))
+        .ok_or("the change was not posted")?;
+    assert!(offline.contains("changed Monitor"), "{offline}");
     Ok(())
 }

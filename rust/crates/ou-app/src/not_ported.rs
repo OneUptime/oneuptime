@@ -489,13 +489,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
-        table: "Monitor",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Wrote a new monitor's first status in its feed in Node's words, and posted it in the Slack, Microsoft Teams, Mattermost and Matrix channels its notification rules open, right after its \"Monitor Created\" message.",
-    },
-    NotPortedHook {
         table: "OnCallDutyPolicy",
         when: &[When::Create],
         gap: Gap::Partial,

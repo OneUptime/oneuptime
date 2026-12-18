@@ -460,9 +460,17 @@ impl MonitorHooks {
                 }) {
                     tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
                 }
+                // Written by OneUptime, for the person who created the monitor, through the
+                // status timeline's hooks, as Node's `changeMonitorStatus` wrote it: its follow-up
+                // job files "Changed Monitor … State to …" right under "Monitor Created" in its
+                // feed, and posts it right after it in its channels.
+                let mut as_oneuptime = root_props();
+                as_oneuptime
+                    .user_id
+                    .clone_from(&on_create.create_by.props.user_id);
                 if let Err(err) = ctx
                     .service
-                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
+                    .create_with(timeline_table, CreateBy::new(tl_data, as_oneuptime))
                     .await
                 {
                     tracing::error!(
