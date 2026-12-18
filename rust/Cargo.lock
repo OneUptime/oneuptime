@@ -3661,6 +3661,7 @@ dependencies = [
  "ou-network-events",
  "parking_lot",
  "percent-encoding",
+ "regex-automata",
  "reqwest",
  "serde",
  "serde_json",
