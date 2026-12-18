@@ -19,6 +19,8 @@ pub mod host;
 pub mod policy;
 pub mod proxmox;
 pub mod types;
+pub mod xcp_ng;
+pub mod xcp_ng_filter;
 
 pub use crate::core::{
     allowlist_pattern_matches, apply_auto_execution_ladder, denied_result,
