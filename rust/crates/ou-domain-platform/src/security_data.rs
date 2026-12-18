@@ -17,8 +17,9 @@ use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
 use crate::state::{
-    BlocklistFeedEntry, DataSourceQueryRequest, DataSourceRecord, PlatformDomainState,
-    PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
+    BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
+    PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
+    SecurityPlaybookRunRecord,
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
@@ -1746,12 +1747,28 @@ async fn security_case_declare_incident(
     })))
 }
 
+/// Node's refusal of a case's AI triage, its evidence and its run to somebody who may not read
+/// security cases.
+const READING_CASE_TRIAGE_REFUSED: &str =
+    "Reading a case's AI triage takes a Security role, or Project Owner or Project Admin.";
+
+/// Node's refusal of a case's AI work to somebody who may not change security cases
+/// (`SecurityCaseAPI.readCaseToWorkWithAi`).
+const WORKING_CASE_WITH_AI_REFUSED: &str =
+    "Asking OneUptime AI to work a case takes a role that can work security cases.";
+
 async fn security_case_ai_triage(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        READING_CASE_TRIAGE_REFUSED,
+    )?;
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1775,6 +1792,12 @@ async fn security_case_ai_triage_start(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        "Asking OneUptime AI to triage a case takes a role that can work security cases.",
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1791,7 +1814,13 @@ async fn security_case_ai_triage_evidence(
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        READING_CASE_TRIAGE_REFUSED,
+    )?;
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1809,7 +1838,13 @@ async fn security_case_ai_response(
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        "Reading what OneUptime AI did on a case takes a Security role, or Project Owner or Project Admin.",
+    )?;
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1833,6 +1868,12 @@ async fn security_case_ai_response_start(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -1856,6 +1897,12 @@ async fn security_case_ai_response_take_over(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
 
     if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
         state.store.pg_pool(),
@@ -1931,6 +1978,12 @@ async fn security_case_ai_response_page_now(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        "Alerting people about a case OneUptime AI is on takes a role that can work security cases.",
+    )?;
 
     if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
         state.store.pg_pool(),
@@ -2043,6 +2096,12 @@ async fn security_case_ai_response_approve(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -2065,6 +2124,12 @@ async fn security_case_ai_response_decline(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        WORKING_CASE_WITH_AI_REFUSED,
+    )?;
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
@@ -2781,7 +2846,13 @@ async fn playbook_run_approval_readout(
     headers: RequestHeaders,
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Read,
+        "Reading a playbook step's approval takes a role that can read security cases.",
+    )?;
     let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
@@ -2840,6 +2911,12 @@ async fn playbook_run_undo(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Update,
+        "Undoing a containment step takes a role that can run playbooks.",
+    )?;
 
     // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
     let step_id = body.get("stepId").and_then(Value::as_str).unwrap_or("");
@@ -3132,6 +3209,21 @@ async fn start_one_step_block(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    // Node's `SecurityPlaybookRunAPI`: a one-step run is a playbook run that writes a block.
+    const ONE_STEP_BLOCK_REFUSED: &str =
+        "Blocking an address from a case takes a role that can run playbooks and block addresses.";
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Create,
+        ONE_STEP_BLOCK_REFUSED,
+    )?;
+    assert_table_permission(
+        &principal,
+        "SecurityBlock",
+        DatabaseRequestType::Create,
+        ONE_STEP_BLOCK_REFUSED,
+    )?;
 
     let addresses: Vec<String> = if is_campaign {
         body.get("addresses")
@@ -3552,16 +3644,31 @@ fn blocklist_401_response() -> Response {
     resp
 }
 
+/// A feed's secret is changed as the feed is (Node's `SecurityBlocklistFeedService.rotateSecret`
+/// and `revokeSecret` write with the caller's props): by a person whose role may edit blocklist
+/// feeds - Project Owner, Project Admin, Security Admin or Edit Security Blocklist Feed.
+fn assert_may_change_blocklist_feed_secret(
+    principal: &CallerPrincipal,
+) -> Result<(), PlatformError> {
+    assert_table_permission(
+        principal,
+        "SecurityBlocklistFeed",
+        DatabaseRequestType::Update,
+        "Changing a blocklist feed's secret takes a role that can edit blocklist feeds.",
+    )
+}
+
 async fn blocklist_feed_rotate_secret(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_may_change_blocklist_feed_secret(&principal)?;
 
     let mut feed = state
         .store
@@ -3622,11 +3729,12 @@ async fn blocklist_feed_revoke_secret(
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_may_change_blocklist_feed_secret(&principal)?;
 
     let mut feed = state
         .store
