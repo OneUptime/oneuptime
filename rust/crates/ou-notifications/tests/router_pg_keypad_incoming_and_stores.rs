@@ -33,7 +33,6 @@ use ou_notifications::router::{
     TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
 use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
-use parking_lot::Mutex;
 use router_support::{
     assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider,
     RecordingMailTransport, TestAuthFixture, TestResult,
@@ -1314,7 +1313,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
 /// never acknowledged by this fake.
 #[derive(Debug, Default)]
 struct RecordedAnswers {
-    asked: Mutex<Vec<(&'static str, Uuid)>>,
+    asked: parking_lot::Mutex<Vec<(&'static str, Uuid)>>,
 }
 
 #[async_trait]
