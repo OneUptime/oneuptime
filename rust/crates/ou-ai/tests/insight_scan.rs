@@ -451,7 +451,8 @@ async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_tra
             "",
             "**The exceptions**",
             "",
-            "- `TimeoutError: deadline <NUMBER> exceeded` (15 times)",
+            // A tag's opening is kept from reading as HTML, as Node's FeedMarkdown keeps it.
+            "- `TimeoutError: deadline <\u{2060}NUMBER> exceeded` (15 times)",
             "- `TimeoutError: pool exhausted` (10 times)",
         ]
         .join("\n")
