@@ -596,6 +596,23 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
         db_row.try_get::<Option<String>, _>("discoverySource")?,
         Some("kubernetes-inventory".to_string())
     );
+    // Its feed says it was found, once, as Node's `DatabaseServerService` wrote it.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "databaseServerFeedEventType", "feedInfoInMarkdown" FROM "DatabaseServerFeed" WHERE "databaseServerId" = $1"#,
+    )
+    .bind(db_id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "DatabaseServerCreated"
+                && line.starts_with("🤖 [Database ")
+                && line.contains(&format!("/databases/{db_id}) was created automatically"))),
+        "{told:?}"
+    );
 
     // Age collectorLastSeenAt + lastSeenAt past 10 days -> CleanupStaleResources disconnects AND auto-archives!
     sqlx::query(
