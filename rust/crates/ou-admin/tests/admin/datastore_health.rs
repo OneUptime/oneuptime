@@ -920,3 +920,63 @@ async fn many_people_at_one_private_address_are_found_from_their_sessions() -> T
     );
     Ok(())
 }
+
+/// A custom channel whose pages fail is found from its stored health
+/// (#14998, the Node release's `customChannelFindings`): one that pages
+/// everyone is to fix. One turned off, and one whose pages get through, say
+/// nothing.
+#[tokio::test]
+async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestResult {
+    use ou_admin::custom_channels::CUSTOM_CHANNELS_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let failing = json!({
+        "lastSucceededAt": "2026-12-17T09:00:00.000Z",
+        "failingSince": "2026-12-17T10:00:00.000Z",
+        "lastFailure": "an HTTP error",
+        "failure": "http-status",
+        "statusCode": 503,
+    });
+    let working = json!({"lastSucceededAt": "2026-12-17T09:00:00.000Z"});
+    let everyone = Uuid::new_v4();
+    for (id, name, enabled, health) in [
+        (everyone, "Everyone's app", true, &failing),
+        (Uuid::new_v4(), "Turned off", false, &failing),
+        (Uuid::new_v4(), "Fine", true, &working),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CustomNotificationChannel"
+                 ("_id", "version", "name", "webhookUrl", "secret", "isEnabled", "deliveryHealth")
+               VALUES ($1, 1, $2, 'https://hooks.example.com/page', 's', $3, $4)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(enabled)
+        .bind(health)
+        .execute(&pool)
+        .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let channels: Vec<(&str, InstallationHealthLevel)> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.id.starts_with("custom-channel-failing"))
+        .map(|finding| (finding.id.as_str(), finding.level))
+        .collect();
+    let id = format!("custom-channel-failing-{everyone}");
+    assert_eq!(channels, [(id.as_str(), InstallationHealthLevel::Fix)]);
+    Ok(())
+}
