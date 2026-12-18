@@ -1,6 +1,6 @@
 //! Node's `ResourceHeartbeat` for what the inventory writers say of a parent row
-//! (a Swarm cluster's counts): the row seen alive, and what changed of it written at
-//! most once a window across every process.
+//! (a Swarm cluster's counts, a Proxmox cluster's version): the row seen alive, and what
+//! changed of it written at most once a window across every process.
 //!
 //! Three Valkey keys gate a write, shared with Node's servers: `<namespace>-<id>`
 //! (the row's liveness, held a minute), `<namespace>-fingerprint-<id>` (what the
@@ -19,7 +19,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use super::js::{js_number_to_json, js_number_to_string};
 use super::snapshot_throttle::with_jitter;
+use sha1::{Digest, Sha1};
 
 /// `SET_STRING_IF_CHANGED_SCRIPT`.
 const SET_STRING_IF_CHANGED_SCRIPT: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end";
@@ -37,6 +39,26 @@ pub fn configure(valkey: Option<Arc<ValkeyCacheBackend>>) {
     *VALKEY.write() = valkey;
 }
 
+/// The Valkey the inventories' gates are kept in, when there is one.
+pub(crate) fn valkey() -> Option<Arc<ValkeyCacheBackend>> {
+    VALKEY.read().clone()
+}
+
+/// `GlobalCache.setStringIfNotExists` as a fence: whether this process claimed `key` for
+/// `ttl`; `None` when Valkey is not there or does not answer, which every caller takes for
+/// a claim.
+pub(crate) async fn claim_once(key: &str, ttl: Duration) -> Option<bool> {
+    valkey()?
+        .set_if_absent(key, "1".to_string(), ttl)
+        .await
+        .ok()
+}
+
+/// Lets go of a claim, so the next batch makes it again. Best effort.
+pub(crate) async fn release_claim(key: &str) {
+    release(valkey().as_deref(), &[key]).await;
+}
+
 /// A parent table written by heartbeats.
 #[derive(Debug, Clone, Copy)]
 pub struct HeartbeatTarget {
@@ -46,6 +68,9 @@ pub struct HeartbeatTarget {
     pub cache_namespace: &'static str,
     /// How long a write holds its gates (`LAST_SEEN_THROTTLE_SECONDS`).
     pub throttle_seconds: u64,
+    /// Whether each set of columns a write says has gates of its own: an array's endpoints
+    /// are scraped one by one, and each says other columns.
+    pub gated_by_columns: bool,
     /// What the row is, for what is logged.
     pub describe: &'static str,
 }
@@ -55,8 +80,84 @@ pub const DOCKER_SWARM_CLUSTER: HeartbeatTarget = HeartbeatTarget {
     table: "DockerSwarmCluster",
     cache_namespace: "docker-swarm-cluster-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "docker swarm cluster",
 };
+
+/// `ProxmoxClusterService.updateLastSeen`'s row.
+pub const PROXMOX_CLUSTER: HeartbeatTarget = HeartbeatTarget {
+    table: "ProxmoxCluster",
+    cache_namespace: "proxmox-cluster-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "proxmox cluster",
+};
+
+/// `CephClusterService.updateLastSeen`'s row.
+pub const CEPH_CLUSTER: HeartbeatTarget = HeartbeatTarget {
+    table: "CephCluster",
+    cache_namespace: "ceph-cluster-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "ceph cluster",
+};
+
+/// `VMwareVCenterService.updateLastSeen`'s row.
+pub const VMWARE_VCENTER: HeartbeatTarget = HeartbeatTarget {
+    table: "VMwareVCenter",
+    cache_namespace: "vmware-vcenter-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "vmware vcenter",
+};
+
+/// `IoTFleetService.updateLastSeen`'s row.
+pub const IOT_FLEET: HeartbeatTarget = HeartbeatTarget {
+    table: "IoTFleet",
+    cache_namespace: "iot-fleet-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "iot fleet",
+};
+
+/// `XcpNgPoolService.updateLastSeen`'s row.
+pub const XCP_NG_POOL: HeartbeatTarget = HeartbeatTarget {
+    table: "XcpNgPool",
+    cache_namespace: "xcp-ng-pool-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "xcp-ng pool",
+};
+
+/// `StorageArrayService.updateLastSeen`'s row.
+pub const STORAGE_ARRAY: HeartbeatTarget = HeartbeatTarget {
+    table: "StorageArray",
+    cache_namespace: "storage-array-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: true,
+    describe: "storage array",
+};
+
+/// `CloudResourceService.recordMonitoredResourceSighting`'s row.
+pub const CLOUD_MONITORED_RESOURCE: HeartbeatTarget = HeartbeatTarget {
+    table: "CloudResource",
+    cache_namespace: "cloud-monitored-resource-sighting",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "cloud resource",
+};
+
+impl HeartbeatTarget {
+    /// The namespace of the gates a write of `metadata` is held by.
+    fn namespace(&self, metadata: &[(&'static str, MetadataValue)]) -> String {
+        if !self.gated_by_columns || metadata.is_empty() {
+            return self.cache_namespace.to_string();
+        }
+        let columns: Vec<&str> = metadata.iter().map(|(column, _)| *column).collect();
+        let digest = hex::encode(Sha1::digest(columns.join(",").as_bytes()));
+        format!("{}-{}", self.cache_namespace, &digest[..12])
+    }
+}
 
 /// A metadata column's value.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +166,68 @@ pub enum MetadataValue {
     Text(String),
     /// A whole number.
     Integer(i32),
+    /// A whole number of a `bigint` column: bytes.
+    Bigint(i64),
+    /// A number with a fraction (a `numeric` column).
+    Number(f64),
+    /// True or false.
+    Flag(bool),
+    /// What a `jsonb` column holds.
+    Json(serde_json::Value),
+}
+
+impl MetadataValue {
+    /// The value as `JSON.stringify` wrote it.
+    fn json(&self) -> String {
+        match self {
+            Self::Text(text) => serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()),
+            Self::Integer(number) => number.to_string(),
+            Self::Bigint(number) => number.to_string(),
+            Self::Number(number) => js_number_to_json(*number),
+            Self::Flag(flag) => flag.to_string(),
+            Self::Json(value) => value.to_string(),
+        }
+    }
+}
+
+/// A count of rows as its integer column holds it.
+pub fn count_value(count: usize) -> MetadataValue {
+    MetadataValue::Integer(i32::try_from(count).unwrap_or(i32::MAX))
+}
+
+/// What an inventory says of its parent, in the order Node's `updateLastSeen` fingerprints
+/// it: every column it can say, `None` for one this batch does not.
+pub type Extras = Vec<(&'static str, Option<MetadataValue>)>;
+
+/// `updateLastSeen`'s `extrasFingerprint`: the SHA-1 of its extras as `JSON.stringify`
+/// wrote them, `null` for one that is not said.
+pub fn extras_fingerprint(extras: &Extras) -> String {
+    let fields: Vec<String> = extras
+        .iter()
+        .map(|(column, value)| {
+            format!(
+                r#""{column}":{}"#,
+                value
+                    .as_ref()
+                    .map_or_else(|| "null".to_string(), MetadataValue::json)
+            )
+        })
+        .collect();
+    hex::encode(Sha1::digest(format!("{{{}}}", fields.join(",")).as_bytes()))
+}
+
+/// `updateLastSeen(id, extras)` after a snapshot: the row seen alive now, with the extras
+/// this batch says when they changed. An empty text says nothing.
+pub async fn write_extras(pool: &PgPool, target: &HeartbeatTarget, id: &str, extras: &Extras) {
+    let metadata: Vec<(&'static str, MetadataValue)> = extras
+        .iter()
+        .filter_map(|(column, value)| match value {
+            None => None,
+            Some(MetadataValue::Text(text)) if text.is_empty() => None,
+            Some(value) => Some((*column, value.clone())),
+        })
+        .collect();
+    write_heartbeat(pool, target, id, &metadata, &extras_fingerprint(extras)).await;
 }
 
 /// `ResourceHeartbeat.write`: the row `id` seen alive now, with `metadata` when it
@@ -76,7 +239,8 @@ pub async fn write_heartbeat(
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
 ) {
-    let memo_key = format!("{}:{id}:{fingerprint}", target.cache_namespace);
+    let namespace = target.namespace(metadata);
+    let memo_key = format!("{namespace}:{id}:{fingerprint}");
     if MEMO.lock().get(&memo_key, Instant::now()).is_some() {
         return;
     }
@@ -89,6 +253,7 @@ pub async fn write_heartbeat(
         pool,
         valkey.as_deref(),
         target,
+        &namespace,
         id,
         metadata,
         fingerprint,
@@ -108,12 +273,12 @@ async fn write_once(
     pool: &PgPool,
     valkey: Option<&ValkeyCacheBackend>,
     target: &HeartbeatTarget,
+    namespace: &str,
     id: &str,
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
     memo_key: &str,
 ) {
-    let namespace = target.cache_namespace;
     let liveness_key = format!("{namespace}-{id}");
     let fingerprint_key = format!("{namespace}-fingerprint-{id}");
     let window_key = format!("{namespace}-write-window-{id}");
@@ -277,6 +442,12 @@ async fn update_row(
         match value {
             MetadataValue::Text(text) => query.push_bind(text.clone()),
             MetadataValue::Integer(number) => query.push_bind(*number),
+            MetadataValue::Bigint(number) => query.push_bind(*number),
+            MetadataValue::Number(number) => query
+                .push_bind(js_number_to_string(*number))
+                .push("::numeric"),
+            MetadataValue::Flag(flag) => query.push_bind(*flag),
+            MetadataValue::Json(value) => query.push_bind(value.clone()),
         };
     }
     query

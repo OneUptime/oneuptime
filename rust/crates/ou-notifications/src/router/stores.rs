@@ -20,7 +20,11 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
-use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
+use crate::notification_records::{
+    record_keypad_answer, record_provider_report, KeypadAnswer,
+    KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM, PROVIDER_REPORT_MOVES_ON_FROM,
+};
+use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -554,9 +558,12 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) directly to
-    /// `UserOnCallLogTimeline` / `UserOnCallLog` / `OnCallDutyPolicyExecutionLog`
-    /// (used by Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
+    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) as a key pressed on
+    /// Twilio's call is applied: by the incidents domain once the server has set it
+    /// ([`PgNotificationDataStore::with_keypad_answers`]); else to `UserOnCallLogTimeline`
+    /// through the records' service - so its hooks draw the run's chat message and the step's
+    /// channel list again - then to `UserOnCallLog` and `OnCallDutyPolicyExecutionLog` (used by
+    /// Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
     async fn apply_on_call_keypad_digit(
         &self,
         _timeline_id: &str,
@@ -623,6 +630,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 pub struct PgNotificationDataStore {
     pool: PgPool,
     service: Arc<PgService>,
+    keypad_answers: OnCallKeypadAnswersRelay,
 }
 
 impl fmt::Debug for PgNotificationDataStore {
@@ -635,7 +643,19 @@ impl fmt::Debug for PgNotificationDataStore {
 impl PgNotificationDataStore {
     /// Creates a new PostgreSQL store sharing `pool` and `service`.
     pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
-        Self { pool, service }
+        Self {
+            pool,
+            service,
+            keypad_answers: OnCallKeypadAnswersRelay::default(),
+        }
+    }
+
+    /// The same, answering a key pressed on another provider's call through `answers` once
+    /// the server fills it: as a key pressed on Twilio's call is answered.
+    #[must_use]
+    pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
+        self.keypad_answers = answers;
+        self
     }
 
     /// Underlying PostgreSQL pool.
@@ -2160,34 +2180,35 @@ impl NotificationDataStore for PgNotificationDataStore {
         let user_log_id: Option<Uuid> = row.get("userNotificationLogId");
         let exec_log_id: Option<Uuid> = row.get("onCallDutyPolicyExecutionLogId");
         let trimmed = digit.trim();
+        // The server's incidents domain answers it as a key pressed on Twilio's call: the
+        // notification, then the run and the record, credited to the person.
+        if let Some(answers) = self.keypad_answers.get() {
+            return match trimmed {
+                "1" => {
+                    answers
+                        .acknowledge(
+                            uuid,
+                            &KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM,
+                            "Acknowledged via phone keypad.",
+                        )
+                        .await
+                }
+                "2" | "3" => answers.pass_on(uuid).await,
+                _ => Ok(false),
+            };
+        }
         if trimmed == "1" {
-            let res = sqlx::query(
-                r#"
-                UPDATE "UserOnCallLogTimeline"
-                SET "status" = 'Acknowledged',
-                    "isAcknowledged" = TRUE,
-                    "acknowledgedAt" = COALESCE("acknowledgedAt", NOW()),
-                    "statusMessage" = 'Acknowledged via phone keypad.',
-                    "updatedAt" = NOW()
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("status", '') IN (
-                    'Sending',
-                    'Sent',
-                    'Error',
-                    'Not Answered',
-                    'Passed On',
-                    'Delivered',
-                    'Calling',
-                    'Scheduled'
-                  )
-                "#,
+            // Written through the records' service, so the run's chat message and the step's
+            // channel list are drawn again, as for a key pressed on Twilio's call.
+            let acknowledged = KeypadAnswer::Acknowledged { at: Utc::now() };
+            if !record_keypad_answer(
+                &self.service,
+                uuid,
+                acknowledged,
+                "Acknowledged via phone keypad.",
             )
-            .bind(uuid)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if res.rows_affected() == 0 {
+            .await?
+            {
                 return Ok(false);
             }
             if let Some(uid) = user_log_id {
@@ -2228,24 +2249,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         if trimmed == "2" || trimmed == "3" {
             let msg = "User passed the page on via phone keypad.";
-            let res = sqlx::query(
-                r#"
-                UPDATE "UserOnCallLogTimeline"
-                SET "status" = 'Passed On',
-                    "statusMessage" = $2,
-                    "updatedAt" = NOW()
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("isAcknowledged", FALSE) = FALSE
-                  AND COALESCE("status", '') <> 'Acknowledged'
-                "#,
-            )
-            .bind(uuid)
-            .bind(msg)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if res.rows_affected() == 0 {
+            if !record_keypad_answer(&self.service, uuid, KeypadAnswer::PassedOn, msg).await? {
                 return Ok(false);
             }
             if let Some(uid) = user_log_id {

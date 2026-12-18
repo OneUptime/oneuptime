@@ -126,17 +126,17 @@ pub use rbac::{
 };
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
-    can_emit_workflow_for_record, compute_move_in_list, parse_list_changes, AuditEmitter,
-    AuditEvent, CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest,
-    CountResult, CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor,
-    InsertExecRequest, ListChange, ListChanges, M2mWrite, ModelEventEmitters,
-    MoveInListExecRequest, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite,
-    PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
-    PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
-    RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingRealtimeEmitter, RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug,
-    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
-    LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    can_emit_workflow_for_record, compile_list_lock, compile_list_write, compute_move_in_list,
+    parse_list_changes, AuditEmitter, AuditEvent, CountByGroupExecRequest, CountByGroupResult,
+    CountByGroupRow, CountExecRequest, CountResult, CreateResult, DeleteExecRequest,
+    FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
+    ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
+    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
+    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
+    ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
+    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

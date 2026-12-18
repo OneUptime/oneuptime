@@ -6651,6 +6651,10 @@ pub struct CoreDomainState {
     /// do - a schedule's stop it could not start again - as the step job tells them.
     /// `None` until a deployment wires its mail.
     pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// The server's records, with every table's hooks: what a route makes a record through when
+    /// the record's own rules are to run, as a person's run of an auto import rule makes
+    /// devices and monitors. `None` until a deployment wires it.
+    pub records: Option<Arc<ou_db_pg::PgService>>,
     /// What builds a person's permissions again once a route here ends a membership of
     /// theirs (`TeamMemberService.refreshTokens`), as the membership's own delete hook does:
     /// filled by the app with the resolver that keeps them. Unfilled, nothing is built again.
@@ -6715,6 +6719,7 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
+            records: None,
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
@@ -6873,6 +6878,7 @@ impl CoreDomainState {
             monitor_locks: cache,
             clouds,
             savings_mail: None,
+            records: None,
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
