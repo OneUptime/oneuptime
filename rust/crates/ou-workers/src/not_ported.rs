@@ -476,7 +476,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "The alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), NeuVector's open no case and add no risk, a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",

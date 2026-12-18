@@ -19,6 +19,9 @@ use crate::otlp_bridge::{
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
     materialize_otlp_metrics_to_json, OverBudget,
 };
+use crate::pushed_alerts::{
+    requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
+};
 use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
     cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, mqtt_payload_to_otlp_metrics,
@@ -28,8 +31,8 @@ use crate::secondary_decoders::{
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
-    header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
-    parse_multipart_form, unexplained_refusal_response, verify_hmac_sha1_hex,
+    header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
+    map_wire_codec_error, parse_multipart_form, unexplained_refusal_response, verify_hmac_sha1_hex,
     verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
     UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
@@ -65,7 +68,7 @@ use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
-use ou_telemetry::auth::{BudgetSignal, RpmDecision};
+use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision};
 use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use ou_telemetry::metric_catalog::MetricTypeEntry;
@@ -4528,6 +4531,8 @@ async fn change_event_service(
 #[derive(Debug, Deserialize, Default)]
 struct SecurityEventQuery {
     format: Option<String>,
+    /// The connection the alerts belong to (`PUSHED_CONNECTION_QUERY_PARAM`).
+    connection: Option<String>,
 }
 
 async fn security_events_ingest(
@@ -4593,6 +4598,28 @@ async fn security_events_ingest(
     let items = extract_security_events_from_body(&val)
         .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
+    // Alerts a product sends through its connection are kept as its poll would keep them, and
+    // open its cases (`PushedConnectionAlerts`): a connection that is none of the project's that
+    // receives alerts is refused, with what to do.
+    let connection_id = requested_connection_id(query.connection.as_deref(), &headers);
+    if !connection_id.is_empty() {
+        if let (Some(pushed), Ok(project)) = (
+            state.pushed_alerts.clone(),
+            Uuid::parse_str(&policy.project_id),
+        ) {
+            let charge = counted.and_then(|counted| counted.charge);
+            return receive_pushed_alerts(
+                &state,
+                pushed.as_ref(),
+                (project, connection_id),
+                &items,
+                explicit_format,
+                charge,
+            )
+            .await;
+        }
+    }
+
     let now_ms = Utc::now().timestamp_millis();
     let rows: Vec<Value> = items
         .into_iter()
@@ -4631,6 +4658,60 @@ async fn security_events_ingest(
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+}
+
+/// Hands a request's alerts to the project's connection `connection_id` names, and counts what it
+/// stored toward the project's budget: nothing when the connection is refused or the alerts could
+/// not be stored, which the sender sends again.
+async fn receive_pushed_alerts(
+    state: &TelemetryState,
+    pushed: &dyn PushedConnectionAlerts,
+    (project, connection_id): (Uuid, &str),
+    items: &[Value],
+    explicit_format: Option<SecurityEventFormat>,
+    charge: Option<BudgetCharge>,
+) -> Result<Response, Response> {
+    let connection = match pushed.find_connection(project, connection_id).await {
+        Ok(connection) => connection,
+        Err(refusal) => {
+            settle_pushed(state, charge.as_ref(), 0).await;
+            return Err(match refusal {
+                PushedConnectionRefusal::Refused(message) => {
+                    json_refusal(StatusCode::BAD_REQUEST, message)
+                }
+                PushedConnectionRefusal::Unavailable(message) => {
+                    json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, message, 5)
+                }
+            });
+        }
+    };
+    let format = explicit_format.or(connection.format);
+    match pushed.receive(project, &connection, items, format).await {
+        Ok(stored) => {
+            let stored_bytes = stored.rows.iter().map(estimate_row_bytes).sum::<u64>();
+            settle_pushed(state, charge.as_ref(), stored_bytes).await;
+            Ok((
+                StatusCode::OK,
+                Json(json!({ "ingested": stored.rows.len() })),
+            )
+                .into_response())
+        }
+        Err(message) => {
+            settle_pushed(state, charge.as_ref(), 0).await;
+            Err(json_refusal_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                message,
+                5,
+            ))
+        }
+    }
+}
+
+/// Settles a pushed batch's budget charge at the bytes it stored.
+async fn settle_pushed(state: &TelemetryState, charge: Option<&BudgetCharge>, stored_bytes: u64) {
+    if let (Some(gate), Some(charge)) = (budget_gate(state), charge) {
+        gate.settle_charge(charge, stored_bytes).await;
+    }
 }
 
 async fn openlineage_ingest(
