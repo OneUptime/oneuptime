@@ -2246,6 +2246,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-runbook",
  "ou-schema-ir",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-testkit",
  "ou-wire",
