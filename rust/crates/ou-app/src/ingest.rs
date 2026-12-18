@@ -82,11 +82,13 @@ use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFor
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_telemetry::scrub_rules::PgScrubRuleStore;
+use ou_telemetry::telemetry_config::TelemetryConfigVersions;
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
-    QueueShedderSettings, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig,
-    DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    QueueShedderSettings, ScrubRuleStore, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter,
+    WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -1241,6 +1243,24 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
         artifacts,
         settings,
     );
+    // The projects' log scrub rules, as the OTLP logs read them (one cache), which every
+    // recording is run through before it is kept.
+    let scrub_rules: Arc<dyn ScrubRuleStore> = match context.otlp {
+        Some(otlp) => Arc::clone(&otlp.service.scrub_store),
+        None => {
+            let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+            Arc::new(PgScrubRuleStore::new(
+                context.datastores.postgres.clone(),
+                Arc::new(TelemetryConfigVersions::new(
+                    Some(context.datastores.app_cache() as Arc<dyn CacheBackend>),
+                    None,
+                    Arc::clone(&clock),
+                )),
+                clock,
+            ))
+        }
+    };
+    let state = state.with_scrub_rules(scrub_rules);
     session_replay::router(match context.rum_metrics {
         Some(metrics) => state.with_rum_metrics(Arc::clone(metrics)),
         None => state,

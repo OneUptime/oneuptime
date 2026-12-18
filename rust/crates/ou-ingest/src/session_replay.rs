@@ -33,6 +33,9 @@ use crate::rum_metrics::{
     Application, Counted, IngestRumMetricStore, RumMetrics, SIGNAL_ID_ATTRIBUTE,
     SIGNAL_NAME_ATTRIBUTE, SIGNAL_SESSIONS,
 };
+use crate::session_replay_scrub::{
+    scrub_replay_events, scrub_replay_tags, ReplayFormFieldNames, ReplayScrubRules,
+};
 use crate::wire::{capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
@@ -56,6 +59,10 @@ use ou_telemetry::auth::{
     EXPIRED_INGESTION_KEY_MESSAGE, HEADER_SESSION_REPLAY_APP_ID,
     HEADER_SESSION_REPLAY_MOBILE_APP_ID, HEADER_SESSION_REPLAY_RECORDER_KIND,
     MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+};
+use ou_telemetry::pipelines::{
+    replay_scrub_rules, CompiledScrubRule, LogScrubRuleService, ScrubRuleStore,
+    ScrubRulesUnreadableError,
 };
 use ou_telemetry::ttl_cache::SystemClock;
 use ou_tz::later;
@@ -1425,6 +1432,9 @@ struct SessionHeaderCarry {
 struct SessionReplayRuntimeMemo {
     carries: HashMap<String, SessionHeaderCarry>,
     form_fields: HashMap<String, HashSet<i64>>,
+    /// Each session's form fields and the names their values are read under by the project's
+    /// scrub rules (`SessionReplayFormFields`, #11563).
+    rule_form_fields: HashMap<String, ReplayFormFieldNames>,
 }
 
 // ============================================================================
@@ -1550,9 +1560,11 @@ impl SessionReplayChunkStorage {
             100.0,
             "",
             "",
+            &Arc::new(Vec::new()),
             frame,
         )
-        .await
+        .await?
+        .ok_or_else(|| "chunk dropped".to_string())
     }
 
     /// Stores a parsed frame using the resolved `RumApplication` policy:
@@ -1570,6 +1582,33 @@ impl SessionReplayChunkStorage {
         country_code: &str,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<StoredChunkRecord, String> {
+        self.store_frame_scrubbed(
+            project_id,
+            policy,
+            encryption_secret,
+            country_code,
+            &Arc::new(Vec::new()),
+            frame,
+        )
+        .await?
+        .ok_or_else(|| "chunk dropped".to_string())
+    }
+
+    /// [`Self::store_frame_with_policy`], with the project's log scrub rules for the
+    /// application, `rules` ([`replay_scrub_rules`]), run over the recording before anything of
+    /// it is kept (`SessionReplayScrubService`): every text a person may have written, a value
+    /// under a key that looks secret, and the session's tags. A chunk the rules could not read
+    /// whole - past the walk's depth or node ceiling, or no event array at all - is dropped,
+    /// `None`, rather than stored with part of it never read.
+    pub async fn store_frame_scrubbed(
+        &self,
+        project_id: &str,
+        policy: &SessionReplayGatePolicy,
+        encryption_secret: &str,
+        country_code: &str,
+        rules: &Arc<Vec<CompiledScrubRule>>,
+        frame: &ParsedSessionReplayFrame,
+    ) -> Result<Option<StoredChunkRecord>, String> {
         let country_code = if policy.capture_geo { country_code } else { "" };
         self.store_frame_inner(
             project_id,
@@ -1580,6 +1619,7 @@ impl SessionReplayChunkStorage {
             policy.sample_percentage,
             encryption_secret,
             country_code,
+            rules,
             frame,
         )
         .await
@@ -1596,10 +1636,17 @@ impl SessionReplayChunkStorage {
         sample_percentage: f64,
         encryption_secret: &str,
         country_code: &str,
+        rules: &Arc<Vec<CompiledScrubRule>>,
         frame: &ParsedSessionReplayFrame,
-    ) -> Result<StoredChunkRecord, String> {
+    ) -> Result<Option<StoredChunkRecord>, String> {
         let env = &frame.envelope;
         let now = Utc::now();
+        let scrub = ReplayScrubRules {
+            rules: rules.as_slice(),
+            project_id,
+            rum_application_id,
+            secret: encryption_secret,
+        };
 
         // 1. Decompress wire payload if gzipped, then scrub rrweb JSON events.
         let raw_bytes: Vec<u8> = if env.payload_encoding == "gzip" && !frame.payload.is_empty() {
@@ -1619,30 +1666,61 @@ impl SessionReplayChunkStorage {
                     {
                         guard.form_fields.clear();
                     }
-                    let sensitive = guard.form_fields.entry(form_key).or_default();
+                    let sensitive = guard.form_fields.entry(form_key.clone()).or_default();
                     scrub_rrweb_events(&mut events, masking_mode, sensitive);
+                }
+                if !rules.is_empty()
+                    && !self
+                        .scrub_with_rules(&mut events, rules, scrub, &form_key)
+                        .await
+                {
+                    tracing::warn!(
+                        project_id,
+                        session_id = %env.session_id,
+                        chunk_index = env.chunk_index,
+                        "Dropped a session replay chunk: the project's scrub rules could not read all of it."
+                    );
+                    return Ok(None);
                 }
                 serde_json::to_string(&events)
                     .map_err(|e| format!("chunk payload serialization failed: {e}"))?
+            }
+            // A chunk that is no event array cannot be read by the rules, so it is dropped
+            // rather than stored as it came (`payload-undecodable`, `payload-not-an-event-array`).
+            Ok(_) | Err(_) if !rules.is_empty() => {
+                tracing::warn!(
+                    project_id,
+                    session_id = %env.session_id,
+                    chunk_index = env.chunk_index,
+                    "Dropped a session replay chunk that is no event array the project's scrub rules can read."
+                );
+                return Ok(None);
             }
             Ok(other) => other.to_string(),
             Err(_) => String::from_utf8(raw_bytes.clone())
                 .unwrap_or_else(|_| BASE64_STD.encode(&raw_bytes)),
         };
 
-        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks.
+        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks: of the
+        // recording as it is kept - masked, and scrubbed by the project's rules - never the
+        // payload as it came.
         let should_offload =
             self.offload_all_chunks || frame.payload.len() > self.offload_threshold_bytes;
+        let kept_payload = if rules.is_empty() {
+            frame.payload.clone()
+        } else {
+            scrubbed_payload_text.clone().into_bytes()
+        };
         let (blob_key, legacy_payload_base64) = if should_offload {
             let key =
                 session_replay_blob_key(project_id, &env.session_id, &env.tab_id, env.chunk_index);
             self.blob_store
-                .put(&key, Bytes::copy_from_slice(&frame.payload))
+                .put(&key, Bytes::from(kept_payload))
                 .await
                 .map_err(|e| format!("blob offload failed: {e}"))?;
             (Some(key), None)
         } else {
-            (None, Some(BASE64_STD.encode(&frame.payload)))
+            (None, Some(BASE64_STD.encode(&kept_payload)))
         };
 
         // 3. Compute server-clamped timestamps and valid retentionDate (never 1970).
@@ -1784,9 +1862,16 @@ impl SessionReplayChunkStorage {
         .map_err(|e| format!("chunk metadata write failed: {e}"))?;
 
         // 5. Update monotonic SessionHeaderCarry and write provisional RumSessionV1 header row.
+        // The session's tags as the project's rules leave them, before they reach the carry
+        // or a row (#11458).
+        let scrubbed_tags = env
+            .meta
+            .as_ref()
+            .map(|meta| scrub_replay_tags(&meta.tags, scrub));
         let header_row = self.build_and_update_provisional_header(
             project_id,
             rum_application_id,
+            scrubbed_tags.as_ref(),
             capture_user_identity,
             sample_percentage,
             encryption_secret,
@@ -1805,7 +1890,7 @@ impl SessionReplayChunkStorage {
             .await
             .map_err(|e| format!("session header write failed: {e}"))?;
 
-        Ok(StoredChunkRecord {
+        Ok(Some(StoredChunkRecord {
             project_id: project_id.to_string(),
             session_id: env.session_id.clone(),
             tab_id: env.tab_id.clone(),
@@ -1814,7 +1899,50 @@ impl SessionReplayChunkStorage {
             payload_bytes: env.payload_bytes,
             blob_key,
             legacy_payload_base64,
+        }))
+    }
+
+    /// Runs the project's rules over `events` off the request's thread, with the session's form
+    /// fields (#11563): whether the walk read the whole chunk.
+    async fn scrub_with_rules(
+        &self,
+        events: &mut Vec<Value>,
+        rules: &Arc<Vec<CompiledScrubRule>>,
+        scrub: ReplayScrubRules<'_>,
+        form_key: &str,
+    ) -> bool {
+        let mut fields = self
+            .memo
+            .lock()
+            .rule_form_fields
+            .remove(form_key)
+            .unwrap_or_default();
+        let rules = Arc::clone(rules);
+        let project_id = scrub.project_id.to_string();
+        let rum_application_id = scrub.rum_application_id.to_string();
+        let secret = scrub.secret.to_string();
+        let mut owned = std::mem::take(events);
+        let walked = tokio::task::spawn_blocking(move || {
+            let rules = ReplayScrubRules {
+                rules: &rules,
+                project_id: &project_id,
+                rum_application_id: &rum_application_id,
+                secret: &secret,
+            };
+            let result = scrub_replay_events(&mut owned, rules, &mut fields);
+            (owned, fields, result)
         })
+        .await;
+        let Ok((walked_events, fields, result)) = walked else {
+            return false;
+        };
+        *events = walked_events;
+        let mut guard = self.memo.lock();
+        if guard.rule_form_fields.len() >= MAX_IN_PROCESS_SESSIONS {
+            guard.rule_form_fields.clear();
+        }
+        guard.rule_form_fields.insert(form_key.to_string(), fields);
+        result.is_complete
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1822,6 +1950,7 @@ impl SessionReplayChunkStorage {
         &self,
         project_id: &str,
         rum_application_id: &str,
+        scrubbed_tags: Option<&BTreeMap<String, String>>,
         capture_user_identity: bool,
         sample_percentage: f64,
         encryption_secret: &str,
@@ -1953,7 +2082,7 @@ impl SessionReplayChunkStorage {
                     c.visitor_id = vid.clone();
                 }
                 if !meta.tags.is_empty() {
-                    c.tags = meta.tags.clone();
+                    c.tags = scrubbed_tags.cloned().unwrap_or_else(|| meta.tags.clone());
                 }
                 if capture_user_identity {
                     if let Some(ref user_ref) = meta.identified_user_ref {
@@ -2424,6 +2553,19 @@ pub struct SessionReplayState {
     pub settings: Arc<SessionReplaySettings>,
     /// What is written to the metric store of the applications.
     pub rum_metrics: Arc<RumMetrics>,
+    /// Where the projects' log scrub rules are read, which every recording is run through
+    /// before it is kept (`SessionReplayScrubService`). None: no rules are read.
+    pub scrub_rules: Option<ReplayScrubRuleSource>,
+}
+
+/// Where the projects' log scrub rules are read for the recordings.
+#[derive(Clone)]
+pub struct ReplayScrubRuleSource(pub Arc<dyn ScrubRuleStore>);
+
+impl std::fmt::Debug for ReplayScrubRuleSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReplayScrubRuleSource")
+    }
 }
 
 impl SessionReplayState {
@@ -2457,7 +2599,33 @@ impl SessionReplayState {
             artifacts: Arc::new(artifacts),
             settings: Arc::new(settings),
             rum_metrics: Arc::new(RumMetrics::new(Arc::new(metric_store))),
+            scrub_rules: None,
         }
+    }
+
+    /// The same routes, running every recording through the projects' log scrub rules read in
+    /// `scrub_rules` before it is kept.
+    pub fn with_scrub_rules(self, scrub_rules: Arc<dyn ScrubRuleStore>) -> Self {
+        Self {
+            scrub_rules: Some(ReplayScrubRuleSource(scrub_rules)),
+            ..self
+        }
+    }
+
+    /// The project's log scrub rules for the application `rum_application_id`, compiled
+    /// (`SessionReplayScrubService.loadRules`): none without a store. A failure to read them is
+    /// handed back, never taken as no rules - a recording of a real person is not kept unscrubbed
+    /// because PostgreSQL was briefly unreachable.
+    async fn replay_scrub_rules(
+        &self,
+        project_id: &str,
+        rum_application_id: &str,
+    ) -> Result<Arc<Vec<CompiledScrubRule>>, ScrubRulesUnreadableError> {
+        let Some(ReplayScrubRuleSource(store)) = self.scrub_rules.as_ref() else {
+            return Ok(Arc::new(Vec::new()));
+        };
+        let rules = LogScrubRuleService::load_compiled(store.as_ref(), project_id).await?;
+        Ok(Arc::new(replay_scrub_rules(rules, rum_application_id)))
     }
 
     /// The same routes, the applications' metrics written through
@@ -3134,6 +3302,23 @@ async fn answer_chunk(
     }
 
     let country_code = trusted_country_code(headers, state.settings.trusted_geo_header.as_deref());
+    // The project's scrub rules for the application, read once for the request: rules that
+    // cannot be read keep every chunk unwritten, and the recorder sends them again.
+    let Ok(scrub_rules) = state
+        .replay_scrub_rules(&key_policy.project_id, &accepted.rum_application_id)
+        .await
+    else {
+        return send_chunk_directive(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &GateDecision {
+                outcome: GateOutcome::StorageUnavailable,
+                directive: "throttle",
+                retry_after_seconds: Some(30),
+                reason: "staging-failed",
+                ..decision.clone()
+            },
+        );
+    };
     for frame in &staged {
         // A chunk of a session erasure took is dropped, never written: it
         // would bring part of an erased recording back (`isSessionErased`).
@@ -3160,18 +3345,23 @@ async fn answer_chunk(
                 }
             }
         }
-        if state
+        let stored = state
             .chunk_storage
-            .store_frame_with_policy(
+            .store_frame_scrubbed(
                 &key_policy.project_id,
                 &accepted,
                 &state.settings.encryption_secret,
                 &country_code,
+                &scrub_rules,
                 frame,
             )
-            .await
-            .is_err()
-        {
+            .await;
+        // A chunk the rules could not read whole is dropped, and counts nothing.
+        if matches!(stored, Ok(None)) {
+            record_replay_drop("scrub-incomplete");
+            continue;
+        }
+        if stored.is_err() {
             return send_chunk_directive(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &GateDecision {
