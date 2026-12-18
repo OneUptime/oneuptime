@@ -7,9 +7,12 @@
 //! - [`extractor`]: the lessons a merged or closed pull request of OneUptime AI's teaches: the
 //!   edits people pushed after its last commit, and their review comments.
 //! - [`store`]: where they are kept, in the cache OneUptime's servers share.
+//! - [`capture`]: the lessons of a pull request of OneUptime AI's once merged or closed, read
+//!   from its host - failing closed on anything not every reader of the repository may see.
 //! - [`brief`]: what a coding agent is told of them (`memoryBrief`).
 
 pub mod brief;
+pub mod capture;
 pub mod extractor;
 pub mod model;
 pub mod store;

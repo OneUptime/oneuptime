@@ -18,10 +18,13 @@ use std::sync::LazyLock;
 use regex_automata::meta::Regex;
 use serde_json::Value;
 
+use chrono::{DateTime, Utc};
+
 use super::model::{
-    contains_prompt_injection, redact_lesson_secrets, strip_control_characters, LessonCategory,
-    LessonSource, RankedLesson,
+    contains_prompt_injection, normalize_file_pattern, redact_lesson_secrets,
+    strip_control_characters, LessonCategory, LessonSource, RankedLesson,
 };
+use super::store::LessonStore;
 use crate::prompt_text;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
@@ -346,4 +349,47 @@ pub fn assemble_brief(lessons: &[RankedLesson], max_chars: usize) -> (String, Br
             .to_string();
     }
     (brief, counts)
+}
+
+/// The files a task names, as a brief reads them: normalized, each once whatever its case, at
+/// most 25 (`sanitizeCandidateFilePaths`).
+pub fn candidate_file_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut kept = Vec::new();
+    for raw in paths {
+        let Some(normalized) = normalize_file_pattern(raw) else {
+            continue;
+        };
+        if seen.insert(normalized.to_lowercase()) {
+            kept.push(normalized);
+        }
+        if kept.len() >= 25 {
+            break;
+        }
+    }
+    kept
+}
+
+/// What a coding agent is told OneUptime remembers of repository `code_repository_id` for a task
+/// touching `candidate_file_paths` (`buildForCodeFixTask`, from the repository's lessons): those
+/// ranked for the files - every one ranked, when the task names none - at most
+/// [`MAX_REPO_LESSONS_READ`] read. Empty when nothing is remembered: memory never stops a task.
+pub async fn build_for_code_fix_task(
+    store: &LessonStore,
+    project_id: &str,
+    code_repository_id: &str,
+    candidate_file_paths: &[String],
+    now: DateTime<Utc>,
+) -> String {
+    let lessons = store
+        .top_for_files(
+            project_id,
+            code_repository_id,
+            candidate_file_paths,
+            MAX_REPO_LESSONS_READ,
+            candidate_file_paths.is_empty(),
+            now,
+        )
+        .await;
+    assemble_brief(&lessons, MAX_MEMORY_BRIEF_CHARS).0
 }

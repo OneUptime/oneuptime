@@ -637,6 +637,9 @@ pub struct AiState {
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`): testing a
     /// provider the project added. Nothing where no server composed it.
     trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Where the repositories' lessons are kept, told to a coding agent with its task
+    /// (`memoryBrief`); none tells none.
+    lesson_store: Option<crate::code_fix::lessons::store::LessonStore>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -773,11 +776,23 @@ impl AiState {
             external_mcp_settings: ExternalMcpSettings::default(),
             suggested_fixes: None,
             trial_gate: Arc::new(NothingHeldBack),
+            lesson_store: None,
         }
     }
 
     /// Holds a trial without a card back from testing a provider the project added, as
     /// `gate` says (`ou_db_pg::trial_features`).
+    /// Tells a coding agent what OneUptime remembers of the repository it works in, from the
+    /// lessons kept in `store` (`memoryBrief`).
+    #[must_use]
+    pub fn with_lesson_store(
+        mut self,
+        store: crate::code_fix::lessons::store::LessonStore,
+    ) -> Self {
+        self.lesson_store = Some(store);
+        self
+    }
+
     pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
         self.trial_gate = gate;
         self
@@ -4819,10 +4834,23 @@ async fn code_fix_get_github_task_details(
             command.clone()
         }
     };
-    // `memoryBrief` is not sent: the project's code-agent memory is not built by this server
-    // yet (Node's `CodeAgentMemoryContextBuilder`), and a run without one works as one in a
-    // project with no memories does.
-    Ok(Json(json!({
+    // What OneUptime remembers of the repository, for the files of the pull request.
+    let memory_brief = match &state.lesson_store {
+        Some(lessons) => {
+            crate::code_fix::lessons::brief::build_for_code_fix_task(
+                lessons,
+                &run.project_id,
+                &repository.id,
+                &crate::code_fix::lessons::brief::candidate_file_paths(
+                    files.iter().map(|file| file.filename.as_str()),
+                ),
+                Utc::now(),
+            )
+            .await
+        }
+        None => String::new(),
+    };
+    let mut answer = json!({
         "taskType": run.code_fix_task_type,
         "commandType": github.command_type,
         // Untrusted: written by a GitHub user. The worker quotes it, never obeys it.
@@ -4875,7 +4903,11 @@ async fn code_fix_get_github_task_details(
             "createdAt": comment.created_at,
         })).collect::<Vec<Value>>(),
         "ciRepair": ci_repair.as_ref().map(ci_repair_json),
-    })))
+    });
+    if let (false, Some(fields)) = (memory_brief.is_empty(), answer.as_object_mut()) {
+        fields.insert("memoryBrief".to_string(), json!(memory_brief));
+    }
+    Ok(Json(answer))
 }
 
 /// As [`code_fix_get_github_task_details`], for a CI repair of a pull request on GitLab,
@@ -5045,6 +5077,7 @@ async fn code_fix_get_code_task_details(
         run_id,
         repository,
         repository_id,
+        lessons: state.lesson_store.as_ref(),
     })
     .await?;
     Ok(Json(brief))
