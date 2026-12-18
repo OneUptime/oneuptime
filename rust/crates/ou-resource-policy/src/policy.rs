@@ -17,6 +17,7 @@ use crate::core::{
     utf16_len, utf16_prefix, ResourceAutoExecutionVerdict, ResourceCommandPolicyResult,
     ALLOWLIST_WILDCARD_TOKEN, MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS,
 };
+use crate::database::DATABASE_COMMAND_POLICY;
 use crate::docker_engine::DOCKER_ENGINE_COMMAND_POLICY;
 use crate::docker_swarm::DOCKER_SWARM_COMMAND_POLICY;
 use crate::govc::GOVC_COMMAND_POLICY;
@@ -106,7 +107,8 @@ pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn Resourc
         AiResourceType::AzureSubscription => Some(&AZURE_CLOUD_COMMAND_POLICY),
         AiResourceType::GoogleCloudProject => Some(&GCP_CLOUD_COMMAND_POLICY),
         AiResourceType::XcpNgPool => Some(&XCP_NG_COMMAND_POLICY),
-        AiResourceType::DatabaseServer | AiResourceType::OpenStackCloud => None,
+        AiResourceType::DatabaseServer => Some(&DATABASE_COMMAND_POLICY),
+        AiResourceType::OpenStackCloud => None,
     }
 }
 

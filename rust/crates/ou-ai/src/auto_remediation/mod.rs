@@ -8,6 +8,11 @@
 //! (`NoneApplicable`).
 //!
 //! One module per Node file, named after it:
+//! - [`plan_runner`]: the run that picks a fix's runbook, proposes it or starts it, or says none
+//!   applies (`RemediationPlanRunner.executePlan`), on [`fix_run`] (`AIInvestigationEngine`),
+//!   reading for the fix's readers ([`read_audience`]: `RemediationReadAudience`), with how each
+//!   runbook went before ([`track_record`]: `RemediationTrackRecordReader`) and the tool a round
+//!   says why it ends without a fix with ([`round_run`]: `RemediationRoundRun`).
 //! - [`stranded`]: a fix whose run ended without settling it is settled, saying why
 //!   (`AutoRemediation:SettleStrandedSuggestions`,
 //!   `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
@@ -89,13 +94,17 @@ pub mod command_access;
 pub mod command_plan;
 pub mod command_rollback;
 pub mod feed;
+pub(crate) mod fix_run;
 pub mod git_ops;
 pub mod git_ops_inspector;
 pub mod git_ops_owner;
 pub mod mcp_plan;
+pub mod plan_runner;
+pub mod read_audience;
 pub mod resource_type;
 pub mod revert_watch;
 pub mod round_name;
+pub mod round_run;
 pub mod runbook_rollback;
 pub mod runbook_start;
 mod stored_plan;
@@ -105,6 +114,7 @@ pub mod suggestion;
 pub mod telemetry_baseline;
 pub mod telemetry_recovery;
 pub mod telemetry_signals;
+pub mod track_record;
 pub mod verifier;
 
 /// What OneUptime goes by when the installation set no name of its own.
