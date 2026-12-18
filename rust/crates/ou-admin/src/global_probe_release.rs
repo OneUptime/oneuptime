@@ -103,12 +103,15 @@ fn probe_release(reported: Option<&str>, label: Option<&str>) -> Option<String> 
         .map(str::to_string)
 }
 
+/// A connected global probe's row: its id, name, reported release and label.
+type ProbeReleaseRow = (Uuid, Option<String>, Option<String>, Option<String>);
+
 /// The connected global probes and the release each last reported, at most
 /// [`MAX_PROBES`] (`readGlobalProbeReleases`).
 pub async fn read_global_probe_releases(
     pool: &PgPool,
 ) -> Result<Vec<GlobalProbeRelease>, sqlx::Error> {
-    let rows: Vec<(Uuid, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<ProbeReleaseRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "reportedVersion", "probeVersion"::text
            FROM "Probe"
            WHERE "deletedAt" IS NULL AND "isGlobalProbe" = TRUE
@@ -247,10 +250,10 @@ fn release_fix(install_kind: InstallKind) -> &'static str {
 }
 
 /// The global probes to say something of (`globalProbeReleaseFindings`): a
-/// connected one a minor release or more from the server's `server_version`
-/// - once that release has run here for [`GLOBAL_PROBE_RELEASE_GRACE_MS`]
-/// since `since`, when that is known - and one whose replicas
-/// (`replicas_of`) have run different releases side by side for
+/// connected one a minor release or more from the server's `server_version`,
+/// once that release has run here for [`GLOBAL_PROBE_RELEASE_GRACE_MS`]
+/// since `since` when that is known; and one whose replicas (`replicas_of`)
+/// have run different releases side by side for
 /// [`GLOBAL_PROBE_REPLICAS_MIXED_AFTER_MS`].
 pub fn global_probe_release_findings(
     server_version: &str,
