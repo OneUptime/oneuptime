@@ -12,10 +12,10 @@ use crate::hooks::{
 };
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, is_replaced_on_create,
-    is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
-    list_relation_columns, operational_wildcard_for, target_table_of, ListOrderSpec,
-    OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, is_count_by_group_column,
+    is_replaced_on_create, is_server_owned_on_create, is_server_owned_on_update,
+    join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
+    target_table_of, ListOrderSpec, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -4307,6 +4307,10 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
         let result =
             boxed(|| self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement))
                 .await;
@@ -5397,10 +5401,20 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        // A column grouped by that the caller reads on fewer of the records than the count
-        // reaches counts only the records it is read on: its groups say what it holds (Node's
-        // `aggregateBy`, narrowed by the columns it reads).
         let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        // Nor by a column the caller reads only on the records they or their teams own: its groups
+        // would say what it holds on every other record, where a list leaves it out of them and an
+        // order by it is refused (Node's `countByGroup`, after the columns are found groupable).
+        let grouped = group_by
+            .iter()
+            .filter_map(|name| find_column(table, name))
+            .filter(|column| is_count_by_group_column(column));
+        if let Some(refusal) = crate::kept_columns::group_refusal(table, grouped, props, &held) {
+            return Err(DbError::NotAuthorized(refusal));
+        }
+        // A column grouped by that the caller reads on fewer of the records than the count
+        // reaches by labels counts only the records it is read on: its groups say what it holds
+        // (Node's `aggregateBy`, narrowed by the columns it reads).
         let mut narrowed_by = count_by.narrowed_by.clone();
         narrowed_by.extend(crate::kept_columns::query_narrowing(
             table,
@@ -5726,6 +5740,10 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
         let result =
             boxed(|| self.update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement))
                 .await;
@@ -6165,6 +6183,10 @@ impl PgService {
         };
         let mut handed_back = None;
         let mut statement = FailedStatement::AROUND_WRITE;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
         let result = boxed(|| {
             self.delete_pipeline(
                 ctx,
@@ -13480,6 +13502,58 @@ mod tests {
             .start_workflows_watching(quiet, certificate, None, &["domain"])
             .await;
         assert_eq!(wf.events().len(), 1);
+        Ok(())
+    }
+
+    /// A write holds its pipeline boxed (#15108). A write's hooks can make writes of their own,
+    /// and those writes' hooks more: an alert-to-incident rule's incident is created inside the
+    /// alert's create, and a grouping rule's episode, its members, owners and state timeline
+    /// inside that. A write that held its pipeline inline put the whole pipeline (about 9 KB for
+    /// a create in an unoptimized build) in the future of every write that nested it, and ten
+    /// tests outgrew libtest's 2 MiB thread; tokio's worker threads have the same 2 MiB.
+    #[test]
+    fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // About 1.1 to 1.6 KB each with the pipeline boxed; 5 to 10 KB with it inline.
+        const MOST: usize = 3 * 1024;
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let root = InteractionProps::root();
+        let id = Uuid::new_v4();
+        let writes = [
+            (
+                "create_with",
+                std::mem::size_of_val(
+                    &service.create_with(incident, CreateBy::new(PgRow::new(), root.clone())),
+                ),
+            ),
+            (
+                "update_by",
+                std::mem::size_of_val(
+                    &service.update_by(incident, UpdateBy::by_id(id, PgRow::new(), root.clone())),
+                ),
+            ),
+            (
+                "delete_by",
+                std::mem::size_of_val(
+                    &service.delete_by(incident, DeleteBy::by_id(id, root.clone())),
+                ),
+            ),
+            (
+                "hard_delete_by",
+                std::mem::size_of_val(&service.hard_delete_by(incident, DeleteBy::by_id(id, root))),
+            ),
+        ];
+        for (write, size) in writes {
+            assert!(
+                size <= MOST,
+                "the future of {write} holds {size} bytes, more than {MOST}: a nested write would \
+                 hold its whole pipeline again"
+            );
+        }
         Ok(())
     }
 }
