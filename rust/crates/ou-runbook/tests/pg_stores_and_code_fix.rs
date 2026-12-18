@@ -1316,6 +1316,53 @@ async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() 
 }
 
 #[tokio::test]
+async fn a_cluster_a_runner_names_first_is_added_once_and_told_on_its_feed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
+    )
+    .bind(format!("clusters-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let id = store
+        .ensure_kubernetes_cluster(project_id, "prod-eu")
+        .await?;
+    assert_eq!(
+        store
+            .ensure_kubernetes_cluster(project_id, "prod-eu")
+            .await?,
+        id
+    );
+    let clusters: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(clusters, 1);
+    // Its feed says how it came, once, as Node's `KubernetesClusterService` wrote it when an
+    // agent's registration made one.
+    let told: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "kubernetesClusterFeedEventType", "feedInfoInMarkdown" FROM "KubernetesClusterFeed" WHERE "kubernetesClusterId" = $1"#,
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "KubernetesClusterCreated"
+                && line.starts_with("🤖 [Kubernetes Cluster prod-eu](")
+                && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_default(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
