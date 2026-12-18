@@ -1680,7 +1680,8 @@ async fn a_regressed_fix_is_reverted_by_a_task_its_runner_takes_and_only_once() 
         .to_string();
     assert!(!message.contains("It happened 18 times"), "{message}");
     assert!(message.contains(&format!("Target commit to revert: {MERGE_SHA}")));
-    assert_eq!(h.count_runs().await?, runs_before + 2);
+    // Two reverts, and the fix's own run.
+    assert_eq!(h.count_runs().await?, runs_before + 3);
     Ok(())
 }
 
