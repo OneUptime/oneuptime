@@ -15,15 +15,15 @@ use ou_auth::invitation_email_window::{
 };
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
-use ou_db_pg::private_user_invitations::{
-    InvitationDecision, PrivateUserInvitation, PrivateUserInvitations, PrivateUserResource,
-};
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
     PrivateUserRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_config::EnvSource;
+use ou_db_pg::private_user_invitations::{
+    InvitationDecision, PrivateUserInvitation, PrivateUserInvitations, PrivateUserResource,
+};
 use ou_security::{ClientIpResolver, InMemoryRateLimitStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -1259,26 +1259,33 @@ async fn a_private_user_the_team_adds_is_mailed_their_resources_invitation() -> 
             Some("https://oneuptime.example.com/status-page-api/logo/sp".to_string()),
             Some("smtp-1".to_string()),
         ),
-        (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_URL, None, None),
+        (
+            PrivateResourceKind::Dashboard,
+            DASHBOARD,
+            DASHBOARD_URL,
+            None,
+            None,
+        ),
         (PrivateResourceKind::Form, FORM, FORM_URL, None, None),
     ] {
-        app.store.seed_private_resource_details(PrivateResourceDetails {
-            config: PrivateResourceConfig {
-                kind,
-                resource_id: resource_id.to_string(),
-                project_id: "project-1".to_string(),
-                require_sign_in: true,
-                allow_password_sign_in: true,
-                allow_magic_link_sign_in: false,
-                public_url: public_url.to_string(),
-                name: "Acme".to_string(),
-            },
-            is_archived: false,
-            has_master_password: false,
-            ip_allowlist: Vec::new(),
-            logo_url,
-            smtp_config_id,
-        });
+        app.store
+            .seed_private_resource_details(PrivateResourceDetails {
+                config: PrivateResourceConfig {
+                    kind,
+                    resource_id: resource_id.to_string(),
+                    project_id: "project-1".to_string(),
+                    require_sign_in: true,
+                    allow_password_sign_in: true,
+                    allow_magic_link_sign_in: false,
+                    public_url: public_url.to_string(),
+                    name: "Acme".to_string(),
+                },
+                is_archived: false,
+                has_master_password: false,
+                ip_allowlist: Vec::new(),
+                logo_url,
+                smtp_config_id,
+            });
     }
     let invitations = IdentityPrivateUserInvitations::new(
         Arc::clone(&app.state.store),
@@ -1350,7 +1357,12 @@ async fn a_private_user_the_team_adds_is_mailed_their_resources_invitation() -> 
 
     // Mailed within the hour: the status page sends the address no second invitation.
     let again = invitations
-        .decide(PrivateUserResource::StatusPage, "project-1", STATUS_PAGE, ADA)
+        .decide(
+            PrivateUserResource::StatusPage,
+            "project-1",
+            STATUS_PAGE,
+            ADA,
+        )
         .await?;
     assert!(matches!(again, InvitationDecision::AlreadySent));
 
