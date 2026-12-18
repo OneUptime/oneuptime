@@ -41,9 +41,9 @@ use ou_db_pg::baseline::{
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{
     plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
-    validate_online_ddl, Baseline, BaselineStep, BeforeApplying, DatabaseState, MigrationOptions,
-    PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration, StatementLockPolicy,
-    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    rust_schema_migrations, validate_online_ddl, Baseline, BaselineStep, BeforeApplying,
+    DatabaseState, MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport,
+    SqlMigration, StatementLockPolicy, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
@@ -171,36 +171,6 @@ struct Run<'a> {
     /// This release's own schema migrations, which apply after the Node
     /// baseline.
     schema_migrations: &'a [SqlMigration],
-}
-
-/// Ordered registry of PostgreSQL schema migrations owned by the Rust server
-/// and applied after the frozen baseline (`rust/crates/ou-db-pg/baseline/`).
-///
-/// Each migration is recorded in `ou_schema_migrations`, checked against
-/// `ou_db_pg::validate_online_ddl`, and applied under the PostgreSQL schema
-/// migration advisory lock. Append new migrations here in ascending
-/// millisecond-timestamp order; see `Docs/migrations/README.md`.
-pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    vec![
-        SqlMigration {
-            timestamp: 1_809_354_000_000,
-            name: "AddGlobalConfigBlockedEmailDomains".to_string(),
-            sql: include_str!(
-                "../../../crates/ou-db-pg/migrations/1809354000000-AddGlobalConfigBlockedEmailDomains.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_354_500_000,
-            name: "DatabaseServerDiscoverySourceAsNode".to_string(),
-            sql: include_str!(
-                "../../../crates/ou-db-pg/migrations/1809354500000-DatabaseServerDiscoverySourceAsNode.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-    ]
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
@@ -2348,37 +2318,6 @@ mod tests {
         );
         pool.close().await;
         Ok(())
-    }
-
-    #[test]
-    fn rust_schema_migrations_are_ordered_unique_and_online_ddl_safe() {
-        let migrations = rust_schema_migrations();
-        let mut seen = BTreeSet::new();
-        let mut last_ts = i64::MIN;
-        for migration in &migrations {
-            assert!(
-                !migration.name.trim().is_empty(),
-                "migration name must not be empty"
-            );
-            assert!(
-                seen.insert(migration.name.as_str()),
-                "duplicate Rust schema migration name: {}",
-                migration.name
-            );
-            assert!(
-                migration.timestamp >= last_ts,
-                "Rust schema migration {} ({}) is out of timestamp order (previous {last_ts})",
-                migration.name,
-                migration.timestamp
-            );
-            last_ts = migration.timestamp;
-            let violations = ou_db_pg::validate_online_ddl(&migration.sql);
-            assert!(
-                violations.is_empty(),
-                "Rust schema migration {} violates OnlineDdl rules: {violations:?}",
-                migration.name
-            );
-        }
     }
 
     #[test]

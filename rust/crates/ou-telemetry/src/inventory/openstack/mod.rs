@@ -14,6 +14,7 @@ mod finish;
 mod folds;
 pub mod instances;
 pub mod large_clouds;
+pub mod links;
 pub mod store;
 #[cfg(test)]
 mod tests;
