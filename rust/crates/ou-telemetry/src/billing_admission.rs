@@ -27,6 +27,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_billing::{BillingService, SubscriptionPlans, SubscriptionStatus};
 use ou_cache::CacheBackend;
+use ou_db_pg::trial_features::TrialFeatureGate;
+use ou_db_pg::DbError;
 use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use std::fmt;
@@ -283,6 +285,122 @@ impl PgBillingProjectAdmission {
                 PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string(),
             ))
         }
+    }
+
+    /// Whether `project_id` pays, for the features a trial without a card is
+    /// held back from (`ou_db_pg::trial_features`; Node's
+    /// `PayAsYouGoBillingService.paysForHeldBackFeatures`).
+    ///
+    /// True with billing off, and for a project that pays: a paid plan whose
+    /// subscription is active, not trialing; a verified reseller agreement; a
+    /// cloud marketplace purchase in force; or a payment method on file with
+    /// the payment provider, on any plan. A trial, the Free plan and a project
+    /// without a plan pay nothing until a card is on file.
+    ///
+    /// The card is answered from the one kept on the project while it is
+    /// fresh, either way, as a card added on the billing page is kept at once.
+    /// Otherwise the provider is asked and its answer kept. A provider failure
+    /// is no answer either way: it is returned as
+    /// [`IngestionKeyError::Unavailable`].
+    pub async fn pays_for_held_back_features(
+        &self,
+        project_id: &str,
+    ) -> Result<bool, IngestionKeyError> {
+        self.pays_for_held_back_features_at(project_id, Utc::now())
+            .await
+    }
+
+    /// Same as [`Self::pays_for_held_back_features`] at an explicit `now`
+    /// (for deterministic tests).
+    pub async fn pays_for_held_back_features_at(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, IngestionKeyError> {
+        if !self.billing_enabled {
+            return Ok(true);
+        }
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(false);
+        };
+        let Some(setup) = self.find_billing_setup(project_uuid).await? else {
+            return Ok(false);
+        };
+
+        // A paid plan whose subscription is active (a trial of one is not).
+        let is_active = setup.subscription_status.as_deref().is_some_and(|status| {
+            SubscriptionStatus::from_provider(status) == SubscriptionStatus::Active
+        });
+        if is_active {
+            let paid_plan = setup
+                .plan_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .and_then(|id| self.plans.by_id(id))
+                .is_some_and(|plan| !plan.name().eq_ignore_ascii_case("Free"));
+            if paid_plan {
+                return Ok(true);
+            }
+        }
+
+        // A verified reseller agreement.
+        if let (Some(reseller_id), Some(_reseller_plan_id)) =
+            (setup.reseller_id, setup.reseller_plan_id)
+        {
+            if self
+                .has_redeemed_reseller_promo(project_uuid, reseller_id)
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+
+        // A cloud marketplace purchase, while it is in force.
+        if setup
+            .billing_marketplace
+            .as_deref()
+            .is_some_and(|marketplace| !marketplace.trim().is_empty())
+        {
+            return Ok(setup
+                .subscription_status
+                .as_deref()
+                .is_some_and(|status| SubscriptionStatus::from_provider(status).is_active()));
+        }
+
+        // A payment method on file, on any plan.
+        let Some(customer_id) = setup
+            .customer_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(false);
+        };
+        if let Some(kept) = usable_kept_payment_method(
+            setup.has_payment_method,
+            setup.payment_method_read_at,
+            now,
+            true,
+        ) {
+            return Ok(kept);
+        }
+        if let Some(provider) = self
+            .billing_service
+            .as_deref()
+            .and_then(BillingService::provider_if_enabled)
+        {
+            let has_method = provider
+                .has_payment_methods(customer_id)
+                .await
+                .map_err(|err| IngestionKeyError::Unavailable(err.to_string()))?;
+            self.keep_payment_method(project_uuid, has_method, now, setup.payment_method_read_at)
+                .await;
+            return Ok(has_method);
+        }
+        // Without a payment provider configured, the column as kept (e.g. by
+        // the provider's webhooks).
+        Ok(setup.has_payment_method == Some(true))
     }
 
     async fn can_use_pay_as_you_go_with_options(
@@ -583,9 +701,73 @@ impl PayAsYouGo for PgBillingProjectAdmission {
     }
 }
 
+/// The features a trial without a card is held back from open once the
+/// project pays ([`PgBillingProjectAdmission::pays_for_held_back_features`]);
+/// with billing off nothing is held back.
+#[async_trait]
+impl TrialFeatureGate for PgBillingProjectAdmission {
+    fn holds_back(&self) -> bool {
+        self.billing_enabled
+    }
+
+    async fn may_use(&self, project_id: &str) -> Result<bool, DbError> {
+        self.pays_for_held_back_features(project_id)
+            .await
+            .map_err(|err| match err {
+                IngestionKeyError::PaymentRequired(message) => DbError::PaymentRequired(message),
+                IngestionKeyError::ProjectBlocked(message) => DbError::Forbidden(message),
+                IngestionKeyError::Unavailable(message) => DbError::ServiceUnavailable(message),
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A gate on a pool nothing listens on: any read fails.
+    fn unreachable_gate(billing_enabled: bool) -> Result<PgBillingProjectAdmission, sqlx::Error> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(250))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        Ok(PgBillingProjectAdmission::new(
+            pool,
+            billing_enabled,
+            SubscriptionPlans::from_env(Vec::<(&str, &str)>::new()),
+            None,
+            None,
+            Arc::new(SystemClock),
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_self_hosted_server_holds_nothing_back_and_reads_nothing() -> TestResult {
+        let gate = unreachable_gate(false)?;
+        assert!(!gate.holds_back());
+        assert_eq!(gate.may_use("not read").await, Ok(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn on_oneuptime_cloud_a_project_that_cannot_be_named_pays_nothing() -> TestResult {
+        let gate = unreachable_gate(true)?;
+        assert!(gate.holds_back());
+        assert_eq!(gate.may_use("not-a-project-id").await, Ok(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn on_oneuptime_cloud_a_database_that_cannot_be_read_is_no_answer() -> TestResult {
+        let gate = unreachable_gate(true)?;
+        let answer = gate.may_use("3c4a5b6d-0000-4000-8000-000000000001").await;
+        assert!(
+            matches!(answer, Err(DbError::ServiceUnavailable(_))),
+            "{answer:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn payg_message_prompts_user_to_add_a_payment_method() {

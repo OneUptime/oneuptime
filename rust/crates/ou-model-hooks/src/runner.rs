@@ -1,14 +1,15 @@
 //! Hooks for `Runner` (Node's `RunnerService`) plus the shared `runner-job:pending`
 //! Valkey hint publisher used by both `Runner` and `RunnerJob`.
 
+use crate::column_writers::{column_permissions, column_write_refusal, holds_column_permission};
 use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
 use ou_config::setup::is_shipped_secret_value;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
-    OnDelete, OnUpdate, PgRow, UpdateBy,
+    CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -199,6 +200,71 @@ async fn clear_sibling_project_defaults(
     Ok(())
 }
 
+/// Whether the caller may read a Runner's key (`RunnerService.mayReadKey`): its column's read
+/// list, Project Owner, Project Admin and Runbook Admin. OneUptime's own creates - a Kubernetes
+/// agent's registration, the bundled global Runner - and a master admin may.
+pub fn may_read_runner_key(props: &InteractionProps, project_id: Option<&str>) -> bool {
+    holds_column_permission(
+        props,
+        project_id,
+        "Runner",
+        "key",
+        DatabaseRequestType::Read,
+    )
+}
+
+/// A Runner created with a key its creator chose is created by somebody who may read a Runner's
+/// key (`RunnerService.assertMayChooseKey`): choosing a key is knowing it, and whoever knows it
+/// runs a Runner of their own as this one, sent every job and secret this one is. An empty key is
+/// no key: one is made.
+fn assert_may_choose_runner_key(
+    key: Option<&Value>,
+    props: &InteractionProps,
+    project_id: Option<&str>,
+) -> Result<(), DbError> {
+    let chosen = match key {
+        Some(Value::String(text)) => !js::trim(text).is_empty(),
+        None | Some(Value::Null) => false,
+        Some(_) => true,
+    };
+    if !chosen || may_read_runner_key(props, project_id) {
+        return Ok(());
+    }
+    Err(DbError::BadData(column_write_refusal(
+        DatabaseRequestType::Create,
+        "Runner",
+        "key",
+        &column_permissions("Runner", "key", DatabaseRequestType::Read),
+    )))
+}
+
+/// Only somebody who edits Runners makes a new one the project's default, which every runbook
+/// step that picks no Runner runs on (`RunnerService.assertMayCreateAsProjectDefault`): the
+/// column's update list. Create Runner alone, like a Project Member, may not.
+fn assert_may_create_as_project_default(
+    is_project_default: bool,
+    props: &InteractionProps,
+    project_id: Option<&str>,
+) -> Result<(), DbError> {
+    if !is_project_default
+        || holds_column_permission(
+            props,
+            project_id,
+            "Runner",
+            "isProjectDefault",
+            DatabaseRequestType::Update,
+        )
+    {
+        return Ok(());
+    }
+    Err(DbError::BadData(column_write_refusal(
+        DatabaseRequestType::Create,
+        "Runner",
+        "isProjectDefault",
+        &column_permissions("Runner", "isProjectDefault", DatabaseRequestType::Update),
+    )))
+}
+
 #[async_trait]
 impl ModelHooks for RunnerHooks {
     async fn on_before_create(
@@ -268,6 +334,20 @@ impl ModelHooks for RunnerHooks {
                 "Project ID is required when creating a project runner.".to_string(),
             ));
         }
+
+        let caller_project = project_id
+            .clone()
+            .or_else(|| create_by.props.normalized_tenant_id());
+        assert_may_create_as_project_default(
+            is_project_default,
+            &create_by.props,
+            caller_project.as_deref(),
+        )?;
+        assert_may_choose_runner_key(
+            create_by.data.get("key"),
+            &create_by.props,
+            caller_project.as_deref(),
+        )?;
 
         let effective_can_run_runbooks = create_by
             .data
@@ -340,8 +420,8 @@ impl ModelHooks for RunnerHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let is_default = created
             .get("isProjectDefault")
@@ -354,6 +434,17 @@ impl ModelHooks for RunnerHooks {
             ) {
                 clear_sibling_project_defaults(ctx, project_id, &[id.to_string()]).await?;
             }
+        }
+        // The answer of a create is the row it saved, key and all: the key is taken off it for
+        // anyone who may not read it (`RunnerService.create`). They set the Runner up with
+        // somebody who may, as the Runners page says.
+        let project_id = created
+            .get("projectId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id());
+        if !may_read_runner_key(&on_create.create_by.props, project_id.as_deref()) {
+            created.remove("key");
         }
         Ok(created)
     }

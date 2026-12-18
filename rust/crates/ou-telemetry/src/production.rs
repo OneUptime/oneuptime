@@ -84,6 +84,9 @@ pub struct ProductionOtlpConfig {
     /// How long the inventories' metric mirrors leave a row whose identity did not
     /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
     pub snapshot_throttle_ms: u64,
+    /// The databases discovery may create for a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500).
+    pub database_server_auto_create_budget: u64,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -125,6 +128,8 @@ impl ProductionOtlpConfig {
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+            database_server_auto_create_budget:
+                crate::auto_create_budget::DEFAULT_DATABASE_SERVER_AUTO_CREATE_BUDGET,
         }
     }
 
@@ -145,6 +150,8 @@ impl ProductionOtlpConfig {
             false,
             &mut warnings,
         );
+        self.database_server_auto_create_budget =
+            crate::auto_create_budget::database_server_auto_create_budget(env, &mut warnings);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -278,7 +285,11 @@ pub fn build_production_otlp_router(
         .clone()
         .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
     let service_resolver = Arc::new(TelemetryServiceResolver::new(
-        Arc::new(PgTelemetryServiceStore::new(config.pool).with_valkey(config.valkey.clone())),
+        Arc::new(
+            PgTelemetryServiceStore::new(config.pool)
+                .with_valkey(config.valkey.clone())
+                .with_database_server_budget(config.database_server_auto_create_budget),
+        ),
         service_cache,
     ));
 

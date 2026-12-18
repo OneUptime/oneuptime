@@ -19,6 +19,7 @@ pub mod caller;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
+pub mod data_security;
 pub mod detection_reads;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
@@ -707,12 +708,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     for job_name in [
         "DataSecurity:ScanDueStores",
         "DataSecurity:ScanStore",
-        "DataSecurity:Discover",
-        "DataSecurity:DiscoverProject",
         "DataSecurity:ScanTelemetry",
         "DataSecurity:ScanProjectTelemetry",
-        "DataSecurity:EvaluateAll",
-        "DataSecurity:EvaluateProject",
         "DataSecurity:ReadDueConnections",
         "DataSecurity:ReadConnection",
         "DataObservability:CollectDueStores",
@@ -723,6 +720,13 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "DataObservability:CountWatchedTables",
     ] {
         registry.register_job(job_name, Arc::clone(&data_stores));
+    }
+
+    let data_security: Arc<dyn DomainJobExecutor> = Arc::new(
+        data_security::executor::DataSecurityExecutor::new(deps.clone()),
+    );
+    for job_name in data_security::executor::JOBS {
+        registry.register_job(job_name, Arc::clone(&data_security));
     }
 
     registry.register_job(
