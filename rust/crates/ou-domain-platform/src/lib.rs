@@ -74,6 +74,7 @@ pub mod security_protected_entities;
 pub mod security_sensitive_files;
 pub mod security_signals;
 pub mod security_telemetry_scan;
+pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
 pub mod security_value_match;
 pub mod service_map_details;
