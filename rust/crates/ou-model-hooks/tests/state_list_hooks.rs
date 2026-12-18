@@ -461,31 +461,28 @@ async fn security_case_status_and_priority_guards_and_in_use_checks() -> TestRes
     .execute(&pool)
     .await?;
 
-    let st_in_use = service
-        .delete_by(status_tbl, DeleteBy::by_id(triage_st, owner.clone()))
-        .await;
-    assert!(matches!(
-        st_in_use,
-        Err(DbError::BadData(msg)) if msg.contains("currently use it")
-    ));
-
-    let pr_in_use = service
-        .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
-        .await;
-    assert!(matches!(
-        pr_in_use,
-        Err(DbError::BadData(msg)) if msg.contains("currently use it")
-    ));
-
-    // Move case to built-ins, then reference custom_pr from SecurityPlaybook -> still refused!
-    sqlx::query(
-        "UPDATE \"SecurityCase\" SET \"securityCaseStatusId\" = $1, \"securityCasePriorityId\" = $2 WHERE _id = $3",
-    )
-    .bind(new_st)
-    .bind(crit_pr)
-    .bind(case_id)
-    .execute(&pool)
-    .await?;
+    // A status cases are in, or a priority cases are at or playbooks run from, is refused in
+    // Node's words, by its name, and stays.
+    let refused = |result: Result<u64, DbError>| match result {
+        Err(DbError::BadData(message)) => Ok(message),
+        other => Err(format!("{other:?}")),
+    };
+    assert_eq!(
+        refused(
+            service
+                .delete_by(status_tbl, DeleteBy::by_id(triage_st, owner.clone()))
+                .await
+        )?,
+        "\"Triaging\" can't be deleted: 1 case is in it. Move them to another status first, or archive it so nobody picks it again."
+    );
+    assert_eq!(
+        refused(
+            service
+                .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
+                .await
+        )?,
+        "\"Elevated\" can't be deleted: 1 case is at it. Change them to another priority first, or archive it so nobody picks it again."
+    );
 
     let pb_id = Uuid::new_v4();
     sqlx::query(
@@ -497,14 +494,38 @@ async fn security_case_status_and_priority_guards_and_in_use_checks() -> TestRes
     .bind(custom_pr)
     .execute(&pool)
     .await?;
+    assert_eq!(
+        refused(
+            service
+                .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
+                .await
+        )?,
+        "\"Elevated\" can't be deleted: 1 case is at it and 1 playbook runs from it. Change them to another priority first, or archive it so nobody picks it again."
+    );
 
-    let pr_playbook_in_use = service
-        .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
-        .await;
-    assert!(matches!(
-        pr_playbook_in_use,
-        Err(DbError::BadData(msg)) if msg.contains("security playbook")
-    ));
+    // Move the case to built-ins: the playbook alone still holds the priority.
+    sqlx::query(
+        "UPDATE \"SecurityCase\" SET \"securityCaseStatusId\" = $1, \"securityCasePriorityId\" = $2 WHERE _id = $3",
+    )
+    .bind(new_st)
+    .bind(crit_pr)
+    .bind(case_id)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        refused(
+            service
+                .delete_by(priority_tbl, DeleteBy::by_id(custom_pr, owner.clone()))
+                .await
+        )?,
+        "\"Elevated\" can't be deleted: 1 playbook runs from it. Change them to another priority first, or archive it so nobody picks it again."
+    );
+    let (kept,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM \"SecurityCasePriority\" WHERE _id = $1")
+            .bind(custom_pr)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept, 1);
 
     // Now triage_st is unused and deletes cleanly
     let deleted_st = service
