@@ -639,7 +639,8 @@ mod tests {
         // Kept from before, but this release does not tell it: nothing carries it now.
         assert_eq!(row("backups")["told"], "failing");
         assert_eq!(row("backups")["channels"], json!([]));
-        assert_eq!(row("slackApp")["channels"], json!([]));
+        assert_eq!(row("probeWorkRefused")["channels"], json!([]));
+        assert_ne!(row("slackApp")["channels"], json!([]));
         // Told here: every channel master admins chose carries it.
         assert_eq!(
             row("whatsapp")["channels"],

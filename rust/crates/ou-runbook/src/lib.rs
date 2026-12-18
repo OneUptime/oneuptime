@@ -17,6 +17,8 @@ pub mod engine;
 pub mod git_command_error;
 pub mod git_host_guard;
 pub mod governance;
+#[cfg(unix)]
+pub mod js_step_process;
 pub mod kubectl_step;
 mod kubernetes_action;
 mod linked_records;

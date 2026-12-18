@@ -22,12 +22,12 @@ use crate::probe_work::{
 use crate::secondary::{syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
-    capture_request_id, client_address, ct_eq_bytes, current_request_id, decode_http_body,
-    header_str, json_error, json_error_with_retry_after, json_refusal, parse_multipart_form,
-    to_error_reference, unexplained_server_error_parts, write_ch_rows, ClientPeer, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, client_address, ct_eq_bytes, current_request_id, declared_body_length,
+    decode_http_body, header_str, json_error, json_error_with_retry_after, json_refusal,
+    parse_multipart_form, to_error_reference, unexplained_server_error_parts, write_ch_rows,
+    ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version};
 use axum::middleware::Next;
@@ -35,6 +35,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use http_body_util::BodyExt as _;
 use ou_cache::CacheBackend;
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
@@ -58,12 +59,16 @@ use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_network_events::syslog::message::{parse_syslog_message, ParsedSyslogMessage};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
-use ou_security::{ClientIpResolver, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyRefusal};
+use ou_security::{
+    ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
+    RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
+};
 use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -810,64 +815,66 @@ impl ProbeIngestState {
         Ok((probe, json_body))
     }
 
-    /// Authorizes large collection upload routes using ALL 3 modes in order:
-    /// Mode 2 (headers before body read) -> Mode 3 (opening <= 4 KiB bytes before
-    /// full 50 MiB JSON parse) -> full body parse.
+    /// Authorizes a collection before its body is read (Node's `PROBE_COLLECTION_MIDDLEWARES`,
+    /// #10222, #10260): a probe its headers name is checked before a byte of the body is read,
+    /// and then has its body read whole; an older probe, which names itself only at the start of
+    /// its report, has its body read no further than that opening until the key there is checked.
+    /// A client without the right key is refused after a few kilobytes at most, however large,
+    /// compressed or shaped the body it sends; the rest of it is never read.
     async fn authorize_collection_request(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
-        body: &Bytes,
+        mut body: Body,
     ) -> Result<(ProbeRecord, Value), Response> {
-        // Mode 2: Header URI-encoded auth before touching body bytes
-        let probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
-            self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
-                .await?
+        let (probe, read_so_far) = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
+            let probe = self
+                .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
+                .await?;
+            (probe, Vec::new())
         } else {
-            // Mode 3: Inflate/read opening bytes and check credentials BEFORE full JSON.parse
-            let decoded_head =
-                match decode_http_body(headers, body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
-                    Ok(b) => b,
-                    Err(WireCodecError::TooLarge { max_bytes }) => {
-                        return Err(json_error(
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            format!("Collection body exceeds {max_bytes} bytes."),
-                        ))
-                    }
-                    Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
-                };
-            let opening = parse_probe_report_opening(&decoded_head).ok_or_else(|| {
+            let opening = read_report_opening(headers, &mut body).await?;
+            let credentials = parse_probe_report_opening(&opening.inflated).ok_or_else(|| {
                 json_error(StatusCode::BAD_REQUEST, MISSING_PROBE_ID_OR_KEY_MESSAGE)
             })?;
             let probe = self
                 .verify_credentials(
                     headers,
                     peer,
-                    Some(&opening.probe_id),
-                    Some(&opening.probe_key),
+                    Some(&credentials.probe_id),
+                    Some(&credentials.probe_key),
                     None,
                 )
                 .await?;
-            let parsed: Value = serde_json::from_slice(&decoded_head).map_err(|_| {
-                json_error(
-                    StatusCode::BAD_REQUEST,
-                    "Collection body must be valid JSON.",
-                )
-            })?;
-            return Ok((probe, parsed));
+            (probe, opening.sent)
         };
 
+        let sent = read_rest_of_collection(headers, body, read_so_far).await?;
         let decoded =
-            match decode_http_body(headers, body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
+            match decode_http_body(headers, &sent, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
                 Ok(b) => b,
                 Err(WireCodecError::TooLarge { max_bytes }) => {
-                    return Err(json_error(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        format!("Collection body exceeds {max_bytes} bytes."),
-                    ))
+                    return Err(collection_too_large(max_bytes));
                 }
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
+        // Counted before it is parsed, up to a collection's values (`REPORT_REQUEST_BODY_LIMIT`).
+        let limit = RequestBodyLimit::report();
+        let mut tally = JsonElementTally::new(limit);
+        if !tally.add(&decoded) {
+            let (passed, most) = match tally.count().passed {
+                Some(JsonElementLimit::ObjectsArraysAndStrings) => (
+                    JsonElementLimit::ObjectsArraysAndStrings,
+                    limit.objects_arrays_and_strings,
+                ),
+                _ => (JsonElementLimit::Values, limit.values),
+            };
+            return Err(GzipBodyError::TooManyJsonValues {
+                passed,
+                limit: most,
+            }
+            .into_response());
+        }
         let parsed: Value = serde_json::from_slice(&decoded).map_err(|_| {
             json_error(
                 StatusCode::BAD_REQUEST,
@@ -876,6 +883,174 @@ impl ProbeIngestState {
         })?;
         Ok((probe, parsed))
     }
+}
+
+/// How many of a report's first bytes, as sent, are read for its opening at most
+/// (`MAX_BYTES_READ_FOR_OPENING`): what a socket read holds. Any compressor writes an opening of a
+/// few kilobytes in a few kilobytes, so only a body made to inflate to nothing reaches it, and its
+/// opening is then what those bytes inflated to.
+pub const MAX_BYTES_READ_FOR_OPENING: usize = 64 * 1024;
+
+/// Node's refusal of a body compressed in a way it does not inflate (`encodingUnsupported`).
+pub const ENCODING_UNSUPPORTED_MESSAGE: &str = "The request body is compressed in a way OneUptime does not read, so this did not finish. Send it uncompressed, or with a Content-Encoding of gzip or deflate.";
+
+/// A collection larger than a probe may send.
+fn collection_too_large(max_bytes: usize) -> Response {
+    json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("Collection body exceeds {max_bytes} bytes."),
+    )
+}
+
+/// A report's opening (`RequestBodyOpening`, its first step): what was read of the body for it,
+/// as sent, and what that inflated to, no more than an opening's bytes.
+struct ReportOpening {
+    sent: Vec<u8>,
+    inflated: Vec<u8>,
+}
+
+/// Where an opening inflates to: it keeps the first `MAX_REPORT_OPENING_BYTES`, and refuses more,
+/// which stops the inflate there.
+struct OpeningSink(Vec<u8>);
+
+impl OpeningSink {
+    fn is_full(&self) -> bool {
+        self.0.len() >= MAX_REPORT_OPENING_BYTES
+    }
+}
+
+impl std::io::Write for OpeningSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let room = MAX_REPORT_OPENING_BYTES.saturating_sub(self.0.len());
+        if room == 0 {
+            return Err(std::io::Error::other("the opening is read"));
+        }
+        let taken = data.len().min(room);
+        self.0.extend_from_slice(&data[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What an opening is read through, by the body's `Content-Encoding` (`decoderFor`): inflated for
+/// gzip (any encoding that names it) and deflate, as it is for none.
+enum OpeningInflate {
+    Plain(OpeningSink),
+    Gzip(flate2::write::GzDecoder<OpeningSink>),
+    Deflate(flate2::write::ZlibDecoder<OpeningSink>),
+}
+
+impl OpeningInflate {
+    /// The inflate for `encoding`, or Node's 415 for one it does not read.
+    fn for_encoding(encoding: Option<&str>) -> Result<Self, Response> {
+        let encoding = encoding.unwrap_or("").trim().to_ascii_lowercase();
+        let sink = OpeningSink(Vec::new());
+        if encoding.contains("gzip") {
+            return Ok(Self::Gzip(flate2::write::GzDecoder::new(sink)));
+        }
+        match encoding.as_str() {
+            "" | "identity" => Ok(Self::Plain(sink)),
+            "deflate" => Ok(Self::Deflate(flate2::write::ZlibDecoder::new(sink))),
+            _ => Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(json!({ "error": ENCODING_UNSUPPORTED_MESSAGE })),
+            )
+                .into_response()),
+        }
+    }
+
+    fn sink(&self) -> &OpeningSink {
+        match self {
+            Self::Plain(sink) => sink,
+            Self::Gzip(decoder) => decoder.get_ref(),
+            Self::Deflate(decoder) => decoder.get_ref(),
+        }
+    }
+
+    /// Inflates `data` into the opening until it is full; a body that does not inflate is
+    /// refused in Node's words (#10597). Bytes past the end of a compressed stream add nothing to
+    /// its opening: the whole body is inflated again, and judged, once its probe is known.
+    fn take(&mut self, data: &[u8]) -> Result<(), Response> {
+        if self.sink().is_full() {
+            return Ok(());
+        }
+        let written = match self {
+            Self::Plain(sink) => sink.write_all(data),
+            Self::Gzip(decoder) => decoder.write_all(data).and_then(|()| decoder.flush()),
+            Self::Deflate(decoder) => decoder.write_all(data).and_then(|()| decoder.flush()),
+        };
+        match written {
+            Ok(()) => Ok(()),
+            Err(_) if self.sink().is_full() => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::WriteZero => Ok(()),
+            Err(_) => Err(GzipBodyError::CorruptGzip.into_response()),
+        }
+    }
+
+    /// What the body inflated to so far: at most an opening's bytes.
+    fn opening(&self) -> Vec<u8> {
+        self.sink().0.clone()
+    }
+}
+
+/// Reads a report's opening (`RequestBodyOpening`, step 1): its first `MAX_REPORT_OPENING_BYTES`
+/// as it inflates - all of it when it is shorter, or what `MAX_BYTES_READ_FOR_OPENING` bytes as
+/// sent inflated to - and no further. Nothing is counted or parsed, so neither the shape of the
+/// body nor its size costs more.
+async fn read_report_opening(
+    headers: &HeaderMap,
+    body: &mut Body,
+) -> Result<ReportOpening, Response> {
+    let mut inflate = OpeningInflate::for_encoding(header_str(headers, "content-encoding"))?;
+    let mut sent: Vec<u8> = Vec::new();
+    while !inflate.sink().is_full() && sent.len() < MAX_BYTES_READ_FOR_OPENING {
+        let Some(frame) = body.frame().await else {
+            break;
+        };
+        let Ok(frame) = frame else {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if sent.len().saturating_add(data.len()) > LARGE_BODY_LIMIT {
+            return Err(collection_too_large(LARGE_BODY_LIMIT));
+        }
+        sent.extend_from_slice(&data);
+        inflate.take(&data)?;
+    }
+    Ok(ReportOpening {
+        sent,
+        inflated: inflate.opening(),
+    })
+}
+
+/// Reads the rest of a collection whose probe is known, after `read_so_far`, held to a
+/// collection's size as sent: a declared length past it is refused before more is read, and a
+/// body that grows past it at the chunk that does.
+async fn read_rest_of_collection(
+    headers: &HeaderMap,
+    mut body: Body,
+    mut sent: Vec<u8>,
+) -> Result<Vec<u8>, Response> {
+    if declared_body_length(headers).is_some_and(|declared| declared > LARGE_BODY_LIMIT as u64) {
+        return Err(collection_too_large(LARGE_BODY_LIMIT));
+    }
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        };
+        if let Ok(data) = frame.into_data() {
+            if sent.len().saturating_add(data.len()) > LARGE_BODY_LIMIT {
+                return Err(collection_too_large(LARGE_BODY_LIMIT));
+            }
+            sent.extend_from_slice(&data);
+        }
+    }
+    Ok(sent)
 }
 
 /// Builds the Axum router mounting all 19 `ProbeIngest/*` route groups under
@@ -2896,10 +3071,10 @@ async fn collection_ingest_for(
     kind: &str,
     headers: HeaderMap,
     peer: Option<IpAddr>,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     let (probe, data) = state
-        .authorize_collection_request(&headers, peer, &body)
+        .authorize_collection_request(&headers, peer, body)
         .await?;
     Ok(enqueue_or_503(
         &state,
@@ -2929,7 +3104,7 @@ async fn host_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "host", h, p, b).await
 }
@@ -2945,7 +3120,7 @@ async fn vmware_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "vmware", h, p, b).await
 }
@@ -2961,7 +3136,7 @@ async fn xcpng_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "xcp-ng", h, p, b).await
 }
@@ -2977,7 +3152,7 @@ async fn storage_array_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "storage-array", h, p, b).await
 }
@@ -2993,7 +3168,7 @@ async fn openstack_collection_ingest(
     State(s): State<ProbeIngestState>,
     ClientPeer(p): ClientPeer,
     h: HeaderMap,
-    b: Bytes,
+    b: Body,
 ) -> Result<Response, Response> {
     collection_ingest_for(s, "openstack", h, p, b).await
 }

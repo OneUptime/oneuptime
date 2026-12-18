@@ -1339,14 +1339,20 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         StatusCode::BAD_REQUEST
     );
 
-    // Oversized gzipped body (> 50 MiB decoded) -> 413 on authorize_json_request & authorize_collection_request (header + no-header)
+    // Oversized gzipped body (> 50 MiB decoded) -> 413 on authorize_json_request & authorize_collection_request
+    // for a known probe; a collection with no headers that opens with anything but its probe's id
+    // and key is refused at its opening, as Node refuses it, before the rest is inflated.
     let mut gz_51m = GzEncoder::new(Vec::new(), Compression::fast());
     gz_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
     let gz_51m_bytes = gz_51m.finish()?;
-    for (uri, with_hdr) in [
-        ("/alive", true),
-        ("/probe/host/collection", true),
-        ("/probe/host/collection", false),
+    for (uri, with_hdr, status) in [
+        ("/alive", true, StatusCode::PAYLOAD_TOO_LARGE),
+        (
+            "/probe/host/collection",
+            true,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        ("/probe/host/collection", false, StatusCode::BAD_REQUEST),
     ] {
         let mut req = Request::builder()
             .method(Method::POST)
@@ -1361,9 +1367,29 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
             send(&app, req.body(Body::from(gz_51m_bytes.clone()))?)
                 .await?
                 .0,
-            StatusCode::PAYLOAD_TOO_LARGE
+            status,
+            "{uri} with headers: {with_hdr}"
         );
     }
+    // An older probe's collection whose opening names it rightly is read whole, and refused as
+    // too large once it inflates past what a collection may be.
+    let mut gz_named_51m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_named_51m.write_all(br#"{"probeId":"p-edge","probeKey":"real-edge-probe-key","hosts":""#)?;
+    gz_named_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
+    gz_named_51m.write_all(br#""}"#)?;
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/host/collection")
+                .header("content-encoding", "gzip")
+                .body(Body::from(gz_named_51m.finish()?))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
 
     // Different wrong keys for a probe whose id is no id are never counted: nothing can be
     // let in with it. For a probe with an id, the 11th and every one after are refused.
@@ -2942,4 +2968,200 @@ fn probe_and_monitor_records_print_no_secret() {
         assert!(!printed.contains("-secret-"), "{printed}");
         assert!(printed.contains("[redacted]"), "{printed}");
     }
+}
+
+/// What `app` answers, over a real connection, a request whose body comes in chunks with no
+/// length - `sent` of it, and never the chunk that ends it: an answer that comes was given with
+/// the rest of the body unread. `None` when none came, the server still waiting for more of it.
+async fn answer_with_the_rest_unsent(
+    app: axum::Router,
+    head: &str,
+    sent: &[u8],
+) -> Result<Option<(u16, Value)>, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+    let (mut reading, mut writing) = tokio::net::TcpStream::connect(address).await?.into_split();
+    let mut request = head.as_bytes().to_vec();
+    for chunk in sent.chunks(16 * 1024) {
+        request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        request.extend_from_slice(chunk);
+        request.extend_from_slice(b"\r\n");
+    }
+    // Written beside the read, and held open after: the body never ends.
+    let writer = tokio::spawn(async move {
+        let _ = tokio::io::AsyncWriteExt::write_all(&mut writing, &request).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(writing);
+    });
+    let mut answer: Vec<u8> = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buffer = [0u8; 8192];
+        while complete_answer_length(&answer).is_none_or(|length| answer.len() < length) {
+            match tokio::io::AsyncReadExt::read(&mut reading, &mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => answer.extend_from_slice(&buffer[..read]),
+            }
+        }
+    })
+    .await;
+    writer.abort();
+    server.abort();
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    let Some(status) = text
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+    else {
+        return Ok(None);
+    };
+    let body = text
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    Ok(Some((status, body)))
+}
+
+/// How long an answer is - its head and the body its Content-Length gives - once its head is in.
+fn complete_answer_length(answer: &[u8]) -> Option<usize> {
+    let head_end = answer.windows(4).position(|four| four == b"\r\n\r\n")? + 4;
+    let head = String::from_utf8_lossy(&answer[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Some(head_end + length)
+}
+
+/// A probe's collection is read only once its probe is known (Node's
+/// `PROBE_COLLECTION_MIDDLEWARES`, #10222, #10260): a wrong key in its headers is refused before
+/// a byte of its body is sent, and an older probe's report - which names its probe only at its
+/// start - once its opening names a wrong key or no probe at all, compressed or not, while the
+/// rest of it is still unsent. The right key, in its headers or its opening, has the whole
+/// collection read and queued.
+#[tokio::test]
+async fn a_collection_is_read_only_once_its_probe_is_known() -> TestResult {
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.register_probe(ProbeRecord {
+        id: "p-collects".to_string(),
+        key: "collecting-probe-key".to_string(),
+        project_id: Some("proj-collects".to_string()),
+        name: "Collects".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let app = probe_ingest::router(state);
+    let head = |path: &str, extra: &str| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: oneuptime.test\r\nTransfer-Encoding: chunked\r\n{extra}\r\n"
+        )
+    };
+
+    // A wrong key in its headers: refused with none of the body sent.
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head(
+            "/probe/vmware/collection",
+            "x-oneuptime-probe-id: p-collects\r\nx-oneuptime-probe-key: wrong-key\r\n",
+        ),
+        b"",
+    )
+    .await?
+    .ok_or("a wrong key in the headers waited for the body")?;
+    assert_eq!(status, 400);
+    assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+
+    // An older probe's report naming a wrong key at its start: 16 KiB of it sent, then nothing.
+    let mut wrong_opening = br#"{"probeId":"p-collects","probeKey":"wrong-key","vms":["#.to_vec();
+    wrong_opening.resize(16 * 1024, b' ');
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head("/probe/openstack/collection", ""),
+        &wrong_opening,
+    )
+    .await?
+    .ok_or("a wrong key in the opening waited for the rest of the report")?;
+    assert_eq!(status, 400);
+    assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+
+    // The same, gzip-compressed: the opening is inflated no further than it takes.
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(br#"{"probeId":"p-collects","probeKey":"wrong-key","vms":["#)?;
+    for index in 0..200_000 {
+        gz.write_all(format!("{{\"vm\":{index}}},").as_bytes())?;
+    }
+    let compressed = gz.finish()?;
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head("/probe/xcp-ng/collection", "Content-Encoding: gzip\r\n"),
+        &compressed[..16 * 1024],
+    )
+    .await?
+    .ok_or("a compressed report's opening waited for the rest of it")?;
+    assert_eq!(status, 400);
+    assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+
+    // A report that opens with anything else is refused as one that names no probe.
+    let mut nameless = br#"{"vms":["#.to_vec();
+    nameless.resize(16 * 1024, b' ');
+    let (status, answer) = answer_with_the_rest_unsent(
+        app.clone(),
+        &head("/probe/storage-array/collection", ""),
+        &nameless,
+    )
+    .await?
+    .ok_or("a report naming no probe waited for the rest of it")?;
+    assert_eq!(status, 400);
+    assert_eq!(
+        answer["message"],
+        probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE
+    );
+    assert!(jobs.snapshot().is_empty());
+
+    // The right key, in the headers or at the start of the report: read whole and queued.
+    for (path, request) in [
+        (
+            "/probe/host/collection",
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/host/collection")
+                .header("x-oneuptime-probe-id", "p-collects")
+                .header("x-oneuptime-probe-key", "collecting-probe-key")
+                .body(Body::from(r#"{"hosts":[{"name":"db-1"}]}"#))?,
+        ),
+        (
+            "/probe/vmware/collection",
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/vmware/collection")
+                .header("content-encoding", "gzip")
+                .body(Body::from(compressed_report(
+                    br#"{"probeId":"p-collects","probeKey":"collecting-probe-key","hosts":[{"name":"db-1"}]}"#,
+                )?))?,
+        ),
+    ] {
+        let (status, _, body) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {}", String::from_utf8_lossy(&body));
+    }
+    let queued = jobs.snapshot();
+    assert_eq!(queued.len(), 2);
+    for job in &queued {
+        assert_eq!(job.payload["probeId"], "p-collects");
+        assert_eq!(job.payload["collection"]["hosts"][0]["name"], "db-1");
+    }
+    Ok(())
+}
+
+fn compressed_report(report: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(report)?;
+    gz.finish()
 }

@@ -17,6 +17,7 @@ use base64::Engine as _;
 use brotli::Decompressor as BrotliDecompressor;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use hmac::{Hmac, Mac};
+use http_body_util::BodyExt as _;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
@@ -474,6 +475,45 @@ pub fn decode_http_body(
         "snappy" if allow_snappy => snappy_decompress(raw, max_decoded_bytes),
         other => Err(WireCodecError::UnsupportedEncoding(other.to_string())),
     }
+}
+
+/// Why [`read_body_within`] stopped reading a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyReadRefusal {
+    /// It said it was, or grew to be, more than the read takes.
+    TooLarge,
+    /// Its stream broke off before all of it came.
+    Broken,
+}
+
+/// The length a request says its body is (`Content-Length`), when it says one.
+pub fn declared_body_length(headers: &HeaderMap) -> Option<u64> {
+    header_str(headers, "content-length").and_then(|raw| raw.trim().parse::<u64>().ok())
+}
+
+/// Reads `body` as it was sent, at most `max_bytes` of it (Node's `readCloudStreamBody`): a
+/// declared length past that is refused before a byte is read, and a body that grows past it -
+/// sent with no length, or with more than it said - at the chunk that passes it, with the rest
+/// left unread. A route reads its body with this only once it knows who sent it.
+pub async fn read_body_within(
+    headers: &HeaderMap,
+    mut body: axum::body::Body,
+    max_bytes: usize,
+) -> Result<axum::body::Bytes, BodyReadRefusal> {
+    if declared_body_length(headers).is_some_and(|declared| declared > max_bytes as u64) {
+        return Err(BodyReadRefusal::TooLarge);
+    }
+    let mut received: Vec<u8> = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| BodyReadRefusal::Broken)?;
+        if let Ok(data) = frame.into_data() {
+            if received.len().saturating_add(data.len()) > max_bytes {
+                return Err(BodyReadRefusal::TooLarge);
+            }
+            received.extend_from_slice(&data);
+        }
+    }
+    Ok(received.into())
 }
 
 // ============================================================================

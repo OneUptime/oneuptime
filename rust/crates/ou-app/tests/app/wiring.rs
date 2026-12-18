@@ -236,6 +236,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
+    // Each project's Prometheus- and Loki-compatible queries a minute are counted.
+    assert_eq!(
+        has(
+            "ou_analytics_api::analytics_router",
+            "limits_compatible_queries"
+        ),
+        Some(true)
+    );
     // The wrong keys sent for AI agents and Runners on the code-fix routes are counted in the
     // counter every server shares.
     assert_eq!(

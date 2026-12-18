@@ -99,6 +99,16 @@ pub struct RecordName {
 }
 
 impl RecordName {
+    /// A record of the kind `label` names, called `number`, whose page is `link`.
+    #[cfg(test)]
+    pub(crate) fn new(label: &'static str, number: &str, link: &str) -> Self {
+        Self {
+            label,
+            number: number.to_string(),
+            link: link.to_string(),
+        }
+    }
+
     /// `[Incident INC-7](https://oneuptime.example.com/dashboard/…)`.
     pub fn markdown(&self) -> MarkdownText {
         self.labelled(self.label)
