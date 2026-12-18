@@ -123,6 +123,19 @@ impl FakeGitHub {
             ("POST", ["app", "installations", installation, "access_tokens"]) => {
                 answer(201, json!({ "token": format!("ghs-{installation}") }))
             }
+            // The diffs of the telemetry improvements' pull requests.
+            ("GET", ["repos", "acme", "api", "pulls", "41", "files"]) => answer(
+                200,
+                json!([{
+                    "filename": "src/pay.ts",
+                    "status": "modified",
+                    "patch": "@@ -1,2 +1,5 @@\n+  return tracer.startActiveSpan(\"checkout.pay\", (span) => {\n+    span.setAttribute(\"order.id\", order.id);\n+    return fetch(\"GET /orders\");\n   });",
+                }]),
+            ),
+            ("GET", ["repos", "acme", "api", "pulls", "42", "files"]) => answer(
+                200,
+                json!([{ "filename": "src/orders.ts", "patch": "+  return fetch(\"GET /orders\");" }]),
+            ),
             ("GET", ["repos", "acme", "api", "compare", range]) => match range.split_once("...") {
                 Some((FIX_SHA, LATER_SHA)) => answer(200, json!({ "status": "ahead" })),
                 Some((FIX_SHA, EARLIER_SHA)) => answer(200, json!({ "status": "behind" })),
@@ -2083,6 +2096,148 @@ async fn a_profile_fix_is_verified_when_its_functions_share_falls_by_a_quarter_a
     assert_eq!(
         h.fix_row(unnamed).await?.production_summary.as_deref(),
         Some("The task that opened this fix names no profile insight, so the function it optimized cannot be measured.")
+    );
+    Ok(())
+}
+
+impl Harness {
+    /// One span of the checkout service named `name` at `at`, with `attributes`.
+    async fn span_with(
+        &self,
+        name: &str,
+        at: DateTime<Utc>,
+        attributes: Value,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = at.timestamp_nanos_opt().unwrap_or_default();
+        let line = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": self.project_id.to_string(),
+            "primaryEntityId": self.service_id.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "startTime": precise(at),
+            "endTime": precise(at + Duration::milliseconds(20)),
+            "startTimeUnixNano": nanos,
+            "endTimeUnixNano": nanos + 20_000_000,
+            "durationUnixNano": 20_000_000,
+            "traceId": Uuid::new_v4().simple().to_string(),
+            "spanId": "00000000000000ff",
+            "statusCode": 1,
+            "name": name,
+            "kind": "SPAN_KIND_SERVER",
+            "isRootSpan": true,
+            "attributes": attributes,
+            "retentionDate": to_the_second(at + Duration::days(30)),
+            "createdAt": to_the_second(at),
+        });
+        self.clickhouse
+            .insert_json_each_row_bytes("SpanItemV3Local", format!("{line}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+}
+
+/// A telemetry improvement, watched for what its pull request adds: the text quoted on the
+/// lines its diff adds, less what the service sent already, arriving from the deployed fix is
+/// verified; a project-wide fix that adds nothing new cannot be watched at all.
+#[tokio::test]
+async fn a_telemetry_improvement_is_verified_when_what_its_diff_adds_arrives_from_the_deploy(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    // A tracing improvement of the checkout service, pull request #41.
+    let tracing = h.run("ImproveTracing", None, None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1"#)
+        .bind(tracing)
+        .bind(json!({ "telemetryServiceId": h.service_id.to_string() }))
+        .execute(&h.pool)
+        .await?;
+    let traced = h
+        .merged_fix(Some(tracing), merged_ago, Some("Telemetry"), Some(FIX_SHA))
+        .await?;
+    // An instrumentation fix of the whole project, pull request #42, which quotes only what was
+    // sent already.
+    let instrumented = h
+        .merged_fix(
+            Some(h.run("ImproveInstrumentation", None, None).await?),
+            merged_ago,
+            Some("Telemetry"),
+            Some(FIX_SHA),
+        )
+        .await?;
+    sqlx::query(r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestNumber" = 42 WHERE "_id" = $1"#)
+        .bind(instrumented)
+        .execute(&h.pool)
+        .await?;
+    // The week before the merge: "GET /orders" spans, nothing of what #41 adds.
+    h.spans("GET /orders", merged_at - Duration::days(2), 200, 0)
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    // Since the deploy: the span #41 names, and its attribute on another span.
+    h.spans("checkout.pay", deployed_at + Duration::hours(2), 50, 0)
+        .await?;
+    h.span_with(
+        "GET /orders",
+        deployed_at + Duration::hours(3),
+        json!({ "order.id": "7" }),
+    )
+    .await?;
+
+    let verifier = h.verifier().with_github_app(Arc::clone(&app));
+    let report = h.verify(&verifier).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(traced).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Verified"),
+            Some("Version 2.3.2 sends what the fix adds: span \"checkout.pay\" and span attribute \"order.id\".")
+        ),
+        "{row:?}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    assert_eq!(
+        baseline["telemetry"]["serviceId"],
+        json!(h.service_id.to_string())
+    );
+    assert_eq!(baseline["telemetry"]["signals"], json!(["Spans"]));
+    // What was sent before the merge is not what the fix adds.
+    assert_eq!(
+        baseline["telemetry"]["candidates"],
+        json!(["checkout.pay", "order.id"])
+    );
+    assert_eq!(baseline["telemetry"]["spanCount"], json!(200));
+    assert_eq!(baseline["telemetry"]["logCount"], json!(0));
+    // Read with the fix's installation's read-only token.
+    assert!(github
+        .seen
+        .lock()
+        .iter()
+        .any(|seen| seen.path == "/repos/acme/api/pulls/41/files"
+            && seen.authorization == "Bearer ghs-4242"));
+
+    let row = h.fix_row(instrumented).await?;
+    assert_eq!(
+        (row.production_status.as_deref(), row.production_summary.as_deref()),
+        (
+            Some("Unverifiable"),
+            Some("The fix's changes quote no span name, attribute key or log text that was not sent already, and it names no service whose telemetry to follow, so there is nothing to look for in production.")
+        )
+    );
+    assert_eq!(
+        row.baseline.unwrap_or_default()["telemetry"]["candidates"],
+        json!([])
     );
     Ok(())
 }

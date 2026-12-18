@@ -13,6 +13,10 @@ use ou_db_ch::{ClickHouseClient, QuerySettings, TimeoutOverflowMode};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::telemetry_verdict::{
+    TelemetryArrival, TelemetryArrivalKind, TelemetryFixSignal, TelemetrySignalCounts,
+};
+
 use super::performance_verdict::PerformanceMeasure;
 use super::verdict::{MissingStackTraceMeasure, OperationFailureMeasure};
 
@@ -46,6 +50,9 @@ struct TelemetryTable {
     name: &'static str,
     time_column: &'static str,
 }
+
+/// The most texts one search reads back (`MAX_TEXTS_READ`).
+const MAX_TEXTS_READ: u64 = 500;
 
 const SPAN_TABLE: TelemetryTable = TelemetryTable {
     name: "SpanItemV3",
@@ -163,6 +170,129 @@ impl FixProductionTelemetry {
             push_version(statement, version)?;
         }
         Ok(())
+    }
+
+    /// The rows of `table` in the window (`buildCountStatement`).
+    fn count_statement(
+        table: TelemetryTable,
+        window: &FixTelemetryWindow,
+    ) -> Result<Statement, String> {
+        let mut statement =
+            Statement::from_sql(format!("SELECT count() AS cnt FROM {}", table.name));
+        Self::push_window(&mut statement, table, window)?;
+        Ok(statement)
+    }
+
+    /// Where the texts of `kind` arrive, and the statement that reads which of `texts` did
+    /// (`buildTextsStatement`): an attribute's key by the table's `attributeKeys` - what its
+    /// index answers, so granules without one are skipped - a span's name or a log's body by
+    /// the column itself.
+    fn texts_statement(
+        kind: TelemetryArrivalKind,
+        window: &FixTelemetryWindow,
+        texts: &[String],
+    ) -> Result<Statement, String> {
+        let table = match kind {
+            TelemetryArrivalKind::SpanName | TelemetryArrivalKind::SpanAttribute => SPAN_TABLE,
+            TelemetryArrivalKind::LogAttribute | TelemetryArrivalKind::LogBody => LOG_TABLE,
+        };
+        let listed = ou_db_ch::to_array_text(texts);
+        let mut statement = match kind {
+            TelemetryArrivalKind::SpanAttribute | TelemetryArrivalKind::LogAttribute => {
+                let mut statement =
+                    Statement::from_sql("SELECT arrayJoin(arrayIntersect(attributeKeys, ");
+                statement
+                    .push_param(ChParamType::ArrayString, listed.clone())
+                    .push_sql(&format!(")) AS text FROM {}", table.name));
+                Self::push_window(&mut statement, table, window)?;
+                statement
+                    .push_sql(" AND hasAny(attributeKeys, ")
+                    .push_param(ChParamType::ArrayString, listed)
+                    .push_sql(")");
+                statement
+            }
+            TelemetryArrivalKind::SpanName | TelemetryArrivalKind::LogBody => {
+                let column = if kind == TelemetryArrivalKind::SpanName {
+                    "name"
+                } else {
+                    "body"
+                };
+                let mut statement =
+                    Statement::from_sql(format!("SELECT {column} AS text FROM {}", table.name));
+                Self::push_window(&mut statement, table, window)?;
+                statement
+                    .push_sql(&format!(" AND {column} IN "))
+                    .push_param(ChParamType::ArrayString, listed);
+                statement
+            }
+        };
+        statement
+            .push_sql(" GROUP BY text LIMIT ")
+            .push_param(ChParamType::UInt64, MAX_TEXTS_READ.to_string());
+        Ok(statement)
+    }
+
+    /// The spans and logs sent in the window - only the signals asked for (`countSignals`).
+    pub async fn count_signals(
+        &self,
+        window: &FixTelemetryWindow,
+        signals: &[TelemetryFixSignal],
+    ) -> Result<TelemetrySignalCounts, String> {
+        let read = |table: TelemetryTable, signal: TelemetryFixSignal| async move {
+            if !signals.contains(&signal) {
+                return Ok(0);
+            }
+            let rows = self.rows(&Self::count_statement(table, window)?).await?;
+            Ok::<u64, String>(rows.first().map_or(0, |row| count(row, "cnt")))
+        };
+        let (spans, logs) = tokio::join!(
+            read(SPAN_TABLE, TelemetryFixSignal::Spans),
+            read(LOG_TABLE, TelemetryFixSignal::Logs),
+        );
+        Ok(TelemetrySignalCounts {
+            spans: spans?,
+            logs: logs?,
+        })
+    }
+
+    /// Which of `texts` arrived in the window, as what (`findTexts`): in the fix's own order,
+    /// so a summary names what it added first, each once.
+    pub async fn find_texts(
+        &self,
+        window: &FixTelemetryWindow,
+        kinds: &[TelemetryArrivalKind],
+        texts: &[String],
+    ) -> Result<Vec<TelemetryArrival>, String> {
+        if texts.is_empty() || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found: Vec<Vec<String>> =
+            futures::future::try_join_all(kinds.iter().map(|kind| async move {
+                let rows = self
+                    .rows(&Self::texts_statement(*kind, window, texts)?)
+                    .await?;
+                Ok::<Vec<String>, String>(
+                    rows.iter()
+                        .filter_map(|row| row.get("text").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect(),
+                )
+            }))
+            .await?;
+        let mut arrivals: Vec<TelemetryArrival> = Vec::new();
+        for text in texts {
+            for (index, kind) in kinds.iter().enumerate() {
+                if !arrivals.iter().any(|arrival| &arrival.text == text)
+                    && found[index].contains(text)
+                {
+                    arrivals.push(TelemetryArrival {
+                        text: text.clone(),
+                        kind: *kind,
+                    });
+                }
+            }
+        }
+        Ok(arrivals)
     }
 
     /// One row is enough to know the version is reported (`buildExistsStatement`).
