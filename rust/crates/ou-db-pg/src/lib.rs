@@ -13,6 +13,7 @@ pub mod encrypted_json;
 pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
+mod kept_columns;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
@@ -126,8 +127,9 @@ pub use service::{
     PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
     PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
     RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingRealtimeEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    RecordingRealtimeEmitter, RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug,
+    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
