@@ -471,7 +471,7 @@ fn is_organization(settings: &ConnectionSettings) -> bool {
 }
 
 /// The role a member account is read with: the same role, by name, in that account.
-fn role_for_account(role_arn: &str, account: &str) -> String {
+pub(crate) fn role_for_account(role_arn: &str, account: &str) -> String {
     let marker = ":role/";
     let Some(index) = role_arn.find(marker) else {
         return role_arn.to_string();
