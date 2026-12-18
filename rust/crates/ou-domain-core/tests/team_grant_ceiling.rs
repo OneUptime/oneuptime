@@ -796,7 +796,8 @@ const LEFT_THROUGH_ITS_DELETE: &str =
 /// the invitee accepts it themselves.
 async fn an_invitation_is_accepted_only_by_the_person_invited(world: &World) -> TestResult {
     let responders = team(world, "Responders", true, &[allow("ReadProjectIncident")]).await?;
-    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    // Someone who may change the project's memberships.
+    let admin = person(world, &[allow("EditProjectTeam"), allow("ReadProjectTeam")]).await?;
     let (invitee_token, invitee) = person_with_id(world, &[]).await?;
     let (other_token, _) = person_with_id(world, &[]).await?;
     let invitation = invite(world, &invitee, &responders).await?;
@@ -854,7 +855,11 @@ async fn a_membership_is_left_only_through_its_delete(world: &World) -> TestResu
         .await?;
     let (owner_token, owner) = person_with_id(world, &[]).await?;
     let membership = join(world, &owner, &owners).await?;
-    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let admin = person(
+        world,
+        &[allow("InviteProjectTeamMembers"), allow("ReadProjectTeam")],
+    )
+    .await?;
     for (token, data) in [
         (&admin, json!({"hasAcceptedInvitation": false})),
         (&admin, json!({"hasAcceptedInvitation": "no"})),
@@ -869,7 +874,8 @@ async fn a_membership_is_left_only_through_its_delete(world: &World) -> TestResu
         );
         assert!(is_accepted(world, &membership).await?, "{data}");
     }
-    let (name, value) = signed_in(&admin);
+    let remover = person(world, &[allow("ProjectAdmin")]).await?;
+    let (name, value) = signed_in(&remover);
     let removal = format!("/api/team-member/{membership}");
     let kept = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
     assert_refused(
