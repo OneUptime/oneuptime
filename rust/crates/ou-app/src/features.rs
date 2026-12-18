@@ -2170,10 +2170,13 @@ fn ai(
         Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
         Arc::clone(&code_fix_readiness),
     );
+    // A regressed fix's second round is told the occurrences of its exception since its
+    // deploy (#14464).
     code_state = code_state
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry))
-        .with_exception_fixes(exception_fixes);
+        .with_exception_fixes(exception_fixes)
+        .with_clickhouse(context.datastores.clickhouse.clone());
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2560,7 +2563,13 @@ fn analytics_state(
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
             .with_previous_encryption_secret(context.env.previous_encryption_secret())
-            .with_compatible_query_limit(Arc::new(query_limit)),
+            .with_compatible_query_limit(Arc::new(query_limit))
+            // Where a merge of exceptions is recorded for the person who asked (Node's
+            // `TelemetryExceptionMerge.recordInAuditLog`).
+            .with_audit_log(crate::enterprise::audit_log_recorder(
+                context.edition.module(),
+                context.datastores,
+            )),
     )
 }
 

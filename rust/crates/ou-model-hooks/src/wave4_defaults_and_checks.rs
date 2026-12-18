@@ -139,7 +139,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "SecurityWatchlist",
     "SecurityWatchlistItem",
     "AutoRemediationRule",
     "CodeRepository",
@@ -224,12 +223,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional(
-        "SecurityWatchlist",
-        Arc::new(SecurityWatchlistDeleteGuardHooks {
-            postgres: deps.postgres.clone(),
-        }),
-    )?;
     registry.register_additional(
         "SecurityWatchlistItem",
         Arc::new(SecurityWatchlistItemHooks {
@@ -1538,65 +1531,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Clone)]
-struct SecurityWatchlistDeleteGuardHooks {
-    postgres: Option<PgPool>,
-}
-
-#[async_trait]
-impl ModelHooks for SecurityWatchlistDeleteGuardHooks {
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        if delete_by.props.is_root {
-            return Ok(OnDelete::new(delete_by));
-        }
-        let mut sel = Map::new();
-        sel.insert("_id".to_string(), Value::Bool(true));
-        sel.insert("name".to_string(), Value::Bool(true));
-        let mut root = InteractionProps::root();
-        root.ignore_hooks = true;
-        let found = ctx
-            .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&sel),
-                None,
-                0,
-                100,
-                &root,
-                false,
-            )
-            .await?;
-        if let Some(pool) = self.postgres.as_ref() {
-            for row in &found.rows {
-                let Some(wl_id) = row.get("_id").and_then(relation_id::read) else {
-                    continue;
-                };
-                let wl_name = extract_str(row.get("name")).unwrap_or_else(|| wl_id.clone());
-                let used_by_rule: Option<i32> = sqlx::query_scalar(
-                    r#"SELECT 1 FROM "DetectionRule"
-                       WHERE "deletedAt" IS NULL AND "sigmaRuleYaml" ILIKE $1
-                       LIMIT 1"#,
-                )
-                .bind(format!("%{wl_id}%"))
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-                if used_by_rule.is_some() {
-                    return Err(DbError::BadData(format!(
-                        "Watchlist \"{wl_name}\" is referenced by a detection rule and cannot be deleted."
-                    )));
-                }
-            }
-        }
-        Ok(OnDelete::new(delete_by))
     }
 }
 

@@ -23,6 +23,7 @@ pub mod catalog;
 pub mod closed_loop_events;
 pub mod closed_loop_tools;
 mod consent;
+pub mod data_table_tools;
 pub mod docs_tools;
 pub mod event_broadcaster;
 pub mod oauth;
@@ -78,6 +79,7 @@ pub use closed_loop_events::{
     MIN_MCP_WEBHOOK_SECRET_LENGTH,
 };
 pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+pub use data_table_tools::{is_data_table_tool, GET_DATA_TABLE_FRESHNESS_TOOL_NAME};
 pub use docs_tools::{
     is_docs_tool, McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection, READ_DOCS_TOOL_NAME,
     SEARCH_DOCS_TOOL_NAME,
