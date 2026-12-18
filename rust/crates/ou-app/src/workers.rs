@@ -547,6 +547,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );
@@ -673,6 +676,11 @@ fn executor_deps_watching(
             crate::licensing::health::HealthLicense::new(
                 composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
+            ),
+        )))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
             ),
         ))),
     );

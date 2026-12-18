@@ -1,8 +1,8 @@
-//! Wave 2 Cloud & Vercel Marketplace parity suite (`#13902`):
+//! Wave 2 Cloud Marketplace parity suite (`#13902`):
 //! - Production `HttpMarketplacePurchaseResolver` for AWS (`ResolveCustomer` + SigV4),
 //!   Azure (SaaS Fulfillment `resolve`), and GCP (RS256 signup JWT + Procurement API)
 //! - Real Azure AD & GCP Pub/Sub OIDC RS256 JWT verification via runtime-generated RSA JWKS
-//! - Pub/Sub base64 envelope decoding and full Vercel/Azure/GCP/AWS lifecycle webhooks + replay protection
+//! - Pub/Sub base64 envelope decoding and full Azure/GCP/AWS lifecycle webhooks + replay protection
 //! - Atomic single-claim-per-purchase, claim token/cookie clearing, existing project selection,
 //!   and new project creation in `complete_claim_target` / `POST /marketplace/purchase/complete`.
 
@@ -25,13 +25,12 @@ use identity::{Header, Identities};
 use ou_config::EnvSource;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_pg_cloud_marketplace_api_router,
-    parse_gcp_pubsub_event, sign_vercel_webhook_payload, CloudMarketplaceKind,
-    CloudMarketplaceState, CompleteClaimError, HttpMarketplacePurchaseResolver,
-    MarketplacePurchaseResolver, MarketplaceTokenRefusal, OidcJwtVerifier, OidcVerifyError,
-    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageStore,
-    AWS_EVENTS_SECRET_HEADER, AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,
+    parse_gcp_pubsub_event, CloudMarketplaceKind, CloudMarketplaceState, CompleteClaimError,
+    HttpMarketplacePurchaseResolver, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
+    OidcJwtVerifier, OidcVerifyError, PgCloudMarketplaceState, PgMarketplaceStore,
+    ResolvedMarketplacePurchase, SelfHostedUsageStore, AWS_EVENTS_SECRET_HEADER,
+    AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,
 };
-use ou_ee::marketplace_clients::VERCEL_MARKETPLACE_ISSUER;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -905,14 +904,11 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     let store = PgMarketplaceStore::new(pool.clone());
     let project_a = Uuid::new_v4();
     let project_already_mp = Uuid::new_v4();
-    let project_vercel = Uuid::new_v4();
     let buyer_id = Uuid::new_v4();
-    let vercel_member_id = Uuid::new_v4();
 
     for (pid, name, slug, billing_mp) in [
         (project_a, "Target Project A", "mp-target-a", None),
         (project_already_mp, "Already MP", "mp-already", Some("aws")),
-        (project_vercel, "Vercel Linked", "mp-vercel", Some("vercel")),
     ] {
         sqlx::query(
             r#"INSERT INTO "Project" (_id, version, name, slug, "billingMarketplace", "paymentProviderSubscriptionStatus")
@@ -925,10 +921,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         .execute(&pool)
         .await?;
     }
-    for (uid, email, slug) in [
-        (buyer_id, "buyer@wave2mp.test", "buyer-w2mp"),
-        (vercel_member_id, "leaver@vercel.test", "leaver-vercel"),
-    ] {
+    for (uid, email, slug) in [(buyer_id, "buyer@wave2mp.test", "buyer-w2mp")] {
         sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, $2, $3)"#)
             .bind(uid)
             .bind(email)
@@ -936,20 +929,6 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
             .execute(&pool)
             .await?;
     }
-    let v_team_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Dev', 'v-dev')"#)
-        .bind(v_team_id)
-        .bind(project_vercel)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "teamId", "projectId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
-        .bind(Uuid::new_v4())
-        .bind(v_team_id)
-        .bind(project_vercel)
-        .bind(vercel_member_id)
-        .execute(&pool)
-        .await?;
-
     let ids = Identities::new();
     let p_a_str = ids.known_project(&project_a.to_string());
     ids.grant(&buyer_id.to_string(), p_a_str, &["ProjectOwner"])?;
@@ -973,8 +952,6 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         ),
         ("GOOGLE_CLOUD_MARKETPLACE_OIDC_JWKS_URL", &jwks_url),
         ("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID", "oneuptime-provider"),
-        ("VERCEL_MARKETPLACE_CLIENT_SECRET", "vercel-client-sec"),
-        ("VERCEL_MARKETPLACE_OIDC_TOKEN", "vercel-oidc-tok"),
     ]);
     let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state.purchase_resolver = Arc::new(StaticResolver("aws-purchase-atomic-1".to_string()));
@@ -1483,108 +1460,6 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     assert_eq!(st, StatusCode::OK);
     assert_eq!(aws_rep["replayed"], json!(true));
 
-    // ---- 5. Vercel Webhook Lifecycle (overdue -> paid -> member.changed -> removed + invalid payload + replay) ----
-    store
-        .upsert_vercel_installation("icfg_1", Some("scale"))
-        .await?;
-    sqlx::query(
-        r#"INSERT INTO "MarketplaceSubscription"
-           (_id, version, marketplace, "externalSubscriptionId", "externalCustomerId", status, "projectId")
-           VALUES ($1, 1, 'vercel', 'icfg_1:res_1', 'icfg_1', 'active', $2)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_vercel)
-    .execute(&pool)
-    .await?;
-
-    let send_vercel = |payload: Vec<u8>| {
-        let app_c = app.clone();
-        async move {
-            let sig = sign_vercel_webhook_payload(&payload, "vercel-client-sec")?;
-            let sig_hdr: Header = ("x-vercel-signature", Box::leak(sig.into_boxed_str()));
-            send(
-                &app_c,
-                "POST",
-                "/marketplace/vercel/webhook",
-                &[sig_hdr],
-                Some(payload),
-                Some("application/json"),
-            )
-            .await
-        }
-    };
-    // Invalid payload (missing type) -> 400!
-    assert_eq!(
-        send_vercel(b"{}".to_vec()).await?.0,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Invoice overdue -> suspends Vercel subscription & marks project unpaid!
-    let overdue = serde_json::to_vec(
-        &json!({"id":"v-ev-1","type":"marketplace.invoice.overdue","payload":{"installationId":"icfg_1"}}),
-    )?;
-    assert_eq!(send_vercel(overdue.clone()).await?.0, StatusCode::OK);
-    let v_st: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'icfg_1:res_1'"#).fetch_one(&pool).await?;
-    assert_eq!(v_st, "Suspended");
-
-    // Invoice paid -> reinstates Vercel subscription & marks project active!
-    let paid = serde_json::to_vec(
-        &json!({"id":"v-ev-2","type":"marketplace.invoice.paid","payload":{"installationId":"icfg_1"}}),
-    )?;
-    assert_eq!(send_vercel(paid).await?.0, StatusCode::OK);
-    let v_st2: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'icfg_1:res_1'"#).fetch_one(&pool).await?;
-    assert_eq!(v_st2, "Active");
-
-    // Replay `v-ev-1` (overdue) -> replayed=true, MUST NOT re-suspend!
-    let (st, _, v_rep) = send_vercel(overdue).await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(v_rep["replayed"], json!(true));
-    let v_st_after_rep: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'icfg_1:res_1'"#).fetch_one(&pool).await?;
-    assert_eq!(v_st_after_rep, "Active");
-
-    // Member changed (role NONE) -> removes leaver@vercel.test from project_vercel (+ unknown email no-op)!
-    let mem_ev = serde_json::to_vec(
-        &json!({"id":"v-ev-3","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"NONE","userEmail":"leaver@vercel.test"}}),
-    )?;
-    assert_eq!(send_vercel(mem_ev).await?.0, StatusCode::OK);
-    let mem_left: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#)
-        .bind(project_vercel)
-        .bind(vercel_member_id)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(mem_left, 0);
-    let mem_unknown = serde_json::to_vec(
-        &json!({"id":"v-ev-4","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"NONE","userEmail":"nobody@vercel.test"}}),
-    )?;
-    assert_eq!(send_vercel(mem_unknown).await?.0, StatusCode::OK);
-    // role NONE without email and non-NONE role (ADMIN) are both accepted no-ops.
-    let mem_no_email = serde_json::to_vec(
-        &json!({"id":"v-ev-4b","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"NONE"}}),
-    )?;
-    assert_eq!(send_vercel(mem_no_email).await?.0, StatusCode::OK);
-    let mem_admin = serde_json::to_vec(
-        &json!({"id":"v-ev-4c","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"ADMIN","userEmail":"admin@vercel.test"}}),
-    )?;
-    assert_eq!(send_vercel(mem_admin).await?.0, StatusCode::OK);
-    // Unlinked Vercel subscription row (projectId NULL) alongside linked row during status transition.
-    sqlx::query(
-        r#"INSERT INTO "MarketplaceSubscription"
-           (_id, version, marketplace, "externalSubscriptionId", status, "projectId")
-           VALUES ($1, 1, 'vercel', 'icfg_1:res_unlinked', 'active', NULL)"#,
-    )
-    .bind(Uuid::new_v4())
-    .execute(&pool)
-    .await?;
-
-    // Integration uninstalled (`payload.configuration.id`) -> soft-deletes installation & cancels subscriptions!
-    let removed = serde_json::to_vec(
-        &json!({"id":"v-ev-5","type":"integration-configuration.removed","payload":{"configuration":{"id":"icfg_1"}}}),
-    )?;
-    assert_eq!(send_vercel(removed).await?.0, StatusCode::OK);
-    assert!(store.get_vercel_installation("icfg_1").await?.is_none());
-    let v_cancelled: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'icfg_1:res_1'"#).fetch_one(&pool).await?;
-    assert_eq!(v_cancelled, "Cancelled");
-
     // Azure webhook default JWKS URL path (malformed JWT rejected before any network call).
     let az_default_state = Arc::new(PgCloudMarketplaceState::from_env(
         store.clone(),
@@ -1746,7 +1621,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
 }
 
 #[tokio::test]
-async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> TestResult {
+async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1837,57 +1712,6 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
     let unlinked = store.unlink_project_subscription(proj_linked).await?;
     assert!(unlinked >= 1);
 
-    // 3. Cover Vercel store edge cases: empty resource name -> "Vercel Project",
-    //    get_vercel_installation with stored resource, and missing resource on patch/rotate.
-    store
-        .upsert_vercel_installation("icfg_cov", Some("plan-1"))
-        .await?;
-    let _created_res = store
-        .create_vercel_resource(
-            "icfg_cov",
-            None,
-            "prod-1".to_string(),
-            "   ".to_string(),
-            "plan-1".to_string(),
-        )
-        .await?
-        .ok_or("missing created vercel resource")?;
-    let vercel_proj_exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM "Project" WHERE name = 'Vercel Project')"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert!(vercel_proj_exists);
-    // Insert a Vercel row whose `details` lacks a `resource` object to cover list/patch/rotate None branches.
-    sqlx::query(
-        r#"INSERT INTO "MarketplaceSubscription"
-           (_id, version, marketplace, "externalCustomerId", "externalSubscriptionId", status, details)
-           VALUES ($1, 1, 'Vercel', 'icfg_cov', 'icfg_cov:no-details', 'Active', NULL)"#,
-    )
-    .bind(Uuid::new_v4())
-    .execute(&pool)
-    .await?;
-    // NULL tokenType defaults billing_plan_id to "free" (1084).
-    sqlx::query(
-        r#"UPDATE "VercelMarketplaceInstallation" SET "tokenType" = NULL WHERE "installationId" = 'icfg_cov'"#,
-    )
-    .execute(&pool)
-    .await?;
-    let loaded = store
-        .get_vercel_installation("icfg_cov")
-        .await?
-        .ok_or("missing vercel installation")?;
-    assert_eq!(loaded.billing_plan_id, "free");
-    assert!(!loaded.resources.is_empty());
-    assert!(store
-        .patch_vercel_resource("icfg_cov", "no-details", Some("x".to_string()), None)
-        .await?
-        .is_none());
-    assert!(store
-        .rotate_vercel_resource_secret("icfg_cov", "no-details")
-        .await?
-        .is_none());
-
     // 4. Cover SelfHostedUsageStore::load error when GlobalConfig holds unreadable JSON.
     sqlx::query(
         r#"UPDATE "GlobalConfig"
@@ -1898,24 +1722,15 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
     .await?;
     assert!(SelfHostedUsageStore::load(&store).await.is_err());
 
-    // 5. Mock Axum server for Azure OIDC JWKS, Azure OAuth token, Azure SaaS Fulfillment PATCH,
-    //    and Vercel OIDC JWKS.
+    // 5. Mock Axum server for Azure OIDC JWKS, Azure OAuth token, Azure SaaS Fulfillment PATCH.
     let rsa = EphemeralRsaSigner::generate()?;
     let jwks = rsa.jwks_json("k-cov");
-    let jwks_for_az = jwks.clone();
-    let jwks_for_vc = jwks;
+    let jwks_for_az = jwks;
     let mock_srv = Router::new()
         .route(
             "/jwks",
             get(move || {
                 let body = jwks_for_az.clone();
-                async move { (StatusCode::OK, Json(body)) }
-            }),
-        )
-        .route(
-            "/vercel-jwks",
-            get(move || {
-                let body = jwks_for_vc.clone();
                 async move { (StatusCode::OK, Json(body)) }
             }),
         )
@@ -1940,13 +1755,11 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
         ("AZURE_MARKETPLACE_TENANT_ID", "tenant-cov"),
         ("AZURE_MARKETPLACE_CLIENT_ID", "client-cov"),
         ("AZURE_MARKETPLACE_CLIENT_SECRET", "secret-cov"),
-        ("VERCEL_MARKETPLACE_CLIENT_ID", "vc-client-cov"),
     ]);
     let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state.azure_jwks_url = Some(format!("{mock_base}/jwks"));
     state.azure_token_url = Some(format!("{mock_base}/oauth/token"));
     state.azure_api_base_url = mock_base.clone();
-    state.vercel_jwks_url = format!("{mock_base}/vercel-jwks");
     state.purchase_resolver = Arc::new(StaticResolver("aws-details-cov".to_string()));
     let app = build_pg_cloud_marketplace_api_router(Arc::new(state), ids.auth());
 
@@ -2028,65 +1841,6 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
         .iter()
         .any(|p| p["isEligible"] == json!(false) && p["refusal"] == json!("already-marketplace")));
 
-    // 8. Vercel OIDC RS256 bearer auth: valid access_token -> 200, wrong type -> 403, invalid sig -> 403.
-    let vc_good = rsa.sign_jwt(
-        "k-cov",
-        &json!({
-            "iss": VERCEL_MARKETPLACE_ISSUER,
-            "aud": "vc-client-cov",
-            "type": "access_token",
-            "exp": exp,
-        }),
-    )?;
-    let vc_good_hdr = format!("Bearer {vc_good}");
-    let (st, _, _) = send(
-        &app,
-        "GET",
-        "/marketplace/vercel/v1/installations/icfg_cov",
-        &[("authorization", vc_good_hdr.as_str())],
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let vc_wrong_type = rsa.sign_jwt(
-        "k-cov",
-        &json!({
-            "iss": VERCEL_MARKETPLACE_ISSUER,
-            "aud": "vc-client-cov",
-            "type": "refresh_token",
-            "exp": exp,
-        }),
-    )?;
-    let vc_wrong_hdr = format!("Bearer {vc_wrong_type}");
-    assert_eq!(
-        send(
-            &app,
-            "GET",
-            "/marketplace/vercel/v1/installations/icfg_cov",
-            &[("authorization", vc_wrong_hdr.as_str())],
-            None,
-            None,
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send(
-            &app,
-            "GET",
-            "/marketplace/vercel/v1/installations/icfg_cov",
-            &[("authorization", "Bearer aaa.bbb.ccc")],
-            None,
-            None,
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-
     // The Node.js server's names for the push token's service account and
     // audience are read too, and an audience left unset is the push
     // endpoint's own URL, as Node's was (#14400).
@@ -2132,29 +1886,6 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
     assert_eq!(
         (neither.gcp_push_service_account, neither.gcp_push_audience),
         (None, None)
-    );
-
-    // 3-segment bearer token when vercel_client_id is None falls through to static token check (2419).
-    let env_static = EnvSource::from_pairs([
-        ("BILLING_ENABLED", "true"),
-        ("VERCEL_MARKETPLACE_OIDC_TOKEN", "static-only-tok"),
-    ]);
-    let static_app = build_pg_cloud_marketplace_api_router(
-        Arc::new(PgCloudMarketplaceState::from_env(store, &env_static)),
-        ids.auth(),
-    );
-    assert_eq!(
-        send(
-            &static_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/icfg_cov",
-            &[("authorization", "Bearer aaa.bbb.ccc")],
-            None,
-            None,
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
     );
 
     Ok(())

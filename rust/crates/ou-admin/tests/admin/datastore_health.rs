@@ -920,3 +920,136 @@ async fn many_people_at_one_private_address_are_found_from_their_sessions() -> T
     );
     Ok(())
 }
+
+/// A custom channel whose pages fail is found from its stored health
+/// (#14998, the Node release's `customChannelFindings`): one that pages
+/// everyone is to fix. One turned off, and one whose pages get through, say
+/// nothing.
+#[tokio::test]
+async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestResult {
+    use ou_admin::custom_channels::CUSTOM_CHANNELS_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let failing = json!({
+        "lastSucceededAt": "2026-12-17T09:00:00.000Z",
+        "failingSince": "2026-12-17T10:00:00.000Z",
+        "lastFailure": "an HTTP error",
+        "failure": "http-status",
+        "statusCode": 503,
+    });
+    let working = json!({"lastSucceededAt": "2026-12-17T09:00:00.000Z"});
+    let everyone = Uuid::new_v4();
+    for (id, name, enabled, health) in [
+        (everyone, "Everyone's app", true, &failing),
+        (Uuid::new_v4(), "Turned off", false, &failing),
+        (Uuid::new_v4(), "Fine", true, &working),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CustomNotificationChannel"
+                 ("_id", "version", "name", "webhookUrl", "secret", "isEnabled", "deliveryHealth")
+               VALUES ($1, 1, $2, 'https://hooks.example.com/page', 's', $3, $4)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(enabled)
+        .bind(health)
+        .execute(&pool)
+        .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let channels: Vec<(&str, InstallationHealthLevel)> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.id.starts_with("custom-channel-failing"))
+        .map(|finding| (finding.id.as_str(), finding.level))
+        .collect();
+    let id = format!("custom-channel-failing-{everyone}");
+    assert_eq!(channels, [(id.as_str(), InstallationHealthLevel::Fix)]);
+    Ok(())
+}
+
+/// The server's WhatsApp failing is found from where its reader says it
+/// stands (#14998, the Node release's `extendedSendingChannelFindings`):
+/// worth a look, since when it fails. Without a reader the check is not made.
+#[tokio::test]
+async fn the_server_s_whatsapp_failing_is_found_from_where_it_stands() -> TestResult {
+    use ou_admin::extended_channels::{
+        ExtendedChannelFacts, ExtendedChannelSource, EXTENDED_SENDING_CHANNELS_CHECK,
+    };
+
+    #[derive(Debug)]
+    struct WhatsAppFailing;
+
+    #[async_trait::async_trait]
+    impl ExtendedChannelSource for WhatsAppFailing {
+        async fn channels(&self) -> Result<Vec<ExtendedChannelFacts>, String> {
+            Ok(vec![
+                ExtendedChannelFacts {
+                    channel: "whatsapp".to_string(),
+                    is_failing: true,
+                    last_failure: Some("Meta answered 401: invalid token.".to_string()),
+                    failing_since: DateTime::parse_from_rfc3339("2026-12-17T09:00:00Z")
+                        .ok()
+                        .map(|at| at.with_timezone(&Utc)),
+                    credentials_refused_at: None,
+                },
+                ExtendedChannelFacts {
+                    channel: "telegram".to_string(),
+                    is_failing: false,
+                    last_failure: None,
+                    failing_since: None,
+                    credentials_refused_at: None,
+                },
+            ])
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!without
+        .checked
+        .iter()
+        .any(|checked| checked == EXTENDED_SENDING_CHANNELS_CHECK));
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_extended_channel_source(Some(Arc::new(WhatsAppFailing)))
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == EXTENDED_SENDING_CHANNELS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let whatsapp = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "extended-sending-channel-failing-whatsapp")
+        .ok_or_else(|| format!("the channels: {:?}", ids(&report)))?;
+    assert_eq!(whatsapp.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        whatsapp.sentence,
+        "WhatsApp notifications have been failing since 2026-12-17 09:00 UTC: Meta answered 401: invalid token."
+    );
+    assert!(!ids(&report).contains(&"extended-sending-channel-failing-telegram"));
+    Ok(())
+}
