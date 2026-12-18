@@ -31,6 +31,7 @@ use axum::Router;
 use model::{RecordKind, RECORD_KINDS_WITH_A_PAGE};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{custom_channels_are_active, EnterpriseFeatures};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -52,6 +53,18 @@ pub struct SetupHealthSettings {
     pub env: EnvSource,
     /// The cache failed certificate orders are kept in.
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Which Enterprise features work now, asked each time a check runs, as the license may
+    /// change: none (the Community Edition's answer) when unset.
+    pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+}
+
+impl SetupHealthSettings {
+    /// Whether a page reaches a custom channel now (`CustomChannelEdition.isActive`).
+    pub fn custom_channels_are_active(&self) -> bool {
+        self.enterprise_features
+            .as_deref()
+            .is_some_and(custom_channels_are_active)
+    }
 }
 
 impl fmt::Debug for SetupHealthSettings {

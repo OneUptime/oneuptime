@@ -300,3 +300,18 @@ fn the_govc_policy_says_what_node_says() -> TestResult {
 fn the_ceph_policy_says_what_node_says() -> TestResult {
     holds_to_node(include_str!("fixtures/ceph.json"))
 }
+
+#[test]
+fn the_aws_cloud_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/cloud_aws.json"))
+}
+
+#[test]
+fn the_azure_cloud_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/cloud_azure.json"))
+}
+
+#[test]
+fn the_google_cloud_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/cloud_gcp.json"))
+}

@@ -263,6 +263,13 @@ impl LocalDiskWal {
         self.config.max_total_bytes
     }
 
+    /// When segment `segment_id` was begun, as its file says (its creation, else its last
+    /// write): about when the first of its records was received. `None` when it is gone.
+    pub fn segment_begun_at(&self, segment_id: u64) -> Option<std::time::SystemTime> {
+        let metadata = std::fs::metadata(segment_path(&self.config.dir, segment_id)).ok()?;
+        metadata.created().or_else(|_| metadata.modified()).ok()
+    }
+
     /// Returns the path of the WAL dead-letter JSONL file.
     pub fn dead_letter_path(&self) -> PathBuf {
         self.config.dir.join(DEAD_LETTER_FILE_NAME)

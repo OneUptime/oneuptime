@@ -154,6 +154,7 @@ const RUN_HERE: &[&str] = &[
     "start_code_task",
     "get_ai_outcomes",
     "trigger_runbook",
+    "trigger_workflow",
     "search_docs",
     "read_docs",
     "lookup_context",
@@ -168,6 +169,7 @@ const RUN_HERE: &[&str] = &[
     "compare_profiles",
     "get_profile_function",
     "recent_changes",
+    "get_change_details",
     "query_incidents",
     "search_incidents",
     "get_incident_timeline",
@@ -1134,6 +1136,58 @@ fn trigger_runbook_is_offered_as_a_write_of_the_closed_loop_and_workflows_toolse
         .any(|t| t.name == "trigger_runbook"));
     assert!(catalog
         .resolve_callable_tool("trigger_runbook", None, read_only)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn trigger_workflow_is_offered_as_a_write_of_the_closed_loop_and_workflows_toolsets() -> TestResult
+{
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("trigger_workflow")
+        .ok_or("trigger_workflow")?;
+    // `writeToolAnnotations({ openWorld: true })`.
+    assert_eq!(tool.access, McpToolAccess::Write);
+    assert!(tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Trigger Workflow");
+    assert!(!tool.annotations.read_only_hint);
+    assert!(tool.annotations.destructive_hint);
+    assert!(!tool.annotations.idempotent_hint);
+    assert!(tool.annotations.open_world_hint);
+    let mut toolsets = catalog.domain_toolsets_of(tool);
+    toolsets.sort_unstable();
+    assert_eq!(toolsets, vec!["closed-loop", "workflows"]);
+    assert_eq!(
+        tool.input_schema["required"],
+        serde_json::json!(["workflowId"])
+    );
+    let mut arguments: Vec<&String> = tool.input_schema["properties"]
+        .as_object()
+        .ok_or("properties")?
+        .keys()
+        .collect();
+    arguments.sort_unstable();
+    assert_eq!(
+        arguments,
+        vec![
+            "data",
+            "failOnUnresolvedReferences",
+            "isDryRun",
+            "workflowId"
+        ]
+    );
+    // A read-only server does not offer it.
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    assert!(!catalog
+        .list_tools(Some(&["workflows"]), read_only)
+        .iter()
+        .any(|t| t.name == "trigger_workflow"));
+    assert!(catalog
+        .resolve_callable_tool("trigger_workflow", None, read_only)
         .is_err());
     Ok(())
 }

@@ -28,6 +28,7 @@ const GUIDE: string =
   "packages/App/FeatureSet/Docs/Content/en/identity/scim.md";
 const PG_SCIM: string = "ee/Rust/ou-ee/src/pg_scim.rs";
 const SCIM_API: string = "ee/Rust/ou-ee/src/scim.rs";
+const SCIM_PEOPLE: string = "ee/Rust/ou-ee/src/scim_people.rs";
 
 function read(relativeToRepository: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relativeToRepository), "utf8");
@@ -84,20 +85,37 @@ describe("the SCIM guide's rule for who joins at once (#9899)", () => {
       return;
     }
 
-    expect(fs.existsSync(path.join(REPO_ROOT, PG_SCIM))).toBe(true);
-    expect(fs.existsSync(path.join(REPO_ROOT, SCIM_API))).toBe(true);
+    for (const file of [PG_SCIM, SCIM_API, SCIM_PEOPLE]) {
+      expect({
+        file,
+        exists: fs.existsSync(path.join(REPO_ROOT, file)),
+      }).toEqual({ file, exists: true });
+      const code: string = read(file);
+      expect(code).not.toContain("userWasCreatedByScim");
+      expect(code).not.toContain("user_was_created_by_scim");
+    }
 
-    const pgScim: string = read(PG_SCIM);
-    const scim: string = read(SCIM_API);
+    // Rust SCIM tracks hosted billing mode.
+    expect(read(PG_SCIM)).toContain("self.is_billing_enabled");
 
-    expect(pgScim).not.toContain("userWasCreatedByScim");
-    expect(pgScim).not.toContain("user_was_created_by_scim");
-    expect(scim).not.toContain("userWasCreatedByScim");
-    expect(scim).not.toContain("user_was_created_by_scim");
-
-    // Rust SCIM handles TeamMember memberships and tracks hosted billing mode.
-    expect(pgScim).toContain('INSERT INTO "TeamMember"');
-    expect(pgScim).toContain('"hasAcceptedInvitation"');
-    expect(pgScim).toContain("self.is_billing_enabled");
+    /*
+     * And adds a membership through TeamMember's own create, whose hooks
+     * mail the invitation, by the guide's rule: at once on a self-hosted
+     * install (billing off) or for someone who has joined the project
+     * already, else invited, by the name the identity provider sent.
+     */
+    const people: string = read(SCIM_PEOPLE);
+    const start: number = people.indexOf("async fn add_to_team(");
+    expect(start).toBeGreaterThan(-1);
+    const addToTeam: string = people.slice(
+      start,
+      people.indexOf("\n    }\n", start),
+    );
+    expect(addToTeam).toContain('create_with(table("TeamMember")?');
+    expect(addToTeam).toContain('"hasAcceptedInvitation".to_string(),');
+    expect(addToTeam).toContain(
+      "json!(!self.is_billing_enabled() || has_joined)",
+    );
+    expect(addToTeam).toContain('"inviteeName"');
   });
 });
