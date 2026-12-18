@@ -11,11 +11,14 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+  INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS,
   INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
   INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_MONITORS,
   INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
   INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
@@ -67,6 +70,12 @@ import {
 } from "../../../Types/InstallationHealth/ProcessHealth";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
+import {
+  TWILIO_CALLBACK_KEYS,
+  TWILIO_CALLBACKS_NOT_REACHING_WORDS,
+  TWILIO_CALLBACKS_REFUSED_WORDS,
+  TwilioCallbackKey,
+} from "../../../Types/InstallationHealth/TwilioCallbacks";
 import {
   INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX,
   INSTALLATION_HEALTH_CUSTOM_PROBE_FIX,
@@ -502,6 +511,19 @@ const catalogue: () => Record<string, unknown> = (): Record<
           clockSkewAhead: PROBE_CLOCK_SKEW_AHEAD_WORDS,
           egressLostNotHolding: PROBE_EGRESS_LOST_NOT_HOLDING_WORDS,
         },
+        // Twilio's callbacks (twilio_callbacks.rs): each kind refused, and not arriving.
+        twilioCallbacksRefused: Object.fromEntries(
+          TWILIO_CALLBACK_KEYS.map(
+            (key: TwilioCallbackKey): [string, string] => {
+              return [key, TWILIO_CALLBACKS_REFUSED_WORDS[key].words];
+            },
+          ),
+        ),
+        twilioCallbacksNotReaching: {
+          sms: TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms,
+          calls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls,
+          both: TWILIO_CALLBACKS_NOT_REACHING_WORDS.both,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -543,6 +565,14 @@ const catalogue: () => Record<string, unknown> = (): Record<
           INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
         postgresIdleSlotFix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
         clockSkewBehind: CLOCK_SKEW_BEHIND_WORDS,
+        // The server's WhatsApp and Telegram, failing (extended_channels.rs).
+        messagingChannelFailingSince:
+          INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+        messagingChannelCredentialsRefused:
+          INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS,
+        // A custom channel that pages everyone, failing (custom_channels.rs).
+        customChannelPagesEveryone:
+          INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS,
         // Valkey's health, of a server whose jobs are kept in PostgreSQL (valkey_health.rs).
         valkeyMemoryRefusingTelemetry: VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
         valkeyNoMemoryLimit: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
@@ -692,6 +722,18 @@ const catalogue: () => Record<string, unknown> = (): Record<
         breakingChanges: INSTALLATION_HEALTH_BREAKING_CHANGES,
         processRestarts: PROCESS_RESTART_TIMES,
         onCallPages: INSTALLATION_HEALTH_ON_CALL_PAGES,
+        twilioRefusedKeypad:
+          TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.Keypad],
+        twilioRefusedCallStatus:
+          TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.CallStatus],
+        twilioRefusedCallAnsweringMachine:
+          TWILIO_CALLBACKS_REFUSED_WORDS[
+            TwilioCallbackKey.CallAnsweringMachine
+          ],
+        twilioRefusedSmsStatus:
+          TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.SmsStatus],
+        twilioUnansweredSms: TWILIO_CALLBACKS_NOT_REACHING_WORDS.smsCount,
+        twilioUnansweredCalls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.callsCount,
         probeDroppedResults: PROBE_REPLICA_DROPPED_RESULTS,
         monitors: INSTALLATION_HEALTH_MONITORS,
       }).map(

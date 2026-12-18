@@ -450,6 +450,7 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             project_llm: None,
             run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
             external_mcp: None,
+            model_service: None,
         },
         InvestigationToRun {
             run_id: run,
@@ -458,6 +459,7 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             subject_id: incident,
             user_id: None,
             llm_provider_id: None,
+            llm_provider_event: None,
         },
     )
     .await?;

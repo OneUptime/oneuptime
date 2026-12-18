@@ -16,6 +16,8 @@
 
 pub mod aws_security_hub;
 pub mod catalog;
+pub mod cloudflare;
+pub mod crowdsec;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
 mod google;
@@ -24,10 +26,13 @@ mod microsoft;
 pub mod microsoft_defender_xdr;
 pub mod microsoft_entra_id;
 pub mod microsoft_sentinel;
+pub mod neuvector;
 pub mod okta;
 mod ordered_read;
+mod pem;
 pub mod redaction;
 pub mod response_http;
+mod retry;
 pub mod settings;
 pub mod splunk;
 #[cfg(feature = "testing")]
@@ -52,10 +57,17 @@ pub const fn is_read_by_this_server(provider: Provider) -> bool {
             | Provider::ElasticSecurity
             | Provider::AwsSecurityHub
             | Provider::GoogleWorkspace
+            | Provider::Cloudflare
             | Provider::MicrosoftDefenderXdr
             | Provider::MicrosoftEntraId
             | Provider::MicrosoftSentinel
     )
+}
+
+/// Whether this server tests `provider`'s connections: those of a product it reads, and those of
+/// one whose alerts are sent to it.
+pub const fn is_tested_by_this_server(provider: Provider) -> bool {
+    is_read_by_this_server(provider) || matches!(provider, Provider::CrowdSec | Provider::NeuVector)
 }
 
 /// The connector of `provider`, asking its API through `transport`
@@ -79,6 +91,7 @@ pub fn connector(
         }
         Provider::AwsSecurityHub => Arc::new(aws_security_hub::AwsSecurityHubConnector::new(transport)),
         Provider::GoogleWorkspace => Arc::new(google_workspace::GoogleWorkspaceConnector::new(transport)),
+        Provider::Cloudflare => Arc::new(cloudflare::CloudflareConnector::new(transport)),
         Provider::MicrosoftDefenderXdr => Arc::new(
             microsoft_defender_xdr::MicrosoftDefenderXdrConnector::new(transport),
         ),
@@ -88,13 +101,9 @@ pub fn connector(
         Provider::MicrosoftSentinel => {
             Arc::new(microsoft_sentinel::MicrosoftSentinelConnector::new(transport))
         }
-        // A product that sends its alerts is never polled: only its test is asked of it here.
-        other if other.definition().alerts_are_pushed() => {
-            return Err(ConnectorError::new(format!(
-                "{} connections are not tested by this OneUptime server yet.",
-                other.definition().title
-            )))
-        }
+        // A product that sends its alerts is never polled: only its test is asked of it.
+        Provider::CrowdSec => Arc::new(crowdsec::CrowdSecConnector::new(transport)),
+        Provider::NeuVector => Arc::new(neuvector::NeuVectorConnector::new(transport)),
         other => {
             return Err(ConnectorError::new(format!(
                 "{} is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.",

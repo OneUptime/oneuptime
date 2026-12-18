@@ -30,6 +30,7 @@ ou-jobs.workspace = true
 ou-monitor.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
+ou-security-rules.workspace = true
 ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-network-events.workspace = true
@@ -45,11 +46,13 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The worker runtime's metrics router is served beside the ingest's.

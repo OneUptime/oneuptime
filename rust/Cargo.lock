@@ -2288,6 +2288,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -2844,6 +2845,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -3069,6 +3071,7 @@ dependencies = [
  "ou-network-events",
  "ou-runtime",
  "ou-security",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -3088,6 +3091,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
  "yaml-rust2",
@@ -3240,6 +3244,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-kubectl-policy",
  "ou-markdown",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3638,6 +3643,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -3656,13 +3662,31 @@ dependencies = [
  "ou-security",
  "ou-security-connectors",
  "parking_lot",
+ "rcgen",
+ "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "ou-security-rules"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-jobs",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3714,6 +3738,7 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-kubernetes",
+ "ou-model-hooks",
  "ou-network-events",
  "ou-testkit",
  "ou-tz",

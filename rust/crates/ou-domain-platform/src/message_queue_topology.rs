@@ -365,7 +365,7 @@ pub fn resolve_topology_window(
     Ok((start_time, end_time))
 }
 
-fn caller_from_props(props: &InteractionProps) -> CallerContext {
+pub(crate) fn caller_from_props(props: &InteractionProps) -> CallerContext {
     let mut caller = CallerContext {
         tenant_id: props.normalized_tenant_id(),
         api_key: props.api_key_id.clone(),

@@ -15,7 +15,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::PgJobEnqueuer;
 use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
-use ou_ingest::probe_scheduling::{ProbeSchedulingLimiter, ProbeSchedulingShares};
+use ou_ingest::probe_scheduling::ProbeSchedulingLimiter;
 use ou_ingest::probe_work::{self, PgProbeWorkStore};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
@@ -100,16 +100,9 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
         std::process::id()
     );
     // The probes' requests run in lanes sized from the pool they hold connections of, unless
-    // PROBE_SCHEDULING_MAX_CONCURRENT_* set them (`ConnectionShares.ts`).
-    let mut warnings = Vec::new();
-    let shares = ProbeSchedulingShares::from_env(
-        env,
-        postgres.options().get_max_connections(),
-        &mut warnings,
-    );
-    for warning in &warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
+    // PROBE_SCHEDULING_MAX_CONCURRENT_* set them (`ConnectionShares.ts`, #14723). What is
+    // wrong with those settings was said once, as the pool was made.
+    let shares = datastores.connection_shares(env);
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
@@ -123,7 +116,7 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_scheduling_metrics(
         ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
     )
-    .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(shares))
+    .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(&shares))
     .with_pending_count_cache(datastores.cache_backend());
     // The most network devices one fetch hands a probe (#14400).
     let mut warnings = Vec::new();

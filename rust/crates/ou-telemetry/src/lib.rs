@@ -3,6 +3,7 @@
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
 pub mod auth;
+pub mod auto_create_budget;
 pub mod batch_meter;
 pub mod billable;
 pub mod billing_admission;
@@ -19,6 +20,7 @@ pub mod ingest_attribution;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
+pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
 pub mod otlp_codec;
@@ -27,6 +29,7 @@ pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
+pub mod profile_frames;
 pub mod scrub_rules;
 pub mod service_resolution;
 pub mod span_repair;
@@ -58,11 +61,12 @@ pub use billing_admission::{
     SHARED_DENIAL_TTL, SHARED_GENERATION_TTL,
 };
 pub use budget_gate::{
-    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, AdmissionMode,
-    BudgetDay, InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
+    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day,
+    forget_project_attribution, forget_project_budgets, AdmissionMode, BudgetDay,
+    InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
     StoredSignalLimits, BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX, BUDGET_LUA_SCRIPT,
     BUDGET_RATE_KEY_PREFIX, BUDGET_RECONCILE_LUA_SCRIPT, BUDGET_SETTINGS_TTL,
-    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
+    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID, PROJECT_BUDGET_COLUMNS,
 };
 pub use cache_generations::CacheGenerations;
 pub use correlation::{

@@ -356,9 +356,9 @@ async fn settings_never_saved_are_tested_and_leave_nothing() -> TestResult {
     // A product this server does not read yet is said to be one, and nothing is asked of it.
     let asked = api.requests().len();
     let unread = json!({
-        "provider": "splunk",
-        "config": { "url": "https://splunk.example.com:8089" },
-        "secrets": { "apiToken": "splunk-token-0123456789" }
+        "provider": "google-secops",
+        "config": { "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" },
+        "secrets": { "serviceAccountJson": "{}" }
     });
     let report = admin.post("test", &unread).await?.json()?;
     let check = &report["checks"][0];
@@ -390,5 +390,89 @@ async fn settings_never_saved_are_tested_and_leave_nothing() -> TestResult {
         }
         assert_eq!(admin.refusal(route, &body).await?, bad_data(refusal));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_crowdsec_test_asks_its_local_api_and_says_whether_an_alert_has_arrived() -> TestResult {
+    const LAPI: &str = "https://lapi.example.com:8080";
+    const PASSWORD: &str = "Rv8n2Qw7xKp4Lm9ZtY3sB6dF";
+    let server = ou_testkit::or_skip!(server().await?);
+    let connection = server
+        .connect(
+            "crowdsec",
+            json!({ "lapiUrl": LAPI, "machineId": "oneuptime" }),
+            json!({ "password": PASSWORD }),
+        )
+        .await?;
+    // The Local API: healthy, a machine that signs in, no allowlist.
+    let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6Im9uZXVwdGltZSJ9.signature";
+    let api = FakeApi::new(move |request, _| {
+        let path = url::Url::parse(&request.url)
+            .map(|url| url.path().to_owned())
+            .unwrap_or_default();
+        Ok(match path.as_str() {
+            "/health" => answer(200, &json!({ "status": "up" })),
+            "/v1/watchers/login" => answer(200, &json!({ "code": 200, "token": token })),
+            "/v1/allowlists" => answer(200, &json!([])),
+            _ => answer(404, &json!({ "message": "404 page not found" })),
+        })
+    });
+    let (user, project) = (Uuid::new_v4().to_string(), server.project.to_string());
+    let admin = Asking {
+        router: serve(&server, &api),
+        headers: member_headers(&user, &project, "SecurityAdmin"),
+    };
+
+    let response = admin
+        .post("test", &json!({ "connectionId": connection }))
+        .await?;
+    let report = response.json()?;
+    assert_eq!(response.status, StatusCode::OK, "{report}");
+    assert!(!report.to_string().contains(PASSWORD));
+    assert_eq!(text(&report, "provider"), "crowdsec");
+    let checks: Vec<(&str, &str)> = report["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|check| (text(check, "key"), text(check, "status")))
+        .collect();
+    // Its Local API was asked; no poll is late, as none is ever made; and no alert came yet.
+    assert_eq!(
+        checks[..4],
+        [
+            ("configuration", "pass"),
+            ("reachability", "pass"),
+            ("authentication", "pass"),
+            ("allowlists", "pass"),
+        ],
+        "{checks:?}"
+    );
+    assert!(
+        !checks.iter().any(|(key, _)| *key == "scheduler"),
+        "{checks:?}"
+    );
+    let last = report["checks"]
+        .as_array()
+        .and_then(|checks| checks.last())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        text(&last, "message"),
+        "No alert has arrived through this connection yet."
+    );
+    let asked: Vec<String> = api
+        .requests()
+        .iter()
+        .map(|request| request.url.clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            format!("{LAPI}/health"),
+            format!("{LAPI}/v1/watchers/login"),
+            format!("{LAPI}/v1/allowlists?with_content=true"),
+        ]
+    );
     Ok(())
 }

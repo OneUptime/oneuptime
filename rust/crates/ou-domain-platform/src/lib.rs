@@ -19,8 +19,11 @@ pub mod caller;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
+pub mod data_security;
+pub mod detection_reads;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
+mod detection_rule_routes;
 pub mod drop_filter_impact;
 pub mod external_calendar_read_now;
 pub mod file_response;
@@ -49,6 +52,7 @@ pub mod rule_run;
 pub mod rule_run_permission;
 pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
+pub mod security_arrivals;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
@@ -60,12 +64,21 @@ pub mod security_data_hooks;
 pub mod security_detection;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
+pub mod security_event_forward;
 pub mod security_event_rows;
+mod security_event_scope;
+mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_protected_entities;
+pub mod security_sensitive_files;
 pub mod security_signals;
+pub mod security_telemetry_scan;
+pub mod security_trusted_proxies;
+pub mod security_value_match;
 pub mod service_map_details;
+pub mod sigma_clickhouse;
+pub mod sigma_correlations;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
@@ -694,12 +707,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     for job_name in [
         "DataSecurity:ScanDueStores",
         "DataSecurity:ScanStore",
-        "DataSecurity:Discover",
-        "DataSecurity:DiscoverProject",
         "DataSecurity:ScanTelemetry",
         "DataSecurity:ScanProjectTelemetry",
-        "DataSecurity:EvaluateAll",
-        "DataSecurity:EvaluateProject",
         "DataSecurity:ReadDueConnections",
         "DataSecurity:ReadConnection",
         "DataObservability:CollectDueStores",
@@ -710,6 +719,13 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "DataObservability:CountWatchedTables",
     ] {
         registry.register_job(job_name, Arc::clone(&data_stores));
+    }
+
+    let data_security: Arc<dyn DomainJobExecutor> = Arc::new(
+        data_security::executor::DataSecurityExecutor::new(deps.clone()),
+    );
+    for job_name in data_security::executor::JOBS {
+        registry.register_job(job_name, Arc::clone(&data_security));
     }
 
     registry.register_job(

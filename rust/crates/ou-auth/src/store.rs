@@ -91,6 +91,11 @@ pub struct GlobalAuthSettings {
     pub first_account_setup_token: Option<String>,
     /// Sign-in links turned off by a master admin (`disableMagicLinkLogin`).
     pub disable_magic_link_login: bool,
+    /// The email domains a master admin keeps from signing up, as typed on
+    /// Settings > Authentication (`blockedEmailDomains`, read with
+    /// `ou_security::email_domain_blocklist`).
+    #[serde(default)]
+    pub blocked_email_domains: Option<String>,
 }
 
 /// The first-account setup token is a secret: it is not printed.
@@ -105,6 +110,7 @@ impl std::fmt::Debug for GlobalAuthSettings {
             )
             .field("simulate_config_outage", &self.simulate_config_outage)
             .field("disable_magic_link_login", &self.disable_magic_link_login)
+            .field("blocked_email_domains", &self.blocked_email_domains)
             .finish_non_exhaustive()
     }
 }
@@ -1110,6 +1116,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     }
     /// Projects `user_id` currently belongs to (accepted invitations).
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
+
+    /// Whether `user_id` has any non-deleted `TeamMember` row in any project, an invitation not
+    /// accepted yet included (`TeamMemberService.countBy({ userId })`): a session of the server's
+    /// own provider is of use to somebody invited, who accepts in the Dashboard.
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        Ok(!self.user_projects(user_id).await?.is_empty())
+    }
 
     /// Whether `user_id` has ANY non-deleted `TeamMember` row (accepted or pending invitation)
     /// in `project_id` (`#14488` Finding 3).
@@ -2755,6 +2768,22 @@ impl IdentityStore for InMemoryIdentityStore {
             members.insert(user_id.to_string());
         }
         Ok(SsoTeamMembershipOutcome::Added)
+    }
+
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard.project_members.values().any(|m| m.contains(user_id)) {
+            return Ok(true);
+        }
+        let user_email = guard
+            .users
+            .get(user_id)
+            .map(|u| u.email.to_ascii_lowercase());
+        Ok(guard.invitations.values().any(|inv| {
+            user_email
+                .as_deref()
+                .is_some_and(|e| inv.email.eq_ignore_ascii_case(e))
+        }))
     }
 
     async fn has_any_project_membership(

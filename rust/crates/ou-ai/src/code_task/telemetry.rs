@@ -26,7 +26,7 @@ const LOG_LINES: u32 = 20;
 /// The longest field of a line kept, in JavaScript characters (`MAX_FIELD_LENGTH`).
 const MAX_FIELD_LENGTH: usize = 4000;
 
-/// A span of a trace, as its line in the tree needs it.
+/// A span of a trace, as its line in the tree and a trace's performance patterns need it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TraceSpan {
     /// Its id.
@@ -39,6 +39,14 @@ pub struct TraceSpan {
     pub duration_unix_nano: f64,
     /// Whether it ended in an error.
     pub is_error: bool,
+    /// When it started, in nanoseconds since the epoch.
+    pub start_time_unix_nano: f64,
+    /// When it ended, in nanoseconds since the epoch.
+    pub end_time_unix_nano: f64,
+    /// Its attributes, as text (`db.statement`, `code.filepath`, ...).
+    pub attributes: HashMap<String, String>,
+    /// The service (or host, or cluster) it is of.
+    pub primary_entity_id: Option<Uuid>,
 }
 
 /// A log line, as the AI is given one.
@@ -92,7 +100,45 @@ pub trait TelemetryReads: Send + Sync {
         project_id: Uuid,
         search: &LogSearch,
     ) -> Result<Vec<LogLine>, DbError>;
+
+    /// The kinds of profile a window holds for the services `body` names, as the Profiler's
+    /// `POST /telemetry/profiles/profile-types` answers it. A server that reads no profile says
+    /// so.
+    async fn profile_types(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _body: &Value,
+    ) -> Result<Value, DbError> {
+        Err(refused(PROFILES_NOT_READ_MESSAGE))
+    }
+
+    /// The functions a window's time went to, as the Profiler's
+    /// `POST /telemetry/profiles/function-list` answers `body` (up to a thousand of them).
+    async fn function_list(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _body: &Value,
+    ) -> Result<Value, DbError> {
+        Err(refused(PROFILES_NOT_READ_MESSAGE))
+    }
+
+    /// One function's part of a window, with who calls it and what it calls, as the Profiler's
+    /// `POST /telemetry/profiles/function-focus` answers `body`.
+    async fn function_focus(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _body: &Value,
+    ) -> Result<Value, DbError> {
+        Err(refused(PROFILES_NOT_READ_MESSAGE))
+    }
 }
+
+/// What a read of a profile is told on a server that reads none.
+pub const PROFILES_NOT_READ_MESSAGE: &str =
+    "This OneUptime server reads no profiles for OneUptime AI.";
 
 impl fmt::Debug for dyn TelemetryReads {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -267,7 +313,7 @@ pub(crate) async fn logs_item(
 
 /// What a read that failed is told as: what the person may not read in `words`, and a failure
 /// of the server's as it is.
-fn not_read(error: DbError, words: &str) -> DbError {
+pub(crate) fn not_read(error: DbError, words: &str) -> DbError {
     match error {
         DbError::NotAuthorized(_) | DbError::Forbidden(_) | DbError::NotFound(_) => refused(words),
         other => other,
@@ -284,7 +330,7 @@ mod tests {
             parent_span_id: parent.to_string(),
             name: name.to_string(),
             duration_unix_nano: nanos,
-            is_error: false,
+            ..TraceSpan::default()
         }
     }
 

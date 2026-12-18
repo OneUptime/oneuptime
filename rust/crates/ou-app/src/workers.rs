@@ -32,24 +32,19 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
-use ou_ai::{
-    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ProjectLlm, QueuedRunServices,
-};
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::PgService;
+use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
-use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
-use ou_domain_incidents::state::{
-    CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
-};
+use ou_domain_incidents::state::DomainError;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
     ClickHouseMetricRowsWriter, MetricCatalog,
@@ -57,7 +52,6 @@ use ou_domain_platform::data_observability::metric_rows::{
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
-use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -78,11 +72,6 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::video_calls::{
-    fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
-};
-use ou_notifications::workspace_messaging::sync_microsoft_teams_reaction_notes;
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -259,6 +248,10 @@ pub async fn start_with_auth(
         Arc::clone(&app_cache),
     );
     let db_config = composition.database.config();
+    let key_secrets = KeySecrets::new(
+        db_config.encryption_secret,
+        db_config.previous_encryption_secret,
+    );
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
@@ -266,7 +259,8 @@ pub async fn start_with_auth(
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
-    .with_cache(Arc::clone(&cache));
+    .with_cache(Arc::clone(&cache))
+    .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
     }
@@ -296,10 +290,6 @@ pub async fn start_with_auth(
         receiving_coverage: ReceivingCoverage::new(pool.clone()),
         cache: Some(Arc::clone(&cache)),
     });
-    let key_secrets = KeySecrets::new(
-        db_config.encryption_secret,
-        db_config.previous_encryption_secret,
-    );
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
@@ -382,17 +372,21 @@ pub async fn start_with_auth(
     register_wave4_executors(
         &mut executors,
         pool.clone(),
-        composition.database.service(),
         env.clone(),
+        crate::call_transcripts::call_transcripts(
+            &pool,
+            &composition.database.service(),
+            env,
+            Arc::clone(&ai_service),
+            Arc::new(composition.database.workspace_messaging()),
+        ),
     );
-    executors.register_job(
-        ADAPTIVE_AUTONOMY_JOB_NAME,
-        Arc::new(AdaptiveAutonomyExecutor {
-            pool: pool.clone(),
-            cache: Arc::clone(&cache),
-        }),
+    crate::remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        server_products.clone(),
+        format!("{}/dashboard", composition.config.base_url()),
     );
-    crate::remediation_jobs::register_executors(&mut executors, &deps);
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),
@@ -547,6 +541,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );
@@ -585,22 +582,14 @@ pub async fn start_with_auth(
     if let Err(err) = requeue_waiting_workflows_on_boot(&pool, queue.as_ref()).await {
         tracing::warn!(error = %err, "failed to recover Waiting workflows on worker boot");
     }
-    let max_queue_job_connections = env
-        .get_non_empty("DATABASE_MAX_QUEUE_JOB_CONNECTIONS")
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .filter(|&count| count > 0)
-        .unwrap_or_else(|| {
-            // The jobs share the pool `DATABASE_MAX_OPEN_CONNECTIONS` sizes.
-            ou_config::postgres_pool_size(
-                env,
-                crate::datastores::POSTGRES_POOL_SIZE,
-                &mut Vec::new(),
-            ) as usize
-        });
+    // The jobs hold their share of the pool at most: about a connection each, and two for
+    // the queue itself.
+    let jobs_share = composition.datastores.connection_shares(env);
+    let max_jobs = jobs_share.queue_job_connections.saturating_sub(2).max(1);
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
         composition.config.graceful_shutdown_timeout_ms,
     ))
-    .with_max_concurrent_jobs(max_queue_job_connections.saturating_sub(2).max(1));
+    .with_max_concurrent_jobs(usize::try_from(max_jobs).unwrap_or(usize::MAX));
     let driver = drive(
         Arc::clone(&runtime),
         settings,
@@ -674,6 +663,11 @@ fn executor_deps_watching(
                 composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
@@ -691,7 +685,8 @@ fn executor_deps_watching(
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
     )))
-    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()));
+    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
+    .with_trial_gate(composition.database.trial_gate());
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
@@ -704,7 +699,8 @@ fn executor_deps_watching(
         ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
     deps = deps
         .with_workspace_user_groups(Arc::new(workspace_user_groups))
-        .with_workspace_bot_posts(workspace_bot_posts);
+        .with_workspace_bot_posts(workspace_bot_posts)
+        .with_claims(composition.datastores.atomic_cache());
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -912,114 +908,6 @@ fn register_data_observability_executors(
 // #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
 // ============================================================================
 
-/// Catalog job name for Adaptive Autonomy evaluation (`#14463` Finding 7).
-pub const ADAPTIVE_AUTONOMY_JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
-
-const ADAPTIVE_AUTONOMY_LOOKBACK_DAYS: i64 = 30;
-const ADAPTIVE_AUTONOMY_COOLDOWN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn adaptive_autonomy_cooldown_key(rule_id: Uuid) -> String {
-    format!("adaptive-autonomy:last-demoted:{rule_id}")
-}
-
-/// Evaluates all enabled `FullAuto` `AutoRemediationRule` rows against Node's
-/// `AdaptiveAutonomyPolicy` (`>= 5` settled runs in the last 30 days, `< 60%`
-/// verified, and 24-hour demotion cooldown) via
-/// [`ou_ai::evaluate_adaptive_autonomy_policy`] (`#14463` Finding 7).
-pub async fn run_adaptive_autonomy_evaluation(
-    pool: &PgPool,
-    cache: &dyn CacheBackend,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = now - ChronoDuration::days(ADAPTIVE_AUTONOMY_LOOKBACK_DAYS);
-    let rows = sqlx::query(
-        r#"SELECT r."_id",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Verified')::bigint AS "verifiedCount",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')::bigint AS "failedCount"
-           FROM "AutoRemediationRule" AS r
-           INNER JOIN "AutoRemediationSuggestion" AS s
-             ON s."autoRemediationRuleId" = r."_id"
-            AND s."deletedAt" IS NULL
-            AND s."createdAt" >= $1
-            AND s."verificationStatus" IN ('Verified', 'Failed')
-           WHERE r."deletedAt" IS NULL
-             AND COALESCE(r."isEnabled", TRUE) = TRUE
-             AND r."executionMode" = 'FullAuto'
-           GROUP BY r."_id""#,
-    )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-    let mut demoted = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let rule_id: Uuid = row
-            .try_get("_id")
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-        let verified_raw: i64 = row.try_get("verifiedCount").unwrap_or(0);
-        let failed_raw: i64 = row.try_get("failedCount").unwrap_or(0);
-        let verified = u64::try_from(verified_raw.max(0)).unwrap_or(0);
-        let failed = u64::try_from(failed_raw.max(0)).unwrap_or(0);
-
-        let cooldown_key = adaptive_autonomy_cooldown_key(rule_id);
-        let last_demoted_at = cache
-            .get(&cooldown_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-
-        let eval = evaluate_adaptive_autonomy_policy(verified, failed, last_demoted_at, now);
-        if !eval.should_demote {
-            continue;
-        }
-
-        let updated = sqlx::query(
-            r#"UPDATE "AutoRemediationRule"
-               SET "executionMode" = 'Suggest',
-                   "updatedAt" = $2,
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "executionMode" = 'FullAuto'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rule_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        if updated.rows_affected() > 0 {
-            let _ = cache
-                .set(
-                    &cooldown_key,
-                    now.to_rfc3339(),
-                    ADAPTIVE_AUTONOMY_COOLDOWN_TTL,
-                )
-                .await;
-            tracing::info!(
-                %rule_id,
-                settled = eval.settled_count,
-                verified = eval.verified_count,
-                reason = %eval.reason,
-                "Adaptive autonomy demoted FullAuto rule to Suggest"
-            );
-            demoted = demoted.saturating_add(1);
-        }
-    }
-
-    Ok(demoted)
-}
-
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
 /// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
 /// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
@@ -1116,40 +1004,6 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
         Ok(JobExecutionResult {
             records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
             summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
-        })
-    }
-}
-
-#[derive(Clone)]
-struct AdaptiveAutonomyExecutor {
-    pool: PgPool,
-    cache: Arc<dyn CacheBackend>,
-}
-
-impl std::fmt::Debug for AdaptiveAutonomyExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdaptiveAutonomyExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AdaptiveAutonomyExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let demoted = run_adaptive_autonomy_evaluation(
-            &self.pool,
-            self.cache.as_ref(),
-            &ctx.deadline,
-            Utc::now(),
-        )
-        .await?;
-        Ok(JobExecutionResult {
-            records_processed: demoted,
-            summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
         })
     }
 }
@@ -2193,6 +2047,20 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
             let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
             let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
             let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
+            // What the check carries of the secrets it ran with is hidden before its criteria
+            // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
+            if let (Some(project_id), Some(monitor_steps)) = (project_id, monitor_steps.as_ref()) {
+                response = self
+                    .evaluator
+                    .hide_monitor_test_secret_values(
+                        project_id,
+                        monitor_id,
+                        monitor_steps,
+                        &response,
+                    )
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            }
             if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
                 project_id,
                 monitor_type.filter(|t| !t.trim().is_empty()),
@@ -2477,285 +2345,34 @@ pub async fn requeue_waiting_workflows_on_boot(
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
     pool: PgPool,
-    service: Arc<PgService>,
     env: EnvSource,
+    transcripts: CallTranscripts,
 ) {
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 
-    // 2. Teams reaction notes (#14450). Workspace summaries and on-call user groups
-    // are ou-workers' own executors'.
-    let teams_cloud =
-        MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-            .unwrap_or(MicrosoftTeamsCloud::Commercial);
-    let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
-        pool: pool.clone(),
-        service,
-        teams: MicrosoftTeamsClient::new(teams_cloud, true),
+    // 2. Video call sign-ins kept alive (#14449), and incidents' call transcripts (#14510).
+    let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
+        pool,
+        env,
+        transcripts,
     });
-    executors.register_job(
-        "MicrosoftTeams:SyncReactionNotes",
-        Arc::clone(&workspace_executor),
-    );
-
-    // 3. Video call OAuth keepalive & incident transcript polling (#14449)
-    let video_call_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(VideoCallJobExecutor { pool, env });
     for job_name in [
         "VideoCall:KeepVideoCallSignInsAlive",
         "VideoCall:GetIncidentCallTranscripts",
+        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
     ] {
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
 }
 
-struct WorkspaceMessagingJobExecutor {
-    pool: PgPool,
-    service: Arc<PgService>,
-    teams: MicrosoftTeamsClient,
-}
-
-impl std::fmt::Debug for WorkspaceMessagingJobExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkspaceMessagingJobExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "MicrosoftTeams:SyncReactionNotes" => {
-                sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
-                    as u64
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected workspace messaging job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
+/// The video call jobs: the sign-ins kept alive, and the incidents' calls' transcripts got and
+/// taken back ([`CallTranscripts`]).
+#[derive(Debug)]
 struct VideoCallJobExecutor {
     pool: PgPool,
     env: EnvSource,
-}
-
-impl VideoCallJobExecutor {
-    fn token_store(&self) -> VideoCallOAuthTokenStore {
-        let oauth = LiveVideoCallOAuthProvider::from_env(&self.env);
-        VideoCallOAuthTokenStore::new(
-            oauth,
-            crate::keys::encryption_secret(&self.env),
-            self.env.previous_encryption_secret(),
-        )
-    }
-
-    async fn poll_incident_call_transcripts(
-        &self,
-        ctx: &WorkerJobContext,
-    ) -> Result<u64, HandlerError> {
-        let now = Utc::now();
-        let next_attempt = now + ChronoDuration::minutes(15);
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "incidentId", "provider", "title",
-                      "videoCallConnectionId", "externalMeetingId"
-               FROM "IncidentVideoCall"
-               WHERE "deletedAt" IS NULL
-                 AND "transcriptFetchStatus" = 'Waiting'
-                 AND "transcriptSignInRemovedAt" IS NULL
-                 AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
-               ORDER BY "transcriptFetchNextAttemptAt" ASC NULLS FIRST, "createdAt" ASC
-               LIMIT 25"#,
-        )
-        .bind(now)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|err| HandlerError::Failed(err.to_string()))?;
-
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let token_store = self.token_store();
-        let endpoints = VideoCallProviderEndpoints::from_env();
-        let transcript_provider = PgTranscriptProvider::new(
-            self.pool.clone(),
-            crate::keys::encryption_secret(&self.env),
-            self.env.previous_encryption_secret(),
-        );
-
-        let mut fetched = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let call_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let project_id: Uuid = row
-                .try_get("projectId")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
-            let provider: String = row.try_get("provider").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let connection_id: Option<Uuid> = row.try_get("videoCallConnectionId").ok().flatten();
-            let external_meeting_id: Option<String> = row
-                .try_get::<Option<String>, _>("externalMeetingId")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-
-            let normalized_provider = provider
-                .trim()
-                .to_ascii_lowercase()
-                .replace([' ', '-', '_'], "");
-
-            // Refresh OAuth access token when a connection is linked so provider
-            // API calls (Google Meet, Zoom, Microsoft Teams) always use a fresh token.
-            let resolved_token = if let Some(conn_id) = connection_id {
-                match token_store.get_access_token(&self.pool, conn_id, now).await {
-                    Ok(token) => Some(token),
-                    Err(err) => {
-                        tracing::warn!(
-                            %call_id,
-                            %conn_id,
-                            error = %err,
-                            "VideoCall:GetIncidentCallTranscripts token refresh failed"
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let connected_account_id = resolved_token
-                .as_ref()
-                .and_then(|token| token.connected_account_id.clone());
-
-            let fetched_outcome: Result<Option<String>, String> =
-                if matches!(normalized_provider.as_str(), "googlemeet" | "meet") {
-                    match (resolved_token.as_ref(), external_meeting_id.as_deref()) {
-                        (Some(token), Some(space_or_conference)) => {
-                            fetch_google_meet_transcript_text(
-                                &endpoints,
-                                &token.access_token,
-                                space_or_conference,
-                            )
-                            .await
-                        }
-                        _ => Ok(None),
-                    }
-                } else {
-                    let record = IncidentVideoCallRecord {
-                        id: call_id.to_string(),
-                        project_id: project_id.to_string(),
-                        incident_id: incident_id.map(|id| id.to_string()).unwrap_or_default(),
-                        provider: provider.clone(),
-                        title,
-                        transcript: None,
-                        transcript_source: None,
-                        call_summary_status: CallSummaryStatus::NotStarted,
-                        call_summary: None,
-                        call_summary_text: None,
-                        suggested_root_cause: None,
-                        root_cause_suggestion_status: None,
-                        root_cause_suggestion_reviewed_at: None,
-                        root_cause_suggestion_reviewed_by_user_id: None,
-                        posted_channel_names: Vec::new(),
-                        undeletable_channel_names: Vec::new(),
-                    };
-                    match transcript_provider
-                        .fetch_from_provider(&project_id.to_string(), &record)
-                        .await
-                    {
-                        Ok(ProviderTranscriptResult::Found { text, .. }) => Ok(Some(text)),
-                        Ok(ProviderTranscriptResult::Unavailable { reason, .. }) => Err(reason),
-                        Err(err) => Err(err.to_string()),
-                    }
-                };
-
-            match fetched_outcome {
-                Ok(Some(text)) if !text.trim().is_empty() => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcript" = $2,
-                               "transcriptSource" = 'Provider',
-                               "transcriptAddedAt" = $3,
-                               "transcriptFetchStatus" = NULL,
-                               "transcriptFetchReason" = NULL,
-                               "transcriptFetchCheckedAt" = $3,
-                               "transcriptFetchNextAttemptAt" = NULL,
-                               "transcriptSignInAccountId" = COALESCE("transcriptSignInAccountId", $4),
-                               "updatedAt" = $3,
-                               "version" = "version" + 1
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(&text)
-                    .bind(now)
-                    .bind(connected_account_id.as_deref())
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                    fetched += 1;
-                }
-                Ok(_) => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcriptFetchCheckedAt" = $2,
-                               "transcriptFetchNextAttemptAt" = $3,
-                               "transcriptFetchReason" = 'NotReady',
-                               "updatedAt" = $2
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(now)
-                    .bind(next_attempt)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                }
-                Err(reason) => {
-                    sqlx::query(
-                        r#"UPDATE "IncidentVideoCall"
-                           SET "transcriptFetchCheckedAt" = $2,
-                               "transcriptFetchNextAttemptAt" = $3,
-                               "transcriptFetchReason" = $4,
-                               "updatedAt" = $2
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(call_id)
-                    .bind(now)
-                    .bind(next_attempt)
-                    .bind(reason)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                }
-            }
-        }
-        Ok(fetched)
-    }
+    transcripts: CallTranscripts,
 }
 
 #[async_trait]
@@ -2771,17 +2388,29 @@ impl DomainJobExecutor for VideoCallJobExecutor {
                 summary: format!("{} skipped: deadline exceeded", spec.name),
             });
         }
+        let has_time_left = || !ctx.deadline.has_passed();
+        let failed = |error: DomainError| HandlerError::Failed(error.to_string());
         let records_processed = match spec.name {
             "VideoCall:KeepVideoCallSignInsAlive" => {
                 const KEEP_ALIVE_IDLE_DAYS: i64 = 7;
-                self.token_store()
+                crate::call_transcripts::video_call_sign_ins(&self.env)
                     .keep_sign_ins_alive(&self.pool, KEEP_ALIVE_IDLE_DAYS, Utc::now())
                     .await
                     .map_err(HandlerError::Failed)?
             }
             "VideoCall:GetIncidentCallTranscripts" => {
-                self.poll_incident_call_transcripts(ctx).await?
+                let asked = self
+                    .transcripts
+                    .fetch_due(Utc::now(), has_time_left)
+                    .await
+                    .map_err(failed)?;
+                asked.len() as u64
             }
+            "VideoCall:DeleteTranscriptsOfRemovedSignIns" => self
+                .transcripts
+                .remove_for_removed_sign_ins(has_time_left)
+                .await
+                .map_err(failed)?,
             other => {
                 return Err(HandlerError::Failed(format!(
                     "Unexpected video call job '{other}'"

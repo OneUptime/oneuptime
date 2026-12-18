@@ -22,6 +22,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
+use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -626,6 +627,18 @@ pub async fn post_check_apply(
         ))
         .into_response();
     };
+    // Every Data Observability action but a read is held back from a trial
+    // without a card (`ou_db_pg::trial_features`).
+    if let Err(refused) = assert_may_use(
+        state.trial_gate.as_ref(),
+        Some(&project_id.to_string()),
+        TrialHeldBackFeature::DataStores,
+        props,
+    )
+    .await
+    {
+        return crate::dashboards_integrations::map_db_error(refused).into_response();
+    }
     let request = DataCheckApplyRequest {
         project_id,
         manifest: body.get("manifest").and_then(Value::as_str),

@@ -185,6 +185,9 @@ where
     core.server_alert_tests =
         server_alert_tests(app, env, datastores, database, edition, cache_backend);
     core.billing_provider = billing_provider;
+    // The routes that end a membership build the person's permissions again through the
+    // relay the membership's own hooks use, filled with the server's resolver.
+    core.permissions = database.permissions();
     if let Some(ai) = ai_service {
         core.ai_converter = Arc::new(LiveImportQueryConverter::new(ai));
     }
@@ -213,7 +216,8 @@ fn server_alert_tests(
             .with_env(env.clone())
             .with_billing_enabled(crate::billing_enabled(env))
             .with_enterprise_edition(edition.is_enterprise())
-            .with_mail_service(mail_service);
+            .with_mail_service(mail_service)
+            .with_trial_gate(database.trial_gate());
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
 }
 

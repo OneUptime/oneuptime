@@ -1,5 +1,6 @@
-//! The traces and logs a person adds to a request in Code, read for them through the analytics
-//! API's own checks (`ou_analytics_api::reads`): the same rows their Traces and Logs pages show.
+//! The traces, logs and profiles a person adds to a request in Code, read for them through the
+//! analytics API's own checks (`ou_analytics_api::reads`): the same rows their Traces and Logs
+//! pages show, and the same answers their Profiles page reads.
 
 use std::sync::Arc;
 
@@ -35,6 +36,12 @@ fn database_error(error: AnalyticsApiError) -> DbError {
     }
 }
 
+/// `props`, pinned to the project the read is in: a read across the person's projects would
+/// read another's profiles.
+fn in_project(props: &InteractionProps, project_id: Uuid) -> InteractionProps {
+    props.pinned_to_tenant(&project_id.to_string())
+}
+
 fn text(row: &Value, column: &str) -> String {
     row.get(column)
         .and_then(Value::as_str)
@@ -43,7 +50,29 @@ fn text(row: &Value, column: &str) -> String {
 }
 
 fn span_of(row: &Value) -> TraceSpan {
-    let number = |column: &str| row.get(column).and_then(Value::as_f64).unwrap_or(0.0);
+    // ClickHouse writes a 64-bit number as text.
+    let number = |column: &str| match row.get(column) {
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0.0),
+        Some(value) => value.as_f64().unwrap_or(0.0),
+        None => 0.0,
+    };
+    let attributes = row
+        .get("attributes")
+        .and_then(Value::as_object)
+        .map(|attributes| {
+            attributes
+                .iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| {
+                    let text = match value {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    (key.clone(), text)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     TraceSpan {
         span_id: text(row, "spanId"),
         parent_span_id: text(row, "parentSpanId"),
@@ -51,6 +80,10 @@ fn span_of(row: &Value) -> TraceSpan {
         duration_unix_nano: number("durationUnixNano"),
         // OpenTelemetry's `STATUS_CODE_ERROR`.
         is_error: number("statusCode") == 2.0,
+        start_time_unix_nano: number("startTimeUnixNano"),
+        end_time_unix_nano: number("endTimeUnixNano"),
+        attributes,
+        primary_entity_id: Uuid::parse_str(text(row, "primaryEntityId").trim()).ok(),
     }
 }
 
@@ -91,8 +124,11 @@ impl TelemetryReads for AnalyticsTelemetryReads {
                     "parentSpanId",
                     "name",
                     "startTimeUnixNano",
+                    "endTimeUnixNano",
                     "durationUnixNano",
                     "statusCode",
+                    "attributes",
+                    "primaryEntityId",
                 ],
                 sort: ("startTimeUnixNano", SortOrder::Asc),
                 limit,
@@ -101,6 +137,39 @@ impl TelemetryReads for AnalyticsTelemetryReads {
         .await
         .map_err(database_error)?;
         Ok(rows.iter().map(span_of).collect())
+    }
+
+    async fn profile_types(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        ou_analytics_api::reads::profile_types(&self.0, &in_project(props, project_id), body)
+            .await
+            .map_err(database_error)
+    }
+
+    async fn function_list(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        ou_analytics_api::reads::function_list(&self.0, &in_project(props, project_id), body)
+            .await
+            .map_err(database_error)
+    }
+
+    async fn function_focus(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        ou_analytics_api::reads::function_focus(&self.0, &in_project(props, project_id), body)
+            .await
+            .map_err(database_error)
     }
 
     async fn log_lines(

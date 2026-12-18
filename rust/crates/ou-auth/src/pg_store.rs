@@ -1073,7 +1073,8 @@ impl IdentityStore for PgIdentityStore {
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError> {
         let row = sqlx::query(
             r#"SELECT "disableSignup", "requireSsoForLogin", "requireTwoFactorAuthForMasterAdmins",
-               "disableMagicLinkLogin" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               "disableMagicLinkLogin", "blockedEmailDomains" FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::nil())
         .fetch_optional(&self.pool)
@@ -1092,6 +1093,12 @@ impl IdentityStore for PgIdentityStore {
             simulate_config_outage: false,
             first_account_setup_token: self.first_account_setup_token.read().clone(),
             disable_magic_link_login: read("disableMagicLinkLogin")?,
+            blocked_email_domains: match &row {
+                Some(row) => row
+                    .try_get::<Option<String>, _>("blockedEmailDomains")
+                    .map_err(failed)?,
+                None => None,
+            },
         })
     }
 
@@ -2807,6 +2814,21 @@ impl IdentityStore for PgIdentityStore {
                    AND COALESCE(p."manageSignInWithSso", false)), false)
                FROM "TeamMember" m INNER JOIN "Project" p ON p."_id" = m."projectId"
                WHERE m."userId" = $1 AND m."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember" WHERE "userId" = $1 AND "deletedAt" IS NULL
+               )"#,
         )
         .bind(user)
         .fetch_one(&self.pool)

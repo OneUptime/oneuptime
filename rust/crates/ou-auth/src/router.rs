@@ -131,9 +131,8 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
-use ou_security::disposable_email::{
-    self, DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
-};
+use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
+use ou_security::email_domain_blocklist;
 use ou_security::{CaptchaVerifier, IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
@@ -1706,13 +1705,17 @@ async fn handle_signup(
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
     // OneUptime Cloud makes no account at a disposable email service
-    // (`DisposableEmailDomain`), an invitation's included: refused alike for
-    // every address at the domain, before the account the address has is
-    // looked up or an invitation's token is spent. Node throws the refusal,
-    // so it is in `error`.
-    if disposable_email::is_refused_for_account(email, state.config.is_billing_enabled) {
-        let refusal = AuthError::BadData(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string());
-        return Ok(refusal.into_thrown_response());
+    // (`DisposableEmailDomain`), and no server makes one at a domain its
+    // master admin blocked (`email_domain_blocklist`), an invitation's
+    // included: refused alike for every address at the domain, before the
+    // account the address has is looked up or an invitation's token is
+    // spent. Node throws the refusal, so it is in `error`.
+    if let Some(refusal) = email_domain_blocklist::account_refusal(
+        email,
+        state.config.is_billing_enabled,
+        settings.blocked_email_domains.as_deref(),
+    ) {
+        return Ok(AuthError::BadData(refusal.to_string()).into_thrown_response());
     }
     let attribution = SignUpAttribution::from_signup_data(data);
     let profile = extract_sign_up_profile(data);
@@ -4683,14 +4686,22 @@ async fn finish_social_provider_sign_in(
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
     let is_new_account = existing.is_none();
     // OneUptime Cloud makes no account at a disposable email service
-    // (`DisposableEmailDomain`): a Google or Microsoft account can be made
-    // for any address, a disposable one too.
-    if is_new_account
-        && disposable_email::is_refused_for_account(email, state.config.is_billing_enabled)
-    {
+    // (`DisposableEmailDomain`), and no server makes one at a domain its
+    // master admin blocked (`email_domain_blocklist`): a Google or Microsoft
+    // account can be made for any address, a disposable one too.
+    let account_refusal = is_new_account
+        .then(|| {
+            email_domain_blocklist::account_refusal(
+                email,
+                state.config.is_billing_enabled,
+                settings.blocked_email_domains.as_deref(),
+            )
+        })
+        .flatten();
+    if let Some(refusal) = account_refusal {
         return Ok(provider_message(
             DISPOSABLE_EMAIL_SIGN_IN_TITLE,
-            DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+            refusal,
             is_mobile,
         ));
     }
@@ -6832,6 +6843,13 @@ fn is_mobile_sso_callback(
         || intent_val.is_some()
 }
 
+/// What a browser is shown when the server's provider vouches for an account whose address was
+/// never proved (Node's `GlobalSSO`/`GlobalOIDC`).
+const GLOBAL_SSO_EMAIL_NOT_VERIFIED_MESSAGE: &str = "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.";
+
+/// The same for the phone app's sign-in.
+const GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE: &str = "Your email is not verified. We have sent you a verification link - please check your inbox, and your spam folder.";
+
 fn sso_message_response(
     title: &str,
     message: &str,
@@ -7178,6 +7196,22 @@ async fn complete_global_sso_login(
                     is_mobile,
                 ));
             }
+            // An account whose address was never proved signs in once it is (Node's
+            // `GlobalSSO`/`GlobalOIDC`): it is sent its link again, and nothing is signed in.
+            if !u.is_email_verified {
+                send_verification_email(state, &u).await?;
+                let message = if is_mobile {
+                    GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE
+                } else {
+                    GLOBAL_SSO_EMAIL_NOT_VERIFIED_MESSAGE
+                };
+                return Ok(sso_message_response(
+                    "Email not verified.",
+                    message,
+                    "email_not_verified",
+                    is_mobile,
+                ));
+            }
             u
         }
         None => {
@@ -7199,6 +7233,16 @@ async fn complete_global_sso_login(
         .iter()
         .filter(|a| a.is_enabled && !a.valid_team_ids.is_empty())
     {
+        // Somebody already in the project, or invited to it, keeps the teams they have there
+        // (`GlobalSsoProvisioning.addToAttachedProjects`): a sign-in never gives back a team
+        // somebody was taken out of, nor accepts an invitation for them.
+        if state
+            .store
+            .has_any_project_membership(&att.project_id, &user.id)
+            .await?
+        {
+            continue;
+        }
         let _ = state
             .store
             .add_user_to_project_teams(&att.project_id, &user.id, &att.valid_team_ids)
@@ -7222,7 +7266,9 @@ async fn complete_global_sso_login(
             is_mobile,
         ));
     }
-    if projects.is_empty() {
+    // A member of no project, an invitation not accepted yet counting as one (Node counted every
+    // membership of the person), needs an invitation first.
+    if projects.is_empty() && !state.store.has_any_membership(&user.id).await? {
         return Ok(sso_message_response(
             "No project access.",
             DEFAULT_NO_PROJECT_MESSAGE,
@@ -7244,8 +7290,10 @@ async fn complete_global_sso_login(
         sign_in_again,
     };
     let device = extract_device_info(headers, None);
+    // A sign-in through the server's provider is an SSO sign-in (Node's `isGlobalLogin: false`):
+    // the SSO session lengths apply to it, and ending the sessions without SSO leaves it.
     let (session, access_token, mut cookies) =
-        issue_user_session(state, &user, true, headers, meta, device, Some(sign_in)).await?;
+        issue_user_session(state, &user, false, headers, meta, device, Some(sign_in)).await?;
     // As long as the server's lengths let an SSO sign-in last.
     let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
     let global_sso_token = JsonWebToken::sign_sso_token(
