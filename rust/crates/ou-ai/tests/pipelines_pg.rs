@@ -1049,7 +1049,8 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         1
     );
 
-    // AIAgent heartbeat updates lastAlive and connectionStatus.
+    // An AIAgent's heartbeat updates lastAlive alone: AIAgent:UpdateConnectionStatus marks it
+    // connected, and tells its owners.
     let beat_at = Utc::now();
     assert!(
         store
@@ -1066,12 +1067,10 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         .try_get::<Option<chrono::DateTime<Utc>>, _>("lastAlive")?
         .is_some());
     assert_eq!(
-        agent_row
-            .try_get::<Option<String>, _>("connectionStatus")?
-            .as_deref(),
-        Some("connected")
+        agent_row.try_get::<Option<String>, _>("connectionStatus")?,
+        None
     );
-    assert_eq!(agent_row.try_get::<i32, _>("version")?, 2);
+    assert_eq!(agent_row.try_get::<i32, _>("version")?, 1);
 
     Ok(())
 }
@@ -1904,6 +1903,9 @@ async fn pg_a_run_ends_once_and_a_passing_failure_is_tried_again_while_nothing_w
 #[tokio::test]
 async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let project_id = seed_project(&pool).await?;
     let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
     let case_id = seed_security_case(&pool, project_id).await?;
@@ -2009,9 +2011,15 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         AutoRemediationSuggestionRecord::new(rem_id.clone(), project_id.to_string(), "Suggested");
     seeded_sug.incident_id = Some(incident_id.to_string());
     seeded_sug.suggestion_type = "CommandPlan".to_string();
-    seeded_sug.command_plan = Some(json!({
-        "commands": [{"sequence": 1, "command": "kubectl rollout restart deploy/api"}]
-    }));
+    seeded_sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl rollout restart deployment/api -n shop",
+        "policyVerdict": "RequiresApproval"
+    }]}));
     pg_store.create_remediation_suggestion(seeded_sug).await?;
 
     let (st, rem_resp) = send_json(

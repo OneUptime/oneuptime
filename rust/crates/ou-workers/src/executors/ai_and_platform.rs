@@ -2,12 +2,12 @@
 //! InstanceHealth, ServerAlerts, Maintenance (HardDelete), Platform, Workflow,
 //! Runbook, Runner, Certificates, and Integrations (13 domains, 68 core jobs).
 //!
-//! The `run_on_startup` jobs in these domains (`CoreSSL:EnsurePrimaryHostCertificate`,
-//! `CredentialsAtRest:EncryptInPlace`, `PresentedKeys:ProtectAtRest`,
-//! `ShownImages:RecordMissedDuringUpgrade`) execute purely against local
-//! Postgres/env with zero outbound internet calls and finish in milliseconds on
-//! an empty baseline database. `InstanceUpdate:CheckForNewVersion` also runs on
-//! startup, as Node's did: it asks GitHub (`LATEST_RELEASE_CHECK_URL`,
+//! The `run_on_startup` jobs in these domains (`CredentialsAtRest:EncryptInPlace`,
+//! `PresentedKeys:ProtectAtRest`, `ShownImages:RecordMissedDuringUpgrade`) execute purely
+//! against local Postgres/env with zero outbound internet calls and finish in milliseconds
+//! on an empty baseline database. (`CoreSSL:EnsurePrimaryHostCertificate`, which orders
+//! `HOST`'s certificate, is `ou_domain_core`'s.) `InstanceUpdate:CheckForNewVersion` also runs
+//! on startup, as Node's did: it asks GitHub (`LATEST_RELEASE_CHECK_URL`,
 //! `SECURITY_ADVISORIES_CHECK_URL`) at most once in 12 hours, and not within 60
 //! minutes of any try, unless `DISABLE_UPDATE_CHECK` is set (see
 //! [`crate::update_check`]).
@@ -17,12 +17,14 @@ use crate::catalog::{
 };
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::ai_agent_status;
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs;
 use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::workspace_summaries;
 use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -36,16 +38,12 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const AGENT_OFFLINE_MINUTES: i64 = 3;
 const AI_AGENT_BRIDGE_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
 const RUNBOOK_MAX_TIMEOUT_EXECUTIONS_PER_RUN: i64 = 100;
 const RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES: i64 = 10;
-const AUTO_REM_UNLINKED_GRACE_MINUTES: i64 = 5;
-const AUTO_REM_STRANDED_MINUTES: i64 = 30;
-const DEFAULT_VERIFICATION_WINDOW_MINUTES: i64 = 15;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
 const TOOL_IMPORT_REVIEW_EXPIRES_HOURS: i64 = 24;
@@ -121,7 +119,12 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 code_fix_queue::fail_orphaned_queued_runs(&self.deps, &ctx.deadline).await?
             }
             "AIAgent:UpdateConnectionStatus" => {
-                update_ai_agent_connection_status(&self.deps, &ctx.deadline).await?
+                let run =
+                    ai_agent_status::update_ai_agent_connection_status(&self.deps, &ctx.deadline)
+                        .await?;
+                // The Kubernetes and resource AI agents' bridges are swept offline here too.
+                let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
+                run.moved().saturating_add(swept)
             }
             // Revoking a token asks GitLab, through the repository's connection: it is
             // `ou_ai`'s (the minted tokens of `ou_code_host`), which the server registers over
@@ -159,7 +162,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 verify_fixes_in_production(&self.deps, &ctx.deadline).await?
             }
             "AI:EvaluateAdaptiveAutonomy" => {
-                platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the evaluator of OneUptime AI's rules and detectors (ou_ai::adaptive_autonomy), which this process did not register",
+                    spec.name
+                )));
             }
             // AI Insight: the scan reads what only `ou-ai` has (its redaction, its
             // detectors), so the app registers `ou_ai::insight_scan` for this job
@@ -170,11 +176,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 ));
             }
             // Auto-Remediation
-            "AutoRemediation:SettleStrandedSuggestions" => {
-                settle_stranded_remediations(&self.deps, &ctx.deadline).await?
-            }
-            "AutoRemediation:VerifyRemediations" => {
-                verify_remediations(&self.deps, &ctx.deadline).await?
+            // What a stranded fix's run left undone is read from its plan and said on its
+            // incident's or alert's feed: it is `ou_ai::auto_remediation::stranded`'s, which the
+            // server registers over this one.
+            "AutoRemediation:SettleStrandedSuggestions" | "AutoRemediation:VerifyRemediations" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the jobs over OneUptime AI's fixes (ou_ai::auto_remediation), which this process did not register",
+                    spec.name
+                )));
             }
             // Instance Health & Server Alerts
             "InstanceHealth:EvaluateInstanceCapacity" => {
@@ -250,10 +259,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
                 run.moved().saturating_add(swept)
             }
-            // Certificates (includes run_on_startup CoreSSL:EnsurePrimaryHostCertificate)
-            "CoreSSL:EnsurePrimaryHostCertificate" => {
-                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
-            }
+            // Certificates
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
             }
@@ -266,8 +272,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             "ToolImport:RunToolImport" => run_tool_import(&self.deps, ctx).await?,
             "WorkspaceNotificationSummary:SendSummary" => {
-                platform_jobs::send_workspace_notification_summaries(&self.deps, &ctx.deadline)
-                    .await?
+                workspace_summaries::send_workspace_summaries(&self.deps, &ctx.deadline).await?
             }
             "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
                 platform_jobs::delete_transcripts_of_removed_video_sign_ins(
@@ -296,7 +301,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::poll_telegram_updates(&self.deps, &ctx.deadline).await?
             }
             "WorkspaceUserGroup:SyncUserGroups" => {
-                platform_jobs::sync_workspace_user_groups(&self.deps, &ctx.deadline).await?
+                super::workspace_user_groups::sync_workspace_user_groups(&self.deps, &ctx.deadline)
+                    .await?
             }
             _ => {
                 return Err(HandlerError::Failed(format!(
@@ -367,67 +373,6 @@ async fn sweep_stale_bridge_ai_agents(
         .saturating_add(res_res.rows_affected()))
 }
 
-/// Marks `AIAgent` rows offline when `lastAlive` is older than 3 minutes (and back online
-/// when fresh), and sweeps stale `KubernetesAiAgent` & `ResourceAiAgent` rows offline.
-async fn update_ai_agent_connection_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(AGENT_OFFLINE_MINUTES);
-    let offline_res = sqlx::query(
-        r#"UPDATE "AIAgent"
-           SET "connectionStatus" = 'disconnected',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgent"
-               WHERE "deletedAt" IS NULL
-                 AND ("connectionStatus" IS NULL OR "connectionStatus" <> 'disconnected')
-                 AND ("lastAlive" IS NULL OR "lastAlive" <= $2)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let online_res = sqlx::query(
-        r#"UPDATE "AIAgent"
-           SET "connectionStatus" = 'connected',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgent"
-               WHERE "deletedAt" IS NULL
-                 AND ("connectionStatus" IS NULL OR "connectionStatus" <> 'connected')
-                 AND "lastAlive" > $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let bridge_res = sweep_stale_bridge_ai_agents(&deps.pool, now).await?;
-
-    Ok(offline_res
-        .rows_affected()
-        .saturating_add(online_res.rows_affected())
-        .saturating_add(bridge_res))
-}
-
 /// `AIAgent:FindPullRequestsToReviewInProduction`: inspects open PRs awaiting review scheduling.
 async fn find_pull_requests_to_review_in_production(
     deps: &ExecutorDeps,
@@ -496,828 +441,6 @@ async fn verify_fixes_in_production(
     .await
     .map_err(failed)?;
     Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-fn command_plan_has_executed_commands(plan: Option<&Value>) -> bool {
-    let Some(plan) = plan else {
-        return false;
-    };
-    if plan
-        .get("executionStatus")
-        .and_then(Value::as_str)
-        .is_some_and(|s| matches!(s, "Running" | "Completed" | "Failed"))
-    {
-        return true;
-    }
-    plan.get("commands")
-        .and_then(Value::as_array)
-        .is_some_and(|cmds| {
-            cmds.iter().any(|c| {
-                c.get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !matches!(s, "Pending" | "Proposed" | ""))
-                    || c.get("runnerJobId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                    || c.get("executedAt").and_then(Value::as_str).is_some()
-            })
-        })
-}
-
-fn mcp_plan_has_sent_calls(plan: Option<&Value>) -> bool {
-    let Some(plan) = plan else {
-        return false;
-    };
-    let calls = plan
-        .get("calls")
-        .or_else(|| plan.get("toolCalls"))
-        .and_then(Value::as_array);
-    calls.is_some_and(|arr| {
-        arr.iter().any(|c| {
-            c.get("status").and_then(Value::as_str).is_some_and(|s| {
-                matches!(s, "Sent" | "Running" | "Succeeded" | "Completed" | "Failed")
-            }) || c.get("calledAt").and_then(Value::as_str).is_some()
-                || c.get("completedAt").and_then(Value::as_str).is_some()
-        })
-    })
-}
-
-/// Settles stranded `AutoRemediationSuggestion` rows stuck in `'Planning'`:
-/// - `CommandPlan` with already-executed commands or `McpToolCalls` with already-sent calls
-///   are settled to `'AutoExecuted'` with a pending verification window (never discarded).
-/// - All other stranded `'Planning'` rows are moved to `'NoneApplicable'`
-///   (matching Node's `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
-async fn settle_stranded_remediations(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let grace_cutoff = now - ChronoDuration::minutes(AUTO_REM_UNLINKED_GRACE_MINUTES);
-    let stale_cutoff = now - ChronoDuration::minutes(AUTO_REM_STRANDED_MINUTES);
-
-    let stranded = sqlx::query(
-        r#"SELECT s."_id", s."suggestionType", s."commandPlan", s."mcpToolCallPlan",
-                  s."verificationWindowMinutes"
-           FROM "AutoRemediationSuggestion" s
-           LEFT JOIN "AIRun" r
-             ON r."_id" = s."aiRunId" AND r."deletedAt" IS NULL
-           WHERE s."deletedAt" IS NULL
-             AND s."status" = 'Planning'
-             AND (
-                 (s."aiRunId" IS NULL AND s."createdAt" < $1)
-                 OR (s."aiRunId" IS NOT NULL AND r."_id" IS NULL AND s."updatedAt" < $1)
-                 OR r."status" IN ('Error', 'Cancelled', 'Stale', 'NoFixFound')
-                 OR (r."status" = 'Completed' AND r."completedAt" IS NOT NULL AND r."completedAt" < $1)
-                 OR (s."updatedAt" < $2 AND (r."status" IS NULL OR r."status" NOT IN ('Queued', 'Running', 'WaitingForApproval')))
-             )
-           ORDER BY s."_id" ASC
-           LIMIT $3"#,
-    )
-    .bind(grace_cutoff)
-    .bind(stale_cutoff)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut settled: u64 = 0;
-    for row in stranded {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let suggestion_type: Option<String> = row.try_get("suggestionType").map_err(failed)?;
-        let command_plan: Option<Value> = row.try_get("commandPlan").map_err(failed)?;
-        let mcp_plan: Option<Value> = row.try_get("mcpToolCallPlan").map_err(failed)?;
-        let window_mins: Option<i32> = row.try_get("verificationWindowMinutes").map_err(failed)?;
-
-        let interrupted_execution = match suggestion_type.as_deref() {
-            Some("CommandPlan") => command_plan_has_executed_commands(command_plan.as_ref()),
-            Some("McpToolCalls") => mcp_plan_has_sent_calls(mcp_plan.as_ref()),
-            _ => false,
-        };
-
-        let res = if interrupted_execution {
-            let mins = window_mins
-                .map(i64::from)
-                .unwrap_or(DEFAULT_VERIFICATION_WINDOW_MINUTES)
-                .max(1);
-            let verify_deadline = now + ChronoDuration::minutes(mins);
-            sqlx::query(
-                r#"UPDATE "AutoRemediationSuggestion"
-                   SET "status" = 'AutoExecuted',
-                       "verificationStatus" = 'Pending',
-                       "verificationDeadlineAt" = COALESCE("verificationDeadlineAt", $2),
-                       "rationaleMarkdown" = COALESCE(
-                           "rationaleMarkdown",
-                           'Auto-remediation was interrupted after executing actions; verification is pending.'
-                       ),
-                       "updatedAt" = $1,
-                       "version" = "version" + 1
-                   WHERE "_id" = $3
-                     AND "status" = 'Planning'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(now)
-            .bind(verify_deadline)
-            .bind(id)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?
-        } else {
-            sqlx::query(
-                r#"UPDATE "AutoRemediationSuggestion"
-                   SET "status" = 'NoneApplicable',
-                       "rationaleMarkdown" = COALESCE(
-                           "rationaleMarkdown",
-                           'Auto-remediation planning did not finish before timing out.'
-                       ),
-                       "updatedAt" = $1,
-                       "version" = "version" + 1
-                   WHERE "_id" = $2
-                     AND "status" = 'Planning'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(now)
-            .bind(id)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?
-        };
-        settled = settled.saturating_add(res.rows_affected());
-    }
-
-    Ok(settled)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RemediationVerificationVerdict {
-    status: &'static str,
-    note: String,
-    should_auto_resolve: bool,
-}
-
-fn command_plan_holds_until_deadline(plan: Option<&Value>) -> bool {
-    let Some(plan) = plan else {
-        return false;
-    };
-    plan.get("commands")
-        .and_then(Value::as_array)
-        .is_some_and(|cmds| {
-            cmds.iter().any(|c| {
-                let gitops = c.get("gitOps");
-                gitops
-                    .and_then(|g| g.get("reconcilesOnItsOwn"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                    && gitops
-                        .and_then(|g| g.get("putsBack"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-            })
-        })
-}
-
-fn command_plan_was_put_back(plan: Option<&Value>) -> bool {
-    let Some(plan) = plan else {
-        return false;
-    };
-    plan.get("commands")
-        .and_then(Value::as_array)
-        .is_some_and(|cmds| {
-            cmds.iter().any(|c| {
-                c.get("gitOps")
-                    .and_then(|g| g.get("wasPutBack"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            })
-        })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn post_remediation_verification_feed(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    ai_run_id: Option<Uuid>,
-    verdict_status: &str,
-    note: &str,
-    now: DateTime<Utc>,
-) {
-    let color = if verdict_status == "Verified" {
-        "#10b981"
-    } else {
-        "#ef4444"
-    };
-    let md = format!("**Auto-remediation verification ({verdict_status})**: {note}");
-    if let Some(inc_id) = incident_id {
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "IncidentFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
-                   "feedInfoInMarkdown", "incidentFeedEventType", "displayColor",
-                   "postedAt", "aiRunId"
-               )
-               VALUES ($1, $2, $2, 1, $3, $4, $5, 'AutoRemediationVerification', $6, $2, $7)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(now)
-        .bind(project_id)
-        .bind(inc_id)
-        .bind(&md)
-        .bind(color)
-        .bind(ai_run_id)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!(
-                %project_id,
-                incident_id = %inc_id,
-                error = %err,
-                "Failed to write AutoRemediationVerification entry to IncidentFeed"
-            );
-        }
-    } else if let Some(al_id) = alert_id {
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "AlertFeed" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId", "alertId",
-                   "feedInfoInMarkdown", "alertFeedEventType", "displayColor",
-                   "postedAt", "aiRunId"
-               )
-               VALUES ($1, $2, $2, 1, $3, $4, $5, 'AutoRemediationVerification', $6, $2, $7)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(now)
-        .bind(project_id)
-        .bind(al_id)
-        .bind(&md)
-        .bind(color)
-        .bind(ai_run_id)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!(
-                %project_id,
-                alert_id = %al_id,
-                error = %err,
-                "Failed to write AutoRemediationVerification entry to AlertFeed"
-            );
-        }
-    }
-}
-
-async fn system_resolve_remediated_subject(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    note: &str,
-    now: DateTime<Utc>,
-) -> Result<(), HandlerError> {
-    if let Some(inc_id) = incident_id {
-        let resolved_state_id: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "IncidentState"
-               WHERE "projectId" = $1
-                 AND "isResolvedState" = TRUE
-                 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(failed)?;
-        if let Some(state_id) = resolved_state_id {
-            sqlx::query(
-                r#"UPDATE "IncidentStateTimeline"
-                   SET "endsAt" = $2, "updatedAt" = $2
-                   WHERE "incidentId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-            )
-            .bind(inc_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-            sqlx::query(
-                r#"INSERT INTO "IncidentStateTimeline" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
-                       "incidentStateId", "rootCause", "startsAt",
-                       "shouldStatusPageSubscribersBeNotified", "isOwnerNotified",
-                       "subscriberNotificationStatus"
-                   )
-                   VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $2, TRUE, FALSE, 'Pending')"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(now)
-            .bind(project_id)
-            .bind(inc_id)
-            .bind(state_id)
-            .bind(note)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-            sqlx::query(
-                r#"UPDATE "Incident"
-                   SET "currentIncidentStateId" = $2,
-                       "updatedAt" = $3,
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(inc_id)
-            .bind(state_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-        }
-    } else if let Some(al_id) = alert_id {
-        let resolved_state_id: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "AlertState"
-               WHERE "projectId" = $1
-                 AND "isResolvedState" = TRUE
-                 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(failed)?;
-        if let Some(state_id) = resolved_state_id {
-            sqlx::query(
-                r#"UPDATE "AlertStateTimeline"
-                   SET "endsAt" = $2, "updatedAt" = $2
-                   WHERE "alertId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-            )
-            .bind(al_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-            sqlx::query(
-                r#"INSERT INTO "AlertStateTimeline" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId", "alertId",
-                       "alertStateId", "rootCause", "startsAt", "isOwnerNotified"
-                   )
-                   VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $2, FALSE)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(now)
-            .bind(project_id)
-            .bind(al_id)
-            .bind(state_id)
-            .bind(note)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-            sqlx::query(
-                r#"UPDATE "Alert"
-                   SET "currentAlertStateId" = $2,
-                       "updatedAt" = $3,
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(al_id)
-            .bind(state_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-        }
-    }
-    Ok(())
-}
-
-/// Evaluates pending `AutoRemediationSuggestion` verifications (`RemediationVerifier.ts`, `#14463` #7):
-/// - Restricts to `status IN ('Approved', 'AutoExecuted')` and `verificationStatus = 'Pending'`.
-/// - Checks execution status (RunbookExecution / CommandPlan / McpToolCalls) — fails immediately
-///   if execution failed/cancelled or overran deadline; skips if missing/empty.
-/// - Verifies recovery via subject resolved state or ALL linked monitors being operational
-///   (honoring GitOps `reconcilesOnItsOwn && putsBack` deadline hold).
-/// - Fails when monitors remain unhealthy at deadline; skips when there is nothing to verify
-///   at deadline. NEVER blindly marks `'Verified'` without a check.
-async fn verify_remediations(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let pending_rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "incidentId", "alertId", "aiRunId",
-                  "suggestionType", "runbookExecutionId", "commandPlan", "mcpToolCallPlan",
-                  "verificationDeadlineAt", "verificationWindowMinutes",
-                  COALESCE("autoResolveOnRecovery", FALSE) AS "autoResolveOnRecovery"
-           FROM "AutoRemediationSuggestion"
-           WHERE "deletedAt" IS NULL
-             AND "verificationStatus" = 'Pending'
-             AND "status" IN ('Approved', 'AutoExecuted')
-           ORDER BY "verificationDeadlineAt" ASC NULLS LAST, "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut settled: u64 = 0;
-
-    for row in pending_rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let incident_id: Option<Uuid> = row.try_get("incidentId").map_err(failed)?;
-        let alert_id: Option<Uuid> = row.try_get("alertId").map_err(failed)?;
-        let ai_run_id: Option<Uuid> = row.try_get("aiRunId").map_err(failed)?;
-        let suggestion_type: String = row
-            .try_get::<Option<String>, _>("suggestionType")
-            .map_err(failed)?
-            .unwrap_or_else(|| "Runbook".to_string());
-        let runbook_execution_id: Option<Uuid> =
-            row.try_get("runbookExecutionId").map_err(failed)?;
-        let command_plan: Option<Value> = row.try_get("commandPlan").map_err(failed)?;
-        let mcp_plan: Option<Value> = row.try_get("mcpToolCallPlan").map_err(failed)?;
-        let verify_deadline: Option<DateTime<Utc>> =
-            row.try_get("verificationDeadlineAt").map_err(failed)?;
-        let auto_resolve: bool = row.try_get("autoResolveOnRecovery").map_err(failed)?;
-        let deadline_passed = verify_deadline.is_some_and(|d| d <= now);
-
-        // 1. Check execution outcome by suggestionType.
-        let mut holds_until_deadline = false;
-        let exec_verdict: Option<RemediationVerificationVerdict> = match suggestion_type.as_str() {
-            "Runbook" => match runbook_execution_id {
-                None => Some(RemediationVerificationVerdict {
-                    status: "Skipped",
-                    note: "Verification skipped: no runbook execution is attached to this remediation."
-                        .to_string(),
-                    should_auto_resolve: false,
-                }),
-                Some(exec_id) => {
-                    let exec_status: Option<String> = sqlx::query_scalar(
-                        r#"SELECT "status" FROM "RunbookExecution"
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(exec_id)
-                    .fetch_optional(&deps.pool)
-                    .await
-                    .map_err(failed)?;
-                    match exec_status.as_deref() {
-                        None => Some(RemediationVerificationVerdict {
-                            status: "Skipped",
-                            note: "Verification skipped: runbook execution was not found."
-                                .to_string(),
-                            should_auto_resolve: false,
-                        }),
-                        Some("Failed" | "Cancelled") => Some(RemediationVerificationVerdict {
-                            status: "Failed",
-                            note: format!(
-                                "Verification failed: runbook execution ended with status {}.",
-                                exec_status.as_deref().unwrap_or("Failed")
-                            ),
-                            should_auto_resolve: false,
-                        }),
-                        Some("Completed") => None, // proceed to recovery checks
-                        Some(other) => {
-                            if deadline_passed {
-                                Some(RemediationVerificationVerdict {
-                                    status: "Failed",
-                                    note: format!(
-                                        "Verification failed: runbook execution was still {other} when the verification deadline elapsed."
-                                    ),
-                                    should_auto_resolve: false,
-                                })
-                            } else {
-                                continue; // still running within window
-                            }
-                        }
-                    }
-                }
-            },
-            "CommandPlan" => match command_plan.as_ref() {
-                None => Some(RemediationVerificationVerdict {
-                    status: "Skipped",
-                    note: "Verification skipped: command plan is missing.".to_string(),
-                    should_auto_resolve: false,
-                }),
-                Some(plan) => {
-                    holds_until_deadline = command_plan_holds_until_deadline(Some(plan));
-                    let exec_status = plan
-                        .get("executionStatus")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let any_cmd_failed = plan
-                        .get("commands")
-                        .and_then(Value::as_array)
-                        .is_some_and(|cmds| {
-                            cmds.iter().any(|c| {
-                                c.get("status")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|s| matches!(s, "Failed" | "TimedOut" | "Cancelled"))
-                            })
-                        });
-                    if exec_status == "Failed" || any_cmd_failed {
-                        Some(RemediationVerificationVerdict {
-                            status: "Failed",
-                            note: "Verification failed: one or more remediation commands failed."
-                                .to_string(),
-                            should_auto_resolve: false,
-                        })
-                    } else if exec_status == "Completed" {
-                        if deadline_passed && command_plan_was_put_back(Some(plan)) {
-                            Some(RemediationVerificationVerdict {
-                                status: "Failed",
-                                note: "Verification failed: GitOps reconciler reverted the remediation change."
-                                    .to_string(),
-                                should_auto_resolve: false,
-                            })
-                        } else {
-                            None // proceed to recovery checks
-                        }
-                    } else if deadline_passed {
-                        Some(RemediationVerificationVerdict {
-                            status: "Failed",
-                            note: "Verification failed: command plan did not finish before the verification deadline."
-                                .to_string(),
-                            should_auto_resolve: false,
-                        })
-                    } else {
-                        continue; // wait inside window
-                    }
-                }
-            },
-            "McpToolCalls" => {
-                let calls = mcp_plan
-                    .as_ref()
-                    .and_then(|p| p.get("calls").or_else(|| p.get("toolCalls")))
-                    .and_then(Value::as_array);
-                let Some(calls) = calls.filter(|c| !c.is_empty()) else {
-                    let v = RemediationVerificationVerdict {
-                        status: "Skipped",
-                        note: "Verification skipped: MCP tool call plan is empty.".to_string(),
-                        should_auto_resolve: false,
-                    };
-                    if settle_verification_verdict(
-                        &deps.pool,
-                        id,
-                        project_id,
-                        incident_id,
-                        alert_id,
-                        ai_run_id,
-                        &v,
-                        now,
-                    )
-                    .await?
-                    {
-                        settled = settled.saturating_add(1);
-                    }
-                    continue;
-                };
-                let any_failed = calls.iter().any(|c| {
-                    c.get("status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| matches!(s, "Failed" | "Error"))
-                });
-                let any_in_flight = calls.iter().any(|c| {
-                    c.get("status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| matches!(s, "Pending" | "Proposed" | "Running" | "Sent"))
-                });
-                let sent_count = calls
-                    .iter()
-                    .filter(|c| {
-                        c.get("status").and_then(Value::as_str).is_some_and(|s| {
-                            matches!(s, "Succeeded" | "Completed" | "Failed" | "Error" | "Sent")
-                        })
-                    })
-                    .count();
-                if any_failed {
-                    Some(RemediationVerificationVerdict {
-                        status: "Failed",
-                        note: "Verification failed: an MCP remediation tool call failed."
-                            .to_string(),
-                        should_auto_resolve: false,
-                    })
-                } else if any_in_flight {
-                    if deadline_passed {
-                        Some(RemediationVerificationVerdict {
-                            status: "Failed",
-                            note: "Verification failed: MCP tool calls did not finish before the verification deadline."
-                                .to_string(),
-                            should_auto_resolve: false,
-                        })
-                    } else {
-                        continue;
-                    }
-                } else if sent_count == 0 {
-                    Some(RemediationVerificationVerdict {
-                        status: "Skipped",
-                        note: "Verification skipped: no MCP tool calls were sent.".to_string(),
-                        should_auto_resolve: false,
-                    })
-                } else {
-                    None
-                }
-            }
-            _ => Some(RemediationVerificationVerdict {
-                status: "Skipped",
-                note: format!("Verification skipped: unsupported suggestion type {suggestion_type}."),
-                should_auto_resolve: false,
-            }),
-        };
-
-        let verdict = if let Some(v) = exec_verdict {
-            v
-        } else {
-            // 2. Check if subject is already resolved.
-            let subject_resolved = if let Some(inc_id) = incident_id {
-                sqlx::query_scalar::<_, bool>(
-                    r#"SELECT COALESCE(s."isResolvedState", FALSE)
-                       FROM "Incident" i
-                       LEFT JOIN "IncidentState" s
-                         ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
-                       WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
-                )
-                .bind(inc_id)
-                .fetch_optional(&deps.pool)
-                .await
-                .map_err(failed)?
-                .unwrap_or(false)
-            } else if let Some(al_id) = alert_id {
-                sqlx::query_scalar::<_, bool>(
-                    r#"SELECT COALESCE(s."isResolvedState", FALSE)
-                       FROM "Alert" a
-                       LEFT JOIN "AlertState" s
-                         ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
-                       WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
-                )
-                .bind(al_id)
-                .fetch_optional(&deps.pool)
-                .await
-                .map_err(failed)?
-                .unwrap_or(false)
-            } else {
-                false
-            };
-
-            if subject_resolved {
-                RemediationVerificationVerdict {
-                    status: "Verified",
-                    note: "Verified: the incident or alert has been resolved.".to_string(),
-                    should_auto_resolve: false,
-                }
-            } else {
-                // 3. Check linked monitors operational state.
-                let monitor_states: Vec<bool> = if let Some(inc_id) = incident_id {
-                    sqlx::query_scalar(
-                        r#"SELECT COALESCE(ms."isOperationalState", FALSE)
-                           FROM "IncidentMonitor" im
-                           INNER JOIN "Monitor" m
-                             ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
-                           LEFT JOIN "MonitorStatus" ms
-                             ON ms."_id" = m."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-                           WHERE im."incidentId" = $1"#,
-                    )
-                    .bind(inc_id)
-                    .fetch_all(&deps.pool)
-                    .await
-                    .map_err(failed)?
-                } else if let Some(al_id) = alert_id {
-                    sqlx::query_scalar(
-                        r#"SELECT COALESCE(ms."isOperationalState", FALSE)
-                           FROM "Alert" a
-                           INNER JOIN "Monitor" m
-                             ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
-                           LEFT JOIN "MonitorStatus" ms
-                             ON ms."_id" = m."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-                           WHERE a."_id" = $1 AND a."deletedAt" IS NULL AND a."monitorId" IS NOT NULL"#,
-                    )
-                    .bind(al_id)
-                    .fetch_all(&deps.pool)
-                    .await
-                    .map_err(failed)?
-                } else {
-                    Vec::new()
-                };
-
-                if monitor_states.is_empty() {
-                    if !deadline_passed {
-                        continue; // Wait until deadline in case subject resolves.
-                    }
-                    RemediationVerificationVerdict {
-                        status: "Skipped",
-                        note: "Verification skipped: no linked monitors or recovery signal were available to confirm the fix."
-                            .to_string(),
-                        should_auto_resolve: false,
-                    }
-                } else if monitor_states.iter().all(|&op| op) {
-                    if holds_until_deadline && !deadline_passed {
-                        continue; // Hold until deadline to catch GitOps reversion.
-                    }
-                    RemediationVerificationVerdict {
-                        status: "Verified",
-                        note: "Verified: all affected monitors are operational.".to_string(),
-                        should_auto_resolve: auto_resolve,
-                    }
-                } else if deadline_passed {
-                    RemediationVerificationVerdict {
-                        status: "Failed",
-                        note: "Verification failed: affected monitors are still unhealthy after the verification window."
-                            .to_string(),
-                        should_auto_resolve: false,
-                    }
-                } else {
-                    continue; // Still unhealthy inside window; keep checking.
-                }
-            }
-        };
-
-        if settle_verification_verdict(
-            &deps.pool,
-            id,
-            project_id,
-            incident_id,
-            alert_id,
-            ai_run_id,
-            &verdict,
-            now,
-        )
-        .await?
-        {
-            settled = settled.saturating_add(1);
-        }
-    }
-
-    Ok(settled)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn settle_verification_verdict(
-    pool: &sqlx::PgPool,
-    suggestion_id: Uuid,
-    project_id: Uuid,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    ai_run_id: Option<Uuid>,
-    verdict: &RemediationVerificationVerdict,
-    now: DateTime<Utc>,
-) -> Result<bool, HandlerError> {
-    let clipped_note: String = verdict.note.chars().take(500).collect();
-    let res = sqlx::query(
-        r#"UPDATE "AutoRemediationSuggestion"
-           SET "verificationStatus" = $2,
-               "verificationCompletedAt" = $3,
-               "verificationNote" = $4,
-               "updatedAt" = $3,
-               "version" = "version" + 1
-           WHERE "_id" = $1
-             AND "verificationStatus" = 'Pending'
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(suggestion_id)
-    .bind(verdict.status)
-    .bind(now)
-    .bind(&clipped_note)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    if res.rows_affected() == 0 {
-        return Ok(false);
-    }
-
-    if verdict.status != "Skipped" {
-        post_remediation_verification_feed(
-            pool,
-            project_id,
-            incident_id,
-            alert_id,
-            ai_run_id,
-            verdict.status,
-            &clipped_note,
-            now,
-        )
-        .await;
-    }
-
-    if verdict.status == "Verified" && verdict.should_auto_resolve {
-        system_resolve_remediated_subject(
-            pool,
-            project_id,
-            incident_id,
-            alert_id,
-            &clipped_note,
-            now,
-        )
-        .await?;
-    }
-
-    Ok(true)
 }
 
 async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {
@@ -2861,260 +1984,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pg_verify_remediations_checks_execution_and_monitors_never_blindly_verifies(
-    ) -> TestResult {
-        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-        let deps = test_deps(&pool);
-        let now = Utc::now();
-        let project_id = insert_project(&pool, "VerifyRem", true, true).await?;
-
-        let open_state: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState", "isResolvedState")
-               VALUES (1, $1, 'Created', 'created', '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-        let resolved_state: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState", "isResolvedState")
-               VALUES (1, $1, 'Resolved', 'resolved', '#10b981', 3, FALSE, TRUE) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-
-        let down_status: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
-               VALUES (1, $1, 'Offline', 'offline', '#ef4444', FALSE, 2) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-        let up_status: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
-               VALUES (1, $1, 'Operational', 'operational', '#10b981', TRUE, 1) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-
-        let sev_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
-               VALUES (1, $1, 'Sev1', 'sev1', '#ef4444', 1) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-
-        let runbook_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isEnabled")
-               VALUES (1, $1, 'Restart API', 'restart-api', TRUE) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-
-        // Case A: Monitor still unhealthy past deadline -> MUST be Failed (never Verified!)
-        let mon_down: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
-               VALUES (1, $1, 'API Down', 'api-down', 'API', $2) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(down_status)
-        .fetch_one(&pool)
-        .await?;
-        let inc_down: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
-               VALUES (1, $1, 'Outage A', 'outage-a', $2, $3) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(open_state)
-        .bind(sev_id)
-        .fetch_one(&pool)
-        .await?;
-        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-            .bind(inc_down)
-            .bind(mon_down)
-            .execute(&pool)
-            .await?;
-        let exec_ok_a: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "RunbookExecution" (version, "projectId", "runbookId", "runbookNameSnapshot", status, "triggerType")
-               VALUES (1, $1, $2, 'Restart API', 'Completed', 'Manual') RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(runbook_id)
-        .fetch_one(&pool)
-        .await?;
-        let sug_down: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   version, "projectId", "incidentId", status, "executionMode", "suggestionType",
-                   "runbookExecutionId", "verificationStatus", "verificationDeadlineAt",
-                   "autoResolveOnRecovery"
-               )
-               VALUES (1, $1, $2, 'Approved', 'Suggest', 'Runbook', $3, 'Pending', $4, TRUE)
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(inc_down)
-        .bind(exec_ok_a)
-        .bind(now - ChronoDuration::minutes(5))
-        .fetch_one(&pool)
-        .await?;
-
-        // Case B: Monitor operational + Completed runbook + autoResolveOnRecovery -> Verified + Resolved!
-        let mon_up: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
-               VALUES (1, $1, 'API Up', 'api-up', 'API', $2) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(up_status)
-        .fetch_one(&pool)
-        .await?;
-        let inc_up: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
-               VALUES (1, $1, 'Outage B', 'outage-b', $2, $3) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(open_state)
-        .bind(sev_id)
-        .fetch_one(&pool)
-        .await?;
-        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-            .bind(inc_up)
-            .bind(mon_up)
-            .execute(&pool)
-            .await?;
-        let exec_ok_b: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "RunbookExecution" (version, "projectId", "runbookId", "runbookNameSnapshot", status, "triggerType")
-               VALUES (1, $1, $2, 'Restart API', 'Completed', 'Manual') RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(runbook_id)
-        .fetch_one(&pool)
-        .await?;
-        let sug_up: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   version, "projectId", "incidentId", status, "executionMode", "suggestionType",
-                   "runbookExecutionId", "verificationStatus", "verificationDeadlineAt",
-                   "autoResolveOnRecovery"
-               )
-               VALUES (1, $1, $2, 'AutoExecuted', 'FullAuto', 'Runbook', $3, 'Pending', $4, TRUE)
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(inc_up)
-        .bind(exec_ok_b)
-        .bind(now + ChronoDuration::minutes(10))
-        .fetch_one(&pool)
-        .await?;
-
-        // Case C: No linked monitors past deadline -> Skipped (never blindly Verified!)
-        let inc_no_mon: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
-               VALUES (1, $1, 'Outage C', 'outage-c', $2, $3) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(open_state)
-        .bind(sev_id)
-        .fetch_one(&pool)
-        .await?;
-        let sug_nomon: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   version, "projectId", "incidentId", status, "executionMode", "suggestionType",
-                   "runbookExecutionId", "verificationStatus", "verificationDeadlineAt"
-               )
-               VALUES (1, $1, $2, 'Approved', 'Suggest', 'Runbook', $3, 'Pending', $4)
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(inc_no_mon)
-        .bind(exec_ok_b)
-        .bind(now - ChronoDuration::minutes(5))
-        .fetch_one(&pool)
-        .await?;
-
-        // Case D: Runbook Failed before deadline -> Failed immediately!
-        let exec_fail: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "RunbookExecution" (version, "projectId", "runbookId", "runbookNameSnapshot", status, "triggerType")
-               VALUES (1, $1, $2, 'Restart API', 'Failed', 'Manual') RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(runbook_id)
-        .fetch_one(&pool)
-        .await?;
-        let sug_fail: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   version, "projectId", "incidentId", status, "executionMode", "suggestionType",
-                   "runbookExecutionId", "verificationStatus", "verificationDeadlineAt"
-               )
-               VALUES (1, $1, $2, 'Approved', 'Suggest', 'Runbook', $3, 'Pending', $4)
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(inc_down)
-        .bind(exec_fail)
-        .bind(now + ChronoDuration::minutes(15))
-        .fetch_one(&pool)
-        .await?;
-
-        run_spec(&deps, "AutoRemediation:VerifyRemediations").await?;
-
-        let status_a: String = sqlx::query_scalar(
-            r#"SELECT "verificationStatus" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-        )
-        .bind(sug_down)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(status_a, "Failed");
-        let inc_down_state: Uuid = sqlx::query_scalar(
-            r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#,
-        )
-        .bind(inc_down)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(
-            inc_down_state, open_state,
-            "failed verification must NOT resolve incident"
-        );
-
-        let status_b: String = sqlx::query_scalar(
-            r#"SELECT "verificationStatus" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-        )
-        .bind(sug_up)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(status_b, "Verified");
-        let inc_up_state: Uuid = sqlx::query_scalar(
-            r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#,
-        )
-        .bind(inc_up)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(
-            inc_up_state, resolved_state,
-            "verified remediation with autoResolveOnRecovery should resolve incident"
-        );
-
-        let status_c: String = sqlx::query_scalar(
-            r#"SELECT "verificationStatus" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-        )
-        .bind(sug_nomon)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(status_c, "Skipped");
-
-        let status_d: String = sqlx::query_scalar(
-            r#"SELECT "verificationStatus" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-        )
-        .bind(sug_fail)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(status_d, "Failed");
-
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn pg_tokens_tool_import_bridge_agents_and_stranded_command_plan_parity() -> TestResult {
         let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let deps = test_deps(&pool);
@@ -3252,32 +2121,6 @@ mod tests {
             .await?,
             "disconnected"
         );
-
-        // 4. Stranded Planning CommandPlan with executed command settles to AutoExecuted + Pending verification.
-        let stranded_exec: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   version, "projectId", status, "executionMode", "suggestionType",
-                   "commandPlan", "createdAt", "updatedAt"
-               )
-               VALUES (
-                   1, $1, 'Planning', 'FullAuto', 'CommandPlan',
-                   '{"executionStatus":"Running","commands":[{"sequence":1,"command":"kubectl rollout restart deploy/api","status":"Running"}]}'::jsonb,
-                   $2, $2
-               ) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(now - ChronoDuration::minutes(40))
-        .fetch_one(&pool)
-        .await?;
-        run_spec(&deps, "AutoRemediation:SettleStrandedSuggestions").await?;
-        let (s_status, s_verify): (String, Option<String>) = sqlx::query_as(
-            r#"SELECT status, "verificationStatus" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-        )
-        .bind(stranded_exec)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(s_status, "AutoExecuted");
-        assert_eq!(s_verify.as_deref(), Some("Pending"));
 
         Ok(())
     }

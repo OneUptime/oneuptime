@@ -1632,6 +1632,10 @@ pub struct MicrosoftTeamsClient {
     pub cloud: MicrosoftTeamsCloud,
     /// Optional Entra ID sign-in origin override for local mock tests.
     pub sign_in_origin_override: Option<String>,
+    /// Optional Microsoft Graph origin override for local mock tests: where the
+    /// Graph calls that read it ([`Self::graph_origin`]) go. A token is still
+    /// asked for the cloud's own Graph.
+    pub graph_origin_override: Option<String>,
     /// When `true` (default in production), enforces strict `serviceUrl` & webhook host allowlists.
     pub enforce_microsoft_hosts: bool,
     /// Maximum retries on HTTP 429 (`Retry-After`), 408/425/5xx, or transient transport errors.
@@ -1656,6 +1660,7 @@ impl MicrosoftTeamsClient {
         Self {
             cloud,
             sign_in_origin_override: None,
+            graph_origin_override: None,
             enforce_microsoft_hosts,
             retry_max_attempts: DEFAULT_TEAMS_RETRY_MAX_ATTEMPTS,
             retry_base_delay: DEFAULT_TEAMS_RETRY_BASE_DELAY,
@@ -1664,6 +1669,32 @@ impl MicrosoftTeamsClient {
             token_cache: Arc::new(Mutex::new(HashMap::new())),
             token_refresh_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// The Microsoft Graph origin calls go to: the cloud's, unless a test
+    /// overrides it.
+    pub fn graph_origin(&self) -> &str {
+        self.graph_origin_override
+            .as_deref()
+            .unwrap_or(self.cloud.hosts().graph_origin)
+            .trim_end_matches('/')
+    }
+
+    /// The Entra ID sign-in origin token requests go to: the cloud's, unless
+    /// a test overrides it.
+    pub fn sign_in_origin(&self) -> &str {
+        self.sign_in_origin_override
+            .as_deref()
+            .unwrap_or(self.cloud.hosts().sign_in_origin)
+            .trim_end_matches('/')
+    }
+
+    /// Where a proactive send or a roster read goes for a team: the stored
+    /// `serviceUrl` (any URL when host enforcement is off, for local mocks),
+    /// else the cloud's default. With enforcement on, a stored URL that is not
+    /// a Teams host is refused.
+    pub fn service_url_of(&self, stored_url: Option<&str>) -> Result<String, TeamsError> {
+        self.resolve_service_url(stored_url)
     }
 
     fn cached_valid_token(&self, cache_key: &str) -> Option<String> {
@@ -1833,25 +1864,44 @@ impl MicrosoftTeamsClient {
             .await
     }
 
+    /// Posts an Adaptive Card built elsewhere as the bot's message in a channel or a chat, with
+    /// `summary` as what its notification says (`sendAdaptiveCardToChannel`): its activity.
+    /// `service_url` is one [`Self::service_url_of`] resolved.
+    pub async fn send_card(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        card: &Value,
+        summary: Option<&str>,
+    ) -> Result<String, TeamsError> {
+        self.post_activity_once(service_url, conversation_id, bot_token, card, summary)
+            .await
+    }
+
     async fn post_activity_once(
         &self,
         service_url: &str,
         conversation_id: &str,
         bot_token: &str,
         card: &Value,
+        summary: Option<&str>,
     ) -> Result<String, TeamsError> {
         let url = format!(
             "{}/v3/conversations/{}/activities",
             service_url.trim_end_matches('/'),
             conversation_id.trim()
         );
-        let activity = json!({
+        let mut activity = json!({
             "type": "message",
             "attachments": [{
                 "contentType": "application/vnd.microsoft.card.adaptive",
                 "content": card
             }]
         });
+        if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
+            activity["summary"] = json!(summary);
+        }
         let mut attempt = 0usize;
         let resp = loop {
             match self
@@ -1973,6 +2023,7 @@ impl MicrosoftTeamsClient {
             send.conversation_id,
             send.bot_token,
             card,
+            None,
         )
         .await
     }

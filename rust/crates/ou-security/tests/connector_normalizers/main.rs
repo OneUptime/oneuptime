@@ -2,7 +2,11 @@
 //! (`packages/Common/Tests/Utils/SecurityEvent/Connectors`): the same records, and what Node made
 //! of them.
 
+mod aws_security_hub;
+mod cloudflare;
 mod crowdstrike_falcon;
+mod google_workspace;
 mod microsoft;
 mod okta;
+mod splunk_and_elastic;
 mod support;

@@ -18,17 +18,19 @@ use crate::policy_runs::page_again::{
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
-    run_refresh_handoff_time, run_tell_layer_changes, run_weekly_readiness_digest,
+    run_refresh_handoff_time, run_tell_layer_changes,
     BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
-    TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
+    TELL_LAYER_CHANGES,
 };
 use crate::policy_runs::severity_rule_backfill::run_backfill_notification_rules_for_new_severities;
 use crate::policy_runs::shift_reminders::{run_shift_reminder_sweep, ShiftReminderDeps};
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
+use crate::policy_runs::undelivered_level::UndeliveredLevels;
 use crate::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
+use crate::readiness::digest::{run_weekly_readiness_digest, DigestDeps, WEEKLY_READINESS_DIGEST};
 use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
@@ -137,7 +139,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
-    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let secret = deps.env.encryption_secret_or_default();
     let previous = deps.env.previous_encryption_secret();
     let twilio_vars: Vec<(String, String)> = [
         "GLOBAL_TWILIO_ACCOUNT_SID",
@@ -187,7 +189,7 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
 /// tokens the message is edited with.
 fn run_message_config_of(deps: &ExecutorDeps) -> RunMessageConfig {
     RunMessageConfig {
-        encryption_secret: deps.env.encryption_secret().unwrap_or_default(),
+        encryption_secret: deps.env.encryption_secret_or_default(),
         previous_encryption_secret: deps.env.previous_encryption_secret(),
         ..RunMessageConfig::default()
     }
@@ -211,7 +213,7 @@ fn build_worker_paging_runtime(
     Arc<dyn NotificationDispatcher>,
     RunMessageConfig,
 ) {
-    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let secret = deps.env.encryption_secret_or_default();
     let previous = deps.env.previous_encryption_secret();
     let dispatcher = build_live_dispatcher(deps);
     let oncall_store: Arc<dyn OnCallStore> = Arc::new(
@@ -222,6 +224,19 @@ fn build_worker_paging_runtime(
         oncall_store,
         Arc::new(dispatcher),
         run_message_config_of(deps),
+    )
+}
+
+/// What moves a run on from a level whose every page was reported undelivered, paging as the
+/// worker's jobs page.
+pub fn undelivered_levels(deps: &ExecutorDeps) -> UndeliveredLevels {
+    let (oncall_store, dispatcher, run_messages) = build_worker_paging_runtime(deps);
+    UndeliveredLevels::new(
+        deps.pool.clone(),
+        Arc::clone(&deps.cache),
+        oncall_store,
+        dispatcher,
+        run_messages,
     )
 }
 
@@ -479,7 +494,7 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
         let now = Utc::now();
         let lease_until = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_LEASE_MINUTES);
         let dispatcher = build_live_dispatcher(&self.deps);
-        let secret = self.deps.env.encryption_secret().unwrap_or_default();
+        let secret = self.deps.env.encryption_secret_or_default();
         let previous = self.deps.env.previous_encryption_secret();
 
         let claimed = sqlx::query(
@@ -724,6 +739,7 @@ impl DomainJobExecutor for RefreshHandoffTime {
             public_base_url: &public_base_url,
             locks: &locks,
             channels: &PolicyChannels::from_executor_deps(&self.deps),
+            user_groups: self.deps.workspace_user_groups.as_ref(),
         };
         let count = run_refresh_handoff_time(&handoff, Utc::now(), &has_passed)
             .await
@@ -801,6 +817,7 @@ impl DomainJobExecutor for TellLayerChanges {
             public_base_url: &public_base_url,
             locks: &locks,
             channels: &PolicyChannels::from_executor_deps(&self.deps),
+            user_groups: self.deps.workspace_user_groups.as_ref(),
         };
         let count = run_tell_layer_changes(&handoff, Utc::now(), &has_passed)
             .await
@@ -855,17 +872,18 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let mail = self.deps.effective_mail_service();
-        let deadline = ctx.deadline.clone();
-        let has_passed = move || deadline.has_passed();
-        let count = run_weekly_readiness_digest(
-            &self.deps.pool,
-            Some(&mail),
-            &self.deps.public_base_url(),
-            &has_passed,
-        )
-        .await
-        .map_err(failed)?;
+        let secret = self.deps.env.encryption_secret().unwrap_or_default();
+        let previous = self.deps.env.previous_encryption_secret();
+        let deps = DigestDeps {
+            pool: self.deps.pool.clone(),
+            store: Arc::new(PgOnCallStore::new(self.deps.pool.clone(), secret, previous)),
+            cache: Arc::clone(&self.deps.cache),
+            mail: self.deps.effective_mail_service(),
+            dashboard_url: DashboardUrl::from_env(&self.deps.env),
+        };
+        let count = run_weekly_readiness_digest(&deps, &ctx.deadline, Utc::now())
+            .await
+            .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!("{WEEKLY_READINESS_DIGEST}: sent {count} digest email(s)"),

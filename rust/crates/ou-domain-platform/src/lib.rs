@@ -20,8 +20,12 @@ pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod data_observability;
 pub mod data_security;
+pub mod detection_reads;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
+mod detection_rule_routes;
+pub mod drop_filter_impact;
+pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
@@ -44,7 +48,11 @@ pub mod public_dashboard;
 pub mod public_form;
 pub mod receiving_gaps;
 pub mod request_transport;
+pub mod rule_run;
 pub mod rule_run_permission;
+pub mod scrub_rule_helpers;
+pub mod scrub_rule_readers;
+pub mod security_arrivals;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
@@ -56,12 +64,21 @@ pub mod security_data_hooks;
 pub mod security_detection;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
+pub mod security_event_forward;
 pub mod security_event_rows;
+mod security_event_scope;
+mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_protected_entities;
+pub mod security_sensitive_files;
 pub mod security_signals;
+pub mod security_telemetry_scan;
+pub mod security_trusted_proxies;
+pub mod security_value_match;
 pub mod service_map_details;
+pub mod sigma_clickhouse;
+pub mod sigma_correlations;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod slo_feed;
@@ -76,6 +93,7 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -84,6 +102,7 @@ pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
 pub mod workspace_routes;
+pub mod workspace_user_group_routes;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -594,6 +613,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
         .merge(workspace_routes::routes())
+        .merge(workspace_user_group_routes::routes())
 }
 
 fn routes(

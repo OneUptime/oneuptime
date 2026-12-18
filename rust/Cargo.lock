@@ -2845,6 +2845,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -2854,6 +2855,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "rcgen",
+ "regex-automata",
  "rustls",
  "serde",
  "serde_json",
@@ -2903,6 +2905,7 @@ dependencies = [
  "ou-domain-platform",
  "ou-frontend-host",
  "ou-http-kit",
+ "ou-notifications",
  "ou-schema-ir",
  "ou-testkit",
  "parking_lot",
@@ -2997,6 +3000,7 @@ dependencies = [
 name = "ou-http-kit"
 version = "18.8.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3033,6 +3037,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-ical"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-tz",
+]
+
+[[package]]
 name = "ou-ingest"
 version = "18.8.0"
 dependencies = [
@@ -3056,8 +3068,10 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-monitor",
+ "ou-network-events",
  "ou-runtime",
  "ou-security",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -3239,6 +3253,7 @@ dependencies = [
  "parking_lot",
  "rand 0.8.8",
  "regex-automata",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
@@ -3294,6 +3309,7 @@ dependencies = [
 name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
+ "regex-automata",
  "serde_json",
 ]
 
@@ -3323,6 +3339,7 @@ dependencies = [
  "ou-markdown",
  "ou-schema-ir",
  "ou-security",
+ "ou-setup",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -3418,6 +3435,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "ou-log-redaction",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "parking_lot",
@@ -3608,6 +3626,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-http-kit",
+ "ou-network-events",
  "parking_lot",
  "percent-encoding",
  "reqwest",
@@ -3622,6 +3641,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -3629,6 +3649,7 @@ name = "ou-security-connectors"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3639,12 +3660,28 @@ dependencies = [
  "ou-security",
  "ou-security-connectors",
  "parking_lot",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "ou-security-rules"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-jobs",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3696,6 +3733,8 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-kubernetes",
+ "ou-model-hooks",
+ "ou-network-events",
  "ou-testkit",
  "ou-tz",
  "ou-workers",
@@ -3798,6 +3837,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-ical",
  "ou-jobs",
  "ou-kubernetes",
  "ou-log-redaction",

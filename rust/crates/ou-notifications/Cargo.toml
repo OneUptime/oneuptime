@@ -26,6 +26,7 @@ ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-markdown.workspace = true
 ou-security.workspace = true
+ou-setup.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
@@ -51,7 +52,7 @@ uuid.workspace = true
 # Node's words for a TWILIO_CA_BUNDLE file that cannot be read: an errno,
 # which only Unix has.
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 hmac.workspace = true

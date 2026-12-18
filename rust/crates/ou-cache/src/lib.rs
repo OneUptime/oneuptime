@@ -25,6 +25,7 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+pub mod generations;
 pub mod redis_semaphore;
 pub mod renewable_lock;
 
@@ -950,6 +951,29 @@ impl ValkeyCacheBackend {
         Ok(u64::try_from(removed).unwrap_or(0))
     }
 
+    /// Adds `by` to `field` of the hash at `key`, and the hash to expire
+    /// `ttl` after (`HINCRBY` then `EXPIRE`, at once): the field's count now.
+    pub async fn hash_increment_with_expiry(
+        &self,
+        key: &str,
+        field: &str,
+        by: i64,
+        ttl: Duration,
+    ) -> Result<i64, CacheError> {
+        Ok(self
+            .client
+            .eval(
+                HINCRBY_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![
+                    field.to_string(),
+                    by.to_string(),
+                    ttl.as_secs().max(1).to_string(),
+                ],
+            )
+            .await?)
+    }
+
     /// Pushes `value` to the front of the list at `key`, keeps its first
     /// `keep` items, and the list to expire `ttl` after (`LPUSH`, `LTRIM`
     /// and `EXPIRE`, at once).
@@ -1042,6 +1066,11 @@ const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
 const HSET_EXPIRE_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1";
+
+/// `HINCRBY KEYS[1] ARGV[1] ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
+const HINCRBY_EXPIRE_LUA: &str = "local count = redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return count";
 
 /// `LPUSH KEYS[1] ARGV[1]`, `LTRIM KEYS[1] 0 ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
 const LPUSH_TRIM_EXPIRE_LUA: &str = "redis.call('LPUSH', KEYS[1], ARGV[1])

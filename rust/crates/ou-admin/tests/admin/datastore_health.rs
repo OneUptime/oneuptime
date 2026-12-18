@@ -529,3 +529,527 @@ async fn a_silent_global_runner_is_found_unless_its_products_are_off() -> TestRe
     assert!(!ids(&off).contains(&silent.as_str()), "{:?}", ids(&off));
     Ok(())
 }
+
+/// The server's processes are checked (#14998): a worker whose host restarted
+/// three times in the last hour, each run killed without a word, is found
+/// from what the processes wrote in Valkey, and the check is made. Without
+/// Valkey, which each process reports to, it is not made. Keys of this
+/// test's own, taken out after.
+#[tokio::test]
+async fn a_process_that_keeps_restarting_is_found_from_what_the_processes_wrote() -> TestResult {
+    use ou_admin::process_health::PROCESSES_CHECK;
+    use ou_admin::process_registry::{
+        process_config, ProcessIdentity, ProcessRegistry, ProcessRegistryKeys,
+    };
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(
+        without
+            .unchecked
+            .iter()
+            .any(|entry| entry.check == PROCESSES_CHECK),
+        "{:?}",
+        without.unchecked
+    );
+
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-admin-test:{}", Uuid::new_v4());
+    let keys = ProcessRegistryKeys {
+        views: format!("{prefix}:process-registry:views"),
+        boots: format!("{prefix}:process-registry:boots"),
+    };
+    let env = ou_config::EnvSource::from_pairs([("POD_NAME", "oneuptime-worker-1")]);
+    let now = Utc::now();
+    // Four boots of one worker: each of the first three was killed and
+    // followed by the next on its host; the last one reports now.
+    for minutes_ago in [40, 30, 20, 10] {
+        let started = now - Duration::minutes(minutes_ago);
+        let boot = ProcessRegistry::new(
+            ProcessIdentity::new("worker", "18.8.0", &env, started),
+            process_config(&env),
+            Arc::clone(&valkey),
+            keys.clone(),
+        );
+        boot.announce_start(started).await?;
+        let last_report = if minutes_ago == 10 {
+            now
+        } else {
+            started + Duration::minutes(5)
+        };
+        boot.report(last_report).await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_process_registry_keys(keys.clone())
+        .evaluate_detailed()
+        .await;
+    valkey.delete(&keys.views).await?;
+    valkey.delete(&keys.boots).await?;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == PROCESSES_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let restarting = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "process-restarting-worker-oneuptime-worker-1")
+        .ok_or_else(|| format!("the restarts: {:?}", ids(&report)))?;
+    assert_eq!(restarting.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        restarting.sentence,
+        "The worker process on oneuptime-worker-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown."
+    );
+    Ok(())
+}
+
+/// The Enterprise license is checked (#14998): one in its grace period is
+/// something to fix, saying how long is left, from what the Enterprise module
+/// holds; on the Community Edition, with no license to judge, the check is
+/// made and says nothing.
+#[tokio::test]
+async fn the_enterprise_license_in_its_grace_period_is_to_fix() -> TestResult {
+    use ou_admin::enterprise_license::{
+        EnterpriseLicenseFacts, LicenseSource, ENTERPRISE_LICENSE_CHECK,
+    };
+
+    #[derive(Debug)]
+    struct InGrace;
+
+    #[async_trait::async_trait]
+    impl LicenseSource for InGrace {
+        async fn license(&self) -> Option<EnterpriseLicenseFacts> {
+            Some(EnterpriseLicenseFacts {
+                status: "grace".to_string(),
+                expires_at: Some(Utc::now() - Duration::days(2)),
+                grace_ends_at: Some(Utc::now() + Duration::hours(80)),
+            })
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let community = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(
+        community
+            .checked
+            .iter()
+            .any(|checked| checked == ENTERPRISE_LICENSE_CHECK),
+        "{:?}",
+        community.unchecked
+    );
+    assert!(!ids(&community).contains(&"enterprise-license-expiring"));
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_license_source(Some(Arc::new(InGrace)))
+        .evaluate_detailed()
+        .await;
+    let license = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "enterprise-license-expiring")
+        .ok_or_else(|| format!("the license: {:?}", ids(&report)))?;
+    assert_eq!(license.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        license.sentence,
+        "The OneUptime Enterprise license is in its grace period and expires in 3 days."
+    );
+    assert_eq!(
+        license.admin_path.as_deref(),
+        Some("/admin/settings/license")
+    );
+    Ok(())
+}
+
+/// On-call pages that fail are found from what each process counted in
+/// Valkey (#14998, the Node release's `notificationDeliveryFindings`): six
+/// of seven pages of the last hour failed, which is something to fix. Keys
+/// of this test's own, taken out after.
+#[tokio::test]
+async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
+    use ou_admin::delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey,
+        NOTIFICATION_DELIVERY_CHECK,
+    };
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-admin-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let failed = LedgerKey {
+        channel: DeliveryChannel::Sms,
+        config: DeliveryConfig::Server,
+        is_on_call_page: true,
+        outcome: DeliveryOutcome::Failed,
+        reason: String::new(),
+    };
+    for _ in 0..6 {
+        ledger.write(&failed, Utc::now()).await?;
+    }
+    ledger
+        .write(
+            &LedgerKey {
+                outcome: DeliveryOutcome::Sent,
+                ..failed.clone()
+            },
+            Utc::now(),
+        )
+        .await?;
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_delivery_ledger_prefix(&prefix)
+        .evaluate_detailed()
+        .await;
+    let hour_ms = Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+    for hour in [hour_ms - 3_600_000, hour_ms] {
+        valkey
+            .delete(&format!("{prefix}notification-delivery-minutes:{hour}"))
+            .await?;
+        valkey
+            .delete(&format!("{prefix}notification-delivery-hours:{hour}"))
+            .await?;
+    }
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == NOTIFICATION_DELIVERY_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let pages = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "on-call-pages-failing")
+        .ok_or_else(|| format!("the pages: {:?}", ids(&report)))?;
+    assert_eq!(pages.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        pages.sentence,
+        "6 on-call pages failed to deliver in the last hour: SMS: no error code (6)."
+    );
+    Ok(())
+}
+
+/// A global probe's copies in trouble are found from what they reported
+/// (#14998, the Node release's `probeFleetFindings`): one copy stalls and
+/// its clock is six minutes ahead. A custom probe's copies, and a global
+/// probe's not connected, are not read. Keys of this test's own, taken out
+/// after.
+#[tokio::test]
+async fn a_global_probe_s_copies_in_trouble_are_found_from_their_reports() -> TestResult {
+    use ou_admin::probe_fleet::PROBE_FLEET_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let (global, custom, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug",
+                                "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'k1', 'US-East', 'us-east', '18.7.0', TRUE, 'connected', NOW()),
+                  ($2, NOW(), NOW(), 1, 'k2', 'Own', 'own', '18.7.0', FALSE, 'connected', NOW()),
+                  ($3, NOW(), NOW(), 1, 'k3', 'Gone', 'gone', '18.7.0', TRUE, 'disconnected', NOW())"#,
+    )
+    .bind(global)
+    .bind(custom)
+    .bind(gone)
+    .execute(&pool)
+    .await?;
+    let now = Utc::now();
+    let stalled = json!({
+        "instanceId": "copy-1",
+        "hostname": "us-east-7f9c",
+        "reportedAt": (now + chrono::Duration::minutes(6)).to_rfc3339(),
+        "receivedAt": now.to_rfc3339(),
+        "clockSkewMs": -360_000,
+        "monitoringWorkers": 5,
+        "monitorFetchLimit": 50,
+        "eventLoopMaxDriftMs": 4200,
+    })
+    .to_string();
+    let keys: Vec<String> = [global, custom, gone]
+        .iter()
+        .map(|id| format!("probe-replica-diagnostics:{id}"))
+        .collect();
+    for key in &keys {
+        valkey
+            .hash_set_with_expiry(key, "copy-1", &stalled, std::time::Duration::from_secs(300))
+            .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .evaluate_detailed()
+        .await;
+    for key in &keys {
+        valkey.delete(key).await?;
+    }
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == PROBE_FLEET_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let probe_findings: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.id.as_str())
+        .filter(|id| id.starts_with("probe-"))
+        .collect();
+    assert_eq!(
+        probe_findings,
+        [
+            format!("probe-replica-degraded-stalls-{global}"),
+            format!("probe-clock-skew-{global}"),
+        ]
+    );
+    let clock = report
+        .findings
+        .iter()
+        .find(|finding| finding.id.starts_with("probe-clock-skew"))
+        .ok_or("no clock finding")?;
+    assert_eq!(clock.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        clock.sentence,
+        "Probe US-East's clock is 6 minutes ahead of OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much."
+    );
+    Ok(())
+}
+
+/// Several people signing in from one private address are found from their
+/// sessions (#14998, the Node release's `SharedVisitorAddresses`): three of
+/// them at 172.18.0.1, two at a public address (an office), and one alone at
+/// a private one, in the last 30 days, and some at 172.18.0.1 before then.
+#[tokio::test]
+async fn many_people_at_one_private_address_are_found_from_their_sessions() -> TestResult {
+    use ou_admin::shared_visitor_addresses::SHARED_VISITOR_ADDRESSES_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let people: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+    for (at, person) in people.iter().enumerate() {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "slug", "isMasterAdmin")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, false)"#,
+        )
+        .bind(person)
+        .bind(format!("person-{at}@example.com"))
+        .bind(format!("person-{at}"))
+        .execute(&pool)
+        .await?;
+    }
+    let sessions = [
+        (0, "172.18.0.1", 1),
+        (0, "172.18.0.1", 2),
+        (1, "172.18.0.1", 3),
+        (2, "172.18.0.1", 4),
+        (3, "203.0.113.7", 1),
+        (4, "203.0.113.7", 2),
+        (5, "10.0.0.9", 1),
+        // Before the window: not counted.
+        (3, "10.0.0.9", 40),
+        (4, "10.0.0.9", 41),
+    ];
+    for (person, address, days_ago) in sessions {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" (version, "userId", "refreshToken", "refreshTokenExpiresAt",
+                                          "ipAddress", "createdAt", "lastActiveAt")
+               VALUES (1, $1, $2, NOW() + INTERVAL '10 days', $3,
+                       NOW() - make_interval(days => $4), NOW() - make_interval(days => $4))"#,
+        )
+        .bind(people[person])
+        .bind(Uuid::new_v4().to_string())
+        .bind(address)
+        .bind(days_ago)
+        .execute(&pool)
+        .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_install_kind(InstallKind::DockerCompose)
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == SHARED_VISITOR_ADDRESSES_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let shared: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.id == "shared-visitor-addresses")
+        .map(|finding| finding.sentence.as_str())
+        .collect();
+    assert_eq!(
+        shared,
+        ["Multiple users are signing in from the same private proxy address (172.18.0.1), which breaks per-client rate limits and IP allowlists."]
+    );
+    Ok(())
+}
+
+/// A custom channel whose pages fail is found from its stored health
+/// (#14998, the Node release's `customChannelFindings`): one that pages
+/// everyone is to fix. One turned off, and one whose pages get through, say
+/// nothing.
+#[tokio::test]
+async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestResult {
+    use ou_admin::custom_channels::CUSTOM_CHANNELS_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let failing = json!({
+        "lastSucceededAt": "2026-12-17T09:00:00.000Z",
+        "failingSince": "2026-12-17T10:00:00.000Z",
+        "lastFailure": "an HTTP error",
+        "failure": "http-status",
+        "statusCode": 503,
+    });
+    let working = json!({"lastSucceededAt": "2026-12-17T09:00:00.000Z"});
+    let everyone = Uuid::new_v4();
+    for (id, name, enabled, health) in [
+        (everyone, "Everyone's app", true, &failing),
+        (Uuid::new_v4(), "Turned off", false, &failing),
+        (Uuid::new_v4(), "Fine", true, &working),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CustomNotificationChannel"
+                 ("_id", "version", "name", "webhookUrl", "secret", "isEnabled", "deliveryHealth")
+               VALUES ($1, 1, $2, 'https://hooks.example.com/page', 's', $3, $4)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(enabled)
+        .bind(health)
+        .execute(&pool)
+        .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let channels: Vec<(&str, InstallationHealthLevel)> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.id.starts_with("custom-channel-failing"))
+        .map(|finding| (finding.id.as_str(), finding.level))
+        .collect();
+    let id = format!("custom-channel-failing-{everyone}");
+    assert_eq!(channels, [(id.as_str(), InstallationHealthLevel::Fix)]);
+    Ok(())
+}
+
+/// The server's WhatsApp failing is found from where its reader says it
+/// stands (#14998, the Node release's `extendedSendingChannelFindings`):
+/// worth a look, since when it fails. Without a reader the check is not made.
+#[tokio::test]
+async fn the_server_s_whatsapp_failing_is_found_from_where_it_stands() -> TestResult {
+    use ou_admin::extended_channels::{
+        ExtendedChannelFacts, ExtendedChannelSource, EXTENDED_SENDING_CHANNELS_CHECK,
+    };
+
+    #[derive(Debug)]
+    struct WhatsAppFailing;
+
+    #[async_trait::async_trait]
+    impl ExtendedChannelSource for WhatsAppFailing {
+        async fn channels(&self) -> Result<Vec<ExtendedChannelFacts>, String> {
+            Ok(vec![
+                ExtendedChannelFacts {
+                    channel: "whatsapp".to_string(),
+                    is_failing: true,
+                    last_failure: Some("Meta answered 401: invalid token.".to_string()),
+                    failing_since: DateTime::parse_from_rfc3339("2026-12-17T09:00:00Z")
+                        .ok()
+                        .map(|at| at.with_timezone(&Utc)),
+                    credentials_refused_at: None,
+                },
+                ExtendedChannelFacts {
+                    channel: "telegram".to_string(),
+                    is_failing: false,
+                    last_failure: None,
+                    failing_since: None,
+                    credentials_refused_at: None,
+                },
+            ])
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!without
+        .checked
+        .iter()
+        .any(|checked| checked == EXTENDED_SENDING_CHANNELS_CHECK));
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_extended_channel_source(Some(Arc::new(WhatsAppFailing)))
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == EXTENDED_SENDING_CHANNELS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let whatsapp = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "extended-sending-channel-failing-whatsapp")
+        .ok_or_else(|| format!("the channels: {:?}", ids(&report)))?;
+    assert_eq!(whatsapp.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        whatsapp.sentence,
+        "WhatsApp notifications have been failing since 2026-12-17 09:00 UTC: Meta answered 401: invalid token."
+    );
+    assert!(!ids(&report).contains(&"extended-sending-channel-failing-telegram"));
+    Ok(())
+}

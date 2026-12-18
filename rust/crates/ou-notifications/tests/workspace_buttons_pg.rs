@@ -1,0 +1,255 @@
+//! The buttons a message carries under it (Node's `appendMessageBlocks` of
+//! `WorkspacePayloadButtons`), as each workspace is sent them: Slack draws the ones drawn in
+//! Slack, a press as an action and a page as a link, and Mattermost gets the words alone.
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::routing::post;
+use axum::{Json, Router};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceButton, WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks,
+    WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
+};
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::model_hooks::register_model_hooks;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Every request the workspaces got, as (method, body).
+type Requests = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A Slack and a Mattermost in one server, which take every message.
+async fn start_workspaces() -> TestResult<(String, Requests)> {
+    let requests: Requests = Arc::new(Mutex::new(Vec::new()));
+    async fn slack(
+        Path(method): Path<String>,
+        State(requests): State<Requests>,
+        body: Bytes,
+    ) -> Json<Value> {
+        let said =
+            serde_json::from_slice(&body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&body)));
+        requests.lock().push((method, said));
+        Json(json!({ "ok": true, "ts": "1700000000.000100" }))
+    }
+    async fn mattermost(State(requests): State<Requests>, Json(said): Json<Value>) -> Json<Value> {
+        requests.lock().push(("posts".to_string(), said));
+        Json(json!({ "id": "post1" }))
+    }
+    let app = Router::new()
+        .route("/api/{method}", post(slack))
+        .route("/api/v4/posts", post(mattermost))
+        .with_state(Arc::clone(&requests));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{address}"), requests))
+}
+
+/// One record of `table`, written the way the product writes it.
+async fn add(service: &PgService, table: &str, data: Value) -> TestResult {
+    let data: Map<String, Value> = data.as_object().cloned().unwrap_or_default();
+    service
+        .create(
+            find_table(table).ok_or("the table")?,
+            data,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// A button of the row the message carries.
+fn button(
+    title: &str,
+    url: Option<&str>,
+    action_id: &str,
+    is_primary: bool,
+    workspaces: &[WorkspaceType],
+) -> WorkspaceButton {
+    WorkspaceButton {
+        title: title.to_string(),
+        url: url.map(str::to_string),
+        action_id: action_id.to_string(),
+        value: if url.is_some() {
+            String::new()
+        } else {
+            "record-1".to_string()
+        },
+        is_primary,
+        workspaces: workspaces.to_vec(),
+    }
+}
+
+#[tokio::test]
+async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (url, requests) = start_workspaces().await?;
+    let mut hooks = ou_db_pg::PgHookRegistry::new();
+    register_model_hooks(&mut hooks)?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "workspace-buttons-secret".to_owned(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    // A project connected to Slack and Mattermost, with a policy that posts to a channel of
+    // each.
+    let (project, policy) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Payments', 'payments-' || $1::text, NOW(), NOW(), 1)"#,
+    )
+    .bind(policy)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let mattermost_token = json!({ "serverUrl": url, "accessToken": "mm-token" }).to_string();
+    for (workspace, token, channel) in [
+        ("Slack", "xoxb-acme", "C_ON_CALL"),
+        ("Mattermost", mattermost_token.as_str(), "on-call"),
+    ] {
+        add(
+            &service,
+            "WorkspaceProjectAuthToken",
+            json!({
+                "projectId": project.to_string(),
+                "workspaceType": workspace,
+                "workspaceProjectId": "T_ACME",
+                "authToken": token,
+                "miscData": {},
+            }),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "projectId", "name", "eventType",
+                   "workspaceType", "notificationRule", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'On-Call Duty Policy', $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(workspace)
+        .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelIds": [channel] }))
+        .execute(&pool)
+        .await?;
+    }
+    let messaging =
+        LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), "https://oneuptime.test")
+            .with_slack_client(SlackClient::new(format!("{url}/api"), false))
+            .with_ssrf_policy(SsrfPolicy {
+                allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+                ..SsrfPolicy::default()
+            });
+
+    // A page to open in both, a press Slack answers, and one only Teams draws.
+    let both = [WorkspaceType::Slack, WorkspaceType::MicrosoftTeams];
+    let mut message = WorkspaceMessage::new(
+        WorkspaceRecord::new(
+            project.to_string(),
+            WorkspaceEventType::OnCallDutyPolicy,
+            policy.to_string(),
+        ),
+        "Still open: post an update.",
+    );
+    message.blocks.push(WorkspaceMessageBlocks::Buttons(vec![
+        button(
+            "📞 Join call",
+            Some("https://zoom.us/j/123"),
+            "JoinVideoCall",
+            true,
+            &both,
+        ),
+        button(
+            "📄 Add Note",
+            None,
+            "AddIncidentNote",
+            false,
+            &[WorkspaceType::Slack],
+        ),
+        button(
+            "Teams only",
+            None,
+            "AnswerInTeams",
+            false,
+            &[WorkspaceType::MicrosoftTeams],
+        ),
+    ]));
+    let posted = messaging.post_message(&message).await;
+    assert_eq!(posted.len(), 2, "{posted:?}");
+
+    let requests = requests.lock().clone();
+    let slack = requests
+        .iter()
+        .find(|(method, _)| method == "chat.postMessage")
+        .map(|(_, body)| body.clone())
+        .ok_or("Slack was posted to")?;
+    let actions: Vec<&Value> = slack["blocks"]
+        .as_array()
+        .ok_or("Slack's blocks")?
+        .iter()
+        .filter(|block| block["type"] == "actions")
+        .collect();
+    assert_eq!(actions.len(), 1, "{slack}");
+    let drawn: Vec<Value> = actions[0]["elements"]
+        .as_array()
+        .ok_or("the buttons")?
+        .iter()
+        .map(|element| {
+            json!([
+                element["text"]["text"],
+                element["action_id"],
+                element["value"],
+                element["url"],
+                element["style"],
+            ])
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            json!([
+                "📞 Join call",
+                "JoinVideoCall",
+                null,
+                "https://zoom.us/j/123",
+                "primary"
+            ]),
+            json!(["📄 Add Note", "AddIncidentNote", "record-1", null, null]),
+        ]
+    );
+
+    let mattermost = requests
+        .iter()
+        .find(|(method, _)| method == "posts")
+        .map(|(_, body)| body.clone())
+        .ok_or("Mattermost was posted to")?;
+    assert_eq!(mattermost["message"], "Still open: post an update.");
+    assert!(
+        !mattermost.to_string().contains("Join call"),
+        "Mattermost draws no buttons: {mattermost}"
+    );
+    Ok(())
+}

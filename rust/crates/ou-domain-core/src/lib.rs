@@ -2,6 +2,7 @@
 //! Wave 2 (`#13740` — Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
+pub mod account_emails;
 pub mod app_platforms;
 pub mod billing_projects;
 pub mod cloud_budgets;
@@ -12,6 +13,7 @@ pub mod cloud_parity;
 pub mod cloud_savings;
 pub mod cloud_tags;
 pub mod custom_domain_certificates;
+pub mod custom_domain_routes;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
@@ -26,6 +28,7 @@ pub mod live_clients;
 pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_alert_policy_engine;
+pub mod network_controller_device_add;
 pub mod network_inventory;
 pub mod network_parity;
 pub mod network_rule_matching;
@@ -54,7 +57,7 @@ pub mod welcome_checklist;
 pub use custom_domains::{
     CustomDomainCertificateRow, CustomDomainCertificateStatus, CustomDomainDnsCheckResult,
     CustomDomainVerificationResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
-    LiveDnsChecker, LiveDnsResolver, LiveDomainVerifier,
+    LiveDnsResolver, LiveDomainVerifier,
 };
 pub use github::{
     CodeHostWebhookProvider, CodeWebhookHandler, ConnectCallbackError, GitHubWebhookHandlingResult,
@@ -73,15 +76,14 @@ pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, AutoImportRuleRecord,
     ChannelStore, CloudConnectionClient, CloudConnectionRecord, CloudEndpointSuggestion,
     CommunityEditionFeatures, ControllerProber, CoreDomainConfig, CoreDomainState, CoreStore,
-    CustomDomainKind, CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry,
-    CustomFieldOptionCount, CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker,
-    DnsVerificationOutcome, DomainRecord, DomainVerifier, EnterpriseFeatures,
-    FailedAttemptIncrement, GitHubAppConfig, GitHubClient, GitHubCodeRepositoryRecord,
-    GitHubConnectStateRecord, GitHubInstallationRepository, GitHubUserInstallation,
-    GlobalConfigState, GlobalConfigStore, GlobalProbeMove, GlobalRunnerRecord,
-    HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter, InMemoryCloudConnectionClient,
-    InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier,
-    InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer, LegacyChecklistCounts,
+    CustomDomainKind, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
+    CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsVerificationOutcome, DomainRecord,
+    DomainVerifier, EnterpriseFeatures, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
+    GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
+    GitHubUserInstallation, GlobalConfigState, GlobalConfigStore, GlobalProbeMove,
+    GlobalRunnerRecord, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
+    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore,
+    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, LegacyChecklistCounts,
     MemberOnboardingState, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
     MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
     MonitorTemplateChangeSettings, MonitorTemplateRecord, NetworkDeviceRecord,
@@ -91,10 +93,9 @@ pub use state::{
     ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
     ProjectStore, ProjectTelemetryLimits, ProjectWelcomeChecklistRow, PushDeviceRecord,
     ResourceAiAgentRecord, SeriesOpenRecord, ServerAlertDestination, ServerEmailLogEntry,
-    SettingsStore, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
-    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator,
-    UserWebAuthnCredential, VerificationChannelKind, WelcomeChecklistMutation,
-    HELP_AND_SUPPORT_FEATURE,
+    SettingsStore, StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord,
+    TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential,
+    VerificationChannelKind, WelcomeChecklistMutation, HELP_AND_SUPPORT_FEATURE,
 };
 
 use axum::body::Bytes;
@@ -307,6 +308,7 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(projects::routes())
         .merge(users::routes_without_webauthn())
         .merge(files_settings::routes())
+        .merge(custom_domain_routes::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
         .merge(cloud_savings::api::routes())
@@ -326,6 +328,7 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(projects::routes())
         .merge(users::routes())
         .merge(files_settings::routes())
+        .merge(custom_domain_routes::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
         .merge(cloud_savings::api::routes())

@@ -2650,6 +2650,10 @@ pub async fn apply_call_voice_rules(
     Ok(())
 }
 
+/// What somebody who is not a master admin is told when the server lets only its admins create
+/// projects (`ProjectService.onBeforeCreate`, `disableUserProjectCreation`).
+pub const PROJECT_CREATION_RESTRICTED_MESSAGE: &str = "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.";
+
 /// Checks creator existence, `GlobalConfig.disableUserProjectCreation`,
 /// duplicate project name for the creator, and copies creator contact &
 /// attribution fields onto `data` (`ProjectService.onBeforeCreate`).
@@ -2730,7 +2734,10 @@ pub async fn apply_creator_checks_and_contact(
                         "disableUserProjectCreation".to_string(),
                         Value::Bool(true),
                     )]);
-                    if let Ok(found) = service
+                    // A setting that cannot be read refuses the create, as Node's read did: a
+                    // server closed to new projects never opens because its database stalled.
+                    // No settings row at all is the default, which lets people create projects.
+                    let found = service
                         .find_by(
                             gc_table,
                             Map::new(),
@@ -2741,19 +2748,17 @@ pub async fn apply_creator_checks_and_contact(
                             &root_no_hooks(),
                             false,
                         )
-                        .await
+                        .await?;
+                    if found
+                        .rows
+                        .first()
+                        .and_then(|r| r.get("disableUserProjectCreation"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
                     {
-                        if found
-                            .rows
-                            .first()
-                            .and_then(|r| r.get("disableUserProjectCreation"))
-                            .and_then(Value::as_bool)
-                            == Some(true)
-                        {
-                            return Err(DbError::NotAuthorized(
-                                "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.".to_string(),
-                            ));
-                        }
+                        return Err(DbError::NotAuthorized(
+                            PROJECT_CREATION_RESTRICTED_MESSAGE.to_string(),
+                        ));
                     }
                 }
             }

@@ -11,6 +11,7 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod account_writes;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
@@ -20,16 +21,24 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod card_facts;
+pub mod cloud_account;
 pub mod cloud_cost_report;
+pub mod cloud_resource;
 pub mod column_value;
+pub mod created_entries;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;
 pub mod data_alert;
 pub mod data_pipeline_owner_rules;
 pub mod deps;
+pub mod edit_entries;
 pub mod email_rollup;
+pub mod entry_words;
+pub mod episode_members;
 pub mod feed;
+pub mod feed_posts;
 pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
@@ -46,14 +55,18 @@ pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
 pub mod monitor_steps_identity;
+pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
 pub mod project_default_row;
 pub mod recommendation;
+pub mod record_entries;
+pub mod record_follow_up;
 pub mod report_schedule;
 pub mod required_tags;
+pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod rule_criteria;
 pub mod rule_matching;
@@ -75,6 +88,7 @@ pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
 pub mod slo_owners;
+pub mod state_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
@@ -101,6 +115,12 @@ use std::sync::Arc;
 /// and base-class hooks).
 fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
     vec![
+        (
+            "CloudAccount",
+            Arc::new(cloud_account::CloudAccountHooks::new(
+                deps.dashboard_url.clone(),
+            )),
+        ),
         (
             "CloudCostLineItem",
             Arc::new(line_items::CloudCostLineItemHooks),
@@ -132,6 +152,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            account_writes::USER_TABLE,
+            Arc::new(account_writes::AccountWriteHooks::new(
+                deps.cache.clone(),
+                deps.access_changes.clone(),
+            )),
         ),
         (
             "ApiKeyPermission",
@@ -278,8 +305,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "TelemetrySourceMap",
-            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
+            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::with_limits(
                 deps.postgres.clone(),
+                deps.source_map_limits.max_file_size_bytes,
+                u64::try_from(deps.source_map_limits.max_maps_per_release).unwrap_or(u64::MAX),
             )),
         ),
         (
@@ -323,9 +352,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPage",
-            Arc::new(resource_defaults::StatusPageHooks::new(
-                deps.billing_enabled,
-            )),
+            Arc::new(
+                resource_defaults::StatusPageHooks::new(deps.billing_enabled)
+                    .with_free_plan_limit(deps.free_plan.status_pages),
+            ),
         ),
         (
             "StatusPageGroup",
@@ -430,6 +460,14 @@ pub fn register_model_hooks(
             Arc::new(email_rollup::ServerWritesOnlyHooks::new(refusal)),
         )?;
     }
+    for table in account_writes::CONFIRMED_BY_MASTER_ADMIN_TABLES {
+        registry.register_additional(
+            table,
+            Arc::new(account_writes::ConfirmedByMasterAdminHooks::new(
+                deps.cache.clone(),
+            )),
+        )?;
+    }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
     notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
@@ -443,6 +481,11 @@ pub fn register_model_hooks(
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
+    registry.register_additional(
+        "CloudResource",
+        Arc::new(cloud_resource::CloudResourceHooks),
+    )?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
     Ok(())
@@ -458,12 +501,14 @@ mod tests {
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
         let mut tables = vec![
             // Cloud & budget hooks
+            "CloudAccount",
             "CloudCostLineItem",
             "CloudCostReport",
             "CloudCostSetting",
             "CloudCostView",
             "CloudOffHoursSchedule",
             "CloudRequiredTag",
+            "CloudResource",
             "OpenStackBudget",
             "RecommendationDismissal",
             // Core hooks
@@ -477,6 +522,9 @@ mod tests {
             "MonitorProbe",
             "UserTotpAuth",
             "UserWebAuthn",
+            "User",
+            "GlobalSSO",
+            "GlobalOIDC",
             "Dashboard",
             "DashboardPlaylist",
             "Form",
@@ -567,6 +615,7 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(resource_ai_access::hooks::resource_tables());
         tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
@@ -576,7 +625,7 @@ mod tests {
         assert_eq!(registry.table_names(), tables);
         assert_eq!(
             register_model_hooks(&mut registry, &ModelHookDeps::default()),
-            Err(HookRegistryError::AlreadyRegistered("CloudCostLineItem"))
+            Err(HookRegistryError::AlreadyRegistered("CloudAccount"))
         );
         Ok(())
     }

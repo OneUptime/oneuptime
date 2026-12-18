@@ -36,8 +36,8 @@ use ou_db_pg::unique_constraints::{
     unique_when_required_spec,
 };
 use ou_db_pg::{
-    find_column, find_table, quote_ident, quote_table_ident, InteractionProps, PermissionScope,
-    PgService, PgServiceConfig, SqlxPgExecutor,
+    find_column, find_table, quote_ident, quote_table_ident, InteractionProps,
+    PermissionRefresher as _, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
@@ -307,6 +307,7 @@ pub(crate) async fn remove_user_memberships_in_project(
         removed += usize::from(state.store.delete_team_member(&id).await?);
     }
     if removed > 0 {
+        refresh_permissions_of_leaver(state, target_user_id, project_id).await;
         if let Some(pool) = state.store.pg_pool() {
             for team_id in &team_ids {
                 crate::project_defaults::end_on_call_time_logs_for_team(
@@ -322,6 +323,112 @@ pub(crate) async fn remove_user_memberships_in_project(
         }
     }
     Ok(removed)
+}
+
+/// What a member is told who would leave a team while SCIM Push Groups manages the project's
+/// teams (Node's `TeamMemberAPI` leave route).
+pub const LEAVE_MANAGED_BY_SCIM_MESSAGE: &str = "Team membership is managed by SCIM Push Groups for this project. Please contact your administrator to be removed.";
+
+/// What leaving `member`'s team is held to, as Node's leave route held it:
+///
+/// - While SCIM Push Groups manages the project's teams, only the identity provider takes people
+///   out of them.
+/// - Leaving lifts the team's blocks from the person who leaves, so it is held to what anybody
+///   else's removal of them is (`TeamMemberService.assertRemoverMayLiftBlocks`), with the
+///   leaver's own permissions in the team's project, whatever project the request names. A
+///   pending invitation holds no permissions, a master admin may lift any block, and somebody
+///   who keeps no other accepted membership of the project leaves it, and its blocks with it.
+async fn assert_may_leave_team(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    headers: &HeaderMap,
+    query: HashMap<String, String>,
+    props: &InteractionProps,
+    member: &TeamMemberRecord,
+) -> Result<(), DomainError> {
+    let Ok(project) = Uuid::parse_str(member.project_id.trim()) else {
+        return Ok(());
+    };
+    let push_groups: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "ProjectSCIM" WHERE "projectId" = $1
+           AND "enablePushGroups" = true AND "deletedAt" IS NULL)"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    if push_groups {
+        return Err(DomainError::BadData(
+            LEAVE_MANAGED_BY_SCIM_MESSAGE.to_string(),
+        ));
+    }
+    if !member.has_accepted_invitation || props.is_master_admin || member.team_id.is_empty() {
+        return Ok(());
+    }
+    let Ok(leaver) = Uuid::parse_str(member.user_id.as_deref().unwrap_or_default().trim()) else {
+        return Ok(());
+    };
+    let Ok(membership) = Uuid::parse_str(member.id.trim()) else {
+        return Ok(());
+    };
+    let keeps_another: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2
+           AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL AND "_id" <> $3)"#,
+    )
+    .bind(project)
+    .bind(leaver)
+    .bind(membership)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    if !keeps_another {
+        return Ok(());
+    }
+    // The leaver's permissions in the team's project.
+    let mut in_project = headers.clone();
+    in_project.remove("tenantid");
+    let project_header = axum::http::HeaderValue::from_str(&member.project_id)
+        .map_err(|_| DomainError::BadData("Invalid team member ID.".to_string()))?;
+    in_project.insert(ou_base_api::HEADER_PROJECT_ID, project_header);
+    let leaver_props = authenticate(state, &in_project, HashMap::new(), query, None).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    ou_db_pg::grant_ceiling::assert_can_lift_team_blocks(
+        &service,
+        std::slice::from_ref(&member.team_id),
+        &member.project_id,
+        &leaver_props,
+        true,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Builds `user_id`'s permissions in `project_id` again once a route here ended a membership of
+/// theirs, before anything else of their leaving (`TeamMemberService.refreshTokens`, as the
+/// membership's own delete hook does): what they may do there ends now, on every server, and not
+/// when the set kept of them runs out hours later. When that fails, the sets kept of them are
+/// dropped instead, to be built from their memberships at their next request; the membership
+/// stays removed either way.
+async fn refresh_permissions_of_leaver(state: &CoreDomainState, user_id: &str, project_id: &str) {
+    if let Err(err) = state
+        .permissions
+        .refresh_permissions_in_project(user_id, project_id)
+        .await
+    {
+        tracing::warn!(
+            project_id,
+            user_id,
+            error = %err,
+            "failed to build permissions again after a membership was removed: dropping the kept ones"
+        );
+        state
+            .permissions
+            .forget_permissions_in_projects(&[(user_id, project_id)])
+            .await;
+    }
 }
 
 // ============================================================================
@@ -622,31 +729,26 @@ async fn assert_sign_in_clearing_owner_confirmed(
     Ok(owner_id)
 }
 
-/// Clears `people`, whom the rule has just let through, as an owner of `project_id`'s
-/// clear clears them (`clearBatch`): what each had, forgotten, and each emailed what was
-/// removed by an owner of the project, in the background. Answers how many it cleared.
+/// Clears `people`, whom the rule has just let through, as an owner of `project_id`'s clear
+/// clears them (`clearBatch`): what each had, forgotten, recorded in the audit log of every
+/// project of theirs as the owner's, and emailed as cleared by an owner of the project.
+/// Answers how many it cleared: anybody another clear emptied meanwhile is left alone.
 async fn clear_for_owner(
     state: &CoreDomainState,
     project_id: &str,
+    owner_id: &str,
     people: Vec<(UserRecord, LocalSignInSettings)>,
 ) -> Result<usize, DomainError> {
-    let cleared_by = SignInSettingsClearedBy::ProjectOwner {
-        project_id: Uuid::parse_str(project_id)
-            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+    let clearer = sign_in_clearing::Clearer {
+        user_id: owner_id.to_string(),
+        by: SignInSettingsClearedBy::ProjectOwner {
+            project_id: Uuid::parse_str(project_id)
+                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+        },
     };
-    let mut emails = Vec::new();
-    let mut cleared = 0;
-    for (mut user, settings) in people {
-        let user_id = user.id.clone();
-        sign_in_clearing::clear_saved_settings(&mut user);
-        state.store.upsert_user(user).await?;
-        cleared += 1;
-        emails.extend(sign_in_clearing::cleared_email(
-            state, &user_id, settings, cleared_by,
-        ));
-    }
-    sign_in_clearing::email_the_cleared(state, &emails).await;
-    Ok(cleared)
+    let mut user_ids: Vec<String> = people.into_iter().map(|(user, _)| user.id).collect();
+    user_ids.sort();
+    sign_in_clearing::clear_people(state, &user_ids, &clearer).await
 }
 
 /// `GET /project/:id/saved-sign-in-settings`: how many of the project's people the signed-in
@@ -708,7 +810,7 @@ async fn clear_saved_sign_in_settings(
     let members = sign_in_clearing::members_of(&state, &project_id, &owner_id, None).await?;
     // The rule, read right before the clear.
     let clearable = sign_in_clearing::find_clearable(&state, &props, &owner_id, &members).await?;
-    let people_cleared = clear_for_owner(&state, &project_id, clearable).await?;
+    let people_cleared = clear_for_owner(&state, &project_id, &owner_id, clearable).await?;
     tracing::info!(
         "An owner ({owner_id}) of project {project_id} cleared the saved sign-in settings of {people_cleared} of its people."
     );
@@ -825,7 +927,7 @@ async fn clear_person_saved_sign_in_settings(
     if clearable.len() != 1 {
         return Err(not_clearable());
     }
-    let people_cleared = clear_for_owner(&state, &project_id, clearable).await?;
+    let people_cleared = clear_for_owner(&state, &project_id, &owner_id, clearable).await?;
     tracing::info!(
         "An owner ({owner_id}) of project {project_id} cleared the saved sign-in settings of user {target}."
     );
@@ -3682,7 +3784,7 @@ async fn leave_team(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let member_id = parse_uuid(&id, "Invalid team member ID.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     let caller_id = assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
 
@@ -3700,12 +3802,16 @@ async fn leave_team(
             "You can only leave your own team membership.".to_string(),
         ));
     }
+    if let Some(pool) = state.store.pg_pool() {
+        assert_may_leave_team(&state, pool, &headers, qp, &props, &member).await?;
+    }
 
     let mut set = HashSet::new();
     set.insert(member.id.to_ascii_lowercase());
     enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
     let deleted = state.store.delete_team_member(&member.id).await?;
     if deleted {
+        refresh_permissions_of_leaver(&state, &caller_id, &member.project_id).await;
         if let Some(pool) = state.store.pg_pool() {
             if !member.team_id.is_empty() {
                 crate::project_defaults::end_on_call_time_logs_for_team(

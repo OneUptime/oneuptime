@@ -10,6 +10,9 @@ use crate::snmp_trap_routing::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
+use ou_network_events::mark_network_event;
+use ou_network_events::syslog::normalizer::normalize as normalize_syslog;
+use ou_network_events::syslog::vendor::SyslogParseInput;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -442,7 +445,38 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             .or_else(|| obj.get("raw").and_then(Value::as_str))
             .unwrap_or("");
 
-        let mut attrs = Map::new();
+        // What the message says: its vendor's fields and the network event it is
+        // (`SyslogEventNormalizer`). The probe split "tag: text" into the app name and the
+        // message; a vendor whose format starts at the tag reads them together again.
+        let hostname = obj.get("hostname").and_then(Value::as_str);
+        let app_name = obj
+            .get("appName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty());
+        let content = app_name.map(|name| format!("{name}: {body}"));
+        let input = SyslogParseInput {
+            message: body,
+            content: content.as_deref(),
+            hostname,
+            app_name,
+        };
+        let mut normalized = normalize_syslog(&input, None);
+        // A format with no mark of its own (RouterOS without topics, Cambium without its
+        // mnemonic, AOS-Switch without the event number) is read again now that the device, and
+        // so who made it, is known (Node's `normalizedForDevice`).
+        if normalized.parser_id.is_none() {
+            let vendor_text = matched_dev
+                .as_ref()
+                .map(TrapCandidateDevice::vendor_text)
+                .unwrap_or_default();
+            if !vendor_text.is_empty() {
+                normalized = normalize_syslog(&input, Some(vendor_text.as_str()));
+            }
+        }
+
+        // What the message says goes in first, and what ingest knows goes in over it: nothing
+        // a line carries can replace where it came from or which device it was matched to.
+        let mut attrs = normalized.attributes.clone();
         attrs.insert("probe.id".to_string(), Value::String(probe_id.to_string()));
         if !source_ip.is_empty() {
             attrs.insert(
@@ -474,6 +508,18 @@ pub async fn build_probe_syslog_log_item_v3_rows(
             }
         }
 
+        // Which device an event is about, in words: its name here, else the name it gives
+        // itself, else its address, so one device's events can be told apart - and alerted on
+        // apart - before the device has been added.
+        let event_device = matched_dev
+            .as_ref()
+            .map(|dev| dev.name.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .or_else(|| normalized.identity.hostname.clone())
+            .or_else(|| normalized.header_hostname.clone())
+            .unwrap_or_else(|| source_ip.clone());
+
         let (entity_id, entity_type) = match matched_dev {
             Some(ref dev) => {
                 attrs.insert(
@@ -498,6 +544,8 @@ pub async fn build_probe_syslog_log_item_v3_rows(
                 (project_id.to_string(), "Project")
             }
         };
+
+        mark_network_event(&mut attrs, Some(&event_device));
 
         out.push(syslog_message_to_log_item_v3_row(
             project_id,

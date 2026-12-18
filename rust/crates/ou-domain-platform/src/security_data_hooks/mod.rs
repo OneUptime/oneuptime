@@ -10,6 +10,7 @@
 //!   [`security_automatic_response_policy`].
 //! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
 //! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
+//! - `DetectionRule` (`DetectionRuleService`): [`detection_rule`].
 //! - `DetectionRuleException` (`DetectionRuleExceptionService`): [`detection_rule_exception`].
 //! - `SecurityLogSource` (`SecurityLogSourceService`): [`security_log_source`].
 //! - `SecurityTelemetrySource` (`SecurityTelemetrySourceService`): [`security_telemetry_source`].
@@ -58,6 +59,7 @@ pub mod data_security_setting;
 pub mod data_source;
 pub mod data_store;
 pub mod data_store_finding;
+pub mod detection_rule;
 pub mod detection_rule_exception;
 pub mod label_owner_rules;
 pub mod network_address_block;
@@ -102,6 +104,7 @@ use data_security_setting::DataSecuritySettingHooks;
 use data_source::DataSourceHooks;
 use data_store::DataStoreHooks;
 use data_store_finding::DataStoreFindingHooks;
+use detection_rule::DetectionRuleHooks;
 use detection_rule_exception::DetectionRuleExceptionHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
@@ -134,6 +137,7 @@ pub fn register_model_hooks(
     let targets = Arc::new(PgBlockTargets::new(deps.clone()));
     let block = SecurityBlockHooks::new(deps.clone(), targets);
     registry.register("SecurityBlock", Arc::new(block))?;
+    registry.register("DetectionRule", Arc::new(DetectionRuleHooks))?;
     registry.register(
         "DetectionRuleException",
         Arc::new(DetectionRuleExceptionHooks),

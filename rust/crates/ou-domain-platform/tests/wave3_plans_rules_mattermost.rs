@@ -456,7 +456,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     assert_eq!(r5.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         r5.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
+        "Running a rule of this kind is not served by this OneUptime server yet."
     );
 
     // 3. Owner rule (`IncidentOwnerRule`): needs rule update + incident update + owner join create.
@@ -495,7 +495,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     assert_eq!(r7.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         r7.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
+        "Running a rule of this kind is not served by this OneUptime server yet."
     );
 
     // 4. Sync rule (`StatusPageMonitorRule`): needs ONLY rule edit permission.
@@ -511,7 +511,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     assert_eq!(r8.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         r8.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
+        "Running a rule of this kind is not served by this OneUptime server yet."
     );
 
     // 5. Master admin bypasses RuleRunPermission.
@@ -527,7 +527,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     assert_eq!(r9.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         r9.json()?["error"],
-        "Running a rule is not served by this OneUptime server yet."
+        "Running a rule of this kind is not served by this OneUptime server yet."
     );
 
     Ok(())

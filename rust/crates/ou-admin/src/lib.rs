@@ -33,13 +33,18 @@ pub mod admin_health_routes;
 pub mod admin_log_level;
 pub mod admin_self_monitoring;
 pub mod answers;
+pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
 pub mod clock;
 pub mod clock_skew;
+pub mod custom_channels;
 pub mod custom_domain_allowed;
 pub mod datastore_failure;
 mod datastore_ping;
+pub mod delivery_ledger;
+pub mod enterprise_license;
+pub mod extended_channels;
 pub mod fleet_processes;
 pub mod health_actions;
 pub mod health_catalogue;
@@ -52,6 +57,7 @@ pub mod master_admin_auth;
 pub mod migration_status;
 pub mod own_work;
 pub mod postgres_health;
+pub mod probe_fleet;
 pub mod probe_scheduling;
 pub mod process_health;
 pub mod process_registry;
@@ -59,6 +65,7 @@ pub mod raised_log_level_audit;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod text;
 pub mod tls_certificates;
@@ -141,6 +148,9 @@ pub struct AdminState {
     migration_run: MigrationRun,
     scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
     updates: Option<Arc<dyn update_available::UpdateSource>>,
+    license: Option<Arc<dyn enterprise_license::LicenseSource>>,
+    extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
+    process_registry_keys: process_registry::ProcessRegistryKeys,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -401,6 +411,9 @@ impl AdminState {
             migration_run: MigrationRun::default(),
             scheduled_jobs: None,
             updates: None,
+            license: None,
+            extended_channels: None,
+            process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
 
@@ -481,6 +494,42 @@ impl AdminState {
     pub fn with_update_source(mut self, updates: Arc<dyn update_available::UpdateSource>) -> Self {
         self.updates = Some(updates);
         self
+    }
+
+    /// The license the Enterprise module holds: OneUptime Health says when
+    /// it expires, or has. Without one - the Community Edition - nothing is
+    /// said of it.
+    pub fn with_license_source(
+        mut self,
+        license: Arc<dyn enterprise_license::LicenseSource>,
+    ) -> Self {
+        self.license = Some(license);
+        self
+    }
+
+    /// Where the server's WhatsApp and Telegram stand: OneUptime Health says
+    /// when either fails. Without one, the check is not made.
+    pub fn with_extended_channel_source(
+        mut self,
+        channels: Arc<dyn extended_channels::ExtendedChannelSource>,
+    ) -> Self {
+        self.extended_channels = Some(channels);
+        self
+    }
+
+    /// Where the server's processes keep their record: the Node release's
+    /// keys, or a test's own, so a test reads no process another one left.
+    pub fn with_process_registry_keys(
+        mut self,
+        keys: process_registry::ProcessRegistryKeys,
+    ) -> Self {
+        self.process_registry_keys = keys;
+        self
+    }
+
+    /// Where the server's processes keep their record.
+    pub fn process_registry_keys(&self) -> &process_registry::ProcessRegistryKeys {
+        &self.process_registry_keys
     }
 
     /// The pending migrations, run as a start of this server runs them:
@@ -703,7 +752,10 @@ impl AdminState {
             .with_telemetry_refused_from(self.health_settings.telemetry_refused_from_percent)
             .with_server_products(&self.health_settings.server_products)
             .with_scheduled_jobs(self.scheduled_jobs.clone())
-            .with_update_source(self.updates.clone());
+            .with_update_source(self.updates.clone())
+            .with_license_source(self.license.clone())
+            .with_extended_channel_source(self.extended_channels.clone())
+            .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

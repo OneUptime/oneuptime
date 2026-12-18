@@ -6,9 +6,11 @@
 //! tells nobody.
 
 use async_trait::async_trait;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{Request, StatusCode, Uri};
+use axum::response::IntoResponse;
+use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, DurationRound, Utc};
 use http_body_util::BodyExt;
 use ou_cache::redis_semaphore::Semaphore;
@@ -19,7 +21,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceAccount, WorkspaceEventType, WorkspaceMessage, WorkspaceMessaging, WorkspaceType,
     WorkspaceUpdateKind,
 };
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
@@ -35,13 +37,15 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -204,6 +208,7 @@ async fn run_at(deps: &ExecutorDeps, twilio: &str, now: DateTime<Utc>) -> TestRe
         public_base_url: &public_base_url,
         locks: &Semaphore::in_process(),
         channels: &PolicyChannels::from_executor_deps(deps),
+        user_groups: deps.workspace_user_groups.as_ref(),
     };
     Ok(run_refresh_handoff_time(&handoff, now, &|| false).await?)
 }
@@ -550,10 +555,39 @@ async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and
     let link = |policy: Uuid| {
         format!("https://app.example.com/dashboard/{project}/on-call-duty/policies/{policy}")
     };
+    // A Slack user group follows the schedule, next looked at in ten minutes.
+    let user_group = Uuid::new_v4();
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserGroup" ("_id", "projectId", "workspaceType", "workspaceGroupId",
+               "nextSyncAt", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Slack', 'S0PAY', NOW() + INTERVAL '10 minutes', NOW(), NOW(), 1)"#,
+        &[user_group, project],
+    )
+    .await?;
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserGroupOnCallDutyPolicySchedule" ("workspaceUserGroupId", "onCallDutyPolicyScheduleId")
+           VALUES ($1, $2)"#,
+        &[user_group, schedule],
+    )
+    .await?;
 
     // 1. The schedule's first roster: Ana is told she is on call and Bob that he is next,
     //    once for each policy, by email - Payments' naming both its rules that page her.
     run_from_the_registry(&deps).await?;
+    // Somebody else is on call: the user group that follows the schedule is due now
+    // (Node's requestSyncForSchedules).
+    let due: bool = sqlx::query_scalar(
+        r#"SELECT "nextSyncAt" <= NOW() FROM "WorkspaceUserGroup" WHERE "_id" = $1"#,
+    )
+    .bind(user_group)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        due,
+        "a hand-off makes the user groups that follow the schedule due"
+    );
     let sent = mailbox.take();
     let subjects: Vec<(String, String)> = sent
         .iter()
@@ -1083,5 +1117,122 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
             gap(&ana_named, &words(day(3))),
         )]
     );
+    Ok(())
+}
+
+/// What the fake Slack was asked: each Web API method with its form.
+type SlackCalls = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+
+/// A Slack that knows one user group, `S0PAY`, holding Carol, and answers each change of it.
+async fn fake_slack(calls: SlackCalls) -> TestResult<String> {
+    let answer = |State(calls): State<SlackCalls>, uri: Uri, body: Bytes| async move {
+        let method = uri.path().trim_start_matches("/api/").to_string();
+        let form: Vec<(String, String)> = url::form_urlencoded::parse(&body)
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        calls.lock().push((method.clone(), form));
+        let group = json!({ "id": "S0PAY", "name": "Payments on-call", "handle": "payments-oncall", "date_delete": 0 });
+        Json(match method.as_str() {
+            "usergroups.list" => json!({ "ok": true, "usergroups": [group] }),
+            "users.info" => json!({ "ok": true, "user": { "id": "U0ANA" } }),
+            "usergroups.users.list" => json!({ "ok": true, "users": ["U0CAROL"] }),
+            "usergroups.users.update" => json!({ "ok": true, "usergroup": group }),
+            _ => json!({ "ok": false, "error": "unknown_method" }),
+        })
+        .into_response()
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let router = Router::new().fallback(answer).with_state(calls);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok(format!("http://{address}/api"))
+}
+
+/// A hand-off puts whoever comes on call in the Slack user groups that follow the schedule at
+/// once, as Node's `requestSyncForSchedules` did: the job's run asks Slack to make the group
+/// hold Ana, without the user groups' own job, and the group says she is in it.
+#[tokio::test]
+async fn a_hand_off_puts_whoever_comes_on_call_in_the_user_groups_that_follow_the_schedule_at_once(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    let seeded = seed(pool).await?;
+    let deps = deps(pool, &Arc::new(Mailbox::default()));
+
+    // The project is connected to Slack, Ana's Slack account is U0ANA, and the Payments
+    // on-call group follows the schedule, next looked at in ten minutes.
+    let table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
+    let mut row = Map::new();
+    row.insert("projectId".into(), json!(seeded.project.to_string()));
+    row.insert("workspaceType".into(), json!("Slack"));
+    row.insert("workspaceProjectId".into(), json!("T0ACME"));
+    row.insert("authToken".into(), json!("xoxb-acme"));
+    row.insert("miscData".into(), json!({ "teamId": "T0ACME" }));
+    deps.service
+        .create(table, row, &InteractionProps::root(), Vec::new())
+        .await?;
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+               "workspaceType", "workspaceUserId", "authToken", "miscData")
+           VALUES ($1, 1, $2, $3, 'Slack', 'U0ANA', 'user-token', '{}'::jsonb)"#,
+        &[Uuid::new_v4(), seeded.project, seeded.ana],
+    )
+    .await?;
+    let group = Uuid::new_v4();
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserGroup" ("_id", "projectId", "workspaceType", "workspaceGroupId",
+               "name", "nextSyncAt", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Slack', 'S0PAY', 'Payments on-call', NOW() + INTERVAL '10 minutes', NOW(), NOW(), 1)"#,
+        &[group, seeded.project],
+    )
+    .await?;
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserGroupOnCallDutyPolicySchedule" ("workspaceUserGroupId", "onCallDutyPolicyScheduleId")
+           VALUES ($1, $2)"#,
+        &[group, seeded.schedule],
+    )
+    .await?;
+    let calls: SlackCalls = Arc::default();
+    let slack = fake_slack(Arc::clone(&calls)).await?;
+    let engine = WorkspaceUserGroupSync::new(pool.clone(), Arc::clone(&deps.service))
+        .with_slack(&SlackClient::new(slack, false));
+    let deps = deps.with_workspace_user_groups(Arc::new(engine));
+
+    // The schedule's first roster puts Ana on call.
+    run_from_the_registry(&deps).await?;
+
+    // Slack is asked to make the group hold Ana, and the group's row says she is in it.
+    let mut members = Value::Null;
+    for _ in 0..200 {
+        let state: Option<Value> =
+            sqlx::query_scalar(r#"SELECT "syncState" FROM "WorkspaceUserGroup" WHERE "_id" = $1"#)
+                .bind(group)
+                .fetch_one(pool)
+                .await?;
+        members = state.map_or(Value::Null, |state| state["members"].clone());
+        if members.is_array() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        members,
+        json!([{ "userId": seeded.ana.to_string(), "workspaceUserId": "U0ANA" }]),
+        "the group that follows the schedule holds whoever came on call"
+    );
+    let updates: Vec<Vec<(String, String)>> = calls
+        .lock()
+        .iter()
+        .filter(|(method, _)| method == "usergroups.users.update")
+        .map(|(_, form)| form.clone())
+        .collect();
+    assert_eq!(updates.len(), 1, "Slack is asked once: {updates:?}");
+    assert!(updates[0].contains(&("usergroup".to_string(), "S0PAY".to_string())));
+    assert!(updates[0].contains(&("users".to_string(), "U0ANA".to_string())));
     Ok(())
 }
