@@ -6,8 +6,9 @@
 //! the project's total, each with the limit in force for it.
 
 use async_trait::async_trait;
-use chrono::{Duration, Timelike, Utc};
+use chrono::{Duration, Utc};
 use fred::interfaces::{ClientLike, LuaInterface};
+use futures::FutureExt;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
@@ -30,6 +31,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -38,7 +40,7 @@ type TestResult = Result<(), AnyError>;
 
 const MIB: i64 = 1024 * 1024;
 const GIB: i64 = 1024 * MIB;
-/// A zone a quarter hour off the hour, so the budget day's id is the test's own.
+/// A zone a quarter hour off UTC's hours, which the budget day is read in.
 const TIMEZONE: &str = "Asia/Kathmandu";
 const HSET_LUA: &str = "return redis.call('HSET', KEYS[1], unpack(ARGV))";
 const HGET_LUA: &str = "return redis.call('HGET', KEYS[1], ARGV[1])";
@@ -227,12 +229,15 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
     let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
     let (_chdb, ch) = or_skip!(clickhouse().await?);
 
-    // The budget day resets half a day from now, at a quarter to the hour
-    // there, so it neither turns over while the test runs nor is anyone
-    // else's.
+    // The budget day resets at a minute this run picks, 3 to 21 hours from
+    // now, so it does not turn over while the test runs, and its id (the
+    // minute it started) is this run's own: the job counts every scope in
+    // the day's set, and another run's, in the same Valkey, would be counted
+    // too (#15092).
     let now = Utc::now();
     let zone: ou_tz::Tz = TIMEZONE.parse()?;
-    let reset_time = format!("{:02}:47", (now.with_timezone(&zone).hour() + 12) % 24);
+    let ahead = Duration::minutes(180 + i64::try_from(Uuid::new_v4().as_u128() % 1080)?);
+    let reset_time = (now + ahead).with_timezone(&zone).format("%H:%M").to_string();
     let day = compute_budget_day(now, Some(&reset_time), Some(TIMEZONE));
 
     // The instance: 1 GB of logs a day, 10 GB across every signal, warned
@@ -391,7 +396,7 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
     sadd.extend(members.iter().cloned());
     command(&valkey, "SADD", sadd).await?;
 
-    let outcome = async {
+    let outcome = AssertUnwindSafe(async {
         let mailbox = Arc::new(Mailbox::default());
         let with_stores = deps(&pool, &mailbox)
             .with_clickhouse(ch.clone())
@@ -503,12 +508,16 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
             "{without_clickhouse:?}"
         );
         Ok::<(), AnyError>(())
-    }
+    })
+    .catch_unwind()
     .await;
 
-    // The test's own keys, gone whatever it found.
+    // The test's own keys, gone whatever it found, a failed assertion too.
     let mut del = day_keys.clone();
     del.push(active);
     command(&valkey, "DEL", del).await?;
-    outcome
+    match outcome {
+        Ok(outcome) => outcome,
+        Err(failed) => std::panic::resume_unwind(failed),
+    }
 }
