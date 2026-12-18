@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use ou_code_host::hosts::address::{encode_path, trim_trailing_slashes};
+use ou_code_host::hosts::address::{azure_devops_file_url, encode_path, trim_trailing_slashes};
 use ou_code_host::hosts::types::is_commit_sha;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, InteractionProps};
@@ -280,7 +280,11 @@ fn file_url(read: &ReadRepository, path: &str, line: i64) -> String {
             format!("src/commit/{reference}/{file}")
         }
         CodeRepositoryType::Forgejo => format!("src/branch/{reference}/{file}"),
-        CodeRepositoryType::Git => return String::new(),
+        // Azure DevOps, the one Git server whose files are read: its page for the file.
+        CodeRepositoryType::Git => {
+            return azure_devops_file_url(&base, path, &read.reference, read.is_commit_pinned, line)
+                .unwrap_or_default()
+        }
     };
     let anchor = if line > 0 {
         format!("#L{line}")
