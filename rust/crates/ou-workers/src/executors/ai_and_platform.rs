@@ -24,8 +24,8 @@ use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::executors::workspace_summaries;
 use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
+use crate::executors::{workspace_reaction_notes, workspace_summaries};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
@@ -291,8 +291,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::check_microsoft_teams_app(&self.deps, &ctx.deadline).await?
             }
             "MicrosoftTeams:SyncReactionNotes" => {
-                platform_jobs::sync_microsoft_teams_reaction_notes(&self.deps, &ctx.deadline)
-                    .await?
+                workspace_reaction_notes::sync_reaction_notes(&self.deps, &ctx.deadline).await?
             }
             "PushNotification:CheckExpoPushReceipts" => {
                 platform_jobs::check_expo_push_receipts(&self.deps, &ctx.deadline).await?

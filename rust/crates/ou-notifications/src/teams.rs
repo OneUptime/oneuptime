@@ -1879,6 +1879,25 @@ impl MicrosoftTeamsClient {
             .await
     }
 
+    /// Says something in a channel's thread or a chat as the bot, in Markdown
+    /// (`sendTextReplyToChannelThread`): its activity. A thread's `conversation_id` is
+    /// `<channel>;messageid=<its first message>`.
+    pub async fn send_text(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        markdown: &str,
+    ) -> Result<String, TeamsError> {
+        let activity = json!({
+            "type": "message",
+            "text": markdown,
+            "textFormat": "markdown"
+        });
+        self.post_activity(service_url, conversation_id, bot_token, &activity)
+            .await
+    }
+
     async fn post_activity_once(
         &self,
         service_url: &str,
@@ -1887,11 +1906,6 @@ impl MicrosoftTeamsClient {
         card: &Value,
         summary: Option<&str>,
     ) -> Result<String, TeamsError> {
-        let url = format!(
-            "{}/v3/conversations/{}/activities",
-            service_url.trim_end_matches('/'),
-            conversation_id.trim()
-        );
         let mut activity = json!({
             "type": "message",
             "attachments": [{
@@ -1902,13 +1916,30 @@ impl MicrosoftTeamsClient {
         if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
             activity["summary"] = json!(summary);
         }
+        self.post_activity(service_url, conversation_id, bot_token, &activity)
+            .await
+    }
+
+    /// Posts an activity as the bot, asked again while Microsoft Teams is busy.
+    async fn post_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        activity: &Value,
+    ) -> Result<String, TeamsError> {
+        let url = format!(
+            "{}/v3/conversations/{}/activities",
+            service_url.trim_end_matches('/'),
+            conversation_id.trim()
+        );
         let mut attempt = 0usize;
         let resp = loop {
             match self
                 .client
                 .post(&url)
                 .bearer_auth(bot_token)
-                .json(&activity)
+                .json(activity)
                 .send()
                 .await
             {
