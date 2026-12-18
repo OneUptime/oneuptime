@@ -1600,40 +1600,27 @@ fn compile_held_relation_filter(
                         return Ok(format!("({})", parts.join(" AND ")));
                     }
                     Some(ObjectType::IncludesAnyOfGroups) => {
-                        let outer =
-                            map.get("value").and_then(Value::as_array).ok_or_else(|| {
-                                DbError::BadData(
-                                    "IncludesAnyOfGroups requires an array of ID arrays."
-                                        .to_string(),
-                                )
-                            })?;
-                        if outer.is_empty() {
-                            return Ok("FALSE".to_string());
-                        }
-                        let mut group_sql = Vec::with_capacity(outer.len());
-                        for g in outer {
-                            let arr = g.as_array().ok_or_else(|| {
-                                DbError::BadData(
-                                    "Each group in IncludesAnyOfGroups must be an array."
-                                        .to_string(),
-                                )
-                            })?;
-                            let ids = parse_uuid_list(arr)?;
+                        // A related record of each group (`QueryUtil`, one
+                        // `QueryHelper.anyOfEntitiesInManyToMany` per group): the groups
+                        // ANDed, the ids of a group ORed, and an empty group matches nothing.
+                        let groups = any_of_groups(map.get("value"))?;
+                        let mut group_sql = Vec::with_capacity(groups.len());
+                        for group in groups {
+                            let ids = group
+                                .iter()
+                                .map(|id| validate_uuid(id))
+                                .collect::<Result<Vec<_>, _>>()?;
                             if ids.is_empty() {
-                                group_sql.push("TRUE".to_string());
-                            } else {
-                                let mut ands = Vec::with_capacity(ids.len());
-                                for id in ids {
-                                    let sub = binder.next_alias("m2m");
-                                    let p = binder.push(SqlParam::Uuid(id));
-                                    ands.push(format!(
-                                        "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
-                                    ));
-                                }
-                                group_sql.push(format!("({})", ands.join(" AND ")));
+                                group_sql.push("FALSE".to_string());
+                                continue;
                             }
+                            let sub = binder.next_alias("m2m");
+                            let p = binder.push(SqlParam::UuidArray(ids));
+                            group_sql.push(format!(
+                                "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+                            ));
                         }
-                        return Ok(format!("({})", group_sql.join(" OR ")));
+                        return Ok(format!("({})", group_sql.join(" AND ")));
                     }
                     _ => {
                         return Err(DbError::BadData(format!(
@@ -2386,35 +2373,13 @@ fn compile_scalar_column_filter(
                         return Ok(format!("({})", parts.join(" AND ")));
                     }
                     ObjectType::IncludesAnyOfGroups => {
-                        let outer =
-                            map.get("value").and_then(Value::as_array).ok_or_else(|| {
-                                DbError::BadData(
-                                    "IncludesAnyOfGroups requires an array of arrays.".to_string(),
-                                )
-                            })?;
-                        if outer.is_empty() {
-                            return Ok("FALSE".to_string());
-                        }
-                        let mut groups_sql = Vec::with_capacity(outer.len());
-                        for g in outer {
-                            let arr = g.as_array().ok_or_else(|| {
-                                DbError::BadData(
-                                    "Each group in IncludesAnyOfGroups must be an array."
-                                        .to_string(),
-                                )
-                            })?;
-                            if arr.is_empty() {
-                                groups_sql.push("TRUE".to_string());
-                            } else {
-                                let mut ands = Vec::with_capacity(arr.len());
-                                for item in arr {
-                                    let p = bind_column_value(col, item, binder)?;
-                                    ands.push(format!("{col_ref} = {p}"));
-                                }
-                                groups_sql.push(format!("({})", ands.join(" AND ")));
-                            }
-                        }
-                        return Ok(format!("({})", groups_sql.join(" OR ")));
+                        // Node reads the groups first, then refuses them on anything but a
+                        // many-to-many relation (`QueryUtil`).
+                        any_of_groups(map.get("value"))?;
+                        return Err(DbError::BadData(
+                            "IncludesAnyOfGroups requires a many-to-many entity relation."
+                                .to_string(),
+                        ));
                     }
                     ObjectType::OnWatchlist | ObjectType::NotOnWatchlist => {
                         let raw_id = map.get("value").and_then(Value::as_str).ok_or_else(|| {
@@ -2469,6 +2434,59 @@ fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, Db
     }
     Ok(globs)
 }
+
+/// The groups of an `IncludesAnyOfGroups` filter, as Node's operator reads them: between 1 and 32
+/// groups of at most 1000 ids, 10000 in all, each id nonempty text of at most 256 characters,
+/// and an id a group repeats read once.
+fn any_of_groups(value: Option<&Value>) -> Result<Vec<Vec<String>>, DbError> {
+    let refuse = |message: &str| DbError::BadData(message.to_string());
+    let groups = value
+        .and_then(Value::as_array)
+        .filter(|groups| !groups.is_empty() && groups.len() <= MAX_ANY_OF_GROUPS)
+        .ok_or_else(|| refuse("IncludesAnyOfGroups requires between 1 and 32 groups."))?;
+    let mut total = 0usize;
+    let mut read = Vec::with_capacity(groups.len());
+    for group in groups {
+        let ids = group
+            .as_array()
+            .filter(|ids| ids.len() <= MAX_ANY_OF_GROUP_IDS)
+            .ok_or_else(|| refuse("IncludesAnyOfGroups requires arrays of at most 1000 ids."))?;
+        total += ids.len();
+        let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
+        let mut unique = Vec::with_capacity(ids.len());
+        for id in ids {
+            let text = id
+                .as_str()
+                .filter(|text| {
+                    !text.is_empty() && text.encode_utf16().count() <= MAX_ANY_OF_GROUP_ID_LENGTH
+                })
+                .ok_or_else(|| {
+                    refuse(
+                        "IncludesAnyOfGroups ids must be nonempty strings of at most 256 characters.",
+                    )
+                })?;
+            if seen.insert(text) {
+                unique.push(text.to_string());
+            }
+        }
+        read.push(unique);
+    }
+    if total > MAX_ANY_OF_GROUPS_IDS {
+        return Err(refuse(
+            "IncludesAnyOfGroups supports at most 10000 ids in total.",
+        ));
+    }
+    Ok(read)
+}
+
+/// The most groups an `IncludesAnyOfGroups` filter holds.
+const MAX_ANY_OF_GROUPS: usize = 32;
+/// The most ids one of its groups holds.
+const MAX_ANY_OF_GROUP_IDS: usize = 1000;
+/// The most ids it holds in all.
+const MAX_ANY_OF_GROUPS_IDS: usize = 10_000;
+/// The longest text one of its ids may be.
+const MAX_ANY_OF_GROUP_ID_LENGTH: usize = 256;
 
 fn parse_uuid_list(items: &[Value]) -> Result<Vec<Uuid>, DbError> {
     let mut out = Vec::with_capacity(items.len());
@@ -3282,13 +3300,12 @@ mod tests {
             .any(|p| matches!(p, SqlParam::Text(s) if s == "%50\\%\\_off%")));
 
         // Additional operators: GreaterThan, LessThan, LessThanOrEqual, NotWildcard, MultiSearch,
-        // IncludesAll, IncludesAnyOfGroups, OnWatchlist, NotOnWatchlist
+        // IncludesAll, OnWatchlist, NotOnWatchlist
         let q2 = json!({
             "incidentNumber": {"_type": "GreaterThan", "value": 5},
             "version": {"_type": "LessThan", "value": 9},
             "title": {"_type": "NotWildcard", "value": "tmp-*"},
             "slug": {"_type": "IncludesAll", "value": ["a"]},
-            "rootCause": {"_type": "IncludesAnyOfGroups", "value": [["x", "y"], []]},
             "description": {"_type": "OnWatchlist", "value": U1},
             "remediationNotes": {"_type": "NotOnWatchlist", "value": U2},
             "_search": {"_type": "MultiSearch", "value": "outage", "fields": ["title", "description"]}
@@ -3332,8 +3349,7 @@ mod tests {
                 "slug": {"_type": "NotWildcard", "value": []},
                 "projectId": {"_type": "Includes", "value": []},
                 "currentIncidentStateId": {"_type": "IncludesNone", "value": []},
-                "incidentSeverityId": {"_type": "IncludesAll", "value": []},
-                "rootCause": {"_type": "IncludesAnyOfGroups", "value": []}
+                "incidentSeverityId": {"_type": "IncludesAll", "value": []}
             }))],
             &props,
             true,
@@ -3854,7 +3870,6 @@ mod tests {
             json!({"labels": {"_type": "IncludesNone", "value": []}}),
             json!({"labels": {"_type": "IncludesNoneOrNull", "value": [U1]}}),
             json!({"labels": {"_type": "IncludesAll", "value": []}}),
-            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": []}}),
             json!({"labels": {"_type": "IncludesAnyOfGroups", "value": [[]]}}),
             json!({"labels": {"name": "Prod"}}),
         ];
@@ -3871,6 +3886,7 @@ mod tests {
             json!({"labels": {"_type": "IncludesAll", "value": "not-arr"}}),
             json!({"labels": {"_type": "IncludesAnyOfGroups", "value": "not-arr"}}),
             json!({"labels": {"_type": "IncludesAnyOfGroups", "value": ["not-inner-arr"]}}),
+            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": []}}),
         ] {
             let mut bm = ParamBinder::new();
             assert!(compile_branches_where(
@@ -4501,7 +4517,7 @@ mod tests {
             ("IncludesAll", "IncludesAll requires an array value."),
             (
                 "IncludesAnyOfGroups",
-                "IncludesAnyOfGroups requires an array of arrays.",
+                "IncludesAnyOfGroups requires between 1 and 32 groups.",
             ),
             (
                 "OnWatchlist",
@@ -4514,7 +4530,12 @@ mod tests {
         let not_a_group = column(json!({"_type": "IncludesAnyOfGroups", "value": [5]}));
         assert_eq!(
             where_sql(incident, not_a_group, &props),
-            bad("Each group in IncludesAnyOfGroups must be an array.")
+            bad("IncludesAnyOfGroups requires arrays of at most 1000 ids.")
+        );
+        let groups = column(json!({"_type": "IncludesAnyOfGroups", "value": [["x", "y"], []]}));
+        assert_eq!(
+            where_sql(incident, groups, &props),
+            bad("IncludesAnyOfGroups requires a many-to-many entity relation.")
         );
         for op in [
             json!({"_type": "NoSuchOperator"}),
@@ -4984,6 +5005,89 @@ mod tests {
         )?;
         assert!(!upd.sql.contains("inventoryStatus"));
         assert!(!upd.sql.contains("placementHost"));
+        Ok(())
+    }
+
+    /// `IncludesAnyOfGroups` on a many-to-many relation: a related record of each group, the
+    /// groups ANDed and the ids of a group ORed, as Node's `QueryUtil` reads it.
+    #[test]
+    fn label_groups_need_a_label_of_each_group() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let compile = |groups: Value| -> Result<(String, Vec<SqlParam>), DbError> {
+            let mut b = ParamBinder::new();
+            let sql = compile_branches_where(
+                incident,
+                "t0",
+                &[branch(
+                    json!({ "labels": { "_type": "IncludesAnyOfGroups", "value": groups } }),
+                )],
+                &props,
+                true,
+                &mut b,
+            )?;
+            Ok((sql, b.into_params()))
+        };
+        let uuids = |ids: &[&str]| -> Result<SqlParam, uuid::Error> {
+            Ok(SqlParam::UuidArray(
+                ids.iter()
+                    .map(|id| Uuid::parse_str(id))
+                    .collect::<Result<_, _>>()?,
+            ))
+        };
+
+        let (sql, params) = compile(json!([[U1], [U2, U3]]))?;
+        let label_exists = "EXISTS (SELECT 1 FROM \"IncidentLabel\"";
+        assert_eq!(sql.matches(label_exists).count(), 2, "{sql}");
+        assert_eq!(sql.matches("::uuid[])").count(), 2, "{sql}");
+        assert!(sql.contains(") AND EXISTS ("), "{sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+        assert_eq!(params, vec![uuids(&[U1])?, uuids(&[U2, U3])?]);
+
+        // An id a group repeats is read once.
+        let (_, params) = compile(json!([[U1, U1, U2]]))?;
+        assert_eq!(params, vec![uuids(&[U1, U2])?]);
+
+        // An empty group matches nothing, whatever the others match.
+        let (sql, params) = compile(json!([[U1], []]))?;
+        assert!(sql.contains(" AND FALSE)"), "{sql}");
+        assert_eq!(params, vec![uuids(&[U1])?]);
+
+        // Node's bounds, in Node's words.
+        let refusal = |groups: Value| match compile(groups) {
+            Err(DbError::BadData(message)) => message,
+            other => format!("not refused: {other:?}"),
+        };
+        let too_many: Vec<Value> = (0..33).map(|_| json!([U1])).collect();
+        assert_eq!(
+            refusal(json!(too_many)),
+            "IncludesAnyOfGroups requires between 1 and 32 groups."
+        );
+        let crowded: Vec<String> = (0..1001).map(|_| U1.to_string()).collect();
+        assert_eq!(
+            refusal(json!([crowded])),
+            "IncludesAnyOfGroups requires arrays of at most 1000 ids."
+        );
+        let full: Vec<Vec<String>> = (0..11)
+            .map(|_| (0..1000).map(|_| U1.to_string()).collect())
+            .collect();
+        assert_eq!(
+            refusal(json!(full)),
+            "IncludesAnyOfGroups supports at most 10000 ids in total."
+        );
+        for id in [
+            json!(""),
+            json!(5),
+            json!({"_type": "ObjectID", "value": U1}),
+            json!("x".repeat(257)),
+        ] {
+            assert_eq!(
+                refusal(json!([[id]])),
+                "IncludesAnyOfGroups ids must be nonempty strings of at most 256 characters."
+            );
+        }
+        // An id that is no UUID is refused as every id the relation compares is.
+        assert!(refusal(json!([["not-a-uuid"]])).contains("not-a-uuid"));
         Ok(())
     }
 }
