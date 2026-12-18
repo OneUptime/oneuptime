@@ -618,6 +618,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "ThreatIntel:PollThreatIntelFeeds",
         "ThreatIntel:MatchThreatIntelIndicators",
         "SecurityHunts:RunScheduledHunts",
+        "SecurityHunts:SendNotification",
         "SecurityWatchlists:ReadListsFromUrls",
         "SecurityWatchlists:RemoveExpiredValues",
         "SecurityEntityRisk:Refresh",
