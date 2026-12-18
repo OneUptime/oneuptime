@@ -122,6 +122,7 @@ where
             Some(context.datastores.postgres.clone()),
             DashboardUrl::from_env(env),
         ),
+        DashboardUrl::from_env(env),
     )))
     .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
     .with_workspace_bot_posts(workspace_bot_posts_with(

@@ -72,6 +72,7 @@ pub mod required_tags;
 pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod resource_feeds;
+pub mod resource_rules;
 pub mod rule_criteria;
 pub mod rule_matching;
 pub mod rule_patterns;
