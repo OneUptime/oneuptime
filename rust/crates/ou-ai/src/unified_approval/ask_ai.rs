@@ -1,7 +1,8 @@
 //! Ask AI answers waiting for their person to approve the actions they proposed
 //! (`AskAiApprovalAdapter`): listed only to the person whose conversation it is. Deciding one
-//! resumes the answer's run, which this server does not do from the inbox yet, so the inbox
-//! offers no Approve for them and refuses a decision in words.
+//! resumes the answer's turn with the decisions, as Ask AI's own Approve does
+//! ([`crate::ask_ai`]); an inbox given no way to resume turns offers no Approve for them and
+//! refuses a decision in words.
 
 use std::sync::Arc;
 
@@ -13,10 +14,12 @@ use uuid::Uuid;
 use super::ApprovalError;
 use super::{
     compute_approval_fingerprint, is_same_approval_user, row_text, row_time, subject_type,
-    truncate_text, ApprovalContext, ApprovalSource, UnifiedApprovalDecisionRequest,
-    UnifiedApprovalDecisionResult, UnifiedApprovalEngine, UnifiedApprovalItem,
-    UnifiedApprovalRiskLevel, PREVIEW_MAX_LENGTH,
+    truncate_text, ApprovalContext, ApprovalSource, UnifiedApprovalDecisionAction,
+    UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult, UnifiedApprovalEngine,
+    UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalStatus, PREVIEW_MAX_LENGTH,
 };
+use crate::ask_ai::actions::ActionDecision;
+use crate::pipelines::AiState;
 use crate::AiError;
 
 /// The model the answers are read as.
@@ -45,12 +48,24 @@ const SELECT: [&str; 8] = [
 #[derive(Debug, Clone)]
 pub struct AskAiApprovals {
     service: Arc<PgService>,
+    /// What resumes a decided answer's turn; without it a decision is refused in words.
+    turns: Option<Arc<AiState>>,
 }
 
 impl AskAiApprovals {
     /// Reads answers through `service`, as the caller may read them.
     pub fn new(service: Arc<PgService>) -> Self {
-        Self { service }
+        Self {
+            service,
+            turns: None,
+        }
+    }
+
+    /// Resumes a decided answer's turn through Ask AI's own engine, on `state`.
+    #[must_use]
+    pub fn with_turns(mut self, state: Arc<AiState>) -> Self {
+        self.turns = Some(state);
+        self
     }
 
     async fn read_rows(
@@ -126,8 +141,13 @@ fn risk_of(actions: &[&Map<String, Value>]) -> UnifiedApprovalRiskLevel {
     }
 }
 
-/// An answer as the inbox shows it (`normalizeMessage`): only the caller's own.
-fn normalize(row: &Map<String, Value>, context: &ApprovalContext) -> Option<UnifiedApprovalItem> {
+/// An answer as the inbox shows it (`normalizeMessage`): only the caller's own; with no way to
+/// resume its turn (`can_decide`), without an Approve.
+fn normalize(
+    row: &Map<String, Value>,
+    context: &ApprovalContext,
+    can_decide: bool,
+) -> Option<UnifiedApprovalItem> {
     if row_text(row, "status").as_deref() != Some("WaitingForApproval") {
         return None;
     }
@@ -237,8 +257,8 @@ fn normalize(row: &Map<String, Value>, context: &ApprovalContext) -> Option<Unif
     );
     item.metadata = Some(metadata);
     item.set_eligibility(context, None, None);
-    // The inbox cannot carry the decision out here: it says where it can be.
-    if item.can_current_user_approve {
+    // An inbox that cannot carry the decision out says where it can be.
+    if item.can_current_user_approve && !can_decide {
         item.can_current_user_approve = false;
         item.cannot_approve_reason = Some(ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE.to_string());
     }
@@ -282,7 +302,7 @@ impl ApprovalSource for AskAiApprovals {
             .await?;
         Ok(rows
             .iter()
-            .filter_map(|row| normalize(row, context))
+            .filter_map(|row| normalize(row, context, self.turns.is_some()))
             .collect())
     }
 
@@ -309,16 +329,83 @@ impl ApprovalSource for AskAiApprovals {
         }) {
             return Ok(None);
         }
-        Ok(normalize(&row, context))
+        Ok(normalize(&row, context, self.turns.is_some()))
     }
 
     async fn decide(
         &self,
-        _context: &ApprovalContext,
-        _source_record_id: &str,
-        _request: &UnifiedApprovalDecisionRequest,
+        context: &ApprovalContext,
+        source_record_id: &str,
+        request: &UnifiedApprovalDecisionRequest,
         _current: &UnifiedApprovalItem,
     ) -> Result<UnifiedApprovalDecisionResult, ApprovalError> {
-        Err(ApprovalError::bad_data(ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE))
+        let Some(state) = &self.turns else {
+            return Err(ApprovalError::bad_data(ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE));
+        };
+        let (conversation_id, message_id) = parse_source_record_id(source_record_id)
+            .ok_or_else(|| {
+                ApprovalError::bad_data("Ask AI approval sourceRecordId must be \"<conversationId>:<assistantMessageId>\" or \"<assistantMessageId>\".")
+            })?;
+        let parse = |id: &str| Uuid::parse_str(id).ok();
+        let message_id = parse(&message_id)
+            .ok_or_else(|| ApprovalError::not_found("Ask AI approval message not found."))?;
+        let conversation_id = conversation_id.as_deref().and_then(parse);
+        let project_id = parse(&context.project_id)
+            .ok_or_else(|| ApprovalError::not_found("Ask AI approval message not found."))?;
+        let user_id = parse(&context.user_id)
+            .ok_or_else(|| ApprovalError::not_found("Ask AI approval message not found."))?;
+        let is_approve = request.action == UnifiedApprovalDecisionAction::Approve;
+        let tool_decisions = request.tool_decisions.clone().unwrap_or_default();
+        let (conversation_id, message_id, ai_run_id) = crate::ask_ai::routes::resume_from_inbox(
+            state,
+            &context.props,
+            (project_id, user_id),
+            (conversation_id, message_id),
+            |pending| {
+                // Per-tool decisions when sent, each approved only by an Approve; else one for
+                // every action that waits.
+                if tool_decisions.is_empty() {
+                    pending
+                        .iter()
+                        .map(|id| ActionDecision {
+                            tool_call_id: id.clone(),
+                            approved: is_approve,
+                        })
+                        .collect()
+                } else {
+                    tool_decisions
+                        .iter()
+                        .map(|decision| ActionDecision {
+                            tool_call_id: decision.tool_call_id.clone(),
+                            approved: is_approve && decision.approved,
+                        })
+                        .collect()
+                }
+            },
+        )
+        .await?;
+        let mut result = UnifiedApprovalDecisionResult::new(
+            UnifiedApprovalEngine::AskAi,
+            source_record_id,
+            request,
+            context,
+            if is_approve {
+                UnifiedApprovalStatus::Approved
+            } else {
+                UnifiedApprovalStatus::Dismissed
+            },
+            if is_approve {
+                "Ask AI actions approved and turn resumed."
+            } else {
+                "Ask AI actions denied and turn resumed."
+            },
+        );
+        result.received_approvals = u32::from(is_approve);
+        result.engine_result = Some(json!({
+            "conversationId": conversation_id.to_string(),
+            "assistantMessageId": message_id.to_string(),
+            "aiRunId": ai_run_id.to_string(),
+        }));
+        Ok(result)
     }
 }

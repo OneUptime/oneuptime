@@ -236,6 +236,20 @@ fn write_tool(
     }
 }
 
+/// One of OneUptime AI's setup actions, as Node offered it: its description and schema
+/// (`crate::setup_actions`).
+fn setup_tool(action: &dyn crate::setup_actions::SetupAction) -> AiToolMetadata {
+    AiToolMetadata {
+        name: action.name().to_string(),
+        description: action.description().to_string(),
+        is_mutation: true,
+        setup_action: true,
+        always_asks_approval: true,
+        run_only: false,
+        input_schema: action.input_schema(),
+    }
+}
+
 fn run_only_tool(
     name: &str,
     description: &str,
@@ -814,11 +828,7 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
         write_tool("set_how_to_reach_me", "Configure the signed-in user's personal on-call notification ladder.", true, true, json!({
             "steps": {"type": "array"}
         }), &["steps"]),
-        write_tool("set_up_website_monitoring", "Create a Website or API monitor with sensible default alert criteria.", true, true, json!({
-            "address": {"type": "string"},
-            "isApi": {"type": "boolean"},
-            "checkEveryMinutes": {"type": "integer"}
-        }), &["address"]),
+        setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
         write_tool("set_up_monitor", "Create an SSL, TCP, Ping, Metric, or Log monitor.", true, true, json!({
             "kind": {"type": "string"},
             "name": {"type": "string"},
@@ -1890,9 +1900,11 @@ impl PgClickHouseToolExecutor {
             "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
             "add_security_case_note" => self.tool_add_security_case_note(args).await,
             "create_workflow" => self.tool_create_workflow(args).await,
-            "set_up_website_monitoring" | "set_up_monitor" | "set_up_service_monitor" => {
-                self.tool_create_monitor(args).await
+            "set_up_website_monitoring" => {
+                self.run_setup_action(&crate::setup_actions::website::SetUpWebsiteMonitoring, args)
+                    .await
             }
+            "set_up_monitor" | "set_up_service_monitor" => self.tool_create_monitor(args).await,
             "publish_status_page" => self.tool_publish_status_page(args).await,
             "set_up_slo" => self.tool_create_slo(args).await,
             other if write_set.contains(other) => Ok(json_outcome(
@@ -3798,6 +3810,47 @@ impl PgClickHouseToolExecutor {
         .await
         .map_err(|e| format!("add_security_case_note failed: {e}"))?;
         Ok(json_outcome(json!({ "noteId": note_id.to_string() }), 1))
+    }
+
+    /// Runs one of OneUptime AI's setup actions as the writer's props, with the toolbox's gates
+    /// (`crate::setup_actions::execute`).
+    async fn run_setup_action(
+        &self,
+        action: &dyn crate::setup_actions::SetupAction,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| TOOL_CREATES_NOT_WIRED_MESSAGE.to_string())?;
+        let mut props = writer.props.clone();
+        props.tenant_id = Some(self.caller.project_id.to_string());
+        let ctx = crate::setup_actions::SetupActionContext {
+            project_id: self.caller.project_id,
+            props,
+            service: Arc::clone(&writer.service),
+            pool: self.pool.clone(),
+            language: None,
+            planned: Vec::new(),
+            billing_enabled: false,
+            products: None,
+        };
+        let arguments = args.as_object().cloned().unwrap_or_default();
+        let outcome = crate::setup_actions::execute(action, &arguments, &ctx).await;
+        Ok(match outcome.result {
+            Some(result) => ToolExecutionOutcome {
+                success: true,
+                text: result.text_for_llm,
+                row_count: Some(result.row_count),
+                error_message: None,
+            },
+            None => ToolExecutionOutcome {
+                success: false,
+                text: outcome.text_for_llm,
+                row_count: None,
+                error_message: outcome.error_message,
+            },
+        })
     }
 
     /// Creates a `table` record through the app's service, as the writer's props, pinned to the

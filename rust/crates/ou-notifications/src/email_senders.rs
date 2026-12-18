@@ -293,10 +293,7 @@ pub const REGISTERED_TEMPLATE_SENDERS: &[(&str, &str)] = &[
     ("MagicLink.hbs", "account_mailer"),
     ("PasswordChanged.hbs", "email_senders::account_security"),
     ("PrivateUserForgotPassword.hbs", "account_mailer"),
-    (
-        "PrivateUserInvitation.hbs",
-        "email_senders::send_private_user_invitation",
-    ),
+    ("PrivateUserInvitation.hbs", "account_mailer"),
     ("PrivateUserPasswordChanged.hbs", "account_mailer"),
     (
         "ReauthenticationSignedOut.hbs",
@@ -341,10 +338,7 @@ pub const REGISTERED_TEMPLATE_SENDERS: &[(&str, &str)] = &[
         "email_senders::send_transactional_template",
     ),
     ("StatusPageSubscriberReport.hbs", "status_page_reports"),
-    (
-        "StatusPageWelcomeEmail.hbs",
-        "email_senders::send_transactional_template",
-    ),
+    ("StatusPageWelcomeEmail.hbs", "account_mailer"),
     (
         "SubscribedToStatusPage.hbs",
         "email_senders::send_subscribed_to_status_page",

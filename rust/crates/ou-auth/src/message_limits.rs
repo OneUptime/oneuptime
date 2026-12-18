@@ -163,6 +163,24 @@ pub struct MessageLimitConfig {
     /// Each kind's limits: messages per client window, per address window.
     /// A kind left out has Node's defaults.
     pub limits: HashMap<MessageKind, (u64, u64)>,
+    /// The invitations one project may send one address per address window
+    /// (`INVITATIONS_PER_CONTACT_IN_PROJECT`, #10179).
+    pub invitations_per_address_in_project: u64,
+    /// The invitations every project together may send one address per address window: the
+    /// cap no person is sent more than (`INVITATIONS_PER_CONTACT`).
+    pub invitations_per_address: u64,
+}
+
+/// What an invitation refused by the cap on every project's invitations to an address together
+/// is answered with (`INVITATION_NOT_NOW_MESSAGE`, #10179): that it cannot be sent now - 503,
+/// in words that name no other project's invitations.
+pub const INVITATION_NOT_NOW_MESSAGE: &str =
+    "This invitation cannot be sent right now. Please try again later.";
+
+/// What a project that sent an address enough invitations this hour is told
+/// (`TEAM_CONTACT_REFUSALS[Invitation]`).
+pub fn invitation_refusal(email: &str) -> String {
+    format!("Too many invitations were sent to {email} in the last hour. Please try again later.")
 }
 
 impl Default for MessageLimitConfig {
@@ -193,6 +211,8 @@ impl MessageLimitConfig {
             client_window_seconds: read("WINDOW_SECONDS", 15 * 60),
             address_window_seconds: read("PER_CONTACT_WINDOW_SECONDS", 60 * 60),
             limits,
+            invitations_per_address_in_project: read("INVITATIONS_PER_CONTACT_IN_PROJECT", 10),
+            invitations_per_address: read("INVITATIONS_PER_CONTACT", 50),
         }
     }
 
@@ -257,6 +277,24 @@ pub struct MessagePermit {
     kind: MessageKind,
     /// The key the address was counted under, unless it went uncounted.
     address_count: Option<String>,
+}
+
+/// An invitation counted for its project and its address (`PublicMessageSendPermit` of
+/// `assertTeamMaySend`): the counts an invitation that ends with nothing sent gives back
+/// ([`MessageLimits::give_back_invitation`]).
+#[derive(Debug, Default)]
+pub struct InvitationPermit {
+    /// The keys it was counted under, none when it went uncounted.
+    counted: Vec<String>,
+}
+
+/// Which of an invitation's counts refused it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvitationScope {
+    /// The project's invitations to the address.
+    Project,
+    /// Every project's invitations to the address together.
+    Cap,
 }
 
 /// Which count refused a message (`PublicMessageRateLimitScope`).
@@ -408,6 +446,84 @@ impl MessageLimits {
         let counts = std::slice::from_ref(&address_count);
         let refusal = count_client_request(store, client, ttl, counts, &[]).await?;
         Ok(refusal.map_or(Ok(address_count.key), Err))
+    }
+
+    /// For a team about to invite `email` from `project_id` - to the project, or to one of its
+    /// private status pages, dashboards or forms (`assertTeamMaySend`, `TeamMessageKind
+    /// .Invitation`, #10179): counts it on the project's count of the address and on the count of
+    /// every project's invitations to it together, and hands back the permit. Refused past the
+    /// project's limit (`429`, with `Retry-After` the seconds until the window ends), and past
+    /// the cap only as "not now" (`503`), in words that name nobody else's invitations; either
+    /// way the other count is given back, as nothing went. The team itself is never counted,
+    /// so adding many people at once goes on. A count that cannot be kept lets the invitation
+    /// through uncounted.
+    pub async fn assert_project_may_invite(
+        &self,
+        project_id: &str,
+        email: &str,
+    ) -> Result<InvitationPermit, AuthError> {
+        let mailbox = mailbox(email)?;
+        let now_ms = self.store.now_ms();
+        let window_seconds = self.config.address_window_seconds;
+        let window = window_index_for(now_ms, window_seconds);
+        let address = address_key(&mailbox);
+        let project = sanitize_key_segment(&project_id.trim().to_ascii_lowercase(), false);
+        let counts = [
+            FixedCounterSpec {
+                scope: InvitationScope::Project,
+                key: format!("{KEY_PREFIX}invitation:p:{project}:k:{address}:{window}"),
+                limit: self.config.invitations_per_address_in_project,
+            },
+            FixedCounterSpec {
+                scope: InvitationScope::Cap,
+                key: format!("{KEY_PREFIX}invitation:k:{address}:{window}"),
+                limit: self.config.invitations_per_address,
+            },
+        ];
+        let ttl = window_seconds * RATE_LIMIT_TTL_MULTIPLIER;
+        let refusal = match count_client_request(&*self.store, "team", ttl, &counts, &[]).await {
+            Ok(refusal) => refusal,
+            Err(error) => {
+                tracing::warn!(%error, "PublicMessageRateLimit: counter failed for invitation");
+                return Ok(InvitationPermit::default());
+            }
+        };
+        let Some(refusal) = refusal else {
+            return Ok(InvitationPermit {
+                counted: counts.into_iter().map(|count| count.key).collect(),
+            });
+        };
+        // Nothing is sent: every other count gets its count back.
+        for count in counts.iter().filter(|count| count.scope != refusal.scope) {
+            if let Err(error) = self.store.decrement_by(&count.key, 1, ttl).await {
+                tracing::warn!(%error, "PublicMessageRateLimit: could not give invitation counts back");
+            }
+        }
+        if refusal.is_first_refusal_in_window {
+            tracing::warn!("PublicMessageRateLimit: refused invitation from project {project}");
+        }
+        let error = match refusal.scope {
+            InvitationScope::Project => AuthError::thrown(
+                AuthError::TooManyRequests(invitation_refusal(email.trim())),
+                Some(seconds_until_window_end(now_ms, window_seconds)),
+            ),
+            InvitationScope::Cap => AuthError::thrown(
+                AuthError::ServiceUnavailable(INVITATION_NOT_NOW_MESSAGE.to_string()),
+                None,
+            ),
+        };
+        Err(error)
+    }
+
+    /// Gives an invitation's counts back: the create it was counted for ended with nothing
+    /// sent. A failure is logged and goes no further.
+    pub async fn give_back_invitation(&self, permit: InvitationPermit) {
+        let ttl = self.config.address_window_seconds * RATE_LIMIT_TTL_MULTIPLIER;
+        for key in permit.counted {
+            if let Err(error) = self.store.decrement_by(&key, 1, ttl).await {
+                tracing::warn!(%error, "PublicMessageRateLimit: could not give invitation counts back");
+            }
+        }
     }
 
     /// Gives the address its count back, for a request that ended with

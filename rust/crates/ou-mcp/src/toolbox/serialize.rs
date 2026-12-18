@@ -87,7 +87,12 @@ pub(crate) fn serialize_rows<K: AsRef<str>>(
             if raw.is_empty() {
                 continue;
             }
-            let redacted = ToolResultSerializer::redact_and_omit_embedded_data(&raw, redaction);
+            // The column's name hints what its value holds (`{ ...options, field: key }`).
+            let redacted = ToolResultSerializer::redact_field_and_omit_embedded_data(
+                &raw,
+                redaction,
+                Some(key),
+            );
             redaction_count += redacted.redaction_count;
             if utf16_len(&redacted.text) <= MAX_FIELD_LENGTH {
                 parts.push(format!("{key}={}", redacted.text));

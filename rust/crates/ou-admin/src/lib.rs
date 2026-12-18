@@ -71,9 +71,11 @@ pub mod probe_work_refusals;
 pub mod process_health;
 pub mod process_registry;
 pub mod raised_log_level_audit;
+mod read_replica;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod text;
@@ -99,6 +101,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::ReplicaReads;
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -135,6 +138,7 @@ pub struct AdminState {
     /// The cluster key the ingress's route takes.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     postgres: Option<PgPool>,
+    read_replica: Option<ReplicaReads>,
     clickhouse: Option<Arc<ClickHouseClient>>,
     cache: Option<Arc<dyn CacheBackend>>,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
@@ -444,6 +448,7 @@ impl AdminState {
             )),
             cluster_key: services.cluster_key,
             postgres: None,
+            read_replica: None,
             clickhouse: None,
             cache: None,
             auth_resolver: None,
@@ -763,6 +768,19 @@ impl AdminState {
         self.postgres.as_ref()
     }
 
+    /// Attaches PostgreSQL's read replica (`DATABASE_READ_REPLICA_HOST`), when
+    /// there is one: OneUptime Health and the support bundle say whether it
+    /// answers, and where the reads it could serve went.
+    pub fn with_read_replica(mut self, replica: Option<ReplicaReads>) -> Self {
+        self.read_replica = replica;
+        self
+    }
+
+    /// Returns PostgreSQL's read replica, if there is one.
+    pub(crate) fn read_replica(&self) -> Option<&ReplicaReads> {
+        self.read_replica.as_ref()
+    }
+
     /// Returns the attached ClickHouse client, if any.
     pub fn clickhouse_client(&self) -> Option<&Arc<ClickHouseClient>> {
         self.clickhouse.as_ref()
@@ -889,7 +907,8 @@ impl AdminState {
             .with_extended_channel_source(self.extended_channels.clone())
             .with_workspace_app_source(self.workspace_apps.clone())
             .with_probe_scheduling_key(self.probe_scheduling_cache_key())
-            .with_process_registry_keys(self.process_registry_keys.clone());
+            .with_process_registry_keys(self.process_registry_keys.clone())
+            .with_read_replica(self.read_replica.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
