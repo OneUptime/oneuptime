@@ -55,6 +55,7 @@ pub mod master_admin_auth;
 pub mod migration_status;
 pub mod own_work;
 pub mod postgres_health;
+pub mod probe_fleet;
 pub mod probe_scheduling;
 pub mod process_health;
 pub mod process_registry;
