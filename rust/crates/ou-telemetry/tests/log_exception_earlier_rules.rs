@@ -423,3 +423,38 @@ fn the_rules_as_they_read_before_11030_hide_a_phone_or_ssn_rule_s_own_pattern_al
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_occurrence_tries_its_candidates_in_their_order_the_stored_text_s_in_its_own_place(
+) -> TestResult {
+    use ou_telemetry::exception::compute_occurrence_fingerprints;
+    use ou_telemetry::exception_store::{
+        resolve_group_fingerprints_in_pg, GroupResolutionCandidate,
+    };
+    let Some(harness) = harness().await? else {
+        return Ok(());
+    };
+    let service_id = harness.service_id().await?;
+    let arrived = content(ARRIVED);
+    let fingerprints =
+        compute_occurrence_fingerprints(&harness.project_id, &service_id, &arrived, None, SECRET);
+    let v1 = fingerprints.hashes.v1.clone();
+    let v2 = fingerprints.hashes.v2.clone();
+    assert_eq!(fingerprints.candidates.first(), Some(&v1));
+    // Exceptions under its v1 and under its v2, which is also its stored text's: tried in the
+    // candidates' order, v1 comes first - not the stored text's v2 ahead of every other.
+    harness.seed(&service_id, &v1, &arrived, 1).await?;
+    harness.seed(&service_id, &v2, &arrived, 1).await?;
+    let resolved = resolve_group_fingerprints_in_pg(
+        &harness.pool,
+        &[GroupResolutionCandidate {
+            project_id: harness.project_id.clone(),
+            primary_entity_id: service_id.clone(),
+            fingerprints,
+            stored_only_fingerprints: vec![v2],
+        }],
+    )
+    .await;
+    assert_eq!(resolved, vec![v1]);
+    Ok(())
+}
