@@ -1377,10 +1377,20 @@ async fn a_move_in_a_list_runs_its_hooks_whatever_the_props_say() -> TestResult 
     quiet.ignore_hooks = true;
 
     // onBeforeMoveInList before the order is written, onMoveInListSuccess after, with the
-    // row as it was read before the move.
+    // row as it was read before the move; between them, each row given another number in the
+    // audit log (Node's `ContiguousOrder.recordInAuditLog`).
     let moved = service.move_in_list(group, ids[2], ids[0], &quiet).await?;
     assert_eq!(moved.changed_rows.len(), 3);
-    assert_eq!(log.take(), vec!["before_move:3", "move_success:3:3"]);
+    assert_eq!(
+        log.take(),
+        vec![
+            "before_move:3",
+            "audit:update",
+            "audit:update",
+            "audit:update",
+            "move_success:3:3"
+        ]
+    );
 
     // A move that changes nothing runs neither.
     let moved = service.move_in_list(group, ids[2], ids[2], &quiet).await?;

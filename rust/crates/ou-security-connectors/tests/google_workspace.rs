@@ -184,7 +184,7 @@ async fn fetch(
     window: FetchWindow,
     limits: Option<(u64, usize)>,
 ) -> Outcome<Result<FetchResult, ConnectorError>> {
-    let workspace = connector(Provider::GoogleWorkspace, api.clone())?;
+    let workspace = connector(Provider::GoogleWorkspace, api.clone());
     let budget = workspace.fetch_budget();
     let (requests, events) = limits.unwrap_or((
         budget.max_requests.unwrap_or(0),
@@ -216,7 +216,7 @@ async fn test(
         request_timeout: StdDuration::from_secs(5),
         skip_availability: is_queued,
     };
-    Ok(connector(Provider::GoogleWorkspace, api.clone())?
+    Ok(connector(Provider::GoogleWorkspace, api.clone())
         .test_connection(&settings(config, key), &options)
         .await)
 }
@@ -755,7 +755,7 @@ async fn a_test_names_what_google_refused_and_where_to_set_it_and_never_the_key(
 async fn settings_that_cannot_work_are_refused_before_anything_is_asked() -> Outcome {
     let account = Arc::new(ServiceAccount::new()?);
     let api = Workspace::new(&account).serve();
-    let workspace = connector(Provider::GoogleWorkspace, api.clone())?;
+    let workspace = connector(Provider::GoogleWorkspace, api.clone());
     for (admin, key, says) in [
         (
             "",
