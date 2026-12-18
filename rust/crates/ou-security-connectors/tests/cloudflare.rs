@@ -11,7 +11,7 @@ use ou_security_connectors::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration as StdDuration;
 
 type Outcome = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -294,7 +294,11 @@ fn sent(api: &FakeApi, operation: &str) -> Vec<Value> {
 
 /// An hour, three hours ago, on a whole second.
 fn window() -> FetchWindow {
-    let start = (Utc::now() - Duration::hours(3)).timestamp();
+    // Read once: the events a test makes and the requests it expects then name the same
+    // seconds, however long the test takes. Read each time, a second that turned between the
+    // two failed the test.
+    static START: OnceLock<i64> = OnceLock::new();
+    let start = *START.get_or_init(|| (Utc::now() - Duration::hours(3)).timestamp());
     let start = DateTime::from_timestamp(start, 0).unwrap_or_default();
     FetchWindow {
         start,

@@ -771,13 +771,79 @@ async fn get_metrics(
 }
 
 /// What one resource's calls brought: each series with the grain it was asked at, the read
-/// groups a call of was answered, and the first failure.
+/// groups a call of was answered, the first failure, and whether Azure refused a call for
+/// naming a metric the resource does not publish.
 #[derive(Default)]
 struct ResourceRead {
     series: Vec<(MetricSeries, String)>,
     groups_read: Vec<String>,
     answered: usize,
     failure: Option<CloudError>,
+    refused: bool,
+}
+
+/// Resources at most whose own selection a connection keeps (`AZURE_MAX_RESOURCE_DEFINITIONS`).
+const AZURE_MAX_RESOURCE_DEFINITIONS: usize = 500;
+
+/// Azure Monitor refuses a whole metrics call that names a metric the resource does not
+/// publish, with a 400 ("Failed to find metric configuration ... Valid metrics: ..."), rather
+/// than answering the others: a vCore database has no DTUs (`isAzureUnsupportedMetricsRefusal`).
+fn is_unsupported_metrics_refusal(error: &CloudError) -> bool {
+    if error.status != Some(400) {
+        return false;
+    }
+    let text = format!("{} {}", error.body, error.message).to_lowercase();
+    text.contains("failed to find metric configuration") || text.contains("valid metrics:")
+}
+
+/// A resource's own selection, read from its own definitions and kept a day in `cache` (the
+/// connection's `azureResourceMetricDefinitions`) by its lowercased ARM id, the oldest given way
+/// past [`AZURE_MAX_RESOURCE_DEFINITIONS`] (`getResourceSelection`).
+async fn resource_selection(
+    ask: &MetricsAsk<'_>,
+    resource: &ResourceToRead,
+    cache: &mut Map<String, Value>,
+) -> Result<Vec<SelectedMetric>, CloudError> {
+    let Some(entry) = key_metrics(&resource.resource_type) else {
+        return Ok(Vec::new());
+    };
+    let url = format!(
+        "{}{}/providers/Microsoft.Insights/metricDefinitions?api-version={AZURE_METRIC_DEFINITIONS_API_VERSION}",
+        ask.management, resource.arm_id
+    );
+    let answer = get(
+        ask.clouds,
+        ask.token,
+        ask.secret,
+        &url,
+        "metric definitions request",
+        ask.budget,
+    )
+    .await?;
+    let selected = select_metrics(entry, &read_definitions(&answer));
+    cache.insert(
+        resource.arm_id.to_lowercase(),
+        to_cached_selection(&selected, &fingerprint(entry), ask.now),
+    );
+    if cache.len() > AZURE_MAX_RESOURCE_DEFINITIONS {
+        let mut by_age: Vec<(String, String)> = cache
+            .iter()
+            .map(|(key, kept)| {
+                let at = kept
+                    .get("at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                (at, key.clone())
+            })
+            .collect();
+        by_age.sort();
+        let excess = cache.len() - AZURE_MAX_RESOURCE_DEFINITIONS;
+        for (_, key) in by_age.into_iter().take(excess) {
+            cache.remove(&key);
+        }
+    }
+    Ok(selected)
 }
 
 async fn read_resource(
@@ -802,6 +868,9 @@ async fn read_resource(
                 }
                 Err(error) => {
                     let stop = is_budget_spent(&error);
+                    if is_unsupported_metrics_refusal(&error) {
+                        read.refused = true;
+                    }
                     read.failure.get_or_insert(error);
                     if stop {
                         return read;
@@ -860,6 +929,36 @@ async fn read_metrics(
     }
     state.insert("azureMetricDefinitions".to_string(), Value::Object(cache));
 
+    // Resources read with their own selection (a refusal of their type's, kept a day).
+    let mut own_cache: Map<String, Value> = state
+        .get("azureResourceMetricDefinitions")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut selections: Vec<(Vec<SelectedMetric>, bool)> = resources
+        .iter()
+        .map(|resource| {
+            let own = key_metrics(&resource.resource_type).and_then(|entry| {
+                read_cached_selection(
+                    own_cache.get(&resource.arm_id.to_lowercase()),
+                    &fingerprint(entry),
+                    ask.now,
+                    false,
+                )
+            });
+            match own {
+                Some(own) => (own, true),
+                None => (
+                    selected_by_type
+                        .get(&resource.resource_type.to_lowercase())
+                        .cloned()
+                        .unwrap_or_default(),
+                    false,
+                ),
+            }
+        })
+        .collect();
+
     let mut cursors: Map<String, Value> = state
         .get("cursors")
         .and_then(Value::as_object)
@@ -868,15 +967,10 @@ async fn read_metrics(
     let groups = read_groups(&cursors, ask.now);
     let requests: Vec<(&ResourceToRead, Vec<CallGroup>)> = resources
         .iter()
-        .map(|resource| {
-            let selected = selected_by_type
-                .get(&resource.resource_type.to_lowercase())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            (resource, build_request(resource, selected, &groups))
-        })
+        .zip(&selections)
+        .map(|(resource, (selected, _))| (resource, build_request(resource, selected, &groups)))
         .collect();
-    let reads: Vec<ResourceRead> = stream::iter(
+    let mut reads: Vec<ResourceRead> = stream::iter(
         requests
             .into_iter()
             .map(|(resource, calls)| read_resource(ask, resource, calls))
@@ -886,11 +980,48 @@ async fn read_metrics(
     .collect()
     .await;
 
+    // A resource Azure refused its type's selection for publishes fewer metrics: it is read
+    // again with its own definitions, and what the first read brought of it is dropped.
+    for index in 0..resources.len() {
+        let (Some(resource), Some(read)) = (resources.get(index), reads.get(index)) else {
+            continue;
+        };
+        if !read.refused || selections.get(index).is_some_and(|(_, own)| *own) {
+            continue;
+        }
+        match resource_selection(ask, resource, &mut own_cache).await {
+            Ok(own) => {
+                let calls = build_request(resource, &own, &groups);
+                let again = read_resource(ask, resource, calls).await;
+                if let (Some(slot), Some(selection)) =
+                    (reads.get_mut(index), selections.get_mut(index))
+                {
+                    *slot = again;
+                    *selection = (own, true);
+                }
+            }
+            Err(error) if error.kind == FailureKind::Authentication => return Err(error),
+            // Its own definitions could not be read: it is not read this time.
+            Err(error) => {
+                if let Some(slot) = reads.get_mut(index) {
+                    *slot = ResourceRead {
+                        failure: Some(error),
+                        ..ResourceRead::default()
+                    };
+                }
+            }
+        }
+    }
+    state.insert(
+        "azureResourceMetricDefinitions".to_string(),
+        Value::Object(own_cache),
+    );
+
     let mut metric_groups: Vec<(String, CloudMetricGroup)> = Vec::new();
     let mut groups_read: HashSet<String> = HashSet::new();
     let mut failed_resources = 0usize;
     let mut first_failure: Option<String> = None;
-    for (resource, read) in resources.iter().zip(reads) {
+    for ((resource, read), (selected, _)) in resources.iter().zip(reads).zip(&selections) {
         if let Some(error) = &read.failure {
             if error.kind == FailureKind::Authentication {
                 return Err(error.clone());
@@ -901,10 +1032,6 @@ async fn read_metrics(
             }
         }
         groups_read.extend(read.groups_read.iter().cloned());
-        let selected = selected_by_type
-            .get(&resource.resource_type.to_lowercase())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
         for (series, grain) in &read.series {
             file_series(
                 &mut metric_groups,

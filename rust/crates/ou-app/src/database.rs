@@ -34,6 +34,8 @@ use ou_billing::{
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_code_host::hosts::http::GuardedTransport;
+use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
@@ -1259,6 +1261,8 @@ struct HookRelays {
     schedule_change_teller: ScheduleChangeTellerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     undelivered_levels: UndeliveredLevelsRelay,
+    /// What reads a pull request linked to a security case.
+    linked_pull_requests: LinkedPullRequestsRelay,
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
@@ -1339,7 +1343,10 @@ fn register_model_hooks_inner(
                 .clone()
                 .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
         )
-        .with_dashboard_url(deps.dashboard_url.clone()),
+        .with_dashboard_url(deps.dashboard_url.clone())
+        // A pull request linked to a security case is read through the reader the server fills
+        // once its database service is built.
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone())),
     )?;
     ou_domain_security::register_model_hooks(
         registry,
@@ -1356,6 +1363,24 @@ fn register_model_hooks_inner(
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
+}
+
+/// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
+/// the OneUptime GitHub App, when this server is configured with one; GitLab's, Forgejo's and
+/// Gitea's through each repository's connection and the egress guard (`DataSourceEgressGuard`).
+pub(crate) fn linked_pull_request_reader(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+) -> LinkedPullRequestReader {
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
+    let reader = LinkedPullRequestReader::new(
+        Arc::clone(service),
+        Arc::new(GuardedTransport::new(block_private)),
+    );
+    match crate::features::github_app(env) {
+        Some(app) => reader.with_github_app(Arc::new(app)),
+        None => reader,
+    }
 }
 
 /// What the model hooks need beside the service, read from `env` and taken
@@ -1622,6 +1647,9 @@ impl AppDatabase {
         )
         .with_approval_signing_key(approval_signing_key.clone());
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
+        relays
+            .linked_pull_requests
+            .fill(Arc::new(linked_pull_request_reader(env, &service)));
         Ok(Self {
             config,
             service,
