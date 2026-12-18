@@ -335,10 +335,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
+        answer: "OneUptime AI's fixes from a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/ai-investigation/code-fix-suggestion",
-            "POST /api/ai-investigation/create-fix-task",
             "POST /api/ai-investigation/create-performance-fix-task",
             "POST /api/ai-investigation/create-profile-fix-task",
             "POST /api/ai-investigation/create-telemetry-improvement-task",
