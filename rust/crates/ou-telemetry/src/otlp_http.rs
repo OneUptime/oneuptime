@@ -32,9 +32,10 @@ use crate::discovery::cloud_monitored::MonitoredResources;
 use crate::discovery::probe_read::LeftOutData;
 use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+use crate::apple_symbolication::{AppleSymbolTableSource, PgAppleSymbolTables};
 use crate::exception::{
-    extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
-    OccurrenceFingerprints,
+    extract_exceptions_with_fingerprints_from_span, extract_log_exception_contents,
+    finish_log_exception, symbolicate_log_exception, OccurrenceFingerprints,
 };
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
@@ -699,15 +700,26 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
                     if extract_exceptions {
-                        if let Some((exc, fps, stored_only)) =
-                            extract_exception_from_log_with_stored(
-                                &pre_scrub,
+                        if let Some(mut contents) = extract_log_exception_contents(&pre_scrub, &row)
+                        {
+                            // An iOS app's crash or hang is named by its dSYMs before it is
+                            // grouped (#9922).
+                            if contents.is_mobile_app_fault {
+                                if let Some(pool) = self.service_resolver.pg_pool() {
+                                    let source: Arc<dyn AppleSymbolTableSource> =
+                                        Arc::new(PgAppleSymbolTables::new(pool.clone()));
+                                    contents =
+                                        symbolicate_log_exception(contents, source, &row.project_id)
+                                            .await;
+                                }
+                            }
+                            let (exc, fps, stored_only) = finish_log_exception(
+                                contents,
                                 &row,
                                 &self.encryption_secret,
                                 now,
                                 row_retention,
-                            )
-                        {
+                            );
                             meter.record_row(metered, None, &exc);
                             exc_pairs.push((exc, fps));
                             exc_stored_only.push(stored_only);

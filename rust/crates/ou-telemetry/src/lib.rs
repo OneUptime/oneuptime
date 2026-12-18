@@ -2,6 +2,9 @@
 //! Writer, Telemetry Ingestion Pipelines, Fail-Closed Scrubbing, LLM Pricing,
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
+pub mod apple_crash_report;
+pub mod apple_symbolication;
+pub mod apple_symbols;
 pub mod auth;
 pub mod auto_create_budget;
 pub mod batch_meter;
@@ -42,6 +45,7 @@ pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
+pub mod swift_demangle;
 pub mod team_label_budget;
 pub mod telemetry_config;
 pub mod ttl_cache;
@@ -50,6 +54,11 @@ pub mod valkey_gates;
 pub mod wal_writer;
 pub mod wall_clock;
 
+pub use apple_crash_report::{
+    find_apple_image, get_attributed_apple_thread, is_apple_app_frame, is_apple_system_binary,
+    parse_apple_crash_report, AppleBinaryImage, AppleCrashFrame, AppleCrashReport,
+    AppleCrashThread,
+};
 pub use auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,
     encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
@@ -191,11 +200,9 @@ pub use special_logs::{
     ProxmoxBackupGuestResult, OPENSTACK_SCRUBBED_VALUE,
 };
 pub use stack_trace_parser::{
-    apple_grouping_parts, detect_mobile_app_fault, is_app_code, is_apple_app_frame,
-    looks_like_stack_trace, parse_apple_crash_report, parse_log_error_header,
+    detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
-    AppleBinaryImage, AppleCrashReport, AppleFrame, AppleThread, DetectedMobileFault,
-    MobileAppFaultKind,
+    DetectedMobileFault, MobileAppFaultKind,
 };
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use validation::{
