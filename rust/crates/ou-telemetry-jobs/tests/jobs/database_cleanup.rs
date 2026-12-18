@@ -295,10 +295,13 @@ async fn a_quiet_collector_is_disconnected_a_client_s_socket_deleted_and_an_unse
         );
     }
 
-    assert!(database(&pool, socket)
-        .await?
-        .try_get::<Option<DateTime<Utc>>, _>("deletedAt")?
-        .is_some());
+    // Deleted for good, as Node's deleteOneById deletes.
+    let left: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT _id FROM "DatabaseServer" WHERE _id = $1"#)
+            .bind(socket)
+            .fetch_optional(&pool)
+            .await?;
+    assert_eq!(left, None);
     for kept in [renamed_socket, described_socket] {
         assert!(database(&pool, kept)
             .await?
