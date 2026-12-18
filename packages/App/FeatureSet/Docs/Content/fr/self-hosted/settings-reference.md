@@ -626,6 +626,8 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW` |  | a whole number, 1 or more | `1500` |  | npm start / helm upgrade |
 | `MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | The message queues the spans and the brokers' metrics a project sends may add on their own; queues added by hand and archived ones do not count. 0 adds none. | a whole number, 0 or more | `500` |  | npm start / helm upgrade |
+| `MESSAGE_QUEUE_MIN_SPANS` | The spans a destination needs in one window before they add a message queue for it on their own. | a whole number, 1 or more | `3` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW` |  | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
@@ -1052,6 +1054,10 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `NGINX_TRUSTED_EDGE_ONLY` |  | true or false |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
 | `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines the capacity plan on OneUptime Health &gt; Capacity prints. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for the capacity plan on OneUptime Health &gt; Capacity. | true or false | `false` |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
@@ -1118,8 +1124,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
 | `INGRESS_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `nginx.nodeMaxHeapMb` | 18.7.0 |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
-| `MESSAGE_QUEUE_MIN_SPANS` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |
 | `MONITOR_SWEEP_INLINE_ONLY` | OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off. |  | 18.7.0 |
 | `MQTT_BATCH_MAX_PENDING_MIB` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |

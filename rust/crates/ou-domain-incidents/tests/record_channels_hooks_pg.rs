@@ -25,6 +25,7 @@ use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::state::NotificationDispatcher;
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -46,6 +47,29 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
 
 const TENANT: &str = "11111111-2222-4333-8444-555555555555";
 const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -878,8 +902,12 @@ async fn a_role_given_on_an_incident_is_told_in_its_channel() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_card() -> TestResult {
+#[test]
+fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_card() -> TestResult {
+    on_a_deep_stack(an_episode_a_grouping_rule_opens_opening_its_channel)
+}
+
+async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
     let Some(world) = World::new().await? else {
         return Ok(());
     };
@@ -1428,5 +1456,45 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
     let archived = world.sent_soon("conversations.archive", 1).await;
     assert_eq!(archived.len(), 1, "{archived:?}");
     assert_eq!(archived[0]["channel"], created_channel);
+    Ok(())
+}
+
+/// A new on-call policy takes its project's label and owner rules before its "On-Call Policy
+/// Created" entry is written, which names the label a rule gave it, as
+/// `OnCallDutyPolicyService.onCreateSuccess` applied them before announcing the policy (#14664).
+#[tokio::test]
+async fn an_on_call_policys_rules_are_applied_before_it_is_announced() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let project = world.project.to_string();
+    let rules = rules_for_every_new(&world.pool, &project, "OnCallDutyPolicy").await?;
+    let label = rules.label.clone().ok_or("no label")?;
+    let label_name: String =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1::uuid"#)
+            .bind(&label)
+            .fetch_one(&world.pool)
+            .await?;
+    let policy = world
+        .create(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Payments primary" }),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        ruled(&world.pool, "OnCallDutyPolicy", &policy).await?,
+        took(&rules)
+    );
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+           WHERE "onCallDutyPolicyId" = $1::uuid
+             AND "onCallDutyPolicyFeedEventType" = 'OnCallDutyPolicyCreated'"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&label_name), "{said:?}");
     Ok(())
 }

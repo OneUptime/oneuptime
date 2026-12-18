@@ -141,6 +141,8 @@ services:
   # Valkey service so queue workers share state.
   app:
     environment:
+      # The capacity plan reads that this server runs the overlay (#15298).
+      ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
       VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
       REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
 
