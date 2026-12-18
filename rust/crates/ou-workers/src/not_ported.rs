@@ -111,12 +111,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, and keeps the repository's lessons from a merged or closed one on GitHub; Node also kept them from GitLab's, Forgejo's and Gitea's, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one on GitHub, and starts the production watch of a merged exception fix; Node also kept them from GitLab's, Forgejo's and Gitea's, and started the watch of the fixes whose production checks are not ported here.",
     ),
-    not_run(
+    partial(
         "AIAgent:VerifyFixesInProduction",
         14464,
-        "Checked merged fixes against production telemetry and marked them verified, regressed or unverifiable; nothing here checks them.",
+        "Checks merged exception fixes (an exception, a failing operation, missing stack traces) and outside pull requests registered for their deploy's health; Node also checked the fixes of slow operations, incidents' recurrence, telemetry, profiles, log patterns, metrics, frontend UX, cost, LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues, and after a verdict commented on the pull request, queued a second-round fix, kept the repository's lesson and lowered its autonomy.",
     ),
     partial(
         "AIInsight:ScanForInsights",
@@ -128,11 +128,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14507,
         "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
-    partial(
-        "Cloud:CleanupStaleResources",
-        14927,
-        "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
-    ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
         14927,
@@ -141,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor, and ties the project's apps to the resources they run as; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -289,11 +284,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     not_run(
-        "OpenStack:RefreshCapacity",
-        14440,
-        "Worked out the capacity snapshot the Capacity page reads by Placement's resource classes (each flavor's room, each zone's headroom and overcommit, and when zones and pools fill up), and wrote the capacity series the capacity alert templates read; the job here wrote a snapshot of its own shape (vcpu, memoryBytes and diskBytes in place of the resource classes, empty headroom and overcommit on each zone, flavors without their room) that the page cannot read, and no series or forecasts.",
-    ),
-    not_run(
         "OpenStack:RefreshUsage",
         14440,
         "Worked out usage and spend from the price list Node saved and alerted on budgets; the job here read other price keys, so spend was always zero.",
@@ -427,16 +417,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityWatchlists:ReadListsFromUrls",
         14511,
         "Only adds fetched values, to every list, once a day; Node replaced the values of URL-sourced lists on their own schedule.",
-    ),
-    partial(
-        "ServerAlerts:Standby",
-        14998,
-        "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
-    ),
-    partial(
-        "ServerAlerts:TellMasterAdmins",
-        14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Slack or Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, App replicas handing probes their work, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of backups.",
     ),
     partial(
         "ThreatIntel:MatchThreatIntelIndicators",

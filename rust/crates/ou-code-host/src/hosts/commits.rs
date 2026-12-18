@@ -527,8 +527,9 @@ impl ForgejoApi {
     }
 
     /// Whether `commit` is in the history of `containing`, a page at a time, newest first, as
-    /// far as [`MAX_HISTORY_PAGES`] pages (`historyContains`).
-    async fn history_contains(
+    /// far as [`MAX_HISTORY_PAGES`] pages (`historyContains`): past them, not contained - a
+    /// deploy that old is no deploy of the fix ([`ForgejoApi::contains_commit`]).
+    pub(super) async fn history_contains(
         &self,
         owner: &str,
         name: &str,

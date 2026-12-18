@@ -8,10 +8,14 @@ mod support;
 use axum::http::StatusCode;
 use axum::Router;
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig};
 use ou_notifications::router::NotificationRouterState;
 use ou_schema_ir::find_pg_table;
 use ou_testkit::TestPgDatabase;
-use router_support::{post_json_with_headers, router, TestAuthFixture, TestResult};
+use router_support::{
+    counted_fields, failed_projects, post_json_with_headers, router, OwnLedger, TestAuthFixture,
+    TestResult,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -313,5 +317,47 @@ async fn a_test_is_sent_by_who_could_add_the_configuration() -> TestResult {
     let nobody = project.test_as(Vec::new(), "sms", body()).await?;
     assert_eq!(nobody.0, StatusCode::UNAUTHORIZED);
     assert_eq!(project.twilio.hits(), 0);
+    Ok(())
+}
+
+/// A project's test SMS is counted for OneUptime Health > Delivery as Node's `SmsService`
+/// counted it (#14868): on the project's own account, sent, failed with Twilio's code, or not
+/// sent while the project has SMS off. Twilio is told to report how it ended at an address
+/// that says it went out on the project's own account (`withProviderConfig`).
+#[tokio::test]
+async fn a_test_is_counted_on_the_project_s_own_account() -> TestResult {
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let refusal = json!({ "code": 21408, "message": "Permission to send an SMS has not been enabled for this region.", "status": 400 });
+    let script = vec![taken(), Answer::json(400, &refusal)];
+    let project = ou_testkit::or_skip!(Project::start(script).await?);
+    let config = project.config(json!({})).await?;
+    assert_eq!(project.test("sms", &config, US).await?.0, StatusCode::OK);
+    let refused = project.test("sms", &config, US).await?;
+    assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = FALSE"#)
+        .execute(&project.pool)
+        .await?;
+    let off = project.test("sms", &config, US).await?;
+    assert_eq!(off.0, StatusCode::BAD_REQUEST);
+    // Before Twilio's retry settings, which stay last.
+    let callback = project.twilio.request(0)?.form_field("StatusCallback");
+    let (address, retries) = callback.split_once('#').ok_or("no retry settings")?;
+    assert!(address.ends_with("?providerConfig=project"), "{callback}");
+    assert_eq!(retries, "rc=3&rp=ct,5xx");
+    assert_eq!(project.twilio.hits(), 2);
+
+    let read = ledger.counted(3).await?;
+    assert_eq!(
+        counted_fields(&read),
+        vec![
+            ("sms|project|0|failed|twilio:21408".to_string(), 1),
+            ("sms|project|0|not_sent|".to_string(), 1),
+            ("sms|project|0|sent|".to_string(), 1),
+        ]
+    );
+    let failed = failed_projects(&read, DeliveryChannel::Sms, DeliveryConfig::Project);
+    assert_eq!(failed, 1);
     Ok(())
 }

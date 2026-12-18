@@ -299,6 +299,35 @@ impl CodeHostConnectionApi {
         self.settle(found).await
     }
 
+    /// Whether OneUptime reads here which commits contain which (`canCompareCommits`): on
+    /// GitLab, Forgejo and Gitea. A plain Git server has no API for it.
+    pub fn can_compare_commits(&self) -> bool {
+        self.gitlab.is_some() || self.forgejo.is_some()
+    }
+
+    /// Whether `containing` holds `commit` - is it, or descends from it (`containsCommit`). A
+    /// commit the repository does not have is a `NotFound` error.
+    pub async fn contains_commit(
+        &mut self,
+        commit: &str,
+        containing: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let contains = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .contains_commit(&self.gitlab_project, commit, containing)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .contains_commit(&self.owner, &self.name, commit, containing)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(contains).await
+    }
+
     /// Every file in the repository at `reference`, by its path (`getTreePaths`). A plain Git
     /// server has no API that lists them.
     pub async fn tree_paths(&mut self, reference: &str) -> Result<Vec<String>, CodeHostHttpError> {

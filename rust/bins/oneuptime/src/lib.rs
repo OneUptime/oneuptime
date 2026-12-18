@@ -1393,12 +1393,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_info_endpoint_returns_active_role() -> Result<(), Box<dyn std::error::Error>> {
+    async fn runtime_info_endpoint_answers_master_admins_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::StatusPage), None)?;
         let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
         state.gate().open();
         let app = build_app_router(&cfg, &EnvSource::new(), state, None).await?;
 
+        // What the server runs is told to master admins only: with no database to sign one in,
+        // the app says it is starting, and tells nothing of what it runs.
         let resp = app
             .oneshot(
                 Request::builder()
@@ -1406,10 +1409,9 @@ mod tests {
                     .body(Body::empty())?,
             )
             .await?;
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = resp.into_body().collect().await?.to_bytes();
-        let parsed: serde_json::Value = serde_json::from_slice(&body)?;
-        assert_eq!(parsed["role"], "status-page");
+        assert!(!String::from_utf8_lossy(&body).contains("status-page"));
 
         // Home role mounts ou-home router directly
         let home_cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Home), None)?;

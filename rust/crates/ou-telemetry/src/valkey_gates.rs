@@ -605,7 +605,7 @@ impl ValkeyQueueShedder {
             if over_high_water {
                 return Some(BudgetRefusal {
                     kind: BudgetRefusalKind::RateLimited,
-                    scope: BudgetScope::QueueShedding,
+                    scope: BudgetScope::QueueFull,
                     message: format!(
                         "OneUptime's telemetry buffer is nearly full, so it is not taking {} for now. Retry in {retry} seconds.",
                         signal.words()
@@ -640,7 +640,7 @@ impl ValkeyQueueShedder {
             {
                 return Some(BudgetRefusal {
                     kind: BudgetRefusalKind::RateLimited,
-                    scope: BudgetScope::QueueShedding,
+                    scope: BudgetScope::QueueBacklogged,
                     message: format!(
                         "OneUptime has not yet stored the {} this project already sent, and the telemetry buffer is busy. Retry in {retry} seconds.",
                         signal.words()
@@ -833,7 +833,7 @@ impl QueueShedder for ValkeyQueueShedder {
         {
             return Some(BudgetRefusal {
                 kind: BudgetRefusalKind::RateLimited,
-                scope: BudgetScope::QueueShedding,
+                scope: BudgetScope::QueueFull,
                 message: format!(
                     "OneUptime's telemetry queue is nearly full, so it is not taking {} for now. Retry in {retry} seconds.",
                     signal.words()
@@ -847,7 +847,7 @@ impl QueueShedder for ValkeyQueueShedder {
         let queued = snap.refused_projects.get(&key).copied()?;
         Some(BudgetRefusal {
             kind: BudgetRefusalKind::RateLimited,
-            scope: BudgetScope::QueueShedding,
+            scope: BudgetScope::QueueBacklogged,
             message: format!(
                 "OneUptime has not yet stored the {} this project already sent: about {queued} batches are waiting, and a project may have {} waiting. Retry in {retry} seconds.",
                 signal.words(),

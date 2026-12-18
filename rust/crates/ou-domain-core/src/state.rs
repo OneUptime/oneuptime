@@ -2787,7 +2787,13 @@ pub trait ProjectStore: Send + Sync {
 
     /// Whether an in-service on-call policy run by an enabled rule or active monitor
     /// can page at least one reachable responder (`WelcomeChecklistService.hasPolicyThatPagesSomeone`).
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError>;
+    /// A custom channel paging everyone reaches them only while `custom_channels_are_active`:
+    /// Node's check read readiness, which counts no custom channel while they are not.
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError>;
 
     /// Whether `project_id` has any `TeamMember` invitation not yet accepted.
     async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError>;
@@ -4654,7 +4660,11 @@ impl ProjectStore for InMemoryCoreStore {
         Ok(self.inner.read().finished_tool_imports.contains(&key))
     }
 
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        _custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError> {
         let key = project_id.to_ascii_lowercase();
         Ok(self.inner.read().policies_paging_someone.contains(&key))
     }
