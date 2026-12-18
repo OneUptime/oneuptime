@@ -8367,7 +8367,6 @@ async fn private_forgot_password_common(
         None,
     )?;
     let details = password_resource(state, kind, resource_id).await?;
-    let resource = &details.config;
     // Counted before the token is replaced, so the link in the latest email
     // still works, and before the address is looked up, so a refusal says
     // nothing about who is a private user.
