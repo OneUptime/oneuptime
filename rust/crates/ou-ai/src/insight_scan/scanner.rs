@@ -19,11 +19,16 @@ use uuid::Uuid;
 
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::lane_look::{LookKindDetector, SharedLook};
 use super::looks::{claim_look, LookSchedule};
 use super::profiles::ProfileHotspotDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
-use super::{DetectorContext, InsightCandidate, InsightDetector};
+use super::traces::TraceLook;
+use super::{
+    DetectorContext, InsightCandidate, InsightDetector, TRACE_FAILING_OPERATION,
+    TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
+};
 use crate::code_task::telemetry::TelemetryReads;
 use crate::insight_triage::start_waiting_triages;
 use crate::investigation_start::InvestigationStarter;
@@ -44,6 +49,9 @@ pub const INSIGHT_SCAN_CURSOR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The Profiles lane's look: once an hour (`TELEMETRY_AI_LANES.Profile.scanEveryMinutes`).
 pub const PROFILE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
+
+/// The Traces lane's look: once an hour (`TELEMETRY_AI_LANES.Trace.scanEveryMinutes`).
+pub const TRACE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
 
 /// The Exceptions lane's look: every 15 minutes, which is every scan.
 pub const EXCEPTION_LANE_LOOK: LookSchedule = LookSchedule::every(15);
@@ -79,21 +87,27 @@ impl ScannedProject {
             || self.enable_metric_insights
     }
 
-    /// The looks of the lanes that are on and run less often than every scan, each once
-    /// (`claimDueLooks`): the Profiles lane's hourly one.
+    /// The looks of the lanes that are on and run less often than every scan, each schedule
+    /// once (`claimDueLooks`): the Profiles and Traces lanes' hourly one.
     pub fn looks(&self) -> Vec<LookSchedule> {
         let mut looks = Vec::new();
-        if self.enable_profile_insights && !PROFILE_LANE_LOOK.is_on_every_scan() {
-            looks.push(PROFILE_LANE_LOOK);
+        for (on, look) in [
+            (self.enable_profile_insights, PROFILE_LANE_LOOK),
+            (self.enable_trace_insights, TRACE_LANE_LOOK),
+        ] {
+            if on && !look.is_on_every_scan() && !looks.contains(&look) {
+                looks.push(look);
+            }
         }
         looks
     }
 
     /// The detectors that run for the project, each kind once (Node's
     /// `getDetectorsForProject`): AI Insights' while it is on, then each lane's while that is
-    /// on and its look is due (`is_due`) - the Profiles lane's slow code, and the Exceptions
-    /// lane's AI Insights' own two and the services whose exceptions carry no stack trace. No
-    /// other lane's detectors run on this server.
+    /// on and its look is due (`is_due`) - the Profiles lane's slow code; the Traces lane's
+    /// failing, slow and untraced operations, the three sharing one look at the project's
+    /// traces; and the Exceptions lane's AI Insights' own two and the services whose exceptions
+    /// carry no stack trace. No other lane's detectors run on this server.
     pub fn detectors(
         &self,
         is_due: &dyn Fn(LookSchedule) -> bool,
@@ -106,6 +120,16 @@ impl ScannedProject {
         }
         if self.enable_profile_insights && is_due(PROFILE_LANE_LOOK) {
             detectors.push(Box::new(ProfileHotspotDetector));
+        }
+        if self.enable_trace_insights && is_due(TRACE_LANE_LOOK) {
+            let look = SharedLook::new(TraceLook);
+            for insight_type in [
+                TRACE_FAILING_OPERATION,
+                TRACE_SLOW_OPERATION,
+                TRACE_MISSING_TRACING,
+            ] {
+                detectors.push(Box::new(LookKindDetector::new(insight_type, &look)));
+            }
         }
         if self.enable_exception_insights && is_due(EXCEPTION_LANE_LOOK) {
             if !self.enable_ai_insights {
@@ -572,10 +596,40 @@ mod tests {
     }
 
     #[test]
+    fn the_traces_lane_looks_once_an_hour_for_its_three_kinds() {
+        let traced = project(false, false, true);
+        assert!(traced.is_scanned());
+        assert_eq!(traced.looks(), vec![TRACE_LANE_LOOK]);
+        assert_eq!(
+            kinds(&traced),
+            [
+                "TraceFailingOperation",
+                "TraceSlowOperation",
+                "TraceMissingTracing"
+            ]
+        );
+        assert!(traced
+            .detectors(&|look: LookSchedule| look.is_on_every_scan())
+            .is_empty());
+        // The Profiles and Traces lanes share one hourly look: claimed once.
+        let mut both = traced;
+        both.enable_profile_insights = true;
+        assert_eq!(both.looks(), vec![PROFILE_LANE_LOOK]);
+        assert_eq!(
+            kinds(&both),
+            [
+                "ProfileHotspot",
+                "TraceFailingOperation",
+                "TraceSlowOperation",
+                "TraceMissingTracing"
+            ]
+        );
+    }
+
+    #[test]
     fn the_switches_choose_the_detectors() {
         assert!(!project(false, false, false).is_scanned());
         assert!(project(false, false, true).is_scanned());
-        assert!(kinds(&project(false, false, true)).is_empty());
         assert_eq!(
             kinds(&project(false, true, false)),
             [

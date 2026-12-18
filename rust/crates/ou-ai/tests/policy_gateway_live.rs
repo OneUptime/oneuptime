@@ -1,7 +1,7 @@
 //! The policy gateway over live PostgreSQL (Node's `PolicyGatewayService.test.ts`): what it
-//! reads of the project - its maintenance events in progress, its open critical incidents and
-//! its "Require two approvals for riskier fixes" - checked by the decisions it makes and the
-//! chain it keeps of them.
+//! reads of the project - its maintenance events in progress, its open critical incidents, the
+//! SLO error budget of the services a change is to and its "Require two approvals for riskier
+//! fixes" - checked by the decisions it makes and the chain it keeps of them.
 
 use chrono::{Duration, Utc};
 use ou_ai::policy_gateway::types::{
@@ -541,5 +541,92 @@ async fn a_project_state_that_cannot_be_read_refuses() -> TestResult {
             .len(),
         1
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_frozen_slo_of_the_changed_service_holds_a_feature_change_and_not_a_fix() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let checkout = h.service("checkout-api").await?;
+    let billing = h.service("billing").await?;
+    let slo = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug", "targetPercentage", "deploymentsAllowed", "sloStatus", "currentErrorBudgetPolicyTierName")
+           VALUES ($1, 1, $2, 'Checkout availability', $3, 99.9, false, 'Budget Exhausted', 'Budget exhausted')"#,
+    )
+    .bind(slo)
+    .bind(h.project_id)
+    .bind(format!("slo-{slo}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId") VALUES ($1, $2)"#,
+    )
+    .bind(slo)
+    .bind(checkout)
+    .execute(&h.pool)
+    .await?;
+
+    let refused = h
+        .gateway
+        .evaluate(
+            h.code_write(PolicyActionCategory::FeatureChange, Some(checkout)),
+            None,
+        )
+        .await
+        .decision;
+    assert_eq!(refused.effect, PolicyDecisionEffect::Deny, "{refused:?}");
+    let reason = refused
+        .reasons
+        .iter()
+        .find(|reason| reason.code == PolicyDecisionReasonCode::ErrorBudgetFreeze)
+        .ok_or("no error budget reason")?;
+    assert_eq!(
+        reason.message,
+        "Deployments are frozen by SLO error budget policy for \"Checkout availability\" (tier \"Budget exhausted\")."
+    );
+    let details = reason.details.clone().ok_or("no details")?;
+    assert_eq!(details["sloId"], json!(slo.to_string()));
+    assert_eq!(details["serviceId"], json!(checkout.to_string()));
+
+    // A reliability fix goes ahead, saying what it was exempted from.
+    let fix = h
+        .gateway
+        .evaluate(
+            h.code_write(PolicyActionCategory::ReliabilityFix, Some(checkout)),
+            None,
+        )
+        .await
+        .decision;
+    assert!(fix.allowed, "{fix:?}");
+    assert!(fix
+        .reasons
+        .iter()
+        .any(|reason| reason.code == PolicyDecisionReasonCode::ReliabilityFixExemptedFromFreeze));
+
+    // Another service's change, and a caller that brings its own error budget, read no SLO.
+    let elsewhere = h
+        .gateway
+        .evaluate(
+            h.code_write(PolicyActionCategory::FeatureChange, Some(billing)),
+            None,
+        )
+        .await
+        .decision;
+    assert!(elsewhere.allowed, "{elsewhere:?}");
+    let told = h
+        .gateway
+        .evaluate(
+            h.code_write(PolicyActionCategory::FeatureChange, Some(checkout)),
+            Some(PolicyEvaluationContext {
+                error_budget_freeze: Some(Default::default()),
+                ..PolicyEvaluationContext::default()
+            }),
+        )
+        .await
+        .decision;
+    assert!(told.allowed, "{told:?}");
     Ok(())
 }

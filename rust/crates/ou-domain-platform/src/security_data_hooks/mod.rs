@@ -39,8 +39,9 @@
 //!   by the project's rules as Node's engines give them ([`label_owner_rules`],
 //!   [`rule_criteria`]), and a probe's stores made due at once ([`probe_stores`]).
 //! - `DataSecurityIssue`: [`data_security_issue`].
-//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`,
-//!   `SecurityHunt`: [`security_record_hooks`].
+//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`:
+//!   [`security_record_hooks`].
+//! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -88,6 +89,7 @@ pub mod security_case_pull_request;
 pub mod security_case_step_checks;
 pub mod security_case_task;
 pub mod security_entity_criticality;
+pub mod security_hunt;
 pub mod security_log_source;
 pub mod security_protected_entity;
 pub mod security_record_hooks;
@@ -125,11 +127,11 @@ use security_case_note::SecurityCaseNoteHooks;
 use security_case_pull_request::SecurityCasePullRequestHooks;
 use security_case_task::SecurityCaseTaskHooks;
 use security_entity_criticality::SecurityEntityCriticalityHooks;
+use security_hunt::SecurityHuntHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
 use security_record_hooks::{
-    SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
-    SecurityUserErasureRequestHooks,
+    SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityUserErasureRequestHooks,
 };
 use security_telemetry_source::SecurityTelemetrySourceHooks;
 use slo_hooks::{

@@ -336,7 +336,7 @@ Cada atributo guarda um de poucos valores, como o nome de uma fila ou o padrão 
 
 Uma métrica aparece quando o OneUptime a registra pela primeira vez: a de uma sonda só nas sondas, e a de uma tarefa quando uma tarefa roda.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### Requisições HTTP
 
@@ -448,7 +448,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 ### Ingestão de telemetria
 
-Os logs, as métricas, os traces e o resto que o OneUptime recebe para os projetos dele. `telemetry.signal` é o tipo, como `logs` ou `traces`, e `telemetry.surface` como chegou: OTLP, um endpoint compatível, um upload. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. It does not record yet `telemetry.ingest.rejected.count`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
+Os logs, as métricas, os traces e o resto que o OneUptime recebe para os projetos dele. `telemetry.signal` é o tipo, como `logs` ou `traces`, e `telemetry.surface` como chegou: OTLP, um endpoint compatível, um upload. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. It does not record yet `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
@@ -571,6 +571,8 @@ As páginas que as pessoas têm abertas acompanham os registros que mostram por 
 | `oneuptime.realtime.before_write.decision.skipped.count` | Contador | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Mudanças para as quais não foi preciso verificar a leitura de ninguém |
 
 ### Fluxos de trabalho, runbooks, o runner e IA
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

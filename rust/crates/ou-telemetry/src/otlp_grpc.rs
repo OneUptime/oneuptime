@@ -19,11 +19,12 @@
 
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status, AuthRefusal,
-    BudgetRefusalKind, BudgetSignal, TelemetryIngestSurface,
+    BudgetRefusalKind, BudgetScope, BudgetSignal, TelemetryIngestSurface,
 };
 use crate::decompress::{
     decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
 };
+use crate::ingest_refusals::count_budget_refusal;
 use crate::otlp_http::{
     stamp_key_used, IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
     SERVICE_UNRESOLVED_MESSAGE,
@@ -134,6 +135,50 @@ pub fn decode_grpc_frame(
         ));
     }
     Ok((compressed_flag == 1, &raw[5..end]))
+}
+
+/// What Node's gRPC server counted a refusal of the shared gate as, in
+/// `telemetry.ingest.rejected.count` under the export's signal (`handleExport`): the queue's
+/// (`queue_shed`), a budget's (`budget_exceeded`), the project's billing (`payment_required`,
+/// `project_blocked`), the key's rate (`rate_limited`), or its key (`invalid_key`). A key that
+/// could not be read refuses nobody: `None`.
+pub fn grpc_rejected_reason(refusal: &AuthRefusal) -> Option<&'static str> {
+    if let Some(budget) = &refusal.budget_refusal {
+        return Some(match budget.scope {
+            BudgetScope::QueueFull | BudgetScope::QueueBacklogged => "queue_shed",
+            BudgetScope::ProjectTotal | BudgetScope::ProjectSignal | BudgetScope::IngestionKey => {
+                "budget_exceeded"
+            }
+        });
+    }
+    match refusal.status {
+        StatusCode::PAYMENT_REQUIRED => Some("payment_required"),
+        StatusCode::FORBIDDEN => Some("project_blocked"),
+        StatusCode::TOO_MANY_REQUESTS => Some("rate_limited"),
+        StatusCode::UNAUTHORIZED | StatusCode::UNPROCESSABLE_ENTITY => Some("invalid_key"),
+        _ => None,
+    }
+}
+
+/// Counts an export of `signal` refused (`telemetry.ingest.rejected.count`, surface `grpc`).
+fn count_grpc_rejected(signal: BudgetSignal, reason: &str) {
+    telemetry_ingest::count_rejected(
+        signal.slug(),
+        TelemetryIngestSurface::Grpc.as_slug(),
+        reason,
+    );
+}
+
+/// The answer to a refusal of the shared gate, counted as Node's gRPC server counted it.
+fn refused_export(
+    signal: BudgetSignal,
+    refusal: &AuthRefusal,
+) -> Response<BoxBody<Bytes, Infallible>> {
+    if let Some(reason) = grpc_rejected_reason(refusal) {
+        count_grpc_rejected(signal, reason);
+    }
+    let (code, msg, retry) = map_auth_refusal_to_grpc(refusal);
+    grpc_error_response(code, &msg, retry)
 }
 
 /// Maps an `AuthRefusal` from the shared auth/policy/RPM/budget gate into
@@ -290,8 +335,9 @@ async fn answer_grpc_export(
     req: Request<Incoming>,
     message_bytes: &mut u64,
 ) -> Response<BoxBody<Bytes, Infallible>> {
-    // Global kill switch -> gRPC OK with empty ExportResponse
+    // Global kill switch -> gRPC OK with empty ExportResponse, counted as refused.
     if svc.switch.is_disabled() {
+        count_grpc_rejected(signal, "disabled");
         return grpc_ok_response();
     }
 
@@ -310,17 +356,17 @@ async fn answer_grpc_export(
     .await
     {
         Ok(ok) => ok,
-        Err(refusal) => {
-            let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
-            return grpc_error_response(code, &msg, retry);
-        }
+        Err(refusal) => return refused_export(signal, &refusal),
     };
 
-    // Check queue shedding for the specific gRPC signal (since Grpc surface is multi-signal)
+    // Check queue shedding for the specific gRPC signal (since Grpc surface is multi-signal),
+    // counted under the signal's own surface.
     if let Some(shed_refusal) = svc
         .shedder
         .check_shed(&authorized.policy.project_id, signal)
     {
+        count_grpc_rejected(signal, "queue_shed");
+        count_budget_refusal(TelemetryIngestSurface::Grpc, signal, &shed_refusal);
         return grpc_error_response(
             GRPC_STATUS_RESOURCE_EXHAUSTED,
             &shed_refusal.message,
@@ -380,6 +426,7 @@ async fn answer_grpc_export(
     // and settled to what is stored once the batch is)
     let authorized = match authorize_budget_after_body(
         &authorized,
+        TelemetryIngestSurface::Grpc,
         signal,
         payload.len() as u64,
         svc.budget_gate.as_ref(),
@@ -387,10 +434,7 @@ async fn answer_grpc_export(
     .await
     {
         Ok(counted) => authorized.counted(counted),
-        Err(refusal) => {
-            let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
-            return grpc_error_response(code, &msg, retry);
-        }
+        Err(refusal) => return refused_export(signal, &refusal),
     };
 
     // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL

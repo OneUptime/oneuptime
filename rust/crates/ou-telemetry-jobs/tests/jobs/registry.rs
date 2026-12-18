@@ -9,6 +9,7 @@ use ou_telemetry_jobs::liveness_sweeps::{
     MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB,
 };
 use ou_telemetry_jobs::measurement_backfill::MEASUREMENT_BACKFILL_JOB;
+use ou_telemetry_jobs::merge_back_splits::MERGE_BACK_SPLITS_JOB_NAME;
 use ou_telemetry_jobs::rum::erasure::PROCESS_SESSION_ERASURE_REQUESTS;
 use ou_telemetry_jobs::rum::replay_budget_metrics::PUBLISH_SESSION_REPLAY_BUDGET_METRICS;
 use ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE;
@@ -31,6 +32,7 @@ async fn every_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResu
         DELETE_OLD_TELEMETRY_USAGE,
         DISCOVER_CONTAINER_DATABASES_JOB,
         MEASUREMENT_BACKFILL_JOB,
+        MERGE_BACK_SPLITS_JOB_NAME,
         MESSAGE_QUEUE_CLEANUP_JOB,
         METER_TELEMETRY_USAGE,
         PROCESS_SESSION_ERASURE_REQUESTS,

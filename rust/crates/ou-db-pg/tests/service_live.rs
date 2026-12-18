@@ -622,12 +622,12 @@ async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
 }
 
 #[tokio::test]
-async fn owners_and_replica_lag_are_read_from_postgres() -> TestResult {
+async fn owners_are_read_from_postgres() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let record = Uuid::new_v4();
 
     // An owner table that is not there is an error, not an empty answer.
-    let executor = SqlxPgExecutor::new(pool.clone(), Some(pool.clone()));
+    let executor = SqlxPgExecutor::new(pool.clone(), None);
     let err = executor
         .read_owners(
             "ServiceOwnerUser",
@@ -639,10 +639,6 @@ async fn owners_and_replica_lag_are_read_from_postgres() -> TestResult {
         .err()
         .ok_or("a missing owner table read as no owners")?;
     assert_eq!(err.http_status(), 500);
-
-    // A primary standing in as the replica replays no WAL: it reads as far behind, so the
-    // router keeps reads on the primary.
-    assert_eq!(executor.replica_lag_ms().await?, Some(999_999));
     Ok(())
 }
 

@@ -1565,7 +1565,11 @@ impl ProjectStore for PgCoreStore {
         Ok(exists)
     }
 
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError> {
         let Some(pid) = id_of(project_id) else {
             return Ok(false);
         };
@@ -1674,17 +1678,20 @@ impl ProjectStore for PgCoreStore {
         .map_err(failed)?
         .unwrap_or(false);
 
-        let has_default_custom_channel: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                 SELECT 1 FROM "CustomNotificationChannel"
-                 WHERE "isEnabled" = TRUE
-                   AND "pageEveryoneByDefault" = TRUE
-                   AND "deletedAt" IS NULL
-               )"#,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)?;
+        // A custom channel paging everyone reaches every responder, while custom channels are
+        // active: none does otherwise, as readiness counts none (`getChannelsThatAreOn`).
+        let has_default_custom_channel: bool = custom_channels_are_active
+            && sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                     SELECT 1 FROM "CustomNotificationChannel"
+                     WHERE "isEnabled" = TRUE
+                       AND "pageEveryoneByDefault" = TRUE
+                       AND "deletedAt" IS NULL
+                   )"#,
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)?;
 
         for policy_id in in_service {
             let responder_ids: Vec<Uuid> = sqlx::query_scalar(

@@ -34,6 +34,7 @@ mod record_files;
 pub mod redaction;
 pub mod run_as;
 pub mod run_queue;
+pub mod run_records;
 pub mod scheduler;
 mod sleep;
 pub mod step_trace;

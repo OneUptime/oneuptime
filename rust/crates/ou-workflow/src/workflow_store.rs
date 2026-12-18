@@ -26,7 +26,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::AuthResolver;
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PlanType};
+use ou_db_pg::{find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType};
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::engine::{RunByHand, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
 use crate::principal::RunAsGrant;
 use crate::run_queue::{run_again_values, runs_allowed, SUBSCRIPTION_UNPAID_REFUSAL};
+use crate::run_records::RunRecordRead;
 use crate::step_trace::{deserialize_step_trace, serialize_step_trace};
 use crate::types::{
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
@@ -872,6 +873,28 @@ impl WorkflowStore for PgWorkflowStore {
         Err(refused())
     }
 
+    async fn find_run_records(
+        &self,
+        table: &'static PgTableDescriptor,
+        read: &RunRecordRead,
+        props: &InteractionProps,
+    ) -> Result<Vec<Map<String, Value>>, WorkflowError> {
+        // `{ ...props, tenantId: projectId }`, newest first.
+        let mut props = props.clone();
+        props.tenant_id = Some(read.project_id.clone());
+        let mut find = FindBy::new(read.query.clone(), props);
+        find.select = Some(read.select.clone());
+        find.sort = Some(Map::from_iter([("createdAt".to_string(), json!("DESC"))]));
+        find.limit = read.limit;
+        find.narrowed_by = read.narrowed_by.clone();
+        let found = self
+            .service
+            .find_with(table, find)
+            .await
+            .map_err(read_refusal)?;
+        Ok(found.rows)
+    }
+
     async fn resolve_run_as_grant(
         &self,
         workflow: &WorkflowDefinition,
@@ -954,6 +977,17 @@ fn props_holding_only(
 /// A store failure, as the engine reports one.
 fn stored(error: impl std::fmt::Display) -> WorkflowError {
     WorkflowError::Internal(error.to_string())
+}
+
+/// A refused read as the route answers it: a permission the caller lacks, a query the server
+/// cannot read, or something that went wrong.
+fn read_refusal(error: DbError) -> WorkflowError {
+    match error {
+        DbError::NotAuthorized(words) => WorkflowError::NotAuthorized(words),
+        DbError::BadData(words) => WorkflowError::BadData(words),
+        DbError::NotFound(words) => WorkflowError::NotFound(words),
+        other => stored(other),
+    }
 }
 
 fn table_of(name: &str) -> Result<&'static PgTableDescriptor, WorkflowError> {
