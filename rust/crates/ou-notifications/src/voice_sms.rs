@@ -1807,7 +1807,7 @@ fn read_as_node_does(path: &Path) -> Result<Vec<u8>, String> {
 /// An error of the file system as Node says it: `CODE: what libuv says,
 /// syscall 'path'`, an error Node has no name for being said by its number,
 /// as libuv says it.
-fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
+pub(crate) fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
     let said = node_errno_words(error).map_or_else(
         || {
             let number = error.raw_os_error().unwrap_or_default();
@@ -1819,6 +1819,12 @@ fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> Strin
         Some(path) => format!("{said}, {syscall} '{}'", path.display()),
         None => format!("{said}, {syscall}"),
     }
+}
+
+/// Node's code for the errno of `error` (`ENOENT`, `ECONNREFUSED`), when Node
+/// names it.
+pub(crate) fn node_error_code(error: &io::Error) -> Option<&'static str> {
+    node_errno_words(error).map(|(code, _)| code)
 }
 
 /// Node's code for the errno of `error`, and what libuv says of it, when
