@@ -5,12 +5,13 @@
 //! structured conditions (`RuleCriteriaMatcher`), and which discovered hosts an auto import
 //! rule set imports (`AutoImportRuleMatcher`).
 //!
-//! Regular expressions run on `regex-automata`'s linear-time engine, as Node ran them on its
-//! linear-time matcher: the people of a project write them, and what they are matched against
-//! comes from outside.
+//! Free-text patterns are matched by the one matcher every rule of the server uses
+//! (`ou_model_hooks::rule_patterns`, Node's `RulePatternMatchUtil`): JavaScript's regular
+//! expression syntax, on a linear-time engine, as Node ran them - the people of a project write
+//! them, and what they are matched against comes from outside - so a pattern means here what it
+//! means in every other rule, and what it meant in Node.
 
-use regex_automata::meta::Regex;
-use regex_automata::util::syntax;
+use ou_model_hooks::rule_patterns;
 use serde_json::{Map, Value};
 
 /// Longest subject a pattern is matched against (`MAX_PATTERN_SUBJECT_LENGTH`): SNMP display
@@ -32,31 +33,22 @@ pub const RULE_CRITERIA_MAX_STRING_LENGTH: usize = 500;
 /// Most ids a relation value may name (`RULE_CRITERIA_MAX_RELATION_VALUES`).
 pub const RULE_CRITERIA_MAX_RELATION_VALUES: usize = 100;
 
-/// `pattern` compiled as a case-insensitive regular expression, when it is one.
-fn compile_regex(pattern: &str) -> Option<Regex> {
-    Regex::builder()
-        .syntax(syntax::Config::new().case_insensitive(true))
-        .build(pattern)
-        .ok()
-}
-
 /// Whether `pattern` is a regular expression the rule engines can run
 /// (`RulePatternMatchUtil.isValidRegex`).
 pub fn is_valid_rule_regex(pattern: &str) -> bool {
-    compile_regex(pattern).is_some()
+    rule_patterns::is_valid_regex(pattern)
 }
 
 /// Whether `pattern` is read as a `*` wildcard (`isGlobPattern`).
 pub fn is_glob_pattern(pattern: &str) -> bool {
-    pattern.contains('*')
+    rule_patterns::is_glob_pattern(pattern)
 }
 
 /// Whether a pattern is one the matcher can do something with: empty, a valid regular
 /// expression, or a wildcard (`isSupportedPattern`). Anything else is a typo that can only
 /// ever match nothing.
 pub fn is_supported_pattern(pattern: &str) -> bool {
-    let trimmed = pattern.trim();
-    trimmed.is_empty() || is_valid_rule_regex(trimmed) || is_glob_pattern(trimmed)
+    rule_patterns::is_supported_pattern(pattern)
 }
 
 /// Whether `hostname` matches the `*` wildcard `pattern`, whole, without case
@@ -97,16 +89,7 @@ pub fn hostname_matches_wildcard(hostname: &str, pattern: &str) -> bool {
 /// case-insensitive, unanchored regular expression first, then as a wildcard when it holds a
 /// `*`.
 pub fn rule_pattern_matches(value: Option<&str>, pattern: Option<&str>) -> bool {
-    let Some(pattern) = pattern.map(str::trim).filter(|pattern| !pattern.is_empty()) else {
-        return true;
-    };
-    let Some(value) = value.filter(|value| !value.is_empty()) else {
-        return false;
-    };
-    if compile_regex(pattern).is_some_and(|regex| regex.is_match(value)) {
-        return true;
-    }
-    is_glob_pattern(pattern) && hostname_matches_wildcard(value, pattern)
+    rule_patterns::matches(value, pattern)
 }
 
 fn clamp_subject(value: Option<&str>) -> Option<String> {
@@ -683,6 +666,16 @@ mod tests {
         assert!(is_supported_pattern("*0664*"));
         assert!(!is_supported_pattern("switch-(01"));
         assert!(is_supported_pattern(""));
+        // JavaScript's syntax, as Node and every other rule of the server read a pattern: an
+        // inline flag is no regular expression, `[^]` is any character, and `\d` a digit.
+        assert!(!is_valid_rule_regex("(?i)switch"));
+        assert!(!rule_pattern_matches(
+            Some("core-switch-01"),
+            Some("(?i)switch")
+        ));
+        assert!(is_valid_rule_regex("sw[^]01"));
+        assert!(rule_pattern_matches(Some("core-sw-01"), Some("sw[^]01")));
+        assert!(rule_pattern_matches(Some("ap-0664"), Some("ap-\\d{4}")));
         assert!(hostname_matches_wildcard(
             "Core.Example.COM",
             "*.example.com"

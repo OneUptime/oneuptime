@@ -42,7 +42,7 @@ export const INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT: Readonly<{
     "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and what it holds is lost unless it keeps it on disk.",
   ),
   fix: translationKey(
-    "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
+    "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes, or the maxmemory of an external Valkey.",
   ),
   fixOn: {
     [ServerInstallKind.DockerComposeQuickstart]: translationKey(

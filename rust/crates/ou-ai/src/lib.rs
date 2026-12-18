@@ -76,6 +76,7 @@ pub mod investigation_report;
 pub mod investigation_start;
 pub mod investigation_thread;
 pub mod llm;
+pub mod llm_connections;
 pub mod llm_provider_choice;
 pub mod meaning;
 pub mod notifications;
