@@ -121,17 +121,18 @@ async fn an_old_key_sent_again_and_again_and_the_right_key_are_never_refused() {
 }
 
 #[tokio::test]
-async fn nothing_is_counted_for_a_component_there_is_not_a_shipped_key_or_a_private_address() {
+async fn nothing_is_counted_for_a_component_there_is_not_a_shipped_key_or_a_private_address(
+) -> TestResult {
     let limit = limit();
     let kind = ComponentKeyKind::Probe;
     let asked = Arc::new(AtomicUsize::new(0));
 
     // An id nothing has: never let in, so nothing is kept for it.
     for n in 0..30 {
-        let check = limit.check_before_lookup(kind, CLIENT, PROBE).await;
-        let Ok(check) = check else {
-            panic!("refused for keys of a probe there is not");
-        };
+        let check = limit
+            .check_before_lookup(kind, CLIENT, PROBE)
+            .await
+            .map_err(|_| "refused for keys of a probe there is not")?;
         let asked = Arc::clone(&asked);
         let key = format!("guess-{n}");
         let refusal = limit
@@ -152,9 +153,10 @@ async fn nothing_is_counted_for_a_component_there_is_not_a_shipped_key_or_a_priv
         None,
     ] {
         for _ in 0..20 {
-            let Ok(check) = limit.check_before_lookup(kind, CLIENT, OTHER_PROBE).await else {
-                panic!("refused for shipped keys");
-            };
+            let check = limit
+                .check_before_lookup(kind, CLIENT, OTHER_PROBE)
+                .await
+                .map_err(|_| "refused for shipped keys")?;
             let asked = Arc::clone(&asked);
             let refusal = limit
                 .check_component_key(&check, key, false, || async move {
@@ -179,17 +181,20 @@ async fn nothing_is_counted_for_a_component_there_is_not_a_shipped_key_or_a_priv
             let key = format!("guess-{n}");
             assert!(!refused(&limit, kind, client, PROBE, &key, false, true).await);
         }
-        let Ok(check) = limit.check_before_lookup(kind, client, PROBE).await else {
-            panic!("a private address was refused");
-        };
+        let check = limit
+            .check_before_lookup(kind, client, PROBE)
+            .await
+            .map_err(|_| "a private address was refused")?;
         assert!(!check.is_counted());
     }
 
     // Text that is no id can let nothing in.
-    let Ok(check) = limit.check_before_lookup(kind, CLIENT, "probe-7").await else {
-        panic!("refused for an id that is none");
-    };
+    let check = limit
+        .check_before_lookup(kind, CLIENT, "probe-7")
+        .await
+        .map_err(|_| "refused for an id that is none")?;
     assert!(!check.is_counted());
+    Ok(())
 }
 
 #[tokio::test]
@@ -386,18 +391,16 @@ impl RateLimitStore for BrokenStore {
 /// With the counter away, every key is compared as it always was: nothing is refused, and
 /// nothing is read to count a wrong key.
 #[tokio::test]
-async fn with_the_counter_away_keys_are_compared_as_always() {
+async fn with_the_counter_away_keys_are_compared_as_always() -> TestResult {
     for silent in [false, true] {
         let limit = WrongComponentKeyLimit::new(Arc::new(BrokenStore { silent }), "k")
             .with_count_timeout(Duration::from_millis(20));
         let asked = Arc::new(AtomicUsize::new(0));
         for n in 0..15 {
-            let Ok(check) = limit
+            let check = limit
                 .check_before_lookup(ComponentKeyKind::Agent, CLIENT, PROBE)
                 .await
-            else {
-                panic!("refused with the counter away");
-            };
+                .map_err(|_| "refused with the counter away")?;
             assert!(!check.is_counted());
             let asked = Arc::clone(&asked);
             let key = format!("guess-{n}");
@@ -415,4 +418,5 @@ async fn with_the_counter_away_keys_are_compared_as_always() {
         }
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
+    Ok(())
 }
