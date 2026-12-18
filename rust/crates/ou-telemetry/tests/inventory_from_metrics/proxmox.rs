@@ -296,8 +296,8 @@ async fn a_host_s_cluster_is_never_changed_and_a_miss_is_tried_again() -> TestRe
     );
     assert_eq!(h.row(HOSTS).await?["cluster"], Value::Null);
 
-    // Two clusters each hold a guest of that name: the host takes the first found, and keeps
-    // it once the other's guest is the only one left.
+    // Two clusters each hold a guest of that name: the host takes the newest guest's cluster,
+    // and keeps it once the other's guest is the only one left.
     h.scrape(
         &CLUSTER,
         &[(
@@ -316,17 +316,22 @@ async fn a_host_s_cluster_is_never_changed_and_a_miss_is_tried_again() -> TestRe
         )],
     )
     .await?;
-    let prod = h
-        .row(r#"SELECT "_id"::text AS "id" FROM "ProxmoxCluster" WHERE "projectId" = $1 AND "name" = 'pve-prod'"#)
+    sqlx::query(
+        r#"UPDATE "ProxmoxResource" SET "createdAt" = NOW() - INTERVAL '1 hour' WHERE "externalId" = 'qemu/100'"#,
+    )
+    .execute(&h.pool)
+    .await?;
+    let dr = h
+        .row(r#"SELECT "_id"::text AS "id" FROM "ProxmoxCluster" WHERE "projectId" = $1 AND "name" = 'pve-dr'"#)
         .await?;
     assert!(
         store
             .link_host_to_proxmox_guest(&h.project_id, host_id, "web")
             .await?
     );
-    assert_eq!(h.row(HOSTS).await?["cluster"], json!(text(&prod, "id")));
+    assert_eq!(h.row(HOSTS).await?["cluster"], json!(text(&dr, "id")));
     sqlx::query(
-        r#"UPDATE "ProxmoxResource" SET "deletedAt" = NOW() WHERE "externalId" = 'qemu/100'"#,
+        r#"UPDATE "ProxmoxResource" SET "deletedAt" = NOW() WHERE "externalId" = 'qemu/200'"#,
     )
     .execute(&h.pool)
     .await?;
@@ -335,7 +340,7 @@ async fn a_host_s_cluster_is_never_changed_and_a_miss_is_tried_again() -> TestRe
             .link_host_to_proxmox_guest(&h.project_id, host_id, "web")
             .await?
     );
-    assert_eq!(h.row(HOSTS).await?["cluster"], json!(text(&prod, "id")));
+    assert_eq!(h.row(HOSTS).await?["cluster"], json!(text(&dr, "id")));
 
     // A host that is gone is linked to nothing.
     sqlx::query(r#"UPDATE "Host" SET "deletedAt" = NOW(), "proxmoxClusterId" = NULL"#)

@@ -1096,7 +1096,8 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             return Ok(true);
         }
         // `ProxmoxResourceService.findGuestClusterIdByName`: `findWithSameText`, the name
-        // trimmed and compared whatever its case.
+        // trimmed and compared whatever its case, and of two guests so called the newest, as
+        // `findOneBy` reads with no order asked.
         let name = host_name.trim().to_lowercase();
         if name.is_empty() {
             return Ok(false);
@@ -1104,8 +1105,8 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         let cluster: Option<String> = sqlx::query_scalar(
             r#"SELECT "proxmoxClusterId"::text FROM "ProxmoxResource"
                WHERE "projectId" = $1::uuid AND "kind" = 'Guest' AND LOWER("name") = $2
-                 AND "proxmoxClusterId" IS NOT NULL AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
                LIMIT 1"#,
         )
         .bind(project_id)
