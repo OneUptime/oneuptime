@@ -140,11 +140,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            "CloudStream:ReadDueEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
-            }
-            "CloudStream:ReadEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, true).await?
+            // An Azure connection's event hubs are read over Kafka and their events ingested:
+            // it is `ou_domain_core::cloud_streams`'s, which the server registers over this one.
+            "CloudStream:ReadDueEventHubs" | "CloudStream:ReadEventHubs" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud stream reader (ou_domain_core::cloud_streams), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // Infrastructure (15)

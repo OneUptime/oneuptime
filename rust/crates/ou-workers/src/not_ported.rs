@@ -144,16 +144,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch; Node also read Azure's and Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
-        "CloudStream:ReadDueEventHubs",
-        14928,
-        "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
-    ),
-    not_run(
-        "CloudStream:ReadEventHubs",
-        14928,
-        "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
-    ),
-    not_run(
         "DataObservability:CheckBiRefreshes",
         14516,
         "Wrote a failed-refresh metric per Power BI dataset from what reading the BI dashboards saved; it is not run while that read is not ported.",
