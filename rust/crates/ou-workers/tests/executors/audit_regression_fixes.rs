@@ -3161,7 +3161,10 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now)
     .execute(&pool)
     .await?;
-    // A connected function none of whose instances is fresh keeps them all.
+    // A connected function none of whose instances is fresh loses them too, as Node's
+    // `Serverless:CleanupStaleResources` pruned them: the cutoff is the function's own last
+    // telemetry less the threshold, and a FaaS platform recycles environments without saying so
+    // (#15031). A function that is only idle is disconnected and keeps them (`Fn Idle` above).
     let fn_quiet: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunction"
            (version, "projectId", name, slug, "functionIdentifier", "otelCollectorStatus", "lastSeenAt")
@@ -3171,7 +3174,7 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now)
     .fetch_one(&pool)
     .await?;
-    let fn_inst_quiet_kept: Uuid = sqlx::query_scalar(
+    let fn_inst_quiet_pruned: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ServerlessFunctionInstance"
            (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
            VALUES (1, $1, $2, 'env-quiet', $3) RETURNING _id"#,
@@ -3205,13 +3208,14 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
         "Idle ServerlessFunction must preserve its last-known instances"
     );
     assert!(
-        sqlx::query_scalar::<_, bool>(
+        !sqlx::query_scalar::<_, bool>(
             r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunctionInstance" WHERE _id = $1)"#
         )
-        .bind(fn_inst_quiet_kept)
+        .bind(fn_inst_quiet_pruned)
         .fetch_one(&pool)
         .await?,
-        "a function none of whose instances is fresh keeps them all"
+        "a connected function's environment older than its own last telemetry by more than the \
+         threshold is pruned, fresh sibling or not"
     );
 
     Ok(())
