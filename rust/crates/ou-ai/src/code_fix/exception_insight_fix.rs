@@ -34,7 +34,7 @@ use super::telemetry_ai_fix::{
 use crate::code_task::access::{select_of, table, text_at, uuid_at, Repository};
 use crate::code_task::context::{ContextBuilder, ContextInput, MAX_NOTE_LENGTH};
 use crate::code_task::readiness::{ExceptionTrace, Readiness, ReadinessCheck};
-use crate::code_task::{start_task, CodeTaskApiState, StartedTask};
+use crate::code_task::{start_task, CodeTaskApiState, StartedTask, TurnLinks};
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::insight_scan::exception_text::{
     person_exception_fix_kind, slice_utf16, ExceptionInsightKind,
@@ -621,6 +621,7 @@ async fn create_stack_trace_task(
             ai_insight_id: Some(finding.id),
             holds_to: &[],
             base_branch: None,
+            links: TurnLinks::default(),
         },
     )
     .await
