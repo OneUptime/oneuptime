@@ -4495,11 +4495,10 @@ const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 7] = [
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 6] = [
     ("compliance", DS_READ),
     ("resource-scope", DS_READ),
     ("resource-compliance", DS_READ),
-    ("record-of-processing", DS_READ),
     ("ai-input", DS_READ),
     ("audit-evidence", DS_READ_ISSUES),
     ("issue-groups", DS_READ_ISSUES),
@@ -4514,8 +4513,7 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 5] = [
-    ("record-field", DS_OPERATE),
+static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
     ("draft-record", DS_OPERATE),
     ("respond", DS_OPERATE),
     ("response-actions", DS_READ),
