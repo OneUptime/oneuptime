@@ -25,7 +25,10 @@ use crate::otlp_codec::{AnyValue, KeyValue};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
+use ou_model_hooks::resource_feeds::write_discovered_line;
+use ou_model_hooks::DashboardUrl;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -350,6 +353,14 @@ pub enum NonServiceResourceKind {
 }
 
 impl NonServiceResourceKind {
+    /// The table a resource of this kind is a row of.
+    pub fn table(self) -> &'static str {
+        match self {
+            Self::RumApplication => "RumApplication",
+            other => other.entity_type(),
+        }
+    }
+
     /// `ServiceType` string stored in `primaryEntityType`.
     pub fn entity_type(self) -> &'static str {
         match self {
@@ -664,6 +675,9 @@ pub struct PgTelemetryServiceStore {
     pool: PgPool,
     pg_service: Arc<PgService>,
     valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Where the dashboard is, for the links of a new resource's feed line; read from the
+    /// server's settings when the first one is written, where none was given.
+    dashboard_url: Option<DashboardUrl>,
     /// The databases discovery may create for a project
     /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`).
     database_server_budget: Arc<AutoCreateBudget>,
@@ -688,8 +702,27 @@ impl PgTelemetryServiceStore {
             pool,
             pg_service,
             valkey: None,
+            dashboard_url: None,
             database_server_budget: Arc::new(AutoCreateBudget::default()),
         }
+    }
+
+    /// Links a new resource's feed line to the dashboard at `dashboard_url`.
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = Some(dashboard_url);
+        self
+    }
+
+    /// Writes the feed line of the resource `id` of `table` this store has just made with its
+    /// own SQL, where no hook runs: what Node's services wrote when ingest made one through
+    /// them (`write<Resource>CreatedFeed` with no person). Never fails the ingest.
+    async fn tell_feed(&self, table: &str, id: &str) {
+        let dashboard_url = self.dashboard_url.clone().unwrap_or_else(|| {
+            DashboardUrl::from_env(
+                &EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new()),
+            )
+        });
+        write_discovered_line(&self.pg_service, &dashboard_url, table, id).await;
     }
 
     /// Attaches a Valkey backend for distributed metric-catalog fencing and
@@ -839,6 +872,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .fetch_one(&self.pool)
             .await
             .map_err(store_error)?;
+        self.tell_feed("Service", &row.0).await;
         Ok(resolution_of(row))
     }
 
@@ -1091,7 +1125,10 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             self.database_server_budget.created(project_id);
         }
         match created {
-            Ok(row) => Ok(Some(resolution_of(row))),
+            Ok(row) => {
+                self.tell_feed(spec.kind.table(), &row.0).await;
+                Ok(Some(resolution_of(row)))
+            }
             Err(_) => {
                 // Race with another replica creating the same resource: re-select.
                 let found: Option<ServiceRow> = sqlx::query_as(sqlx::AssertSqlSafe(find_sql))

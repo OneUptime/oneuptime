@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "Этот сервер пока не ищет исключения без трассировки стека.",
   "This server does not look for metrics to improve or missing metrics yet.": "Этот сервер пока не ищет метрики, которые стоит улучшить, и недостающие метрики.",
   "This server does not look through profiles for slow code yet.": "Этот сервер пока не ищет медленный код в профилях.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Этот сервер пока не ищет в трассировках медленные и сбойные операции и недостающую трассировку."
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Этот сервер пока не ищет в трассировках медленные и сбойные операции и недостающую трассировку.",
+  "Blocked Email Domains": "Заблокированные почтовые домены"
 }
