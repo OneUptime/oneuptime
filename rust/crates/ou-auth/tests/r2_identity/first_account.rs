@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 const SIGN_UP_TURNED_OFF: &str = "Sign up is turned off on this OneUptime server. If you were invited, use the link in your invitation email. Otherwise, ask your server's admin to turn it on.";
 
 /// The server's setup token here, made at run time.
-fn setup_token() -> String {
+pub fn setup_token() -> String {
     ["set", "up", "this", "server"].join("-")
 }
 
@@ -22,7 +22,7 @@ fn password() -> String {
 }
 
 /// The registration form for `email`, carrying `misc` as `miscDataProps`.
-fn sign_up(email: &str, misc: Value) -> Value {
+pub fn sign_up(email: &str, misc: Value) -> Value {
     json!({
         "data": { "name": "Ada Lovelace", "email": email, "password": password() },
         "miscDataProps": misc,

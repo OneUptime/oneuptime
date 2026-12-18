@@ -12,9 +12,9 @@
 {{- $workerKedaActive := and (not $.Values.worker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "worker")) }}
 # OneUptime worker Deployment
 #
-# Runs the SAME image as `app` (App/Index.ts) but as the "worker" role: it
-# registers the BullMQ queue consumers (telemetry ingestion processing, the
-# general Worker/cron jobs, Workflow and Runbook) so that heavy queue
+# Runs the SAME image as `app` but as the "worker" role: it works the job
+# queues kept in PostgreSQL (telemetry ingestion processing, the general
+# Worker/cron jobs, Workflow and Runbook) so that heavy queue
 # processing never competes with API request handling on the app pods. The
 # app pods set DISABLE_QUEUE_WORKERS=true (wired to worker.enabled) and stop
 # consuming. The worker takes no external ingress traffic; it only exposes an

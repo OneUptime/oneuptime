@@ -760,6 +760,43 @@ async fn read_context(
     .await
 }
 
+/// A task in Code another page starts for `props` in the repository `repository_id`, asking
+/// `message` (`CodeTaskRuns.start`, after `CodeTaskAccess.getReadableRepository` and
+/// `CodeTaskGate.assertCanStart`): the task's id, and the repository's full name.
+pub(crate) async fn start_for(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    message: &str,
+) -> Result<(Uuid, String), DbError> {
+    let repository = state
+        .access(props, project_id)
+        .get_readable_repository(repository_id)
+        .await?;
+    assert_can_start(state, props, project_id, &repository).await?;
+    // Held to what a typed request is: not empty, not over the limit (`readMessage`).
+    let message = read_message(Some(&Value::String(message.to_string())))?;
+    let title = title_from_message(&message);
+    let runs = TaskRuns { state, project_id };
+    let task_id = runs
+        .create(NewTurn {
+            user_id: user_of(props),
+            repository_id: repository.id,
+            task_id: None,
+            request: json!({ "message": message, "context": [] }),
+            title: Some(&title),
+            ai_insight_id: None,
+        })
+        .await?;
+    let full_name = ou_code_host::declared_code::repository_full_name(
+        repository.name.as_deref().unwrap_or_default(),
+        repository.organization_name.as_deref().unwrap_or_default(),
+        repository.repository_name.as_deref().unwrap_or_default(),
+    );
+    Ok((task_id, full_name))
+}
+
 /// `POST /code-task/create` (`createTask`): ask AI something in a repository - a new task.
 pub(crate) async fn create(
     State(state): State<Arc<CodeTaskApiState>>,
