@@ -25,6 +25,9 @@ pub(super) struct Withheld {
     pub(super) invitee_email: Option<String>,
 }
 
+/// A person's row: their id, name, address and picture.
+type UserRow = (Uuid, Option<String>, Option<String>, Option<Uuid>);
+
 /// A text column, trimmed; none for nothing or only blanks.
 fn trimmed(value: Option<String>) -> Option<String> {
     value
@@ -40,7 +43,7 @@ pub(super) async fn people(
     if user_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(Uuid, Option<String>, Option<String>, Option<Uuid>)> = sqlx::query_as(
+    let rows: Vec<UserRow> = sqlx::query_as(
         r#"SELECT "_id", "name"::text, "email"::text, "profilePictureId" FROM "User"
            WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
     )

@@ -1797,11 +1797,11 @@ async fn channel_feed(pool: &PgPool, incident: Uuid) -> TestResult<Vec<(String, 
     .await?)
 }
 
-/// The invitations an incident's Notification Logs hold: whom, into which channel, and what they say.
-async fn invitations(
-    pool: &PgPool,
-    incident: Uuid,
-) -> TestResult<Vec<(Option<Uuid>, String, String, String)>> {
+/// An invitation on Notification Logs: whom, into which channel, its status and what it says.
+type Invitation = (Option<Uuid>, String, String, String);
+
+/// The invitations an incident's Notification Logs hold.
+async fn invitations(pool: &PgPool, incident: Uuid) -> TestResult<Vec<Invitation>> {
     Ok(sqlx::query_as(
         r#"SELECT "userId", "channelId", "status", "message" FROM "WorkspaceNotificationLog"
            WHERE "incidentId" = $1 AND "actionType" = 'InviteUser' ORDER BY "createdAt""#,
@@ -2282,11 +2282,15 @@ fn mattermost_id(seed: char) -> String {
     std::iter::repeat_n(seed, 26).collect()
 }
 
+/// A Mattermost channel as the fake keeps it: its name, its type, whether it is archived, and
+/// who is in it.
+type FakeChannel = (String, String, bool, Vec<String>);
+
 /// A fake Mattermost server and Matrix homeserver in one: what the channel card asks of each.
 #[derive(Default)]
 struct FakeServers {
-    /// Mattermost's channels: id to (name, type, archived, members).
-    channels: std::collections::HashMap<String, (String, String, bool, Vec<String>)>,
+    /// Mattermost's channels, by id.
+    channels: std::collections::HashMap<String, FakeChannel>,
     /// Mattermost's accounts, by id.
     accounts: std::collections::HashMap<String, Value>,
     /// The accounts of the channel's team.
@@ -2739,7 +2743,7 @@ async fn a_records_mattermost_and_matrix_channels_list_their_people_and_take_the
             { "userId": bob.to_string(), "name": "Bob Jones", "outcome": "not-found" }
         ] })
     );
-    let invited: Vec<(Option<Uuid>, String, String, String)> = invitations(&pool, incident).await?;
+    let invited: Vec<Invitation> = invitations(&pool, incident).await?;
     assert_eq!(
         invited,
         vec![
