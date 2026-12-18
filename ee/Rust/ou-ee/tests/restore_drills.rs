@@ -318,7 +318,7 @@ async fn a_cancelled_drill_leaves_nothing() -> TestResult {
     )?;
     let id = acme.queue("drill", false, None, None).await?;
     acme.tick().await?;
-    while scratch_databases(&pool).await?.is_empty() {
+    while scratch_databases(&pool).await?.is_empty() && acme.scheduler.current_run_id().is_some() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     sqlx::query(r#"UPDATE "BackupRun" SET "cancelRequestedAt" = NOW() WHERE _id = $1"#)

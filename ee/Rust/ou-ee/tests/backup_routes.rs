@@ -21,6 +21,7 @@ use http_body_util::BodyExt;
 use identity::Identities;
 use object_storage::Refusal;
 use ou_ee::governance::{build_pg_backup_router, PgGovernanceApiState};
+use ou_jobs::PgJobQueue;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -281,6 +282,7 @@ async fn back_up_now_queues_one_backup_at_a_time() -> TestResult {
         return Ok(());
     };
     let acme = Installation::new(&pool).await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let page = Page::of(&acme);
     let not_set_up = "Backups are not set up yet. Choose a destination first.";
     assert_eq!(page.refused("run-now", json!({})).await?, not_set_up);
@@ -322,7 +324,8 @@ async fn a_restore_is_previewed_confirmed_and_queued() -> TestResult {
     let backup = acme.back_up(true).await?;
     add_project(&pool, "Made since").await?;
     // A lapsed license never stands between an installation and its own data.
-    let page = Page::of(&acme.unlicensed().await?);
+    let unlicensed = acme.unlicensed().await?;
+    let page = Page::of(&unlicensed);
     let of = |id: Uuid| json!({ "backupRunId": id, "includesClickhouse": true });
 
     let preview = page.post("restore-preview", of(backup.id)).await?;

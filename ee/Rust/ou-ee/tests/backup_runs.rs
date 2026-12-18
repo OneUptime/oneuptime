@@ -128,7 +128,10 @@ async fn a_backup_holds_postgresql_clickhouse_and_a_manifest_that_says_so() -> T
         .find(|statement| statement.starts_with("BACKUP"))
         .ok_or("a BACKUP")?;
     assert!(
-        statement.starts_with("BACKUP DATABASE `oneuptime` EXCEPT TABLES `SecurityEvent"),
+        statement.starts_with(
+            "BACKUP DATABASE `oneuptime` EXCEPT TABLES `SecurityAddressVaultV1Local`, \
+             `SecurityAddressVaultV1`, `SecurityUserVaultV1Local`, `SecurityUserVaultV1` ON CLUSTER"
+        ),
         "{statement}"
     );
     assert!(

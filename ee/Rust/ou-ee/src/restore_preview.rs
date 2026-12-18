@@ -12,8 +12,8 @@
 //! Each has a code the dialog words in the reader's language, and an English sentence for the
 //! API and the run's error.
 
-use crate::backup_destination::{BackupDestination, BackupManifest};
-use crate::backup_runner::BackupRunner;
+use crate::backup_destination::{BackupDestination, BackupManifest, ManifestPostgres};
+use crate::backup_runner::{sentence, BackupRunner};
 use crate::postgres_tools::{find_postgres_tool_sets, pick_postgres_tool_set};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
@@ -204,7 +204,7 @@ impl BackupRunner<'_> {
             Err(err) => {
                 preview.problems.push(issue(
                     "manifest-unreadable",
-                    format!("The backup's manifest could not be read: {err}."),
+                    format!("The backup's manifest could not be read: {}", sentence(err)),
                 ));
                 return preview;
             }
@@ -274,7 +274,10 @@ impl BackupRunner<'_> {
             Ok(None) => {
                 Some("The PostgreSQL dump is not at the destination any more.".to_string())
             }
-            Err(err) => Some(format!("The PostgreSQL dump could not be looked up: {err}.")),
+            Err(err) => Some(format!(
+                "The PostgreSQL dump could not be looked up: {}",
+                sentence(err)
+            )),
         };
         if let Some(message) = missing {
             preview
@@ -284,7 +287,7 @@ impl BackupRunner<'_> {
         if let Err(err) = self.preview_current_postgres(postgres, preview).await {
             preview
                 .problems
-                .push(issue("tools-missing", format!("{err}.")));
+                .push(issue("tools-missing", sentence(err)));
         }
         let (secret, previous) = self.store.encryption_secrets();
         match manifest.reads_encryption(&secret, previous.as_deref()) {
@@ -304,7 +307,7 @@ impl BackupRunner<'_> {
     /// create databases, and its tools are new enough.
     async fn preview_current_postgres(
         &self,
-        postgres: &crate::backup_destination::ManifestPostgres,
+        postgres: &ManifestPostgres,
         preview: &mut RestorePreview,
     ) -> Result<(), String> {
         let said = |err: sqlx::Error| err.to_string();

@@ -295,7 +295,9 @@ async fn a_cancelled_backup_stops_and_keeps_nothing_once_clickhouse_is_done_writ
     acme.clickhouse.script(answers);
     let id = acme.queue_backup(true).await?;
     acme.tick().await?;
-    while acme.run(id).await?.postgres_size_in_bytes.is_none() {
+    while acme.run(id).await?.postgres_size_in_bytes.is_none()
+        && acme.scheduler.current_run_id().is_some()
+    {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     cancel(id).await?;
@@ -383,9 +385,14 @@ async fn the_weekly_restore_drill_follows_the_backups_and_restores_the_newest() 
         drilled.contains("queued the weekly restore drill"),
         "{drilled}"
     );
+    let why: Vec<Option<String>> =
+        sqlx::query_scalar(r#"SELECT error FROM "BackupRun" WHERE kind = 'drill'"#)
+            .fetch_all(&pool)
+            .await?;
     assert_eq!(
         acme.runs().await?.last(),
-        Some(&run("drill", "scheduled", "succeeded"))
+        Some(&run("drill", "scheduled", "succeeded")),
+        "{why:?}"
     );
     // Drills turned off: the next drill's time is forgotten.
     acme.change_schedule(json!({ "isDrillEnabled": false }))

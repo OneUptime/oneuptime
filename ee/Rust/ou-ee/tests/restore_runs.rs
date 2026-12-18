@@ -7,6 +7,8 @@
 mod backups;
 #[path = "support/fake_clickhouse.rs"]
 mod fake_clickhouse;
+#[path = "support/fake_valkey.rs"]
+mod fake_valkey;
 #[path = "support/object_storage.rs"]
 mod object_storage;
 #[path = "support/postgres_tools.rs"]
@@ -18,7 +20,7 @@ use backups::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
-use fred::interfaces::{ClientLike, KeysInterface};
+use fred::interfaces::KeysInterface;
 use ou_ee::restore_runner::{clear_cached_permissions, RestoreState};
 use postgres_tools::database_of;
 use serde_json::{json, Value};
@@ -26,12 +28,16 @@ use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Databases beside the live one that a restore made, or set aside.
+/// Databases beside the live one that a restore made, or set aside: named after it, which a
+/// long name's suffix cuts short.
 async fn databases_beside(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    let live = database_of(pool);
     sqlx::query_scalar(
-        "SELECT datname::text FROM pg_database WHERE datname LIKE $1 || '\\_%' ORDER BY 1",
+        "SELECT datname::text FROM pg_database
+         WHERE starts_with(datname, $1) AND datname <> $2 ORDER BY 1",
     )
-    .bind(database_of(pool).replace('_', "\\_"))
+    .bind(live.chars().take(24).collect::<String>())
+    .bind(&live)
     .fetch_all(pool)
     .await
 }
@@ -392,8 +398,13 @@ async fn a_restore_is_refused_for_what_the_preview_found() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    let Some((_backup_db, backup_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
     let acme = Installation::new(&pool).await?;
     acme.set_up_backups(true).await?;
+    let held = data_of_a_backup(backup_pool, &["Old shop"], None).await?;
+    acme.tools.every_dump_holds(&held);
     let restore = |of: Option<Uuid>, state: Value| {
         let acme = &acme;
         async move {
@@ -669,9 +680,10 @@ async fn the_cached_permissions_go_and_everything_else_in_valkey_stays() -> Test
         Ok("Cleared 1 cached permission.".to_string())
     );
     valkey.client().unlink::<u64, _>(kept.to_vec()).await?;
-    // Valkey gone in the middle: the restore says so.
-    valkey.client().quit().await?;
-    assert!(clear_cached_permissions(Some(&valkey), &namespace)
+    // A Valkey that refuses the scan: the restore says so.
+    let url = fake_valkey::start(2, fake_valkey::Info::Answered, fake_valkey::Later::Silent).await?;
+    let refusing = ou_cache::ValkeyCacheBackend::connect(&url).await?;
+    assert!(clear_cached_permissions(Some(&refusing), &namespace)
         .await
         .is_err());
     Ok(())

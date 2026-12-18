@@ -260,17 +260,21 @@ pub async fn dump_to_file(
     environment: &PostgresToolEnvironment,
 ) -> Result<(u64, String), String> {
     let file = std::fs::File::create(to).map_err(said)?;
-    let run = tool_command(pg_dump)
+    let started = tool_command(pg_dump)
         .envs(environment.variables().iter().cloned())
         .args(["--format=custom", "--compress=6", "--no-password"])
         // Waiting on a lock longer than five minutes, it gives up rather than hold the backup.
         .arg("--lock-wait-timeout=300000")
         .args(DUMP_WITHOUT_DATA_OF)
+        // Into the file, not through memory: `output()` would take the dump in.
         .stdout(file)
-        .output();
-    let output = run
-        .await
-        .map_err(|err| format!("{}: {err}", pg_dump.display()))?;
+        .stderr(Stdio::piped())
+        .spawn();
+    let output = match started {
+        Ok(child) => child.wait_with_output().await,
+        Err(err) => Err(err),
+    }
+    .map_err(|err| format!("{}: {err}", pg_dump.display()))?;
     if !output.status.success() {
         return Err(describe_exit(pg_dump, output.status, &output.stderr));
     }

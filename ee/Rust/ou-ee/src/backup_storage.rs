@@ -217,10 +217,14 @@ fn escape_xml(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The part size of a file of `size` bytes: the smallest that fits `max_parts`, in whole MiB.
-/// Every part but the last has it: Cloudflare R2 takes nothing else.
+/// The part size of a file of `size` bytes: `smallest`, or the smallest that fits `max_parts`, in
+/// whole MiB. Every part but the last has it: Cloudflare R2 takes nothing else.
 fn part_size(size: u64, max_parts: u64, smallest: u64) -> u64 {
-    smallest.max(size.div_ceil(max_parts).div_ceil(MEBIBYTE) * MEBIBYTE)
+    let needed = size.div_ceil(max_parts);
+    if needed <= smallest {
+        return smallest;
+    }
+    needed.div_ceil(MEBIBYTE) * MEBIBYTE
 }
 
 /// What a storage that answered an error says of the failure, when it says nothing more exact:
@@ -409,8 +413,9 @@ impl Azure {
         let credential = if cfg_str(config, "authentication") == Some("access-key") {
             AzureCredential::AccessKey(needed(cfg_str(secrets, "accountKey"), "access key")?)
         } else {
-            let token = needed(cfg_str(secrets, "sasToken"), "SAS token")?;
-            AzureCredential::SasToken(token.trim_start_matches('?').to_string())
+            // `?` and all, as the portal copies it: what follows it is the token.
+            let token = cfg_str(secrets, "sasToken").map(|token| token.trim_start_matches('?'));
+            AzureCredential::SasToken(needed(token.filter(|t| !t.is_empty()), "SAS token")?)
         };
         // Its own address is an emulator's (Azurite); Azure's follows from the account.
         let service_url = match cfg_str(config, "endpoint") {
@@ -1412,7 +1417,7 @@ mod tests {
         let storage = storage_of(
             "s3",
             json!({ "bucket": "b", "region": "eu-west-1", "accessKeyId": "AK" }),
-            json!({ "secretAccessKey": "s" }),
+            json!({ "secretAccessKey": "the-secret-key" }),
         )?;
         let Service::S3(s3) = &storage.service else {
             return Err("an S3 storage".into());
@@ -1453,12 +1458,12 @@ mod tests {
         let s3 = storage_of(
             "s3",
             json!({ "bucket": "b", "region": "eu-west-1", "accessKeyId": "AK" }),
-            json!({ "secretAccessKey": "s" }),
+            json!({ "secretAccessKey": "the-secret-key" }),
         )?;
         let gcs = storage_of(
             "google-cloud-storage",
             json!({ "bucket": "b", "accessKeyId": "AK" }),
-            json!({ "secretAccessKey": "s" }),
+            json!({ "secretAccessKey": "the-secret-key" }),
         )?;
         let said = |storage: &BackupStorage, answer: &Answer| {
             storage
@@ -1739,7 +1744,7 @@ mod tests {
         let refused = BackupStorage::new(
             "s3-compatible",
             &map(json!({ "endpoint": "http://127.0.0.1:1", "bucket": "b", "accessKeyId": "AK" })),
-            &map(json!({ "secretAccessKey": "s" })),
+            &map(json!({ "secretAccessKey": "the-secret-key" })),
             SsrfPolicy {
                 allow_private_networks: true,
                 ..SsrfPolicy::default()
@@ -1753,7 +1758,7 @@ mod tests {
         let amazon = storage_of(
             "s3",
             json!({ "bucket": "b", "region": "r", "accessKeyId": "AK" }),
-            json!({ "secretAccessKey": "s" }),
+            json!({ "secretAccessKey": "the-secret-key" }),
         )?;
         assert_eq!(
             amazon.service.describe_silence("it did not answer."),
@@ -1767,7 +1772,7 @@ mod tests {
         let storage = storage_of(
             "s3-compatible",
             json!({ "endpoint": "http://127.0.0.1:1", "bucket": "b", "accessKeyId": "a\nb" }),
-            json!({ "secretAccessKey": "s" }),
+            json!({ "secretAccessKey": "the-secret-key" }),
         )?;
         assert_eq!(
             storage.object_size("x").await,
