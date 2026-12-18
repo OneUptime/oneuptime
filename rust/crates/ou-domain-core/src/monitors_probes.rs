@@ -41,6 +41,7 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps, PlanType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::executors::monitor_status_follow_up;
 use ou_workers::queues::QueueName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -50,9 +51,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Exact duplicate-status refusal matched by Probe ingest as an idempotent no-op.
-pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
-    "Monitor Status cannot be same as previous status.";
+pub use ou_workers::executors::monitor_status_follow_up::{
+    MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
+};
 
 /// Node's refusal when deleting the monitor's sole status event (`MonitorStatusEventDelete`).
 pub const MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE: &str = "The monitor's only status event can't be deleted: the monitor would have no status, and status pages would show it gray. To change its status, add a new status event.";
@@ -274,11 +275,6 @@ pub const AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE: &str =
 
 /// Active template change statuses matching Node's `ACTIVE_MONITOR_TEMPLATE_CHANGE_STATUSES`.
 const ACTIVE_TEMPLATE_CHANGE_STATUSES: &[&str] = &["Queued", "Running"];
-
-/// Node's refusal when a monitor's status lock cannot be taken
-/// (`MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE`).
-pub const MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE: &str =
-    "Could not acquire the monitor status timeline lock for this monitor.";
 
 /// How long a monitor's status lock lasts at most (`Semaphore.lock`'s
 /// `lockTimeout` when its caller gives none).
@@ -582,21 +578,33 @@ impl MonitorStatusTimelineEngine {
     ) -> Result<MonitorStatusTimelineRow, DomainError> {
         let guard = lock_monitor(state, &input.monitor_id).await?;
         let recorded = Self::record_status_change_locked(state, input).await;
+        // Its follow-up is queued under the lock, so the monitor's status changes are
+        // queued, and followed up, in the order they were made.
+        let follow_up = match &recorded {
+            Ok((row, true)) => queue_status_change_follow_up(state, row).await,
+            Ok((_, false)) | Err(_) => StatusChangeFollowUp::NotNeeded,
+        };
         unlock_monitor(guard).await;
-        if let Ok(ref row) = recorded {
-            run_monitor_status_change_side_effects(state, row).await;
-        }
-        recorded
+        let (row, status_changed) = recorded?;
+        run_monitor_status_change_side_effects(state, &row, status_changed, follow_up).await;
+        Ok(row)
     }
 
+    /// The row written, and whether the monitor's status changed with it: not when only
+    /// its monitoring was switched off or back on.
     async fn record_status_change_locked(
         state: &CoreDomainState,
         input: RecordMonitorStatusInput,
-    ) -> Result<MonitorStatusTimelineRow, DomainError> {
+    ) -> Result<(MonitorStatusTimelineRow, bool), DomainError> {
         let latest = state
             .store
             .latest_monitor_timeline_row(&input.monitor_id)
             .await?;
+        let status_changed = latest.as_ref().is_none_or(|last| {
+            !last
+                .monitor_status_id
+                .eq_ignore_ascii_case(&input.monitor_status_id)
+        });
         if let Some(last) = &latest {
             let same_status = last
                 .monitor_status_id
@@ -637,7 +645,7 @@ impl MonitorStatusTimelineEngine {
             .set_current_monitor_status(&input.monitor_id, &row.monitor_status_id)
             .await?;
 
-        Ok(row)
+        Ok((row, status_changed))
     }
 
     /// Computes uptime across `[window_start_ms, window_end_ms]`, strictly excluding
@@ -848,133 +856,179 @@ impl MonitorStatusTimelineEngine {
     }
 }
 
-/// Runs downstream side effects after a committed `MonitorStatusTimeline` transition (`#14433`):
-/// 1. Writes a `MonitorFeed` row (`MonitorStatusUpdated`) with status color and root cause.
-/// 2. Updates `NetworkDevice.currentMonitorStatusId` for bound devices and triggers
-///    `NetworkSite` status rollup + site alerts.
-/// 3. Triggers enabled, non-archived `Workflow` rows listening on `MonitorStatusTimeline`
+/// The ids of a status change in PostgreSQL: none for a row whose ids are not UUIDs.
+struct StatusChangeIds {
+    project_id: Uuid,
+    monitor_id: Uuid,
+    status_id: Uuid,
+    timeline_id: Uuid,
+}
+
+impl StatusChangeIds {
+    fn of(row: &MonitorStatusTimelineRow) -> Option<Self> {
+        Some(Self {
+            project_id: Uuid::parse_str(&row.project_id).ok()?,
+            monitor_id: Uuid::parse_str(&row.monitor_id).ok()?,
+            status_id: Uuid::parse_str(&row.monitor_status_id).ok()?,
+            timeline_id: Uuid::parse_str(&row.id).ok()?,
+        })
+    }
+}
+
+/// What became of a status change's follow-up job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusChangeFollowUp {
+    /// The status did not change, or no PostgreSQL keeps the monitor.
+    NotNeeded,
+    /// Its job is queued.
+    Queued,
+    /// Its job could not be queued: it is followed up where it was made.
+    NotQueued,
+}
+
+/// Queues status change `row`'s follow-up job, `MonitorStatusTimeline:FollowUpStatusChanges`:
+/// it files the status change's feed item, posted to the monitor's Slack, Microsoft Teams
+/// and Mattermost channels, once those made to the monitor before it were followed up
+/// (`ou_workers::executors::monitor_status_follow_up`).
+async fn queue_status_change_follow_up(
+    state: &CoreDomainState,
+    row: &MonitorStatusTimelineRow,
+) -> StatusChangeFollowUp {
+    let (Some(pool), Some(ids)) = (state.store.pg_pool(), StatusChangeIds::of(row)) else {
+        return StatusChangeFollowUp::NotNeeded;
+    };
+    let job =
+        monitor_status_follow_up::follow_up_job(ids.project_id, ids.monitor_id, ids.timeline_id);
+    match PgJobQueue::new(pool.clone()).enqueue(&job).await {
+        Ok(_) => StatusChangeFollowUp::Queued,
+        Err(err) => {
+            tracing::warn!(
+                monitor_id = %ids.monitor_id,
+                timeline_id = %ids.timeline_id,
+                error = %err,
+                "Could not queue the follow-up job of monitor {}; status change {} is followed up now instead",
+                ids.monitor_id,
+                ids.timeline_id
+            );
+            StatusChangeFollowUp::NotQueued
+        }
+    }
+}
+
+/// Runs what follows a committed `MonitorStatusTimeline` row (`#14433`), once the monitor's
+/// status lock is given back:
+/// 1. For a status change (not a row that only switches monitoring off or back on, Node's
+///    `monitoringSwitchCreates`): the network devices bound to the monitor take its status
+///    and their sites are rolled up (`bridgeIfCurrent`). When its follow-up job could not be
+///    queued ([`queue_status_change_follow_up`]), its feed item is filed here, as Node
+///    follows a status change up where it is made without its queue; its message is then not
+///    posted.
+/// 2. Triggers enabled, non-archived `Workflow` rows listening on `MonitorStatusTimeline`
 ///    create or `Monitor` update (`currentMonitorStatusId`) by writing `WorkflowLog`
 ///    and enqueuing `Workflow:Run` on `QueueName::Workflow`.
-/// 4. Enqueues `MonitorStatusTimeline:FollowUpStatusChanges` on `QueueName::Worker`
-///    so Slack/Teams workspace notifications and owner notifications execute asynchronously.
 ///
 /// Best-effort: failures are logged and never roll back the committed status transition.
 async fn run_monitor_status_change_side_effects(
     state: &CoreDomainState,
     row: &MonitorStatusTimelineRow,
+    status_changed: bool,
+    follow_up: StatusChangeFollowUp,
 ) {
-    let Some(pool) = state.store.pg_pool() else {
+    let (Some(pool), Some(ids)) = (state.store.pg_pool(), StatusChangeIds::of(row)) else {
         return;
     };
-    let (Ok(project_id), Ok(monitor_id), Ok(status_id), Ok(timeline_id)) = (
-        Uuid::parse_str(&row.project_id),
-        Uuid::parse_str(&row.monitor_id),
-        Uuid::parse_str(&row.monitor_status_id),
-        Uuid::parse_str(&row.id),
-    ) else {
-        return;
-    };
-
-    // 1. Write MonitorFeed row (`MonitorStatusUpdated`).
-    let meta = sqlx::query(
-        r#"SELECT COALESCE(m."name", 'Monitor') AS "monitorName",
-                  COALESCE(ms."name", 'Unknown') AS "statusName",
-                  COALESCE(ms."color", '#6b7280') AS "statusColor"
-           FROM "Monitor" m
-           LEFT JOIN "MonitorStatus" ms
-             ON ms."_id" = $2 AND ms."deletedAt" IS NULL
-           WHERE m."_id" = $1 AND m."deletedAt" IS NULL"#,
-    )
-    .bind(monitor_id)
-    .bind(status_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(meta_row) = meta {
-        let monitor_name: String = meta_row
-            .try_get("monitorName")
-            .unwrap_or_else(|_| "Monitor".to_string());
-        let status_name: String = meta_row
-            .try_get("statusName")
-            .unwrap_or_else(|_| "Unknown".to_string());
-        let status_color: String = meta_row
-            .try_get("statusColor")
-            .unwrap_or_else(|_| "#6b7280".to_string());
-        let display_color: String = status_color.chars().take(10).collect();
-        let feed_info = format!("**{monitor_name}** status changed to **{status_name}**.");
-        let more_info = row
-            .root_cause
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "MonitorFeed" (
-                   "_id", "projectId", "monitorId", "feedInfoInMarkdown",
-                   "moreInformationInMarkdown", "monitorFeedEventType", "displayColor",
-                   "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES (
-                   $1, $2, $3, $4,
-                   $5, 'MonitorStatusUpdated', $6,
-                   NOW(), 1, 'System', NOW(), NOW()
-               )"#,
+    if status_changed {
+        crate::network_parity::on_monitor_status_changed_for_network(
+            pool,
+            ids.project_id,
+            ids.monitor_id,
+            ids.status_id,
         )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(monitor_id)
-        .bind(&feed_info)
-        .bind(&more_info)
-        .bind(&display_color)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!(
-                monitor_id = %monitor_id,
-                error = %err,
-                "failed to insert MonitorFeed on status change"
-            );
+        .await;
+        if follow_up == StatusChangeFollowUp::NotQueued {
+            file_status_change_feed_item_here(
+                state,
+                pool,
+                ids.project_id,
+                ids.monitor_id,
+                ids.timeline_id,
+            )
+            .await;
         }
     }
 
-    // 2. Sync bound NetworkDevice.currentMonitorStatusId and recompute affected NetworkSite rollups.
-    crate::network_parity::on_monitor_status_changed_for_network(
-        pool, project_id, monitor_id, status_id,
+    trigger_workflows_for_monitor_status_change(
+        pool,
+        ids.project_id,
+        ids.monitor_id,
+        ids.timeline_id,
     )
     .await;
+}
 
-    // 3. Trigger enabled workflows watching MonitorStatusTimeline create or Monitor status update.
-    trigger_workflows_for_monitor_status_change(pool, project_id, monitor_id, timeline_id).await;
-
-    // 4. Enqueue MonitorStatusTimeline:FollowUpStatusChanges for workspace & owner notifications.
-    let queue = PgJobQueue::new(pool.clone());
-    let now = Utc::now();
-    let mut job = EnqueueJob::new(
-        QueueName::Worker.as_str(),
-        json!({
-            "jobName": "MonitorStatusTimeline:FollowUpStatusChanges",
-            "isScheduledRun": false,
-            "dueAt": now.to_rfc3339(),
-            "data": {
-                "monitorId": monitor_id.to_string(),
-                "monitorStatusTimelineId": timeline_id.to_string(),
-                "projectId": project_id.to_string(),
-                "monitorStatusId": status_id.to_string(),
-                "rootCause": row.root_cause,
-            },
-        }),
+/// Files a status change's feed item where it was made, when its job could not be queued.
+/// Its message is not posted to the monitor's channels, which only the job can post to;
+/// that is logged.
+async fn file_status_change_feed_item_here(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    timeline_id: Uuid,
+) {
+    let change = match monitor_status_follow_up::read_status_change(pool, timeline_id).await {
+        Ok(Some(change)) => change,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(%monitor_id, error = %err, "Status change {timeline_id} could not be read to file its feed item");
+            return;
+        }
+    };
+    let dashboard_url = ou_model_hooks::DashboardUrl::new(
+        matches!(state.config.http_protocol, ou_auth::HttpProtocol::Https),
+        &state.config.host,
     );
-    job.idempotency_key = Some(format!("monitor-status-followup:{timeline_id}"));
-    if let Err(err) = queue.enqueue(&job).await {
-        tracing::warn!(
-            monitor_id = %monitor_id,
-            timeline_id = %timeline_id,
-            error = %err,
-            "failed to enqueue MonitorStatusTimeline:FollowUpStatusChanges"
-        );
+    let text = match monitor_status_follow_up::status_change_text(pool, &dashboard_url, &change)
+        .await
+    {
+        Ok(Some(text)) => text,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(%monitor_id, error = %err, "Status change {timeline_id}: its feed item could not be made");
+            return;
+        }
+    };
+    let item = monitor_status_follow_up::status_change_feed_item(&change, &text);
+    let written = sqlx::query(
+        r#"INSERT INTO "MonitorFeed" (
+               "_id", "projectId", "monitorId", "feedInfoInMarkdown",
+               "moreInformationInMarkdown", "monitorFeedEventType", "displayColor",
+               "userId", "postedAt", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(monitor_id)
+    .bind(&item.feed_info_in_markdown)
+    .bind(&item.more_information_in_markdown)
+    .bind(&item.event_type)
+    .bind(
+        item.display_color
+            .as_deref()
+            .filter(|color| !color.is_empty())
+            .unwrap_or(ou_model_hooks::feed::BLUE_500),
+    )
+    .bind(change.created_by_user_id)
+    .bind(change.created_at)
+    .execute(pool)
+    .await;
+    if let Err(err) = written {
+        tracing::error!(%monitor_id, error = %err, "Status change {timeline_id}: its feed item was not written");
     }
+    tracing::error!(
+        %monitor_id,
+        "Status change {timeline_id} of monitor {monitor_id} was not posted to the monitor's Slack, Microsoft Teams and Mattermost channels: its follow-up job could not be queued."
+    );
 }
 
 async fn trigger_workflows_for_monitor_status_change(
