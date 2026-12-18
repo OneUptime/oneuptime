@@ -13,6 +13,7 @@ use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{IngestBuffer, LocalDiskWal, WalConfig};
+use ou_runtime::app_metrics::telemetry_ingest::REJECTED_COUNT;
 use ou_telemetry::auth::{
     BudgetLimits, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -2420,5 +2421,83 @@ async fn an_otlp_batch_is_counted_decoded_kept_and_dropped_by_its_filter() -> Te
     let decoded = [("telemetry.signal", "logs")];
     assert_eq!(DECODED_BYTES.sum_of(&decoded), 2.0 * logs.len() as f64);
     assert_eq!(DECODED_SIZE.count_of(&decoded), 2);
+    Ok(())
+}
+
+/// Each OTLP request refused is counted in `telemetry.ingest.rejected.count` as Node counted
+/// it: over HTTP, its key's refusal under every signal, a body over OTLP's size under its own,
+/// and a request answered while ingestion is switched off; over gRPC, also under the export's
+/// signal, in the gRPC server's own words. The counters are this process's, and nextest runs
+/// each test in a process of its own.
+#[tokio::test]
+async fn each_refused_otlp_request_is_counted_by_its_reason() -> TestResult {
+    let rejected = |signal: &str, surface: &str, reason: &str| {
+        REJECTED_COUNT.sum_of(&[
+            ("telemetry.signal", signal),
+            ("telemetry.surface", surface),
+            ("reason", reason),
+        ])
+    };
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let send_logs = |token: Option<&'static str>, length: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf");
+            if let Some(token) = token {
+                request = request.header(HEADER_ONEUPTIME_TOKEN, token);
+            }
+            if let Some(length) = length {
+                request = request.header("content-length", length);
+            }
+            let response = app
+                .oneshot(request.body(Body::from(sample_logs_pb()))?)
+                .await?;
+            Ok::<StatusCode, Box<dyn std::error::Error>>(response.status())
+        }
+    };
+
+    assert_eq!(send_logs(None, None).await?, StatusCode::UNAUTHORIZED);
+    assert_eq!(rejected("all", "otel-logs", "missing"), 1.0);
+    assert_eq!(
+        send_logs(Some("srv-token"), Some("999999999999")).await?,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(rejected("logs", "otlp", "payload_too_large"), 1.0);
+    assert_eq!(send_logs(Some("srv-token"), None).await?, StatusCode::OK);
+    h.switch.set_disabled(true);
+    assert_eq!(send_logs(Some("srv-token"), None).await?, StatusCode::OK);
+    assert_eq!(rejected("all", "http", "disabled"), 1.0);
+
+    let handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = handle.local_addr;
+    let frame = encode_grpc_frame(&sample_traces_pb(), false);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame.clone(),
+    )
+    .await?;
+    assert_eq!(rejected("traces", "grpc", "disabled"), 1.0);
+    h.switch.set_disabled(false);
+    send_h2_grpc(addr, GRPC_PATH_TRACES, &[], frame.clone()).await?;
+    assert_eq!(rejected("traces", "grpc", "invalid_key"), 1.0);
+    assert_eq!(rejected("all", "grpc", "missing"), 1.0);
+    // A project's traces shed: refused, and counted under the traces' own surface.
+    h.shedder.shed_project("proj-1", BudgetSignal::Traces, 5);
+    send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        frame,
+    )
+    .await?;
+    assert_eq!(rejected("traces", "grpc", "queue_shed"), 1.0);
+    assert_eq!(rejected("all", "otel-traces", "queue-backlogged"), 1.0);
+    handle.shutdown().await;
     Ok(())
 }

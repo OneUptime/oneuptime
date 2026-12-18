@@ -32,6 +32,8 @@ ou-data-classifier.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+# The words of a record a setup action makes, in the language of the person it is made for.
+ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
