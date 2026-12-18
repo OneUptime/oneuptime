@@ -812,8 +812,53 @@ pub mod worker {
         &QUEUE_SIZE,
     ];
 
-    /// Those this release does not record: the jobs queued.
-    pub static NOT_RECORDED: [&Metric; 1] = [&ENQUEUE_COUNT];
+    /// Those this release does not record: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
+
+    /// How adding a job to a queue went (`outcome` of `queue.enqueue.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Enqueued {
+        /// The job was added.
+        Enqueued,
+        /// A job of the same key was already waiting or running: none was added.
+        Deduplicated,
+        /// It could not be added.
+        Error,
+    }
+
+    impl Enqueued {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Enqueued => "enqueued",
+                Self::Deduplicated => "deduplicated",
+                Self::Error => "error",
+            }
+        }
+
+        /// How an insert that skips a job whose key is already active went: one row inserted
+        /// is a job added, none one deduplicated, and a failed insert an error.
+        pub fn of_insert<E>(inserted: &Result<u64, E>) -> Self {
+            match inserted {
+                Ok(0) => Self::Deduplicated,
+                Ok(_) => Self::Enqueued,
+                Err(_) => Self::Error,
+            }
+        }
+    }
+
+    /// Counts a job added to `queue`, by how that went (`recordQueueEnqueueMetric` in Node's
+    /// Queue.ts). A scheduled job's next run is not counted: Node's queue added those itself.
+    pub fn count_enqueue(queue: &str, outcome: Enqueued) {
+        ENQUEUE_COUNT.add(
+            1.0,
+            &[
+                ("messaging.system", SYSTEM),
+                ("messaging.destination.name", queue),
+                ("outcome", outcome.as_str()),
+            ],
+        );
+    }
 
     /// How many jobs a queue holds now, by the `state` of `queue.size`, as Node's
     /// `readQueueStats` counted a BullMQ queue's.
@@ -2352,6 +2397,35 @@ mod tests {
                 "{severity}"
             );
         }
+    }
+
+    #[test]
+    fn a_job_queued_is_counted_by_how_its_insert_went() {
+        assert_eq!(
+            worker::Enqueued::of_insert::<()>(&Ok(1)),
+            worker::Enqueued::Enqueued
+        );
+        assert_eq!(
+            worker::Enqueued::of_insert::<()>(&Ok(0)),
+            worker::Enqueued::Deduplicated
+        );
+        assert_eq!(
+            worker::Enqueued::of_insert(&Err("away")),
+            worker::Enqueued::Error
+        );
+        worker::count_enqueue("Workflow", worker::Enqueued::Enqueued);
+        worker::count_enqueue("Workflow", worker::Enqueued::Deduplicated);
+        worker::count_enqueue("Workflow", worker::Enqueued::Enqueued);
+        let counted = |outcome: &str| {
+            worker::ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", "Workflow"),
+                ("outcome", outcome),
+            ])
+        };
+        assert_eq!(counted("enqueued"), 2.0);
+        assert_eq!(counted("deduplicated"), 1.0);
+        assert_eq!(counted("error"), 0.0);
     }
 
     #[test]

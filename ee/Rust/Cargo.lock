@@ -2107,6 +2107,7 @@ dependencies = [
  "ou-tz",
  "ou-wire",
  "parking_lot",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2638,6 +2639,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-monitor-text",
  "ou-notifications",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-tz",
  "ou-wire",
@@ -2982,6 +2984,7 @@ name = "ou-jobs"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-runtime",
  "serde",
  "serde_json",
  "sqlx",
@@ -3091,6 +3094,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
