@@ -251,7 +251,7 @@ describe("the server's processes on the standalone quickstart (#13059)", () => {
     }
   });
 
-  test("whichever role a process says, its setting is the app's heap, and its log the app's: the quickstart runs every role in its app", () => {
+  test("whichever role a process says, its fixes are the app's: the quickstart runs every role in its app", () => {
     for (const role of ["all", "worker", "telemetry-writer", "ingest"]) {
       const specs: Array<ProcessFindingSpec> = specsOf(
         everythingWrong(QUICKSTART, role),
@@ -267,14 +267,13 @@ describe("the server's processes on the standalone quickstart (#13059)", () => {
 
       expect(restarted.sort()).toEqual(
         [
-          "Give it more memory: raise APP_NODE_MAX_HEAP_MB in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
-          "Give it more memory: raise APP_NODE_MAX_HEAP_MB in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+          "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
+          "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
           "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs app.",
         ].sort(),
       );
     }
 
-    expect(isReadByTheQuickstart("APP_NODE_MAX_HEAP_MB")).toBe(true);
   });
 
   test("every setting a quickstart fix names is one compose.quickstart.yml reads from its .env", () => {
@@ -375,7 +374,7 @@ describe("the other installs read what they read before", () => {
     }
   });
 
-  test("Docker Compose still names each role's own setting and service", () => {
+  test("Docker Compose still names each role's own service, and no Node.js heap", () => {
     const specs: Array<ProcessFindingSpec> = specsOf(
       everythingWrong(ServerInstallKind.DockerCompose, "worker"),
     );
@@ -387,12 +386,11 @@ describe("the other installs read what they read before", () => {
 
     expect(restarted.sort()).toEqual(
       [
-        "Give it more memory: raise WORKER_NODE_MAX_HEAP_MB in config.env and run npm start. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+        "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
         "Read what it logged before it stopped: docker compose logs worker.",
       ].sort(),
     );
     expect(ProcessHealthUtil.getFixValues("worker", "host-1")).toEqual({
-      setting: "WORKER_NODE_MAX_HEAP_MB",
       component: "worker",
       service: "worker",
       host: "host-1",
@@ -404,7 +402,6 @@ describe("the other installs read what they read before", () => {
         ServerInstallKind.Kubernetes,
       ),
     ).toEqual({
-      setting: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
       component: "telemetryWriter",
       service: "telemetry-writer",
       host: "host-1",

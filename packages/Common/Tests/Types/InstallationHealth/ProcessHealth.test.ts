@@ -306,9 +306,8 @@ describe("a host that keeps restarting", () => {
       "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown, probably out of memory: it last used 97% of its memory.",
     );
     expect(compose.fix).toBe(PROCESS_MEMORY_FIXES.dockerCompose);
-    expect(compose.fixSentence).toContain(
-      "raise APP_NODE_MAX_HEAP_MB in config.env",
-    );
+    // No Node.js heap to raise (#14756): the server's memory holds it.
+    expect(compose.fixSentence).toContain("Give the server more memory.");
 
     const kubernetes: InstallationHealthFinding = findingsOf(
       fleetOf({
@@ -322,7 +321,7 @@ describe("a host that keeps restarting", () => {
     )[0]!;
 
     expect(kubernetes.fixSentence).toBe(
-      "Give it more memory: raise telemetryWriter.nodeMaxHeapMb and telemetryWriter.resources.limits.memory in your Helm values, and run helm upgrade.",
+      "Give it more memory: raise telemetryWriter.resources.limits.memory in your Helm values, and run helm upgrade.",
     );
 
     // Where OneUptime cannot tell the install, both.
@@ -334,8 +333,10 @@ describe("a host that keeps restarting", () => {
     )[0]!;
 
     expect(unknown.fix).toBe(PROCESS_MEMORY_FIXES.unknown);
-    expect(unknown.fixSentence).toContain("WORKER_NODE_MAX_HEAP_MB");
-    expect(unknown.fixSentence).toContain("worker.nodeMaxHeapMb");
+    expect(unknown.fixSentence).toContain("give the server more memory");
+    expect(unknown.fixSentence).toContain("worker.resources.limits.memory");
+    expect(unknown.fixSentence).not.toContain("NODE_MAX_HEAP_MB");
+    expect(unknown.fixSentence).not.toContain("nodeMaxHeapMb");
   });
 
   test("ten restarts in an hour are something to fix", () => {
@@ -741,7 +742,7 @@ describe("a process under strain", () => {
       "The app process on oneuptime-app-1 used more than 90% of its heap (1.9\u00A0GB of 2\u00A0GB) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
     );
     expect(finding.fixSentence).toBe(
-      "Give it more memory: raise app.nodeMaxHeapMb and app.resources.limits.memory in your Helm values, and run helm upgrade.",
+      "Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.",
     );
   });
 

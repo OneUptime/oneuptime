@@ -438,7 +438,13 @@ export const PROCESS_LOG_FIXES: Readonly<{
   ),
 };
 
-// How to give a process more memory, by install.
+/*
+ * How to give a process more memory, by install. OneUptime's services run
+ * no Node.js any more, so no setting holds them to a heap (#14756): on
+ * Kubernetes a container's memory limit holds a process, and on Docker
+ * Compose, where OneUptime's containers have no memory limit, the server's
+ * memory does.
+ */
 export const PROCESS_MEMORY_FIXES: Readonly<{
   dockerCompose: string;
   kubernetes: string;
@@ -451,21 +457,20 @@ export const PROCESS_MEMORY_FIXES: Readonly<{
    * start or npm run update forgets (#12848).
    */
   dockerCompose: translationKey(
-    "Give it more memory: raise {{setting}} in config.env and run npm start. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
   ),
   kubernetes: translationKey(
-    "Give it more memory: raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
+    "Give it more memory: raise {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
   ),
   unknown: translationKey(
-    "Give it more memory: on Docker Compose, raise {{setting}} in config.env and run npm start; on Kubernetes, raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values.",
+    "Give it more memory: on Docker Compose, give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
   ),
   /*
-   * The standalone quickstart's (#13059): {{setting}} is its app's
-   * APP_NODE_MAX_HEAP_MB, which compose.quickstart.yml reads from its .env.
-   * It has no low-RAM profile, and its app no memory limit of its own.
+   * The standalone quickstart's (#13059). It has no low-RAM profile, and
+   * its app no memory limit of its own.
    */
   quickstart: translationKey(
-    "Give it more memory: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
   ),
 };
 
@@ -540,13 +545,6 @@ export const PROCESS_SETTINGS_DIFFER_FIXES: Readonly<{
   quickstart: translationKey(
     "Set each of them once, in .env beside compose.quickstart.yml, take it out of compose.quickstart.yml or any compose file you add with -f where one service sets it, and run docker compose -f compose.quickstart.yml up -d --force-recreate so every container is recreated with it.",
   ),
-};
-
-// Docker Compose's setting for each role's heap (Scripts/Install/MemoryBudget.js).
-const COMPOSE_HEAP_SETTINGS: Readonly<Record<string, string>> = {
-  all: "APP_NODE_MAX_HEAP_MB",
-  worker: "WORKER_NODE_MAX_HEAP_MB",
-  "telemetry-writer": "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
 };
 
 // Docker Compose's service for each role.
@@ -1228,9 +1226,7 @@ export default class ProcessHealthUtil {
 
   /*
    * The values every process fix may name, for a role on a host. On the
-   * standalone quickstart (#13059) every role runs in its app service,
-   * whose heap compose.quickstart.yml sets from APP_NODE_MAX_HEAP_MB: it
-   * reads no other role's.
+   * standalone quickstart (#13059) every role runs in its app service.
    */
   public static getFixValues(
     role: string,
@@ -1241,9 +1237,6 @@ export default class ProcessHealthUtil {
       installKind === ServerInstallKind.DockerComposeQuickstart;
 
     return {
-      setting: isQuickstart
-        ? "APP_NODE_MAX_HEAP_MB"
-        : COMPOSE_HEAP_SETTINGS[role] || "APP_NODE_MAX_HEAP_MB",
       component: HELM_COMPONENTS[role] || "app",
       service: isQuickstart ? "app" : COMPOSE_SERVICES[role] || "app",
       host: hostname,
