@@ -1867,20 +1867,24 @@ fn authorize_agent_run(
     let Some(agent) = agent else {
         return Ok(());
     };
-    if let Some(owner) = run.ai_agent_id.as_deref() {
-        if !owner.eq_ignore_ascii_case(&agent.id) {
-            return Err(AiError::Forbidden(
-                "AI agent is not authorized for this run.".to_string(),
-            ));
-        }
-        if access == CodeFixRunAccess::Work
-            && !run.status.eq_ignore_ascii_case("Running")
-            && !run.status.eq_ignore_ascii_case("InProgress")
-        {
-            return Err(AiError::Forbidden(
-                "AI agent may only access active Running tasks.".to_string(),
-            ));
-        }
+    // Node's `CodeFixAgentAuth.isRunClaimedBy`: a worker acts only for the run it claimed - the
+    // claim writes its id on the run - never for one still waiting or one another worker holds.
+    let is_claimed_by_agent = run
+        .ai_agent_id
+        .as_deref()
+        .is_some_and(|owner| owner.eq_ignore_ascii_case(&agent.id));
+    if !is_claimed_by_agent {
+        return Err(AiError::Forbidden(
+            "AI agent is not authorized for this run.".to_string(),
+        ));
+    }
+    if access == CodeFixRunAccess::Work
+        && !run.status.eq_ignore_ascii_case("Running")
+        && !run.status.eq_ignore_ascii_case("InProgress")
+    {
+        return Err(AiError::Forbidden(
+            "AI agent may only access active Running tasks.".to_string(),
+        ));
     }
     Ok(())
 }

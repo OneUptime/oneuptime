@@ -111,6 +111,40 @@ pub fn state_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
+    Arc::new(core_state(
+        app,
+        env,
+        datastores,
+        database,
+        edition,
+        auth,
+        cache,
+        billing_provider,
+        ai_service,
+        events,
+        token_signing_key,
+    ))
+}
+
+/// [`state_with_providers`]'s state before it is shared, for a caller that wires one more
+/// part into it first.
+#[allow(clippy::too_many_arguments)]
+fn core_state<C>(
+    app: &AppConfig,
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+    edition: &Edition,
+    auth: Arc<dyn AuthResolver>,
+    cache: Arc<C>,
+    billing_provider: Option<Arc<dyn BillingProvider>>,
+    ai_service: Option<Arc<AiService>>,
+    events: Option<Arc<dyn ClosedLoopEventPublisher>>,
+    token_signing_key: Option<&str>,
+) -> CoreDomainState
+where
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
+{
     let encryption_secret = keys::encryption_secret(env);
     let previous = env.previous_encryption_secret();
     let mut store = PgCoreStore::new(datastores.postgres.clone())
@@ -128,6 +162,7 @@ where
         Arc::clone(&cache),
         env,
     );
+    core.records = Some(database.service());
     core.custom_domains = token_signing_key.map(|key| {
         CertificateParts {
             env,
@@ -183,7 +218,7 @@ where
     if let Some(ai) = ai_service {
         core.ai_converter = Arc::new(LiveImportQueryConverter::new(ai));
     }
-    Arc::new(core)
+    core
 }
 
 /// The Outage Notifications card's tests, sent as the Workers' outage
@@ -219,23 +254,25 @@ pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    router_with_providers(context, auth, cache, None, None).0
+    router_with_providers(context, auth, cache, None, None, None).0
 }
 
 /// Builds `ou-domain-core`'s Axum router wired with optional live
-/// [`BillingProvider`] (`#13892`) and [`AiService`] (`#14036`), and says what
-/// its state was built with ([`CoreDomainState::wiring`]).
+/// [`BillingProvider`] (`#13892`), [`AiService`] (`#14036`) and Code's tasks, which a
+/// saving's pull request starts (#14929), and says what its state was built with
+/// ([`CoreDomainState::wiring`]).
 pub fn router_with_providers<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
+    code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    let state = state_with_providers(
+    let mut state = core_state(
         context.config,
         context.env,
         context.datastores,
@@ -250,6 +287,11 @@ where
             .map(|broadcaster| crate::ai_events::publisher(Arc::clone(broadcaster))),
         Some(context.signing_key.active_key()),
     );
+    state.cloud_savings_code_tasks = code_tasks.map(|code| {
+        Arc::new(crate::savings_code_tasks::SavingsCode(code))
+            as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>
+    });
+    let state = Arc::new(state);
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)
 }

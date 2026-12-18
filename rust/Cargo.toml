@@ -31,6 +31,7 @@ members = [
     "crates/ou-security-rules",
     "crates/ou-realtime",
     "crates/ou-kubernetes",
+    "crates/ou-databases",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
     "crates/ou-ingest",
@@ -52,6 +53,7 @@ members = [
     "crates/ou-domain-core",
     "crates/ou-domain-incidents",
     "crates/ou-domain-platform",
+    "crates/ou-domain-security",
     "crates/ou-code-host",
     "crates/ou-frontend-host",
     "crates/ou-codegen",
@@ -182,8 +184,10 @@ ou-code-host = { version = "18.8.0", path = "crates/ou-code-host" }
 ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.8.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
+ou-data-classifier = { version = "18.8.0", path = "crates/ou-data-classifier" }
 ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
 ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
+ou-databases = { version = "18.8.0", path = "crates/ou-databases" }
 ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.8.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }

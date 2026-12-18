@@ -41,9 +41,9 @@ use ou_security::log_parsers::client_address_trust::{
     CLIENT_ADDRESS_FORWARDED_KEYS, CLIENT_ADDRESS_PEER_KEYS,
 };
 use ou_telemetry::pipelines::{
-    compile_scrub_rules, does_scrub_rule_find, is_sensitive_attribute_key, trim_js,
-    CompiledScrubRule, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
-    ScrubRuleKeyMatcher,
+    compile_scrub_rules, does_scrub_rule_find, does_scrub_rule_find_under_key,
+    is_sensitive_attribute_key, trim_js, CompiledScrubRule, ScrubActionType, ScrubFieldsTarget,
+    ScrubPatternType, ScrubRule, ScrubRuleKeyMatcher,
 };
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use ou_wire::ExceptionCode;
@@ -499,10 +499,11 @@ pub fn does_scrub_rule_take_from(
         }
     }
     let values = &reference.values;
-    // It looks for a value the rule hides: no record holds that value now.
+    // It looks for a value the rule hides, read under its key as ingest reads it (#11383): no
+    // record holds that value now.
     if values
         .iter()
-        .any(|value| does_scrub_rule_find(pattern, value))
+        .any(|value| does_scrub_rule_find_under_key(pattern, key, value))
     {
         return true;
     }
@@ -1134,6 +1135,34 @@ mod tests {
             &broken,
             &reference(Signal::Log, FieldPart::Body, None, FieldUse::Search, &["("])
         ));
+    }
+
+    /// A filter for a number under a key that names it reads nothing once a Phone Number or SSN
+    /// rule runs: ingest reads the value under its key (#11383). Under a key that names nothing,
+    /// the value is kept and the filter still reads it.
+    #[test]
+    fn a_filter_for_a_number_under_the_key_that_names_it_reads_nothing_once_the_rule_runs() {
+        let none = HashSet::new();
+        for (pattern_type, key, value) in [
+            ("phoneNumber", "user.phone", "02012345678"),
+            ("ssn", "customer.ssn", "536221234"),
+        ] {
+            let compiled = compile_scrub_rule_reading(rule(Signal::Log, pattern_type), &none);
+            let filter = |key: &str| {
+                does_scrub_rule_take_from(
+                    &compiled,
+                    &reference(
+                        Signal::Log,
+                        FieldPart::Attributes,
+                        Some(key),
+                        FieldUse::Filter,
+                        &[value],
+                    ),
+                )
+            };
+            assert!(filter(key), "{pattern_type} under {key}");
+            assert!(!filter("order.id"), "{pattern_type} under order.id");
+        }
     }
 
     #[test]
