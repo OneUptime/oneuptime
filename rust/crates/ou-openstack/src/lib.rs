@@ -12,6 +12,8 @@
 //!   `Capacity/GrowthForecast.ts`).
 //! - [`capacity_refresh`]: what `OpenStack:RefreshCapacity` works out of one cloud from what it
 //!   read (`OpenStackCapacityRefresh.ts`); the reads themselves are the job's.
+//! - [`usage`]: what each project used, reading by reading (`OpenStackProjectUsage.ts`).
+//! - [`price_list`]: what that comes to by a cloud's price list (`OpenStackPriceList.ts`).
 //!
 //! Pure: no store is read or written here, so each answer is held to what Node's own code
 //! answered for the same input (`tests/node_parity.rs`).
@@ -23,3 +25,5 @@ pub mod capacity_snapshot;
 pub mod forecast;
 pub mod health_rules;
 pub mod js;
+pub mod price_list;
+pub mod usage;
