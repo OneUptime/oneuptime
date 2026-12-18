@@ -41,6 +41,8 @@ pub const TABLE_SECURITY_ADDRESS_VAULT_V1: &str = "SecurityAddressVaultV1";
 pub const TABLE_SECURITY_USER_VAULT_V1: &str = "SecurityUserVaultV1";
 /// ClickHouse sidecar table for scrub rule value counts.
 pub const TABLE_SCRUB_RULE_VALUE_COUNT_V1: &str = "ScrubRuleValueCountV1";
+/// What changed in a project: deploys, rollbacks, configuration.
+pub const TABLE_CHANGE_EVENT_V1: &str = "ChangeEventV1";
 
 /// Errors produced while decoding OTLP protobuf or JSON payloads.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -617,6 +619,45 @@ pub enum OtlpMetricData {
     },
     /// Summary quantiles.
     Summary(Vec<SummaryDataPoint>),
+}
+
+impl OtlpMetricData {
+    /// When each of its points was taken, in nanoseconds since the epoch; 0 for one that does
+    /// not say.
+    pub fn times_unix_nano(&self) -> Vec<u64> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Gauge(points)
+            | Self::Sum {
+                data_points: points,
+                ..
+            } => points.iter().map(|point| point.time_unix_nano).collect(),
+            Self::Histogram { data_points, .. } => data_points
+                .iter()
+                .map(|point| point.time_unix_nano)
+                .collect(),
+            Self::ExponentialHistogram { data_points, .. } => data_points
+                .iter()
+                .map(|point| point.time_unix_nano)
+                .collect(),
+            Self::Summary(points) => points.iter().map(|point| point.time_unix_nano).collect(),
+        }
+    }
+
+    /// How many points it holds.
+    pub fn point_count(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Gauge(points)
+            | Self::Sum {
+                data_points: points,
+                ..
+            } => points.len(),
+            Self::Histogram { data_points, .. } => data_points.len(),
+            Self::ExponentialHistogram { data_points, .. } => data_points.len(),
+            Self::Summary(points) => points.len(),
+        }
+    }
 }
 
 /// Numeric value in a `NumberDataPoint` or `Exemplar`.

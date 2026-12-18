@@ -537,11 +537,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1000"],
     },
     {
-      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "REDIS_IP_FAMILY",
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",
