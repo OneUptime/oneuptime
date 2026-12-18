@@ -94,6 +94,7 @@ use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -139,6 +140,9 @@ pub struct AdminState {
     monitored_queues: Vec<String>,
     self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
+    /// What the Delivery page's counts are kept under in Valkey: "" for the
+    /// Node release's keys, a test's own prefix otherwise.
+    delivery_ledger_prefix: Arc<str>,
     clock: Clock,
     started_at: Instant,
     telemetry_env_endpoint_set: bool,
@@ -159,6 +163,7 @@ pub struct AdminState {
     extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -430,6 +435,7 @@ impl AdminState {
             monitored_queues: Vec::new(),
             self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
+            delivery_ledger_prefix: Arc::from(""),
             clock,
             started_at: Instant::now(),
             telemetry_env_endpoint_set: false,
@@ -449,6 +455,7 @@ impl AdminState {
             license: None,
             extended_channels: None,
             workspace_apps: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
@@ -540,6 +547,14 @@ impl AdminState {
         license: Arc<dyn enterprise_license::LicenseSource>,
     ) -> Self {
         self.license = Some(license);
+        self
+    }
+
+    /// Which Enterprise features work now: OneUptime Health speaks of the
+    /// custom channels only while they are active. Without it, none is, as on
+    /// the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 
@@ -706,6 +721,22 @@ impl AdminState {
         self
     }
 
+    /// Reads the Delivery page's counts under keys that start with `prefix`
+    /// (for isolated tests).
+    pub fn with_delivery_ledger_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.delivery_ledger_prefix = Arc::from(prefix.into());
+        self
+    }
+
+    /// The Delivery page's counts in the attached Valkey, if any.
+    pub fn delivery_ledger(&self) -> Option<delivery_ledger::DeliveryLedger> {
+        let valkey = self.cache.as_ref()?.as_valkey()?;
+        Some(
+            delivery_ledger::DeliveryLedger::new(Arc::new(valkey.clone()))
+                .with_prefix(&self.delivery_ledger_prefix),
+        )
+    }
+
     /// Returns the attached PostgreSQL pool, if any.
     pub fn postgres_pool(&self) -> Option<&PgPool> {
         self.postgres.as_ref()
@@ -800,6 +831,7 @@ impl AdminState {
             .with_scheduled_jobs(self.scheduled_jobs.clone())
             .with_update_source(self.updates.clone())
             .with_license_source(self.license.clone())
+            .with_enterprise_features(Arc::clone(&self.enterprise_features))
             .with_extended_channel_source(self.extended_channels.clone())
             .with_workspace_app_source(self.workspace_apps.clone())
             .with_process_registry_keys(self.process_registry_keys.clone());

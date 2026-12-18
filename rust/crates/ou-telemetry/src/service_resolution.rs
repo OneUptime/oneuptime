@@ -21,27 +21,44 @@
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
 use crate::auto_create_budget::AutoCreateBudget;
 use crate::correlation::{entity_key, EntityType};
-use crate::discovery::{self, cloud_platform, Batch, DiscoveredResource, Heartbeat};
+use crate::database_servers::{
+    Claim, CollectorReport, DatabaseServerRow, DatabaseServerWrites, DiscoverySource,
+    NewDatabaseServer,
+};
+use crate::discovery::{
+    self, cloud_platform, Batch, DatabaseReport, DiscoveredResource, Heartbeat,
+};
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+use crate::inventory::heartbeat as resource_heartbeat;
 use crate::inventory::openstack::links as openstack_links;
+use crate::inventory::snapshot_throttle::with_jitter;
 use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
+use crate::ttl_cache::TtlCache;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use chrono::Utc;
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_databases::endpoint::Scope;
+use ou_databases::evidence::Evidence;
+use ou_databases::resolver::{shown_name, FALLBACK_NAME as DATABASE_FALLBACK_NAME};
+use ou_databases::system::normalize as normalize_engine;
 use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
 use ou_model_hooks::resource_feeds::write_discovered_line;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::DashboardUrl;
+use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
+use uuid::Uuid;
 
 /// `ServiceType.OpenTelemetry`: a row filed under a `Service`.
 pub const SERVICE_ENTITY_TYPE: &str = "OpenTelemetry";
@@ -142,11 +159,24 @@ pub const SERVICE_COLORS: [&str; 10] = [
     "#16a34a", "#d946ef",
 ];
 
+/// How long this process remembers that a database's telemetry found no row and could make
+/// none (`unresolvedDatabaseServerMemo`): a collector scraping an address nobody owns would
+/// otherwise cost a read a batch, and a row a person adds starts receiving within a minute.
+const UNRESOLVED_DATABASE_MEMO_TTL: Duration = Duration::from_secs(60);
+/// How many such misses this process remembers.
+const UNRESOLVED_DATABASE_MEMO_MAX_ENTRIES: usize = 10_000;
+/// `AUTO_RESTORE_CHECK_CACHE_NAMESPACE`: how often, fleet-wide, a collector's heartbeat looks
+/// at its database's row again - whether discovery archived it, and the engine it reports.
+const AUTO_RESTORE_CHECK_CACHE_NAMESPACE: &str = "database-server-auto-restore-check";
+/// `AUTO_RESTORE_CHECK_WINDOW_SECONDS`.
+const AUTO_RESTORE_CHECK_WINDOW_SECONDS: u64 = 600;
+/// `autoRestoreCheckMemo`: this process asks the shared gate at most once a minute a database.
+const AUTO_RESTORE_CHECK_MEMO_TTL: Duration = Duration::from_secs(60);
+
 const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
 const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, $2, $4, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
 
-const FIND_DATABASE_SERVER_BY_ID_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "DatabaseServer" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND _id = $2::uuid LIMIT 1"#;
 const TOUCH_SERVICE_LAST_SEEN_SQL: &str = r#"UPDATE "Service" SET "lastSeenAt" = CURRENT_TIMESTAMP WHERE _id = $1::uuid AND "deletedAt" IS NULL"#;
 const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
@@ -291,6 +321,52 @@ pub struct ResolvedPrimaryEntity {
     /// kept connected, by kind: its row id (Node's `autoDiscover*` results, which the
     /// inventory writers key their rows on). Empty for RUM clients.
     pub infra_ids: std::collections::BTreeMap<NonServiceResourceKind, String>,
+    /// What the resource says of the database it is the telemetry of, found in a row or not
+    /// (`DatabaseServerResourceResolution`): it names the rows, and its endpoint keys them.
+    pub database: Option<Box<DatabaseReport>>,
+}
+
+impl ResolvedPrimaryEntity {
+    /// The database the rows are of: found in its row (`databaseServerId`).
+    pub fn database_id(&self) -> Option<&str> {
+        self.infra_ids
+            .get(&NonServiceResourceKind::DatabaseServer)
+            .map(String::as_str)
+    }
+
+    /// Whether the rows describe the database rather than the machine their collector runs
+    /// on (`primaryDatabaseServerId`): a database was found for them, and they carry no
+    /// machine's own metrics. The machine's heuristic host is then no entity of theirs.
+    pub fn describes_database(&self) -> bool {
+        self.database_id().is_some()
+            && self
+                .database
+                .as_ref()
+                .is_some_and(|database| database.describes_batch)
+    }
+
+    /// What the rows' database is called (`oneuptime.database.server.name`): its endpoint's
+    /// or engine's name, else `Database`. None when no database was found for them.
+    pub fn database_name(&self) -> Option<String> {
+        self.database_id()?;
+        Some(
+            self.database
+                .as_ref()
+                .and_then(|database| shown_name(&database.resolved))
+                .unwrap_or_else(|| DATABASE_FALLBACK_NAME.to_string()),
+        )
+    }
+
+    /// The database endpoint whose key the rows carry (`getDatabaseEndpointForEntityKey`).
+    pub fn database_endpoint_for_entity_key(
+        &self,
+    ) -> Option<&ou_databases::endpoint::DatabaseEndpoint> {
+        ou_databases::resolver::endpoint_for_entity_key(
+            &self.database.as_ref()?.resolved,
+            self.database_id(),
+        )
+        .filter(|endpoint| !endpoint.host.is_empty())
+    }
 }
 
 /// Non-service resource kinds auto-discovered from OTLP resource attributes.
@@ -594,6 +670,16 @@ pub enum ServiceResolutionError {
     NotFound(String),
 }
 
+/// The row a database's own telemetry was found in ([`TelemetryServiceStore::find_or_create_database`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatabaseFound {
+    /// The row, and the retention of the telemetry filed under it.
+    pub resolution: ServiceResolution,
+    /// Whether the answer may be remembered: not when claiming the address a linked
+    /// database's telemetry reported failed, so that the next batch claims it again.
+    pub cacheable: bool,
+}
+
 /// Where a project's `Service` rows are found and created.
 #[async_trait]
 pub trait TelemetryServiceStore: Send + Sync {
@@ -622,6 +708,19 @@ pub trait TelemetryServiceStore: Send + Sync {
         Ok(None)
     }
 
+    /// `autoDiscoverDatabaseServer`'s rows for what a database's own telemetry reports: the
+    /// row its `oneuptime.database.server.id` names in the project, the address it reports
+    /// claimed for it when that is a stable one nobody owns; else the row that owns its
+    /// endpoint, told of the sighting; else a new one, when the report may make one and the
+    /// project's budget allows. None when no row is the database's.
+    async fn find_or_create_database(
+        &self,
+        _project_id: &str,
+        _report: &DatabaseReport,
+    ) -> Result<Option<DatabaseFound>, ServiceResolutionError> {
+        Ok(None)
+    }
+
     /// Best-effort fenced maintenance for a resolved `Service` row: updates `lastSeenAt`
     /// and promotes `oneuptime.label.*` attributes into project `Label` / `ServiceLabel` rows.
     async fn touch_service_maintenance(
@@ -634,7 +733,8 @@ pub trait TelemetryServiceStore: Send + Sync {
 
     /// Best-effort fenced maintenance for a resolved non-service resource row: that it was
     /// seen, as its batch says it, with RUM's `<signal>LastReceivedAt`; what its attributes
-    /// say of it; and its `oneuptime.label.*` labels.
+    /// say of it; and its `oneuptime.label.*` labels. Whether the row is still there: a row
+    /// deleted while its id was remembered is not (`isRowGone`).
     async fn touch_resource_maintenance(
         &self,
         _project_id: &str,
@@ -642,7 +742,8 @@ pub trait TelemetryServiceStore: Send + Sync {
         _resource_id: &str,
         _labels: &[String],
         _signal: TelemetryPillar,
-    ) {
+    ) -> bool {
+        true
     }
 
     /// The read and the write of `tryLinkHostToProxmoxGuest`: the host `host_id` is linked
@@ -730,6 +831,26 @@ pub struct PgTelemetryServiceStore {
     /// The databases discovery may create for a project
     /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`).
     database_server_budget: Arc<AutoCreateBudget>,
+    /// The databases' lookups that found no row and could make none, and the databases whose
+    /// rows this process looked at again lately: each remembered a minute.
+    database_memos: Arc<Mutex<DatabaseMemos>>,
+}
+
+/// What this process remembers of its databases' lookups for a minute.
+struct DatabaseMemos {
+    /// `unresolvedDatabaseServerMemo`: a lookup that found no row and could make none.
+    unresolved: TtlCache<bool>,
+    /// `autoRestoreCheckMemo`: a database whose row a heartbeat looked at again.
+    reconciled: TtlCache<bool>,
+}
+
+impl Default for DatabaseMemos {
+    fn default() -> Self {
+        Self {
+            unresolved: TtlCache::new(UNRESOLVED_DATABASE_MEMO_MAX_ENTRIES),
+            reconciled: TtlCache::new(UNRESOLVED_DATABASE_MEMO_MAX_ENTRIES),
+        }
+    }
 }
 
 impl std::fmt::Debug for PgTelemetryServiceStore {
@@ -753,6 +874,7 @@ impl PgTelemetryServiceStore {
             valkey: None,
             dashboard_url: None,
             database_server_budget: Arc::new(AutoCreateBudget::default()),
+            database_memos: Arc::new(Mutex::new(DatabaseMemos::default())),
         }
     }
 
@@ -762,16 +884,228 @@ impl PgTelemetryServiceStore {
         self
     }
 
-    /// Writes the feed line of the resource `id` of `table` this store has just made with its
-    /// own SQL, where no hook runs: what Node's services wrote when ingest made one through
-    /// them (`write<Resource>CreatedFeed` with no person). Never fails the ingest.
-    async fn tell_feed(&self, table: &str, id: &str) {
-        let dashboard_url = self.dashboard_url.clone().unwrap_or_else(|| {
+    /// Where the dashboard is: as given, else as the server's settings say.
+    fn dashboard_url(&self) -> DashboardUrl {
+        self.dashboard_url.clone().unwrap_or_else(|| {
             DashboardUrl::from_env(
                 &EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new()),
             )
-        });
+        })
+    }
+
+    /// What Node's services did when ingest made a resource through them, for the resource `id`
+    /// of `table` this store has just made in `project_id` with its own SQL, where no hook runs:
+    /// its feed line (`write<Resource>CreatedFeed` with no person), then its project's label and
+    /// owner rules (`applyRulesTo<Resource>`). Never fails the ingest.
+    async fn after_creating(&self, project_id: &str, table: &str, id: &str) {
+        let dashboard_url = self.dashboard_url();
         write_discovered_line(&self.pg_service, &dashboard_url, table, id).await;
+        apply_rules_to_discovered_resource(&self.pool, table, project_id, id).await;
+    }
+
+    /// Whether this process remembers that the database lookup `key` found no row and could
+    /// make none.
+    fn is_unresolved(&self, key: &str) -> bool {
+        self.database_memos
+            .lock()
+            .unresolved
+            .get(key, Instant::now())
+            .is_some()
+    }
+
+    /// Remembers, for a minute, that the database lookup `key` found no row.
+    fn remember_unresolved(&self, key: &str) {
+        self.database_memos.lock().unresolved.set(
+            key,
+            true,
+            UNRESOLVED_DATABASE_MEMO_TTL,
+            Instant::now(),
+        );
+    }
+
+    /// `findLinkedDatabaseServerId`: the row `linked` names, when it is in the project, with
+    /// the address its telemetry reported claimed for it (`claimObservedDatabaseEndpoint`).
+    /// A row that is not is remembered a minute, per address.
+    async fn find_linked_database(
+        &self,
+        writes: &DatabaseServerWrites<'_>,
+        project: Uuid,
+        report: &DatabaseReport,
+        linked: &str,
+    ) -> Result<Option<DatabaseFound>, ServiceResolutionError> {
+        let memo = format!("{project}:{}", report.cache_identity());
+        if self.is_unresolved(&memo) {
+            return Ok(None);
+        }
+        let row = match Uuid::parse_str(linked) {
+            Ok(id) => writes.find_row(project, id).await.map_err(store_error)?,
+            Err(_) => None,
+        };
+        let Some(row) = row else {
+            self.remember_unresolved(&memo);
+            return Ok(None);
+        };
+        let settled = claim_observed_endpoint(writes, project, &row, report).await;
+        Ok(Some(DatabaseFound {
+            resolution: resolution_of_database(&row),
+            cacheable: settled,
+        }))
+    }
+
+    /// `findOrCreateByEndpoint` with the `collector` source: the row that owns `report`'s
+    /// endpoint, the endpoint marked matched and the row told of the sighting (the engine
+    /// reported weighed as a collector's, a row discovery archived restored); else, when the
+    /// report may make one (a stable address of an engine whose address says which database
+    /// it is), the endpoint means one database everywhere and the project's budget allows, a
+    /// new row. None, remembered a minute per permission, when neither is there.
+    async fn find_or_create_database_by_endpoint(
+        &self,
+        writes: &DatabaseServerWrites<'_>,
+        project: Uuid,
+        report: &DatabaseReport,
+    ) -> Result<Option<DatabaseFound>, ServiceResolutionError> {
+        let Some(endpoint) = report
+            .endpoint()
+            .filter(|endpoint| !endpoint.host.is_empty())
+        else {
+            return Ok(None);
+        };
+        let formatted = endpoint.format();
+        let resolved = &report.resolved;
+        let memo = format!(
+            "{project}:{formatted}:{}",
+            if resolved.allow_create {
+                "create"
+            } else {
+                "join"
+            }
+        );
+        if self.is_unresolved(&memo) {
+            return Ok(None);
+        }
+        let now = Utc::now();
+        if let Some(owner) = writes
+            .find_owner(project, &formatted)
+            .await
+            .map_err(store_error)?
+        {
+            let row = writes
+                .find_row(project, owner.database_server_id)
+                .await
+                .map_err(store_error)?;
+            writes.mark_endpoint_matched(&owner, now).await;
+            let Some(row) = row else {
+                self.remember_unresolved(&memo);
+                return Ok(None);
+            };
+            writes
+                .record_owner_sighting(&row, &resolved.system, DiscoverySource::Collector, now)
+                .await;
+            return Ok(Some(DatabaseFound {
+                resolution: resolution_of_database(&row),
+                cacheable: true,
+            }));
+        }
+        let system = normalize_engine(&resolved.system);
+        let Some(system) =
+            system.filter(|_| resolved.allow_create && endpoint.scope() == Scope::Global)
+        else {
+            self.remember_unresolved(&memo);
+            return Ok(None);
+        };
+        let project_id = project.to_string();
+        if !self.allows_database_server(&project_id, &formatted).await {
+            self.remember_unresolved(&memo);
+            return Ok(None);
+        }
+        let new = NewDatabaseServer {
+            system: &system,
+            endpoint,
+            display_name: resolved.display_name.as_deref(),
+            source: DiscoverySource::Collector,
+            collector: Some(CollectorReport {
+                agent_version: report.agent_version.as_deref(),
+                db_version: resolved.version.as_deref(),
+                by_database_agent: report.by_database_agent,
+            }),
+        };
+        match writes
+            .create_row(project, new, now)
+            .await
+            .map_err(store_error)?
+        {
+            Some((row, created)) => {
+                if created {
+                    self.database_server_budget.created(&project_id);
+                }
+                Ok(Some(DatabaseFound {
+                    resolution: resolution_of_database(&row),
+                    cacheable: true,
+                }))
+            }
+            None => {
+                self.remember_unresolved(&memo);
+                Ok(None)
+            }
+        }
+    }
+
+    /// `reconcileAfterHeartbeat`: at most once in ten minutes a database, fleet-wide, its
+    /// collector's heartbeat looks at its row again - the engine the receiver or the agent
+    /// reported weighed as a collector's evidence, and a row discovery archived restored. A
+    /// shared gate that does not answer holds it off: it is looked at in the next window.
+    async fn reconcile_database(&self, project_id: &str, id: &str, reported_system: &str) {
+        {
+            let mut memos = self.database_memos.lock();
+            let now = Instant::now();
+            if memos.reconciled.get(id, now).is_some() {
+                return;
+            }
+            memos
+                .reconciled
+                .set(id, true, AUTO_RESTORE_CHECK_MEMO_TTL, now);
+        }
+        let valkey = self.valkey.clone().or_else(resource_heartbeat::valkey);
+        let claimed = match valkey {
+            Some(valkey) => valkey
+                .set_if_absent(
+                    &format!("{AUTO_RESTORE_CHECK_CACHE_NAMESPACE}-{id}"),
+                    "1".to_string(),
+                    Duration::from_secs(with_jitter(AUTO_RESTORE_CHECK_WINDOW_SECONDS)),
+                )
+                .await
+                .unwrap_or(false),
+            // One process and no shared cache: its memo is the gate.
+            None => true,
+        };
+        if !claimed {
+            return;
+        }
+        let (Ok(project), Ok(database_server_id)) =
+            (Uuid::parse_str(project_id), Uuid::parse_str(id))
+        else {
+            return;
+        };
+        let dashboard = self.dashboard_url();
+        let writes = DatabaseServerWrites {
+            pool: &self.pool,
+            service: &self.pg_service,
+            dashboard: &dashboard,
+        };
+        match writes.find_row(project, database_server_id).await {
+            Ok(Some(row)) => {
+                if !reported_system.is_empty() {
+                    writes
+                        .apply_engine_evidence(&row, reported_system, Evidence::Collector)
+                        .await;
+                }
+                writes.restore_if_auto_archived(&row).await;
+            }
+            Ok(None) => {}
+            Err(err) => tracing::warn!(
+                "DatabaseServerService: auto-archive check failed for database {id}: {err}"
+            ),
+        }
     }
 
     /// Attaches a Valkey backend for distributed metric-catalog fencing and
@@ -843,7 +1177,6 @@ impl PgTelemetryServiceStore {
         let seen: &[&str] = match kind {
             // Seen once its inventory is read, not when its agent is first heard.
             NonServiceResourceKind::ProxmoxCluster | NonServiceResourceKind::XcpNgPool => &[],
-            NonServiceResourceKind::DatabaseServer => &["lastSeenAt", "collectorLastSeenAt"],
             _ => &["lastSeenAt"],
         };
         let mut query =
@@ -955,6 +1288,55 @@ impl PgTelemetryServiceStore {
 
 type ServiceRow = (String, Option<i32>, Option<Value>);
 
+/// The resolution of a database's row: its id and the retention of its telemetry.
+fn resolution_of_database(row: &DatabaseServerRow) -> ServiceResolution {
+    ServiceResolution {
+        service_id: row.id.to_string(),
+        retain_telemetry_data_for_days: row.retain_telemetry_data_for_days.map(i64::from),
+        telemetry_retention_config: row.telemetry_retention_config.clone(),
+    }
+}
+
+/// `claimObservedDatabaseEndpoint`: the address a linked database's telemetry reports becomes
+/// an alias of its row, so the traces of the applications that call that address join it
+/// too - only a stable one (no name only its own network resolves, no pod's address) that
+/// means one database everywhere, and only while nobody owns it: another database's is never
+/// taken. Whether the claim settled: false only when it failed.
+async fn claim_observed_endpoint(
+    writes: &DatabaseServerWrites<'_>,
+    project: Uuid,
+    row: &DatabaseServerRow,
+    report: &DatabaseReport,
+) -> bool {
+    let Some(endpoint) = report.endpoint() else {
+        return true;
+    };
+    if !report.resolved.is_endpoint_stable || endpoint.scope() != Scope::Global {
+        return true;
+    }
+    let formatted = endpoint.format();
+    match writes
+        .claim_endpoint(project, row.id, &formatted, false, Utc::now())
+        .await
+    {
+        Ok(Claim::OwnedByOther) => {
+            tracing::debug!(
+                "Database {} reports endpoint {formatted}, which another database already owns; not claimed.",
+                row.id
+            );
+            true
+        }
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!(
+                "Claiming endpoint {formatted} for database {} failed: {err}",
+                row.id
+            );
+            false
+        }
+    }
+}
+
 fn resolution_of((service_id, retain, config): ServiceRow) -> ServiceResolution {
     ServiceResolution {
         service_id,
@@ -1051,7 +1433,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .fetch_one(&self.pool)
             .await
             .map_err(store_error)?;
-        self.tell_feed("Service", &row.0).await;
+        self.after_creating(project_id, "Service", &row.0).await;
         Ok(resolution_of(row))
     }
 
@@ -1061,46 +1443,26 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         resource: &DiscoveredResource,
     ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
         let kind = resource.kind;
-        let longest = if kind == NonServiceResourceKind::DatabaseServer {
-            500
-        } else {
-            SERVICE_NAME_MAX_LENGTH
-        };
-        let identifier = truncate_utf16(js_trim(&resource.identifier), longest);
-        if identifier.is_empty() {
+        // A database is found by what its own telemetry reports of it
+        // (`find_or_create_database`), never made of an identifier alone.
+        if kind == NonServiceResourceKind::DatabaseServer {
             return Ok(None);
         }
-        let is_database_id = kind == NonServiceResourceKind::DatabaseServer
-            && uuid::Uuid::parse_str(&identifier).is_ok();
-        if is_database_id {
-            // A database a collector was told the id of (`oneuptime.database.server.id`) is
-            // that one or none: an id that is not in the project never makes a row.
-            let row = sqlx::query_as::<_, ServiceRow>(FIND_DATABASE_SERVER_BY_ID_SQL)
-                .bind(project_id)
-                .bind(&identifier)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(store_error)?;
-            return Ok(row.map(resolution_of));
+        let identifier = truncate_utf16(js_trim(&resource.identifier), SERVICE_NAME_MAX_LENGTH);
+        if identifier.is_empty() {
+            return Ok(None);
         }
         let lookup_key = same_text(&identifier);
         if let Some(row) = self.find_resource(project_id, kind, &lookup_key).await? {
             return Ok(Some(resolution_of(row)));
-        }
-        if kind == NonServiceResourceKind::DatabaseServer
-            && !self.allows_database_server(project_id, &identifier).await
-        {
-            return Ok(None);
         }
         match self
             .create_resource(project_id, resource, &identifier)
             .await
         {
             Ok(row) => {
-                if kind == NonServiceResourceKind::DatabaseServer {
-                    self.database_server_budget.created(project_id);
-                }
-                self.tell_feed(kind.table().table, &row.0).await;
+                self.after_creating(project_id, kind.table().table, &row.0)
+                    .await;
                 Ok(Some(resolution_of(row)))
             }
             // Another replica created it first.
@@ -1109,6 +1471,34 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                 .await?
                 .map(resolution_of)),
         }
+    }
+
+    async fn find_or_create_database(
+        &self,
+        project_id: &str,
+        report: &DatabaseReport,
+    ) -> Result<Option<DatabaseFound>, ServiceResolutionError> {
+        let Ok(project) = Uuid::parse_str(project_id) else {
+            return Ok(None);
+        };
+        let dashboard = self.dashboard_url();
+        let writes = DatabaseServerWrites {
+            pool: &self.pool,
+            service: &self.pg_service,
+            dashboard: &dashboard,
+        };
+        // The row the agent was told the id of; when it is not in the project, the row of the
+        // address it reports.
+        if let Some(linked) = report.resolved.linked_server_id.as_deref() {
+            if let Some(found) = self
+                .find_linked_database(&writes, project, report, linked)
+                .await?
+            {
+                return Ok(Some(found));
+            }
+        }
+        self.find_or_create_database_by_endpoint(&writes, project, report)
+            .await
     }
 
     async fn touch_service_maintenance(
@@ -1145,10 +1535,10 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         resource_id: &str,
         labels: &[String],
         signal: TelemetryPillar,
-    ) {
+    ) -> bool {
         let table = resource.kind.table().table;
         let mut set: Vec<&str> = match resource.heartbeat {
-            Heartbeat::None => return,
+            Heartbeat::None => return true,
             Heartbeat::Agent => vec![r#""agentLastSeenAt" = CURRENT_TIMESTAMP"#],
             Heartbeat::Resource => vec![
                 r#""lastSeenAt" = CURRENT_TIMESTAMP"#,
@@ -1181,11 +1571,19 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .push(r#" WHERE "_id" = "#)
             .push_bind(resource_id)
             .push(r#"::uuid AND "deletedAt" IS NULL"#);
-        if let Err(err) = query.build().execute(&self.pool).await {
-            tracing::warn!("{table} {resource_id} was not marked as seen: {err}");
+        match query.build().execute(&self.pool).await {
+            // Deleted while its id was remembered: the caller finds it again.
+            Ok(done) if done.rows_affected() == 0 => return false,
+            Ok(_) => {}
+            Err(err) => tracing::warn!("{table} {resource_id} was not marked as seen: {err}"),
+        }
+        if let Some(report) = resource.database.as_deref() {
+            self.reconcile_database(project_id, resource_id, &report.resolved.system)
+                .await;
         }
         self.attach_resource_labels(project_id, resource.kind, resource_id, labels)
             .await;
+        true
     }
 
     async fn link_host_to_proxmox_guest(
@@ -1559,8 +1957,14 @@ impl TelemetryServiceResolver {
         signal: TelemetryPillar,
     ) -> Vec<(DiscoveredResource, ServiceResolution)> {
         let mut kept = Vec::with_capacity(resources.len());
+        // Whether the batch is a database's own telemetry, found in its row: the machine its
+        // collector runs on is not what it describes (`getDiscoverableHostName`).
+        let mut is_a_database_s = false;
         for resource in resources {
-            let Some(resolution) = self
+            if resource.kind == NonServiceResourceKind::Host && is_a_database_s {
+                continue;
+            }
+            let Some(mut resolution) = self
                 .resolve_non_service_resource(project_id, &resource)
                 .await
             else {
@@ -1577,7 +1981,8 @@ impl TelemetryServiceResolver {
                 )
                 .await
             {
-                self.store
+                let is_there = self
+                    .store
                     .touch_resource_maintenance(
                         project_id,
                         &resource,
@@ -1586,6 +1991,37 @@ impl TelemetryServiceResolver {
                         signal,
                     )
                     .await;
+                // A database deleted while its id was remembered is found again, as on first
+                // contact: the row that owns its endpoint now, or a new one where one may be
+                // made.
+                if !is_there && resource.database.is_some() {
+                    self.forget_resource(project_id, &resource).await;
+                    let Some(again) = self
+                        .resolve_non_service_resource(project_id, &resource)
+                        .await
+                    else {
+                        continue;
+                    };
+                    resolution = again;
+                    if self
+                        .claim_maintenance_fence(
+                            resource.kind.fence_scope(),
+                            &resolution.service_id,
+                            None,
+                        )
+                        .await
+                    {
+                        self.store
+                            .touch_resource_maintenance(
+                                project_id,
+                                &resource,
+                                &resolution.service_id,
+                                labels,
+                                signal,
+                            )
+                            .await;
+                    }
+                }
                 if resource.kind == NonServiceResourceKind::Host {
                     self.link_host_to_proxmox_guest(
                         project_id,
@@ -1606,6 +2042,9 @@ impl TelemetryServiceResolver {
                     )
                     .await;
                 }
+            }
+            if resource.kind == NonServiceResourceKind::DatabaseServer && resource.owns_batch {
+                is_a_database_s = true;
             }
             kept.push((resource, resolution));
         }
@@ -1679,6 +2118,7 @@ impl TelemetryServiceResolver {
             retain_telemetry_data_for_days: None,
             telemetry_retention_config: None,
             infra_ids: BTreeMap::new(),
+            database: None,
         };
 
         // 1. RUM clients (browser/mobile keys or RUM resource attributes) belong to
@@ -1710,18 +2150,18 @@ impl TelemetryServiceResolver {
                     retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                     telemetry_retention_config: resolution.telemetry_retention_config,
                     infra_ids: BTreeMap::new(),
+                    database: None,
                 }));
         }
 
         // 2. Every resource the attributes name is kept, whoever owns the batch: the service
         // on a host keeps the host (`#14440` Finding 2).
+        let discovered = discovery::discover(attributes, batch);
+        let database = discovered
+            .iter()
+            .find_map(|resource| resource.database.clone());
         let kept = self
-            .keep_resources(
-                project_id,
-                discovery::discover(attributes, batch),
-                &labels,
-                batch.signal,
-            )
+            .keep_resources(project_id, discovered, &labels, batch.signal)
             .await;
         let infra_ids: BTreeMap<NonServiceResourceKind, String> = kept
             .iter()
@@ -1750,24 +2190,31 @@ impl TelemetryServiceResolver {
                 retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                 telemetry_retention_config: resolution.telemetry_retention_config,
                 infra_ids,
+                database,
             });
         }
-        let owner = kept
-            .into_iter()
-            .find(|(resource, _)| resource.kind != NonServiceResourceKind::IoTFleet);
+        let owner = kept.into_iter().find(|(resource, _)| resource.owns_batch);
         Ok(match owner {
             Some((resource, resolution)) => ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
                     entity_type: resource.kind.entity_type(),
                 },
-                entity_name: Some(resource.identifier),
+                // A database's telemetry is called what it is shown as (`database/<name>`),
+                // `Database` when it names no engine or endpoint.
+                entity_name: if resource.kind == NonServiceResourceKind::DatabaseServer {
+                    resource.name
+                } else {
+                    Some(resource.identifier)
+                },
                 retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                 telemetry_retention_config: resolution.telemetry_retention_config,
                 infra_ids,
+                database,
             },
             None => ResolvedPrimaryEntity {
                 infra_ids,
+                database,
                 ..unknown
             },
         })
@@ -1897,23 +2344,11 @@ impl TelemetryServiceResolver {
             }
         }
 
-        // Preserve explicit database server stamps passed on collector resources.
-        if let Some(db_id) = string_attribute(attributes, "oneuptime.database.server.id")
-            .or_else(|| string_attribute(attributes, "database.server.id"))
-        {
-            stamps.insert(
-                "oneuptime.database.server.id".to_string(),
-                db_id.to_string(),
-            );
-            if let Some(db_name) = string_attribute(attributes, "oneuptime.database.server.name")
-                .or_else(|| string_attribute(attributes, "database.server.name"))
-                .or_else(|| string_attribute(attributes, "server.address"))
-            {
-                stamps.insert(
-                    "oneuptime.database.server.name".to_string(),
-                    db_name.to_string(),
-                );
-            }
+        // The database the rows are of, found in its row, whatever owns them: its id, which
+        // monitors link by, and what it is shown as (`getAttributesForDatabaseServerIdAndName`).
+        if let (Some(id), Some(name)) = (resolved.database_id(), resolved.database_name()) {
+            stamps.insert("oneuptime.database.server.id".to_string(), id.to_string());
+            stamps.insert("oneuptime.database.server.name".to_string(), name);
         }
 
         stamps
@@ -1941,20 +2376,35 @@ impl TelemetryServiceResolver {
         Some(name)
     }
 
+    /// What a resource's row is remembered by, in this process and in the shared cache: its
+    /// kind and identifier, case aside - but a database's address as its telemetry said it.
+    fn resource_cache_keys(project_id: &str, resource: &DiscoveredResource) -> (String, String) {
+        let identity = if resource.database.is_some() {
+            resource.identifier.clone()
+        } else {
+            same_text(&resource.identifier)
+        };
+        let key = format!("{project_id}:{}:{identity}", resource.kind.cache_prefix());
+        let shared_key = format!("{RESOURCE_RESOLUTION_CACHE_NAMESPACE}-{key}");
+        (key, shared_key)
+    }
+
+    /// Forgets the row a resource was remembered by (`DiscoveredResourceIdCache.forget`).
+    async fn forget_resource(&self, project_id: &str, resource: &DiscoveredResource) {
+        let (key, shared_key) = Self::resource_cache_keys(project_id, resource);
+        let _ = self.resource_resolutions.delete(&key).await;
+        let _ = self.shared.delete(&shared_key).await;
+    }
+
     async fn resolve_non_service_resource(
         &self,
         project_id: &str,
         resource: &DiscoveredResource,
     ) -> Option<ServiceResolution> {
-        let key = format!(
-            "{project_id}:{}:{}",
-            resource.kind.cache_prefix(),
-            same_text(&resource.identifier)
-        );
+        let (key, shared_key) = Self::resource_cache_keys(project_id, resource);
         if let Some(memoed) = read_resolution(&self.resource_resolutions, &key).await {
             return Some(memoed);
         }
-        let shared_key = format!("{RESOURCE_RESOLUTION_CACHE_NAMESPACE}-{key}");
         if let Some(cached) = read_resolution(self.shared.as_ref(), &shared_key).await {
             let _ = self
                 .resource_resolutions
@@ -1966,21 +2416,31 @@ impl TelemetryServiceResolver {
                 .await;
             return Some(cached);
         }
-        match self
-            .store
-            .find_or_create_resource(project_id, resource)
-            .await
-        {
-            Ok(Some(resolved)) => {
-                let json = serde_json::to_string(&resolved).unwrap_or_default();
-                let _ = self
-                    .resource_resolutions
-                    .set(&key, json.clone(), SERVICE_RESOLUTION_CACHE_TTL)
-                    .await;
-                let _ = self
-                    .shared
-                    .set(&shared_key, json, SERVICE_RESOLUTION_CACHE_TTL)
-                    .await;
+        let found = match resource.database.as_deref() {
+            Some(report) => self
+                .store
+                .find_or_create_database(project_id, report)
+                .await
+                .map(|found| found.map(|found| (found.resolution, found.cacheable))),
+            None => self
+                .store
+                .find_or_create_resource(project_id, resource)
+                .await
+                .map(|found| found.map(|resolution| (resolution, true))),
+        };
+        match found {
+            Ok(Some((resolved, cacheable))) => {
+                if cacheable {
+                    let json = serde_json::to_string(&resolved).unwrap_or_default();
+                    let _ = self
+                        .resource_resolutions
+                        .set(&key, json.clone(), SERVICE_RESOLUTION_CACHE_TTL)
+                        .await;
+                    let _ = self
+                        .shared
+                        .set(&shared_key, json, SERVICE_RESOLUTION_CACHE_TTL)
+                        .await;
+                }
                 Some(resolved)
             }
             Ok(None) => None,

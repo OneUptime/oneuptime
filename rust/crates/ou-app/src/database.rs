@@ -33,6 +33,7 @@ use ou_billing::{
     PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
@@ -1308,6 +1309,21 @@ fn register_model_hooks_inner(
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    // A monitor's status, changed under the lock a result's status change takes: the
+    // server's Valkey, or this process's own where none is set.
+    let status_locks = match &deps.cache {
+        Some(cache) => Arc::clone(cache) as Arc<dyn DistributedLock>,
+        None => Arc::new(LocalCacheBackend::new(1_000)) as Arc<dyn DistributedLock>,
+    };
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        registry,
+        status_locks,
+        deps.dashboard_url.clone(),
+    )?;
+    // After the mark that its monitoring was turned off or on: what still pauses it speaks last.
+    if let Some(pool) = &deps.postgres {
+        ou_domain_incidents::hooks::register_monitor_pause_hooks(registry, pool)?;
+    }
     registry.register_additional(
         "Project",
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),

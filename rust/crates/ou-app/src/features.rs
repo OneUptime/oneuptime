@@ -589,8 +589,9 @@ impl Composition {
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
-            // And the ledger its on-call pages are counted in, for OneUptime
-            // Health (#14998): in a server process alone, as its record.
+            // And the ledger every message it sends is counted in, for
+            // OneUptime Health > Delivery (#14868): in a server process alone,
+            // as its record.
             if process_registry::records_itself() {
                 ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
                     Arc::clone(&valkey),
@@ -1451,6 +1452,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.database.licensing(),
         crate::billing_enabled(context.env),
     )));
+    // Which Enterprise features work now: the custom channels are spoken of only while active.
+    let state = state.with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    ));
     // Where the server's WhatsApp and Telegram stand, for when either fails.
     let state = state.with_extended_channel_source(Arc::new(
         ou_workers::executors::server_sending_states::HealthExtendedChannels::new(

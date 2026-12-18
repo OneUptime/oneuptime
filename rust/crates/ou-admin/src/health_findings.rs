@@ -27,6 +27,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, CacheError};
 use ou_config::setup::{EncryptionSettings, InstallKind};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_jobs::{
     PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
 };
@@ -42,8 +43,8 @@ use crate::clickhouse_health::{
 };
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::custom_channels::{
-    custom_channel_findings, read_custom_channels, CustomChannelFact, CUSTOM_CHANNELS_CHECK,
-    CUSTOM_CHANNEL_FAILING,
+    custom_channel_findings, read_custom_channels_that_are_on, CustomChannelFact,
+    CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING,
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
@@ -659,6 +660,7 @@ pub struct PgInstallationHealthFindings {
     license: Option<Arc<dyn LicenseSource>>,
     extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
     delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
@@ -705,6 +707,7 @@ impl PgInstallationHealthFindings {
             license: None,
             extended_channels: None,
             workspace_apps: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -760,6 +763,13 @@ impl PgInstallationHealthFindings {
 
     pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
         self.license = license;
+        self
+    }
+
+    /// Which Enterprise features work now: the custom channels are read only while they are
+    /// active (`custom-channels`). Without it, none is, as on the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 
@@ -1073,7 +1083,11 @@ impl PgInstallationHealthFindings {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
-                within_deadline(read_custom_channels(&self.pool)).await
+                within_deadline(read_custom_channels_that_are_on(
+                    &self.pool,
+                    self.enterprise_features.as_ref(),
+                ))
+                .await
             }),
             Box::pin(async {
                 let source = self.extended_channels.as_ref()?;
@@ -2036,14 +2050,16 @@ impl PgInstallationHealthFindings {
     }
 
     /// The custom notification channels that are on (`custom-channels`, the
-    /// Node release's `customChannelFindings`): each whose pages fail.
+    /// Node release's `customChannelFindings`): each whose pages fail. None
+    /// while custom channels are not active: nothing is sent to them then.
     fn judge_custom_channels(
         &self,
         checks: &mut Checks,
-        channels: Result<Result<Vec<CustomChannelFact>, String>, UncheckedReason>,
+        channels: Result<Result<Option<Vec<CustomChannelFact>>, String>, UncheckedReason>,
     ) {
         match channels {
             Ok(Ok(channels)) => {
+                let channels = channels.unwrap_or_default();
                 for found in custom_channel_findings(&channels, self.install_kind) {
                     checks.push(found);
                 }

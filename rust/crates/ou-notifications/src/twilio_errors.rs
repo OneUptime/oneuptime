@@ -7,57 +7,9 @@ use regex_automata::meta::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-/// What Twilio's error codes mean (`TWILIO_ERROR_CODE_MEANINGS`).
-pub const TWILIO_ERROR_CODE_MEANINGS: [(&str, &str); 18] = [
-    ("20003", "Twilio did not accept the account's credentials."),
-    ("21211", "The number is not a valid phone number."),
-    (
-        "21408",
-        "The Twilio account is not allowed to send SMS to this country.",
-    ),
-    (
-        "21606",
-        "The sending number cannot send SMS for this Twilio account.",
-    ),
-    (
-        "21608",
-        "A trial Twilio account can send only to numbers verified in it.",
-    ),
-    (
-        "21610",
-        "The recipient replied STOP, so Twilio no longer sends them SMS from this number.",
-    ),
-    ("21612", "The sending number cannot reach this number."),
-    (
-        "21614",
-        "The number is not a mobile number, for example a landline.",
-    ),
-    (
-        "30001",
-        "Too many SMS were sent at once, and Twilio's queue overflowed.",
-    ),
-    (
-        "30002",
-        "The Twilio account was suspended before the SMS went out.",
-    ),
-    ("30003", "The phone is off or out of reach."),
-    ("30004", "The number is blocked from receiving the SMS."),
-    ("30005", "The number is unknown and may no longer exist."),
-    (
-        "30006",
-        "The number cannot receive SMS, for example a landline.",
-    ),
-    ("30007", "Twilio or the carrier filtered the SMS as spam."),
-    (
-        "30008",
-        "The carrier could not deliver the SMS and did not say why.",
-    ),
-    ("30032", "The toll-free sending number is not verified yet."),
-    (
-        "30034",
-        "The sending number is not registered for A2P 10DLC, which US carriers require.",
-    ),
-];
+/// What Twilio's error codes mean (`TWILIO_ERROR_CODE_MEANINGS`), and what one code means: the
+/// Delivery page's words too, so they live below every sender (`ou_delivery_ledger`).
+pub use ou_delivery_ledger::reason::{twilio_error_code_meaning, TWILIO_ERROR_CODE_MEANINGS};
 
 /// What stands for a phone number taken out of a provider's words (`HIDDEN_PHONE_NUMBER`).
 pub const HIDDEN_PHONE_NUMBER: &str = "[number]";
@@ -66,14 +18,6 @@ pub const HIDDEN_PHONE_NUMBER: &str = "[number]";
 /// run of eight digits or more.
 static PHONE_NUMBER_IN_TEXT: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\+[0-9][0-9\s().-]{4,}[0-9]|(?-u:\b)[0-9]{8,}(?-u:\b)").ok());
-
-/// What Twilio's error `code` means, when it is one listed (`getTwilioErrorCodeMeaning`).
-pub fn twilio_error_code_meaning(code: &str) -> Option<&'static str> {
-    TWILIO_ERROR_CODE_MEANINGS
-        .iter()
-        .find(|(known, _)| *known == code)
-        .map(|(_, meaning)| *meaning)
-}
 
 /// A Twilio code as text (`readTwilioCode`): from the number Twilio's API answers, or from the
 /// text a callback posts - digits only, at most six, without the zeros before them.
