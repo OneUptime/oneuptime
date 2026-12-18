@@ -12,7 +12,8 @@
 //! - `SecurityEvents:ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`,
 //!   `ForwardSecurityEvents` (`#14474` Finding 3)
 //! - `ThreatIntel:PollThreatIntelFeeds`, `MatchThreatIntelIndicators` (`#14474` Finding 4)
-//! - `SecurityHunts:RunScheduledHunts` (`crate::security_hunts::scheduler`)
+//! - `SecurityHunts:RunScheduledHunts` (`crate::security_hunts::scheduler`), `SendNotification`
+//!   (`crate::security_hunts::notifications`)
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
 //! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
@@ -1682,6 +1683,19 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                         "Ran {} scheduled hunts in {} projects: {} found events, {} could not run, {} were left for the next minute",
                         pass.ran, pass.projects, pass.found, pass.failed, pass.left
                     ),
+                })
+            }
+            "SecurityHunts:SendNotification" => {
+                let told = crate::security_hunts::notifications::SecurityHuntNotifications::new(
+                    &self.deps,
+                )
+                .run_job(&ctx.payload)
+                .await
+                .map_err(HandlerError::Failed)?;
+                let people = if told.len() == 1 { "person" } else { "people" };
+                Ok(JobExecutionResult {
+                    records_processed: u64::try_from(told.len()).unwrap_or(u64::MAX),
+                    summary: format!("Told {} {people} what a scheduled hunt found", told.len()),
                 })
             }
             "SecurityWatchlists:ReadListsFromUrls" => {

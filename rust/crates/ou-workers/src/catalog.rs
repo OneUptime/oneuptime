@@ -546,8 +546,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
 /// to and closes a closed case's alerts in them, follows the pull requests linked to security
-/// cases on their code hosts, runs scheduled hunts as the people who set them, and, for Data
-/// Security, finds each project's data stores, evaluates them, samples their content, groups
+/// cases on their code hosts, runs scheduled hunts as the people who set them and tells their
+/// people what they found, and, for Data Security, finds each project's data stores, evaluates them, samples their content, groups
 /// their issues and tells their owners
 /// (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again

@@ -1135,9 +1135,10 @@ pub fn resources_without_metrics(rows: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The resources a connection keeps as having no metrics, read defensively
-/// (`readAzureResourcesWithoutMetrics`).
-pub fn read_resources_without_metrics(kept: Option<&Value>) -> Vec<String> {
+/// The resources a connection keeps as having no metrics, read defensively and in the order
+/// they were kept (`readAzureResourcesWithoutMetrics`; the reads take them as
+/// `azure_metric_memory::read_resources_without_metrics`).
+fn kept_without_metrics(kept: Option<&Value>) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for id in as_list(kept) {
         if let Some(id) = id.as_str().map(trim_js).filter(|id| !id.is_empty()) {
@@ -1159,9 +1160,9 @@ pub fn keep_resources_without_metrics(
     found: &[String],
     is_complete: bool,
 ) -> Vec<String> {
-    let mut ids = read_resources_without_metrics(Some(&json!(found)));
+    let mut ids = kept_without_metrics(Some(&json!(found)));
     if !is_complete {
-        for id in read_resources_without_metrics(kept) {
+        for id in kept_without_metrics(kept) {
             if !ids.contains(&id) {
                 ids.push(id);
             }

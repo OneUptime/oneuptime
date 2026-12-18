@@ -86,6 +86,10 @@ use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::read_replica::{read_replica_finding, POSTGRES_READ_REPLICA};
+use crate::realtime_connections::{
+    read_realtime_connections, realtime_connection_findings, RealtimeConnections,
+    RealtimeConnectionsKeys, REALTIME_CONNECTIONS_CHECK, REALTIME_CONNECTIONS_FINDINGS,
+};
 use crate::receiving_history::{
     read_receiving_history, receiving_findings, unchecked_receiving_finding, ReceivingHistory,
     RECEIVING_CHECK, RECEIVING_FINDINGS,
@@ -182,6 +186,7 @@ pub const CHECKS_MADE: &[&str] = &[
     HOST_CHECKS_CHECK,
     WORKSPACE_APPS_CHECK,
     TELEMETRY_REFUSALS_CHECK,
+    REALTIME_CONNECTIONS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -287,6 +292,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if TELEMETRY_REFUSALS_FINDINGS.contains(&kind) {
         return Some(TELEMETRY_REFUSALS_CHECK);
+    }
+    if REALTIME_CONNECTIONS_FINDINGS.contains(&kind) {
+        return Some(REALTIME_CONNECTIONS_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -683,6 +691,7 @@ pub struct PgInstallationHealthFindings {
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
     telemetry_refusals_keys: TelemetryRefusalsKeys,
+    realtime_connections_keys: RealtimeConnectionsKeys,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -733,7 +742,15 @@ impl PgInstallationHealthFindings {
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
             telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
+            realtime_connections_keys: RealtimeConnectionsKeys::default(),
         }
+    }
+
+    /// Where the App servers count the live updates connections: the Node
+    /// release's keys, or a test's own.
+    pub fn with_realtime_connections_keys(mut self, keys: RealtimeConnectionsKeys) -> Self {
+        self.realtime_connections_keys = keys;
+        self
     }
 
     /// Where the processes that take telemetry write what they refuse: the
@@ -1047,6 +1064,7 @@ impl PgInstallationHealthFindings {
             host_checks,
             processes,
             telemetry_refusals,
+            realtime_connections,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1207,6 +1225,18 @@ impl PgInstallationHealthFindings {
                 };
                 Some(within_deadline(read).await)
             }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = async {
+                    read_realtime_connections(backend, &self.realtime_connections_keys, Utc::now())
+                        .await
+                        .map_err(|err| err.to_string())
+                };
+                Some(within_deadline(read).await)
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
@@ -1224,6 +1254,7 @@ impl PgInstallationHealthFindings {
             own_valkey_memory,
             valkey.reachable,
         );
+        self.judge_realtime_connections(&mut checks, realtime_connections);
         let unreachable: Vec<&str> = [
             (clickhouse.reachable, "ClickHouse"),
             (valkey.reachable, "Valkey"),
@@ -2087,6 +2118,31 @@ impl PgInstallationHealthFindings {
             telemetry_refused_findings(Some(&refusals), own, is_valkey_reachable, self.install_kind)
         {
             checks.push(found);
+        }
+    }
+
+    /// The live updates connections (`realtime-connections`, the Node
+    /// release's `realtimeConnectionFindings` and
+    /// `liveUpdatesLongPollingFindings`): those the App servers refused in
+    /// the last hour, and which way the ones they took connected in the last
+    /// day, counted in Valkey. Not made where the server has no Valkey.
+    fn judge_realtime_connections(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<Result<RealtimeConnections, String>, UncheckedReason>>,
+    ) {
+        match read {
+            Some(Ok(Ok(connections))) => {
+                for found in realtime_connection_findings(&connections, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(REALTIME_CONNECTIONS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(REALTIME_CONNECTIONS_CHECK, reason),
+            None => checks.not_made(
+                REALTIME_CONNECTIONS_CHECK,
+                "Valkey is not set up on this server",
+            ),
         }
     }
 

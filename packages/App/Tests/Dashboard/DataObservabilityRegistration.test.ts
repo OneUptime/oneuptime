@@ -39,6 +39,9 @@ const MIGRATIONS_TSV: string =
   "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
 const SECURITY_DATA_RS: string =
   "rust/crates/ou-domain-platform/src/security_data.rs";
+// Data Observability's own routes, which security_data.rs merges.
+const DATA_OBSERVABILITY_ROUTES_RS: string =
+  "rust/crates/ou-domain-platform/src/data_observability/store_routes.rs";
 const WORKERS_CATALOG_RS: string = "rust/crates/ou-workers/src/catalog_data.rs";
 const SECONDARY_INGEST_RS: string = "rust/crates/ou-ingest/src/secondary.rs";
 const PROBE_INGEST_RS: string = "rust/crates/ou-ingest/src/probe_ingest.rs";
@@ -50,6 +53,12 @@ describe("Data Observability registry wiring", () => {
   const migrations: string = readRepoSquashed(MIGRATIONS_TSV);
   const schema: string = readRepoSquashed(SCHEMA_SQL);
   const platformApi: string = readRepoSquashed(SECURITY_DATA_RS);
+  // Each `.route(` followed by its path, however rustfmt broke the line.
+  const dataObservabilityRoutes: string = readRepoSquashed(
+    DATA_OBSERVABILITY_ROUTES_RS,
+  )
+    .split(".route( ")
+    .join(".route(");
   const workersCatalog: string = readRepoSquashed(WORKERS_CATALOG_RS);
 
   test("every model is registered and present in the baseline Postgres schema", () => {
@@ -78,8 +87,18 @@ describe("Data Observability registry wiring", () => {
 
   test("the assets' Rust API routes are mounted", () => {
     expect(platformApi).toContain('"/data-observability/{action}"');
-    expect(platformApi).toContain('"/data-observability/stores/connect"');
-    expect(platformApi).toContain('"/data-observability/stores/{id}/{action}"');
+    expect(platformApi).toContain(
+      ".merge(crate::data_observability::store_routes::routes())",
+    );
+    for (const route of [
+      DATA_OBSERVABILITY_API_ROUTES.overview,
+      DATA_OBSERVABILITY_API_ROUTES.stores,
+      DATA_OBSERVABILITY_API_ROUTES.connectStore,
+      DATA_OBSERVABILITY_API_ROUTES.collectNow("{id}"),
+      DATA_OBSERVABILITY_API_ROUTES.storeWatch("{id}"),
+    ]) {
+      expect(dataObservabilityRoutes).toContain(`.route("${route}",`);
+    }
 
     const paths: Array<string> = [
       DATA_OBSERVABILITY_API_ROUTES.overview,
@@ -109,8 +128,15 @@ describe("Data Observability registry wiring", () => {
     ).toContain("DataCheck,");
     expect(migrations).toContain("AddDataChecks1808991400000");
     expect(schema).toContain('CREATE TABLE public."DataCheck"');
-    expect(platformApi).toContain('"/data-observability/checks/{id}/{action}"');
-    expect(platformApi).toContain('"/data-observability/checks/apply"');
+    for (const route of [
+      DATA_OBSERVABILITY_API_ROUTES.checkRunNow("{id}"),
+      DATA_OBSERVABILITY_API_ROUTES.checkAlert("{id}"),
+    ]) {
+      expect(dataObservabilityRoutes).toContain(`.route("${route}",`);
+    }
+    expect(platformApi).toContain(
+      `"${DATA_OBSERVABILITY_API_ROUTES.checkApply}",`,
+    );
   });
 
   test("pipelines from OpenLineage - models, baseline migration, schema and ingest route - are wired", () => {
@@ -258,9 +284,12 @@ describe("Data Observability registry wiring", () => {
     expect(workersCatalog).toContain(
       '"DataObservability:CompareReconciliations"',
     );
-    expect(platformApi).toContain(
-      '"/data-observability/reconciliations/{id}/{action}"',
-    );
+    for (const route of [
+      DATA_OBSERVABILITY_API_ROUTES.reconciliationSync("{id}"),
+      DATA_OBSERVABILITY_API_ROUTES.reconciliationRunNow("{id}"),
+    ]) {
+      expect(dataObservabilityRoutes).toContain(`.route("${route}",`);
+    }
     expect(
       readPackagesSquashed(
         "App/FeatureSet/Dashboard/src/Routes/DataObservabilityRoutes.tsx",

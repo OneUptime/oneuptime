@@ -8,7 +8,8 @@
 //!   ([`aws_catalog`]), each series filed by the metrics ingest's own resolver
 //!   (`ou_telemetry::discovery::cloud_monitored`);
 //! - [`azure_read`]: an Azure connection's subscriptions, from Resource Manager and Azure
-//!   Monitor ([`azure_metrics`], [`azure_catalog`]);
+//!   Monitor ([`azure_metrics`], [`azure_catalog`]), its calls made by [`azure_metric_reads`]
+//!   and what they could not read remembered by [`azure_metric_memory`];
 //! - [`gcp_read`]: a Google Cloud connection's projects, from Cloud Monitoring
 //!   ([`gcp_catalog`]);
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
@@ -23,6 +24,8 @@ pub mod aws_cloudwatch;
 pub mod aws_read;
 pub mod azure_catalog;
 pub mod azure_inventory;
+pub mod azure_metric_memory;
+pub mod azure_metric_reads;
 pub mod azure_metrics;
 pub mod azure_read;
 pub mod gcp_catalog;

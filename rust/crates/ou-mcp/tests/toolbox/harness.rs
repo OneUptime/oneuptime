@@ -6,11 +6,14 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_host_commits::CodeHostCommits;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_code_host::hosts::http::UnguardedTransportForTests;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
@@ -235,11 +238,17 @@ pub fn mcp(
             ..PgServiceConfig::default()
         },
     ));
+    // A repository's history is read from its host: GitLab's of a test's own, on 127.0.0.1.
+    let code_commits = CodeHostCommits::new(Arc::clone(&service)).with_code_hosts(CodeHosts::new(
+        Arc::clone(&service),
+        Arc::new(UnguardedTransportForTests),
+    ));
     let backend = PgMcpBackend::with_auth_resolver(Arc::clone(&service), Arc::clone(&auth))
         .with_api_client(Arc::new(Routes(routes)))
         .with_dashboard_base_url(DASHBOARD)
         .with_server_products(ServerProducts::new(service, server_products, false))
-        .with_analytics(analytics);
+        .with_analytics(analytics)
+        .with_code_commits(Arc::new(code_commits));
 
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
