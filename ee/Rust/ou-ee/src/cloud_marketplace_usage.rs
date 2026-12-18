@@ -22,8 +22,8 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone
 use ou_billing::SubscriptionPlans;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
-use ou_domain_core::cloud_budgets::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::execution::JobDeadline;
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::fmt;
