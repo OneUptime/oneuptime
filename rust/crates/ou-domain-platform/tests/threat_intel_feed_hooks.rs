@@ -192,7 +192,9 @@ async fn each_source_is_saved_with_its_own_fields_in_the_form_s_words() -> TestR
         (json!({ "feedType": "list", "listUrl": "https://127.0.0.1/ips.txt" }), "Threat intel list host 127.0.0.1 is not allowed: loopback address.".to_string()),
         (json!({ "feedType": "google-secops" }), "Choose the Google SecOps connection this feed reads through.".to_string()),
         (json!({ "feedType": "google-secops", "securityEventConnectionId": okta.to_string() }), "Choose a Google SecOps connection of this project. Connect Google SecOps under Security Events > Connections first.".to_string()),
-        (json!({ "feedType": "google-secops", "securityEventConnectionId": elsewhere.to_string() }), "Choose a Google SecOps connection of this project. Connect Google SecOps under Security Events > Connections first.".to_string()),
+        // Another project's connection: the project's reference check answers first, as Node's
+        // ProjectReferencesService did before the feed's own hooks.
+        (json!({ "feedType": "google-secops", "securityEventConnectionId": elsewhere.to_string() }), format!("This threat intel feed references records that are not in this project: Google SecOps Connection \"{elsewhere}\". Please pick values from this project and try again.")),
         (json!({ "feedType": "google-secops", "securityEventConnectionId": secops.to_string(), "basicAuthUsername": "u" }), "Basic auth username is for a TAXII collection or a list behind a sign-in. A Google SecOps feed does not use it: leave it empty.".to_string()),
         (json!({ "feedType": "google-secops", "securityEventConnectionId": secops.to_string(), "listUrl": "https://lists.example.com/ips.txt" }), "List URL is for a list feed. A Google SecOps feed does not use it: leave it empty.".to_string()),
         (json!({ "feedType": "crowdsec", "apiToken": "k" }), "Local API URL is required: where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url, such as http://127.0.0.1:8080.".to_string()),
@@ -242,7 +244,8 @@ async fn an_edit_keeps_the_source_one_credential_and_repoints_from_the_start() -
     for (data, words) in [
         (json!({ "feedType": "list" }), SOURCE_FIXED.to_string()),
         (json!({ "feedType": "rss" }), SOURCE_REFUSED.to_string()),
-        (json!({ "collectionId": "" }), "Collection ID is required.".to_string()),
+        (json!({ "collectionId": "" }), "Collection ID must be a plain TAXII collection identifier (letters, digits, dot, dash, underscore).".to_string()),
+        (json!({ "collectionId": null }), "Collection ID is required.".to_string()),
         (json!({ "apiToken": "t" }), "This feed uses basic auth. Clear the basic-auth password in the same update (or use the Update Credentials action, which switches automatically) before setting an API token.".to_string()),
         (json!({ "apiToken": "t", "basicAuthPassword": "p2" }), ONE_CREDENTIAL.to_string()),
         (json!({ "minimumConfidence": -1 }), "Minimum confidence must be a whole number between 0 and 100.".to_string()),
