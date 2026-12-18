@@ -336,6 +336,8 @@ Cada atributo toma uno de unos pocos valores, como el nombre de una cola o el pa
 
 Una métrica aparece en cuanto OneUptime la registra por primera vez: la de una sonda, solo en las sondas, y la de un trabajo, cuando se ejecuta un trabajo.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### Solicitudes HTTP
 
 Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace a otro servidor. `http.route` es el patrón de la ruta, como `/api/monitor/:id`, o `unmatched` para una solicitud que ninguna ruta atendió: nunca la dirección en sí. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
@@ -427,6 +429,8 @@ Todos los procesos de OneUptime registran estas métricas. En el formato de Prom
 | `process.runtime.nodejs.uptime` | Indicador | `s` | — | Cuánto tiempo lleva en marcha el proceso |
 
 ### Comprobaciones de estado, registros y fallos
+
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |

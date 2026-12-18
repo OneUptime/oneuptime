@@ -336,6 +336,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### درخواست‌های HTTP
 
 هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
@@ -427,6 +429,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `process.runtime.nodejs.uptime` | گِیج | `s` | — | فرایند چه مدت اجرا شده است |
 
 ### بررسی‌های سلامت، لاگ‌ها و خطاها
+
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

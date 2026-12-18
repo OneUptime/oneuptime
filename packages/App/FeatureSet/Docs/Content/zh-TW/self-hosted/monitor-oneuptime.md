@@ -336,6 +336,8 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+
 ### HTTP 請求
 
 OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
@@ -427,6 +429,8 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 | `process.runtime.nodejs.uptime` | Gauge | `s` | — | 處理程序已執行多久 |
 
 ### 健康檢查、日誌與錯誤
+
+This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
