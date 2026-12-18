@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::on_its_way::{is_on_its_way, RunFacts};
 use crate::code_task::access::{table, Access};
-use crate::code_task::readiness::CodeFixReadiness;
+use crate::code_task::readiness::{CodeFixReadiness, ExceptionTrace};
 use crate::code_task::reads::Runs;
 use crate::daily_limits::to_iso_string;
 use crate::service::ProjectLlm;
@@ -64,6 +64,10 @@ pub struct ExceptionToFix {
     pub stack_trace: Option<String>,
     /// The service (or host, or cluster) it is of.
     pub service_id: Option<Uuid>,
+    /// The releases it was first and last seen in, whose source maps a minified trace's frames
+    /// resolve through.
+    pub first_seen_in_release: Option<String>,
+    pub last_seen_in_release: Option<String>,
     /// Whether it is marked as resolved.
     pub is_resolved: bool,
     /// Whether it is archived.
@@ -71,6 +75,18 @@ pub struct ExceptionToFix {
     /// Whether its last fix pull request was closed without merging, which stops its automatic
     /// fixes until a person asks for one.
     pub is_fix_declined: bool,
+}
+
+impl ExceptionToFix {
+    /// Its stack trace, with the service and releases a minified one resolves through.
+    pub fn trace(&self) -> ExceptionTrace<'_> {
+        ExceptionTrace {
+            stack_trace: self.stack_trace.as_deref(),
+            service_id: self.service_id,
+            last_seen_in_release: self.last_seen_in_release.as_deref(),
+            first_seen_in_release: self.first_seen_in_release.as_deref(),
+        }
+    }
 }
 
 /// The recipe a request's `taskType` names: the fix when it names none.
@@ -233,11 +249,7 @@ impl ExceptionFixes {
         }
         let (readiness, repository_id) = self
             .readiness
-            .exception_readiness_and_repository(
-                project_id,
-                exception.stack_trace.as_deref(),
-                exception.service_id,
-            )
+            .exception_readiness_and_repository(project_id, exception.trace())
             .await?;
         let missing = readiness.missing_titles();
         let Some(repository_id) = repository_id.filter(|_| missing.is_empty()) else {
