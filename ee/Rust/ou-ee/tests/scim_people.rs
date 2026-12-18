@@ -930,6 +930,26 @@ async fn what_identity_providers_send_in_their_own_shapes_is_read_as_before() ->
         .await?;
     assert_eq!(status, StatusCode::OK, "{described}");
     assert_eq!(described["name"]["formatted"], json!("Bob Builder"));
+    // One with no parts a name is made of is answered as it is.
+    sqlx::query(
+        r#"UPDATE "ProjectSCIMUser" SET "scimAttributes" = '{"name": {"honorificPrefix": "Dr"}}'::jsonb
+           WHERE "userId" = $1"#,
+    )
+    .bind(bob)
+    .execute(&scene.pool)
+    .await?;
+    let (status, described) = scene
+        .ask(Method::GET, &format!("Users/{bob}"), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{described}");
+    assert_eq!(described["name"], json!({ "honorificPrefix": "Dr" }));
+    // An operation with no path whose value is not attributes changes nothing.
+    let nothing = json!({ "Operations": [{ "op": "replace", "value": "not attributes" }] });
+    let (status, answer) = scene
+        .ask(Method::PATCH, &format!("Users/{bob}"), Some(nothing))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["name"], json!({ "honorificPrefix": "Dr" }));
 
     // A member named by something that is not an id is passed over; the others are added.
     let add = json!({ "Operations": [{
@@ -942,6 +962,15 @@ async fn what_identity_providers_send_in_their_own_shapes_is_read_as_before() ->
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(scene.teams_of(ada).await?, ["Crew", "Staff"]);
+    // A group name two teams answer to (no identity provider holds either) finds both, the one
+    // spelled exactly so first.
+    scene.team("Deck", false).await?;
+    scene.team("DECK", false).await?;
+    let (names, total) = scene.groups(&filter(r#"displayName eq "DECK""#)).await?;
+    assert_eq!(
+        (names, total),
+        (vec!["DECK".to_string(), "Deck".to_string()], 2)
+    );
 
     // An account that is in another project too keeps the address it signs in with.
     let elsewhere = Uuid::new_v4();
@@ -1055,6 +1084,9 @@ async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult 
     .await?;
     let taken = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "taken@acme.test" }] });
     assert_eq!(ask(taken).await?, StatusCode::BAD_REQUEST);
+    // The address the reader has, in another case, is no change.
+    let same = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "Reader@ACME.test" }] });
+    assert_eq!(ask(same).await?, StatusCode::OK);
     sqlx::query(r#"UPDATE "Project" SET "planName" = 'Free' WHERE _id = $1"#)
         .bind(scene.project)
         .execute(&scene.pool)

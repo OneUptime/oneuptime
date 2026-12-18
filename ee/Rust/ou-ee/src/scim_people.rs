@@ -361,7 +361,12 @@ fn teams_of_group(teams: Vec<ScimTeam>, display_name: &str) -> Vec<ScimTeam> {
 
 /// A table of the schema, or the failure to answer without it.
 pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, ScimFailure> {
-    find_table(name).ok_or_else(|| db_fail(sqlx::Error::RowNotFound))
+    find_table(name).ok_or_else(nothing_to_read)
+}
+
+/// What a read or write that finds nothing it must answers: a storage failure.
+fn nothing_to_read() -> ScimFailure {
+    db_fail(sqlx::Error::RowNotFound)
 }
 
 /// A write OneUptime refused, or one that failed, as SCIM answers it: a refusal in its own words.
@@ -925,7 +930,7 @@ impl PgScimStore {
             .map_err(write_fail)?;
         let id = created.record.get("_id").and_then(Value::as_str);
         let id = id.and_then(|id| Uuid::parse_str(id).ok());
-        id.ok_or_else(|| db_fail(sqlx::Error::RowNotFound))
+        id.ok_or_else(nothing_to_read)
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1340,5 +1345,19 @@ fn unique_or_failed(
         conflict()
     } else {
         db_fail(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_the_schema_does_not_have_is_a_storage_failure() {
+        let failure = table("NoSuchTable").err();
+        assert_eq!(
+            failure.map(|failure| failure.status),
+            Some(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+        );
     }
 }
