@@ -1956,11 +1956,12 @@ async fn pg_a_connected_client_is_held_to_the_sso_sign_in_it_was_approved_under(
     let scene = SsoProject::seed(pool).await?;
     let (laptop, desktop) = (scene.client().await?, scene.client().await?);
 
-    // Nobody connects a client without having signed on.
+    // Nobody connects a client without having signed on: the approval names the project, so
+    // the sign-in is refused before the approval is read, as Node's UserMiddleware refused it.
     let refused = scene.connect(&laptop, "").await?;
     assert_eq!(
         refused.err().map(|body| body["message"].clone()),
-        Some(json!("This project requires single sign-on. Sign in to it with SSO in this browser, then connect your MCP client again."))
+        Some(json!("SSO Authorization Required"))
     );
 
     // Signed on: the client works, and its grant says which sign-in let it in and until when.

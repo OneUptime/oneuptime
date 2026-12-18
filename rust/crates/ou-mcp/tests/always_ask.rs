@@ -44,6 +44,8 @@ fn the_changes_and_the_refusals_are_nodes() -> TestResult {
                     })
                 })
                 .collect();
+            let refusals = [None, Some(PAGE)]
+                .map(|page| asks_in_every_mode_refusal(change, "update_record", page));
             json!({
                 "name": change.name,
                 "product": change.product,
@@ -51,8 +53,7 @@ fn the_changes_and_the_refusals_are_nodes() -> TestResult {
                 "onlyWhen": change.only_when.map(AlwaysAskCondition::as_str),
                 "asksBecause": change.asks_because,
                 "records": records,
-                "refusals": [None, Some(PAGE)]
-                    .map(|page| asks_in_every_mode_refusal(change, "update_record", page)),
+                "refusals": refusals,
             })
         })
         .collect();
@@ -93,9 +94,14 @@ fn every_change_names_records_and_columns_this_server_has() -> TestResult {
         for record in change.records {
             let name = record.table_name;
             let table = ou_schema_ir::find_pg_table(name).ok_or_else(|| format!("no {name}"))?;
+            // A field is a column of the table, or a relation of its model (a rule's labels).
             for column in record.columns.iter().chain(record.compares_with) {
-                let has_it = table.columns().iter().any(|each| each.name == *column);
-                assert!(has_it, "{name}.{column}");
+                let is_column = table.columns().iter().any(|each| each.name == *column);
+                let is_relation = table
+                    .relations()
+                    .iter()
+                    .any(|each| each.property_name == *column);
+                assert!(is_column || is_relation, "{name}.{column}");
             }
         }
     }

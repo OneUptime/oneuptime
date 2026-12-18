@@ -136,6 +136,7 @@ pub type Columns = Map<String, Value>;
 type MakesIt = fn(&Columns, Option<&Columns>) -> bool;
 
 /// One record's writes that make a change (`AlwaysAskRecordWrite`).
+#[derive(Debug)]
 pub struct AlwaysAskRecordWrite {
     /// The record, by its table.
     pub table_name: &'static str,
@@ -154,6 +155,7 @@ pub struct AlwaysAskRecordWrite {
 }
 
 /// A change OneUptime asks a person before in every mode (`AlwaysAskChange`).
+#[derive(Debug)]
 pub struct AlwaysAskChange {
     /// What a person calls it.
     pub name: &'static str,
@@ -170,7 +172,7 @@ pub struct AlwaysAskChange {
 }
 
 /// A change a write makes, and which of its record's writes it is.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct AlwaysAskWriteFound {
     /// The change.
     pub change: &'static AlwaysAskChange,
