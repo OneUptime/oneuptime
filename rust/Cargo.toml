@@ -46,6 +46,7 @@ members = [
     "crates/ou-mcp",
     "crates/ou-model-hooks",
     "crates/ou-markdown",
+    "crates/ou-monitor-text",
     "crates/ou-log-redaction",
     "crates/ou-data-classifier",
     "crates/ou-notifications",
@@ -198,6 +199,7 @@ ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
 ou-kubernetes = { version = "18.8.0", path = "crates/ou-kubernetes" }
 ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
+ou-monitor-text = { version = "18.8.0", path = "crates/ou-monitor-text" }
 ou-mcp = { version = "18.8.0", path = "crates/ou-mcp" }
 ou-monitor = { version = "18.8.0", path = "crates/ou-monitor" }
 ou-ops = { version = "18.8.0", path = "crates/ou-ops" }
