@@ -1531,10 +1531,9 @@ pub mod telemetry_ingest {
         &USER_VAULT_WRITE_COUNT,
     ];
 
-    /// Those this release does not record yet: the requests and batches refused, the
-    /// write-ahead log's own gauges, and the addresses and users kept for Security Events.
-    pub static NOT_RECORDED: [&Metric; 7] = [
-        &REJECTED_COUNT,
+    /// Those this release does not record yet: the write-ahead log's own gauges, and the
+    /// addresses and users kept for Security Events.
+    pub static NOT_RECORDED: [&Metric; 6] = [
         &FANIN_BUFFERED_ROWS,
         &FANIN_PENDING_BYTES,
         &FANIN_ACTIVE_INSERTS,
@@ -1604,6 +1603,20 @@ pub mod telemetry_ingest {
     pub fn record_request(route: IngestRoute, outcome: &str, duration_ms: f64, payload_bytes: u64) {
         record_payload(route, payload_bytes);
         record_answer(route, outcome, duration_ms, &[]);
+    }
+
+    /// Counts one request or batch refused, shed or dropped before it was stored
+    /// (`telemetry.ingest.rejected.count`), by its `signal` (`all` for a refusal of its key,
+    /// which every signal shares), the `surface` it came by and Node's `reason`.
+    pub fn count_rejected(signal: &str, surface: &str, reason: &str) {
+        REJECTED_COUNT.add(
+            1.0,
+            &[
+                ("telemetry.signal", signal),
+                ("telemetry.surface", surface),
+                ("reason", reason),
+            ],
+        );
     }
 
     /// Counts and times one request by `outcome`, with any `more` attributes it is counted
