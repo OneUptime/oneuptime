@@ -15,6 +15,8 @@
 
 pub mod database;
 pub mod generic;
+mod js;
+mod json;
 pub mod resource;
 
 pub use generic::{redact_kubectl_output, OutputRedaction, REDACTED_MARKER};
