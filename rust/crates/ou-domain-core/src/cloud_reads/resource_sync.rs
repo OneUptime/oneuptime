@@ -21,12 +21,19 @@
 //! (`CLOUD_RESOURCE_AUTO_CREATE_BUDGET`).
 
 use super::aws_read::DiscoveredResource;
+use super::inventory::{
+    is_gone_from_listing, read_tags, same_tags, CompleteListing, InventoryItem,
+};
 use crate::cloud_budgets::words::locale_order;
+use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
-use ou_telemetry::discovery::cloud_monitored::{find_or_create, record_sighting};
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_telemetry::discovery::cloud_monitored::{
+    find_or_create, find_or_create_listed, mark_listed_unchanged, record_listing, record_sighting,
+};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// New rows one read makes at most (`MAX_NEW_RESOURCES_PER_READ`).
@@ -59,6 +66,8 @@ pub struct HeldRow {
     pub resource_identifier: String,
     /// Its account.
     pub cloud_account_id: String,
+    /// Its type.
+    pub cloud_resource_type: String,
     /// Whether it is archived.
     pub is_archived: bool,
 }
@@ -127,6 +136,7 @@ pub async fn load_held(
         let rows = sqlx::query(
             r#"SELECT "_id", COALESCE("resourceIdentifier", '') AS "resourceIdentifier",
                       COALESCE("cloudAccountId", '') AS "cloudAccountId",
+                      COALESCE("cloudResourceType", '') AS "cloudResourceType",
                       COALESCE("isArchived", FALSE) AS "isArchived"
                FROM "CloudResource"
                WHERE "projectId" = $1
@@ -153,6 +163,7 @@ pub async fn load_held(
                 id,
                 resource_identifier: row.try_get("resourceIdentifier").map_err(failed)?,
                 cloud_account_id: row.try_get("cloudAccountId").map_err(failed)?,
+                cloud_resource_type: row.try_get("cloudResourceType").map_err(failed)?,
                 is_archived: row.try_get("isArchived").map_err(failed)?,
             });
         }
@@ -303,6 +314,12 @@ pub fn has_more(to_add: usize, added: u64, budget_reached: bool) -> bool {
 /// Keeps what a read found on the connection's resources (`sync`): new ones linked or made,
 /// the ones whose metrics it wrote seen, the ones an account listed in full no longer has
 /// archived; then what the connection holds, counted.
+///
+/// A row is gone from an account the read listed in full only when it is of a type the read
+/// lists (`lists_type`): an Azure read keeps the types it reads metrics of, and a network
+/// security group or a subnet the inventory keeps is not one of them. Node's read archived
+/// those too, each time it listed, and the inventory found them again.
+#[allow(clippy::too_many_arguments)]
 pub async fn sync(
     pool: &PgPool,
     project_id: Uuid,
@@ -311,6 +328,7 @@ pub async fn sync(
     discovered: &[DiscoveredResource],
     reported: &HashSet<String>,
     completely_listed_accounts: &[String],
+    lists_type: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<SyncResult, DbError> {
     let linked_identifiers: HashSet<String> = linked
         .iter()
@@ -416,6 +434,7 @@ pub async fn sync(
         .filter(|row| {
             !row.is_archived
                 && listed_accounts.contains(&row.cloud_account_id.to_lowercase())
+                && lists_type(&row.cloud_resource_type)
                 && !discovered_identifiers.contains(&row.resource_identifier.to_lowercase())
         })
         .map(|row| row.id)
@@ -423,6 +442,308 @@ pub async fn sync(
     let archived_resources = archive(pool, project_id, &gone).await?;
 
     // 4. What the connection holds now, counted.
+    let (resource_count, resource_types, regions) =
+        count_held(pool, project_id, connection_id).await?;
+    Ok(SyncResult {
+        resource_count,
+        resource_types,
+        regions,
+        new_resources,
+        archived_resources,
+        has_more: has_more(to_add.len(), new_resources, budget_reached),
+        budget_reached,
+    })
+}
+
+/// A row as an inventory compares it (`LinkedRow`): what and where it is, the tags it holds and
+/// the hash of what the last listing said of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedRow {
+    /// Its id.
+    pub id: Uuid,
+    /// Its identifier.
+    pub resource_identifier: String,
+    /// Its type.
+    pub cloud_resource_type: String,
+    /// Its Region.
+    pub cloud_region: String,
+    /// Its account.
+    pub cloud_account_id: String,
+    /// Whether it is archived.
+    pub is_archived: bool,
+    /// The tags it holds.
+    pub cloud_tags: BTreeMap<String, String>,
+    /// What the last listing said of it, hashed.
+    pub fingerprint: String,
+}
+
+const LINKED_ROW_COLUMNS: &str = r#""_id", COALESCE("resourceIdentifier", '') AS "resourceIdentifier",
+       COALESCE("cloudResourceType", '') AS "cloudResourceType",
+       COALESCE("cloudRegion", '') AS "cloudRegion",
+       COALESCE("cloudAccountId", '') AS "cloudAccountId",
+       COALESCE("isArchived", FALSE) AS "isArchived", "cloudTags",
+       COALESCE("cloudInventoryFingerprint", '') AS "cloudInventoryFingerprint",
+       "cloudConnectionId""#;
+
+fn linked_row_of(row: &sqlx::postgres::PgRow) -> Result<(LinkedRow, Option<Uuid>), DbError> {
+    let tags: Option<Value> = row.try_get("cloudTags").map_err(failed)?;
+    Ok((
+        LinkedRow {
+            id: row.try_get("_id").map_err(failed)?,
+            resource_identifier: row.try_get("resourceIdentifier").map_err(failed)?,
+            cloud_resource_type: row.try_get("cloudResourceType").map_err(failed)?,
+            cloud_region: row.try_get("cloudRegion").map_err(failed)?,
+            cloud_account_id: row.try_get("cloudAccountId").map_err(failed)?,
+            is_archived: row.try_get("isArchived").map_err(failed)?,
+            cloud_tags: read_tags(tags.as_ref()),
+            fingerprint: row.try_get("cloudInventoryFingerprint").map_err(failed)?,
+        },
+        row.try_get("cloudConnectionId").map_err(failed)?,
+    ))
+}
+
+/// Every live resource row linked to the connection, as an inventory compares them, a page at
+/// a time by id (`loadLinked`).
+pub async fn load_linked(
+    pool: &PgPool,
+    project_id: Uuid,
+    connection_id: Uuid,
+) -> Result<Vec<LinkedRow>, DbError> {
+    let mut linked = Vec::new();
+    let mut after: Option<Uuid> = None;
+    loop {
+        // The columns are this file's own constant.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {LINKED_ROW_COLUMNS}
+               FROM "CloudResource"
+               WHERE "projectId" = $1 AND "cloudConnectionId" = $2
+                 AND "cloudResourceKind" = 'resource' AND "isArchived" = FALSE
+                 AND "deletedAt" IS NULL AND ($3::uuid IS NULL OR "_id" > $3)
+               ORDER BY "_id" ASC
+               LIMIT $4"#
+        )))
+        .bind(project_id)
+        .bind(connection_id)
+        .bind(after)
+        .bind(LINKED_ROWS_PER_PAGE)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let count = rows.len();
+        for row in &rows {
+            let (linked_row, _) = linked_row_of(row)?;
+            after = Some(linked_row.id);
+            linked.push(linked_row);
+        }
+        if i64::try_from(count).unwrap_or(i64::MAX) < LINKED_ROWS_PER_PAGE {
+            return Ok(linked);
+        }
+    }
+}
+
+/// The rows of the project, not deleted, with these identifiers - whichever connection holds
+/// them, or none - as an inventory compares them, keyed by the identifier lower-cased
+/// (`findExisting`).
+async fn find_existing_linked(
+    pool: &PgPool,
+    project_id: Uuid,
+    identifiers: &[String],
+) -> Result<HashMap<String, (LinkedRow, Option<Uuid>)>, DbError> {
+    let mut existing = HashMap::new();
+    for chunk in identifiers.chunks(IDENTIFIERS_PER_LOOKUP) {
+        let lowered: Vec<String> = chunk.iter().map(|id| id.to_lowercase()).collect();
+        // The columns are this file's own constant.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {LINKED_ROW_COLUMNS}
+               FROM "CloudResource"
+               WHERE "projectId" = $1 AND LOWER("resourceIdentifier") = ANY($2::text[])
+                 AND "deletedAt" IS NULL"#
+        )))
+        .bind(project_id)
+        .bind(&lowered)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        for row in &rows {
+            let (linked_row, connection) = linked_row_of(row)?;
+            existing.insert(
+                linked_row.resource_identifier.to_lowercase(),
+                (linked_row, connection),
+            );
+        }
+    }
+    Ok(existing)
+}
+
+/// Keeps what an inventory listed on the connection's resources (`syncInventory`):
+///
+/// - a listed resource the connection holds gets what the inventory knows of it, and is alive
+///   (`recordInventoryListing`) - or, when the listing says what the last one said, is only
+///   marked listed, together with every other such row, a thousand rows a statement;
+/// - a listed resource it does not hold is found or made - with its tags already on it, so label
+///   and owner rules can match them - and linked, as a read's resources are; one another
+///   connection holds is that connection's to list, and is left to it;
+/// - a resource of a type the inventory listed in full for its account and Region, which the
+///   listing no longer has, is gone from the cloud and is archived. A type listed only in part,
+///   or a Region the listing did not read, says nothing about what is missing from it.
+pub async fn sync_inventory(
+    pool: &PgPool,
+    project_id: Uuid,
+    connection_id: Uuid,
+    items: &[InventoryItem],
+    completely_listed: &[CompleteListing],
+    listed_at: DateTime<Utc>,
+) -> Result<SyncResult, DbError> {
+    let linked = load_linked(pool, project_id, connection_id).await?;
+    let mut linked_by_identifier: HashMap<String, LinkedRow> = linked
+        .iter()
+        .map(|row| (row.resource_identifier.to_lowercase(), row.clone()))
+        .collect();
+
+    let mut listed_identifiers: HashSet<String> = HashSet::new();
+    let mut listed: Vec<(String, &InventoryItem)> = Vec::new();
+    let mut unknown: Vec<(String, &InventoryItem)> = Vec::new();
+    for item in items {
+        let identifier = item.resource.identifier().to_lowercase();
+        if !listed_identifiers.insert(identifier.clone()) {
+            continue;
+        }
+        listed.push((identifier.clone(), item));
+        if !linked_by_identifier.contains_key(&identifier) {
+            unknown.push((identifier, item));
+        }
+    }
+
+    // What the connection's live rows lack (`sortUnknown`): a row of its own (archived, or
+    // linked since its rows were read) is held; one another connection holds is left to it; one
+    // no connection holds is linked first - it takes nothing from the budget - then new ones.
+    let existing = find_existing_linked(
+        pool,
+        project_id,
+        &unknown
+            .iter()
+            .map(|(identifier, _)| identifier.clone())
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    let mut unheld: Vec<(&InventoryItem, Option<Uuid>)> = Vec::new();
+    let mut made: Vec<(&InventoryItem, Option<Uuid>)> = Vec::new();
+    for (identifier, item) in &unknown {
+        match existing.get(identifier) {
+            None => made.push((item, None)),
+            Some((row, None)) => unheld.push((item, Some(row.id))),
+            Some((row, Some(holder))) if *holder == connection_id => {
+                linked_by_identifier.insert(identifier.clone(), row.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    let to_add: Vec<(&InventoryItem, Option<Uuid>)> = unheld.into_iter().chain(made).collect();
+
+    let project_key = project_id.to_string();
+    let mut unchanged: Vec<Uuid> = Vec::new();
+    for (identifier, item) in &listed {
+        // Another connection's, or one to add (below).
+        let Some(row) = linked_by_identifier.get(identifier) else {
+            continue;
+        };
+        let columns = item.listed_columns();
+        // Said the same as last time: marked listed below, with the others.
+        if !row.fingerprint.is_empty() && row.fingerprint == columns.fingerprint {
+            unchanged.push(row.id);
+            continue;
+        }
+        if let Err(error) = record_listing(pool, row.id, &item.resource, &columns, listed_at).await
+        {
+            tracing::error!(
+                "Cloud connection {connection_id}: a resource's listing could not be recorded: {error}"
+            );
+            continue;
+        }
+        // A listing writes no feed and runs no hooks, so a resource whose tags changed - or that
+        // a read found before the inventory gave it any - has its label and owner rules run here.
+        if !item.tags.is_empty() && !same_tags(&row.cloud_tags, &item.tags) {
+            apply_rules_to_discovered_resource(
+                pool,
+                "CloudResource",
+                &project_key,
+                &row.id.to_string(),
+            )
+            .await;
+        }
+    }
+    if !unchanged.is_empty() {
+        if let Err(error) = mark_listed_unchanged(pool, project_id, &unchanged, listed_at).await {
+            tracing::error!(
+                "Cloud connection {connection_id}: its listed resources could not be marked listed: {error}"
+            );
+        }
+    }
+
+    // 1. Listed resources the connection does not hold: rows no connection holds, then new ones
+    // made; then linked.
+    let mut new_ids: Vec<Uuid> = Vec::new();
+    let mut budget_reached = false;
+    for (item, existing_id) in to_add.iter().take(MAX_NEW_RESOURCES_PER_READ) {
+        let columns = item.listed_columns();
+        // A row no connection holds (the ingest's): linked, and given the listing.
+        if let Some(id) = existing_id {
+            new_ids.push(*id);
+            if let Err(error) = record_listing(pool, *id, &item.resource, &columns, listed_at).await
+            {
+                tracing::error!(
+                    "Cloud connection {connection_id}: a listed resource could not be saved: {error}"
+                );
+            }
+            continue;
+        }
+        let resource = match item.display_name.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => item.resource.named(name),
+            None => item.resource.clone(),
+        };
+        match find_or_create_listed(pool, &project_key, &resource, Some(&columns)).await {
+            // The project's budget is spent: nothing more is made this listing.
+            Ok(None) => {
+                budget_reached = true;
+                break;
+            }
+            Ok(Some(row)) => {
+                new_ids.push(row.id);
+                // A row that was there already (made since it was looked up) gets the listing too.
+                if !row.created {
+                    if let Err(error) =
+                        record_listing(pool, row.id, &item.resource, &columns, listed_at).await
+                    {
+                        tracing::error!(
+                            "Cloud connection {connection_id}: a listed resource could not be saved: {error}"
+                        );
+                    }
+                }
+            }
+            Err(error) => tracing::error!(
+                "Cloud connection {connection_id}: a listed resource could not be saved: {error}"
+            ),
+        }
+    }
+    let new_resources = link(pool, project_id, connection_id, &new_ids).await?;
+
+    // 2. Gone: of a type listed in full for its account and Region, and not listed.
+    let gone: Vec<Uuid> = linked
+        .iter()
+        .filter(|row| {
+            !row.is_archived
+                && !listed_identifiers.contains(&row.resource_identifier.to_lowercase())
+                && is_gone_from_listing(
+                    &row.cloud_account_id,
+                    &row.cloud_resource_type,
+                    &row.cloud_region,
+                    completely_listed,
+                )
+        })
+        .map(|row| row.id)
+        .collect();
+    let archived_resources = archive(pool, project_id, &gone).await?;
+
     let (resource_count, resource_types, regions) =
         count_held(pool, project_id, connection_id).await?;
     Ok(SyncResult {

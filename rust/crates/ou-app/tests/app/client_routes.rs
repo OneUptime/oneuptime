@@ -62,7 +62,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
-    ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: Test connection of the AI provider accounts and company AI tools whose connector
@@ -143,14 +142,11 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-security/record-of-processing", "#14516"),
     ("POST", "/api/data-security/resource-compliance", "#14516"),
     ("POST", "/api/data-security/resource-scope", "#14516"),
-    ("POST", "/api/data-store-finding/{}/apply-to-similar", "#14516"),
     ("POST", "/api/data-store-finding/{}/drop-metric", "#14516"),
     ("POST", "/api/data-store-finding/{}/drop-metric-impact", "#14516"),
     ("POST", "/api/data-store-finding/{}/occurrences", "#14516"),
     ("POST", "/api/data-store-finding/{}/scrub", "#14516"),
     ("POST", "/api/data-store-finding/{}/scrub-impact", "#14516"),
-    ("POST", "/api/data-store-finding/{}/similar", "#14516"),
-    ("POST", "/api/data-store/{}/declared", "#14516"),
     ("POST", "/api/data-store/{}/draft-record", "#14516"),
     ("POST", "/api/data-store/{}/impact-assessment", "#14516"),
     ("POST", "/api/data-store/{}/impact-assessment/draft", "#14516"),
