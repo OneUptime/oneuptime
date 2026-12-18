@@ -589,8 +589,9 @@ impl Composition {
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
-            // And the ledger its on-call pages are counted in, for OneUptime
-            // Health (#14998): in a server process alone, as its record.
+            // And the ledger every message it sends is counted in, for
+            // OneUptime Health > Delivery (#14868): in a server process alone,
+            // as its record.
             if process_registry::records_itself() {
                 ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
                     Arc::clone(&valkey),
@@ -1461,6 +1462,13 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     let state = state.with_extended_channel_source(Arc::new(
         ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
             context.datastores.postgres.clone(),
+        ),
+    ));
+    // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
+    let state = state.with_workspace_app_source(Arc::new(
+        ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+            context.datastores.postgres.clone(),
+            |name| context.env.get(name).map(str::to_string),
         ),
     ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));

@@ -26,6 +26,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_runtime::ingest_metrics::IngestionSwitchedOff;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -1272,9 +1273,13 @@ pub fn check_project_signal_shed_429(
     }
 }
 
-/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`).
+/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`). Node gave it before a
+/// route's metrics were mounted, so it is marked as not a request taken in
+/// ([`IngestionSwitchedOff`]).
 pub fn ingestion_disabled_ok_response() -> Response {
-    (StatusCode::OK, Json(json!({}))).into_response()
+    let mut response = (StatusCode::OK, Json(json!({}))).into_response();
+    response.extensions_mut().insert(IngestionSwitchedOff);
+    response
 }
 
 // ============================================================================

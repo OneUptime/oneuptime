@@ -34,6 +34,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::BudgetSignal;
 use ou_telemetry::correlation::extract_resource_entity_keys;
 use ou_telemetry::exception::{
@@ -118,7 +120,57 @@ pub fn router(state: TelemetryState) -> Router {
             stamp_key_use,
         ))
         .layer(axum::middleware::from_fn(capture_request_id))
+        .layer(axum::middleware::from_fn_with_state(
+            compatible_ingest_route as IngestRoutes,
+            ingest_metrics_middleware,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+/// What each compatible route's requests are counted under in the telemetry ingestion metrics,
+/// as Node mounted `ingestMetricsMiddleware(signal, surface)` on each: none for a route that
+/// only checks its caller's key (Datadog's validate, intake, metadata and stats, Splunk's
+/// health).
+fn compatible_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
+    use TelemetryIngestSurface as S;
+    if method != Method::POST && method != Method::PUT {
+        return None;
+    }
+    let splunk = IngestRoute::new("logs", S::SplunkHec.as_slug());
+    let datadog_logs = IngestRoute::new("logs", S::Datadog.as_slug());
+    let datadog_metrics = IngestRoute::new("metrics", S::Datadog.as_slug());
+    let datadog_traces = IngestRoute::new("traces", S::Datadog.as_slug());
+    let sentry = IngestRoute::new("traces", S::Sentry.as_slug());
+    route_ending(
+        path,
+        &[
+            (
+                "/prometheus/api/v1/write",
+                IngestRoute::new("metrics", S::PrometheusRemoteWrite.as_slug()),
+            ),
+            (
+                "/loki/api/v1/push",
+                IngestRoute::new("logs", S::Loki.as_slug()),
+            ),
+            ("/services/collector", splunk),
+            ("/services/collector/event", splunk),
+            ("/services/collector/event/1.0", splunk),
+            ("/services/collector/raw", splunk),
+            ("/api/v2/logs", datadog_logs),
+            ("/datadog/api/v1/series", datadog_metrics),
+            ("/datadog/api/v2/series", datadog_metrics),
+            ("/datadog/api/beta/sketches", datadog_metrics),
+            ("/datadog/api/v1/check_run", datadog_metrics),
+            ("/datadog/api/v0.2/traces", datadog_traces),
+            ("/datadog/v0.3/traces", datadog_traces),
+            ("/datadog/v0.4/traces", datadog_traces),
+            ("/datadog/v0.5/traces", datadog_traces),
+            ("/sentry/api/{sentryProjectId}/envelope", sentry),
+            ("/sentry/api/{sentryProjectId}/envelope/", sentry),
+            ("/sentry/api/{sentryProjectId}/store", sentry),
+            ("/sentry/api/{sentryProjectId}/store/", sentry),
+        ],
+    )
 }
 
 // ============================================================================

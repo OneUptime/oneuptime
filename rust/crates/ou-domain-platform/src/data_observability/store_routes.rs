@@ -22,6 +22,7 @@ use crate::data_observability::database_agent_state::list_database_agents;
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricRowsWriter};
 use crate::data_observability::overview::{issues, overview, quality, IssuesRequest};
 use crate::data_observability::product_badge::render_data_product_badge;
+use crate::data_observability::product_sync::sync_data_product;
 use crate::data_observability::read_scope::{
     assert_can_change_check, assert_can_read_table, db, iso, query, table, ReadScope,
     CHECK_NOT_FOUND,
@@ -636,6 +637,19 @@ route!(
 );
 
 route!(
+    /// `POST /data-observability/data-products/:id/sync`: the product's monitor and SLO, made or
+    /// brought in step with it as the caller, who needs their own permission for each.
+    sync_product,
+    DO_OPERATE,
+    |call| {
+        let id = call.path_id("Not found.")?;
+        let synced =
+            sync_data_product(&call.service, &call.pool, call.project_id, id, &call.props).await?;
+        Ok(synced.to_json())
+    }
+);
+
+route!(
     /// `POST /data-observability/tables/freshness`: is a table fresh, named by its `schema.table`
     /// key, its name or its ID? Read-only, so the MCP server's tool answers an agent signed in
     /// with a project API key too.
@@ -953,5 +967,9 @@ pub fn routes() -> Router<SharedState> {
         .route(
             "/data-observability/data-products/{id}/badge/reset",
             post(reset_product_badge),
+        )
+        .route(
+            "/data-observability/data-products/{id}/sync",
+            post(sync_product),
         )
 }

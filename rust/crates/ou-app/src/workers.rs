@@ -195,6 +195,27 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
 /// `ValkeyRunRecorder` (or `InMemoryRunRecorder` in single-node mode), the
 /// local `ServerAlerts:Standby` timer, the boot, and the driver.
+/// The Profiler's reads the insight scan finds slow code with (`ou_analytics_api::reads`), over
+/// the server's ClickHouse, telling callers apart as the API does: the scan reads as OneUptime.
+fn insight_scan_telemetry(
+    composition: &Composition,
+    resolver: Arc<dyn AuthResolver>,
+) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {
+    let pool = composition.datastores.postgres.clone();
+    let scopes = ou_analytics_api::read_scope::PgResourceScopeStore::new(pool.clone());
+    let callers = ou_analytics_api::caller::AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    let state = ou_analytics_api::AnalyticsApiState::new(
+        composition.datastores.clickhouse.clone(),
+        Arc::new(callers),
+    )
+    .with_pg_pool(pool)
+    .with_encryption_secret(crate::keys::encryption_secret(&composition.env))
+    .with_previous_encryption_secret(composition.env.previous_encryption_secret());
+    Arc::new(crate::code_task_telemetry::AnalyticsTelemetryReads::new(
+        Arc::new(state),
+    ))
+}
+
 pub async fn start_with_auth(
     composition: &Composition,
     auth_resolver: Arc<dyn AuthResolver>,
@@ -342,6 +363,9 @@ pub async fn start_with_auth(
     let ai_service =
         crate::features::build_ai_service_for_composition(composition, &runbook_signing_key);
     let runbook_step_executor = crate::features::runbook_step_executor_on(Arc::clone(&ai_service));
+    // The Profiler's reads the insight scan finds slow code with, built before the resolver is
+    // handed to the runbooks.
+    let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
         runbook_step_executor,
@@ -440,7 +464,11 @@ pub async fn start_with_auth(
                 server_products.clone(),
                 Some(Arc::clone(&cache)),
             )
-            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
+            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>)
+            // The Profiles lane reads slow code with the Profiler's own reads, as OneUptime,
+            // once an hour for each project, claimed in the cache.
+            .with_telemetry_reads(insight_scan_reads)
+            .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
     executors.register_job(
@@ -715,6 +743,12 @@ fn executor_deps_watching(
         .with_extended_channel_source(Some(Arc::new(
             ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
                 composition.datastores.postgres.clone(),
+            ),
+        )))
+        .with_workspace_app_source(Some(Arc::new(
+            ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
+                composition.datastores.postgres.clone(),
+                |name| composition.env.get(name).map(str::to_string),
             ),
         ))),
     );

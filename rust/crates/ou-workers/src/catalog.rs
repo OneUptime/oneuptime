@@ -530,8 +530,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// read, its cloud cost reports read each reader's costs from ClickHouse, its cloud cost views
 /// get a group per value of their tag or per owner team, its cloud savings make changes in
 /// customers' clouds (stops, resizes, clean-ups), its cloud tag watch catches the resources
-/// missing a required tag and tells their people, it publishes the telemetry ingestion budgets
-/// as metrics, its
+/// missing a required tag and tells their people, its cloud stream reader reads the event hubs
+/// an Azure connection streams its metrics and logs to, it publishes the telemetry ingestion
+/// budgets as metrics, its
 /// certificate jobs check custom domains' CNAME records, order, re-order and renew their
 /// certificates and `HOST`'s from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
@@ -577,6 +578,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:WatchCloudTags",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "CloudStream:ReadDueEventHubs",
+    "CloudStream:ReadEventHubs",
     "CoreSSL:EnsurePrimaryHostCertificate",
     "DashboardCerts:CheckOrderStatus",
     "DashboardCerts:CheckSslProvisioningStatus",

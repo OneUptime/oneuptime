@@ -1,40 +1,38 @@
-//! The on-call pages, counted in Valkey, as OneUptime Health reads them
-//! (#14998, the Node release's `NotificationDeliveryLedger`, #12948): the
-//! check `notification-delivery`.
+//! How every project's notifications went, as OneUptime Health reads the
+//! counts (#12948, #14868, the Node release's `NotificationDeliveryLedgerUtil`
+//! and `AdminHealthDelivery`): the Delivery page's answer
+//! (`GET /api/admin/health/delivery`, [`summarize`]), the support bundle's
+//! hours ([`hour_buckets`]), and the check `notification-delivery`
+//! ([`facts`], [`notification_delivery_findings`]).
 //!
-//! The Node release counted every message in one Valkey hash an hour, its
-//! fields `"<minute>|<count's key>"` ([`LedgerKey::to_field`]), and in one
-//! hash an hour by the hour. This release keeps the same keys and fields,
-//! so what a Node release counted is read too, and counts each on-call
-//! page's notification as its send result is written
-//! (`ou_workers::user_notifications`): sent, failed, or deliberately not sent
-//! (its project blocked, the channel turned off, too little balance), which
-//! is no failure of the server's. A count never fails or slows a send:
-//! nothing waits for it, and one that cannot be written is dropped and said
-//! at debug only.
+//! Every sender counts what it sends in Valkey through `ou-delivery-ledger`,
+//! which sits below them all (the email, SMS, call, push, WhatsApp, Telegram,
+//! webhook, custom channel and workspace senders, and the paging engine's
+//! policy runs that never started): by channel, whose settings sent it,
+//! whether it was an on-call page, how it went and why it failed, as a code.
+//! The keys and fields are the Node release's, so what a Node release counted
+//! is read too. This module reads them.
 //!
-//! OneUptime Health reads the last hour by the minute and says when on-call
-//! pages fail: at least [`ON_CALL_PAGES_FAILING_MIN_COUNT`] failed in the
-//! last hour, at least [`ON_CALL_PAGES_FAILING_MIN_SHARE`] of those sent - a
-//! few pages to numbers that do not exist on a busy server are not the
-//! server failing - with their reasons.
-//!
-//! Not counted yet, so not looked for: why a page failed, as a provider's
-//! code (each is counted with none, "no error code"); whose account sent it
-//! (each is counted as the server's); what the providers say later
-//! (delivered, undelivered, answered); the messages that are no on-call
-//! page; on-call policy runs that never started; the projects a failure
-//! affects; and the mail service's bounces and complaints.
+//! OneUptime Health says when on-call pages fail: at least
+//! [`ON_CALL_PAGES_FAILING_MIN_COUNT`] failed in the last hour, at least
+//! [`ON_CALL_PAGES_FAILING_MIN_SHARE`] of those sent - a few pages to numbers
+//! that do not exist on a busy server are not the server failing - with their
+//! reasons.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_cache::ValkeyCacheBackend;
 use ou_config::setup::InstallKind;
+use serde::Serialize;
+
+pub use ou_delivery_ledger::{
+    hour_start_ms, install, reason, reason_label, window_start_ms, DeliveryChannel, DeliveryConfig,
+    DeliveryLedger, DeliveryOutcome, HourCount, LedgerKey, LedgerRead, LedgerRecord, MinuteCount,
+    ProjectsRead, DAY_MS, HOUR_MS, MINUTE_MS, NOTIFICATION_DELIVERY_CHANNELS,
+};
 
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
+use crate::health_history::iso;
 use crate::status_health::InstallationHealthLevel;
 
 /// The check (`InstallationHealthCheck.NotificationDelivery`).
@@ -49,402 +47,419 @@ pub const ON_CALL_PAGES_FAILING_MIN_SHARE: f64 = 0.2;
 /// The most reasons the finding names (`ON_CALL_PAGES_FAILING_MAX_REASONS`).
 pub const ON_CALL_PAGES_FAILING_MAX_REASONS: usize = 3;
 
-const MINUTES_KEY_PREFIX: &str = "notification-delivery-minutes:";
-const HOURS_KEY_PREFIX: &str = "notification-delivery-hours:";
-/// Two days: the last 24 hours are read, and their first hour's minutes.
-const TTL: Duration = Duration::from_secs(48 * 60 * 60);
-const MINUTE_MS: i64 = 60 * 1000;
-const HOUR_MS: i64 = 60 * MINUTE_MS;
-/// No Valkey command here may take longer than this.
-const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
-const FIELD_SEPARATOR: char = '|';
-
-/// The way a message went (`NotificationDeliveryLedgerChannel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeliveryChannel {
-    Email,
-    Sms,
-    Call,
-    WhatsApp,
-    Telegram,
-    Push,
-    Webhook,
-    Slack,
-    MicrosoftTeams,
-    Mattermost,
-    Matrix,
-    CustomChannel,
-    /// No channel: an on-call policy's run that never started.
-    OnCallPolicy,
+/// One window's counts and success (`NotificationDeliveryWindow`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryWindow {
+    pub counts: DeliveryCounts,
+    /// Of the messages handed to a provider, the share it took and did not
+    /// report undelivered later, from 0 to 100: `None` when none was handed to
+    /// one. Those deliberately not sent are left out.
+    pub success_percent: Option<f64>,
 }
 
-const CHANNELS: [(DeliveryChannel, &str, &str); 13] = [
-    (DeliveryChannel::Email, "email", "Email"),
-    (DeliveryChannel::Sms, "sms", "SMS"),
-    (DeliveryChannel::Call, "call", "Phone call"),
-    (DeliveryChannel::WhatsApp, "whatsapp", "WhatsApp"),
-    (DeliveryChannel::Telegram, "telegram", "Telegram"),
-    (DeliveryChannel::Push, "push", "Push notification"),
-    (DeliveryChannel::Webhook, "webhook", "Webhook"),
-    (DeliveryChannel::Slack, "slack", "Slack"),
-    (
-        DeliveryChannel::MicrosoftTeams,
-        "microsoft_teams",
-        "Microsoft Teams",
-    ),
-    (DeliveryChannel::Mattermost, "mattermost", "Mattermost"),
-    (DeliveryChannel::Matrix, "matrix", "Matrix"),
-    (
-        DeliveryChannel::CustomChannel,
-        "custom_channel",
-        "Custom channel",
-    ),
-    (
-        DeliveryChannel::OnCallPolicy,
-        "on_call_policy",
-        "On-call policy",
-    ),
-];
-
-impl DeliveryChannel {
-    /// As a count's field writes it.
-    pub fn as_str(self) -> &'static str {
-        CHANNELS
-            .iter()
-            .find(|(channel, _, _)| *channel == self)
-            .map_or("", |(_, text, _)| *text)
-    }
-
-    /// Its name, as a finding says it (`NOTIFICATION_DELIVERY_CHANNEL_NAMES`).
-    pub fn name(self) -> &'static str {
-        CHANNELS
-            .iter()
-            .find(|(channel, _, _)| *channel == self)
-            .map_or("", |(_, _, name)| *name)
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        CHANNELS
-            .iter()
-            .find(|(_, known, _)| *known == text)
-            .map(|(channel, _, _)| *channel)
-    }
-}
-
-/// Whose settings sent it (`NotificationDeliveryLedgerConfig`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeliveryConfig {
-    /// The server's own.
-    Server,
-    /// A project's own account.
-    Project,
-}
-
-impl DeliveryConfig {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Server => "server",
-            Self::Project => "project",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "server" => Some(Self::Server),
-            "project" => Some(Self::Project),
-            _ => None,
+impl DeliveryWindow {
+    /// A window of `counts` (`toWindow`).
+    pub fn of(counts: DeliveryCounts) -> Self {
+        Self {
+            counts,
+            success_percent: success_percent(&counts),
         }
     }
 }
 
-/// How it went (`NotificationDeliveryLedgerOutcome`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeliveryOutcome {
-    Sent,
-    Failed,
-    NotSent,
-    Delivered,
-    Undelivered,
-    Answered,
-    NotAnswered,
-    NotStarted,
-    Complained,
+/// Projects with a failed message, by whose settings sent it
+/// (`NotificationDeliveryProjectsAffected`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ProjectsAffected {
+    pub server: u64,
+    pub project: u64,
 }
 
-const OUTCOMES: [(DeliveryOutcome, &str); 9] = [
-    (DeliveryOutcome::Sent, "sent"),
-    (DeliveryOutcome::Failed, "failed"),
-    (DeliveryOutcome::NotSent, "not_sent"),
-    (DeliveryOutcome::Delivered, "delivered"),
-    (DeliveryOutcome::Undelivered, "undelivered"),
-    (DeliveryOutcome::Answered, "answered"),
-    (DeliveryOutcome::NotAnswered, "not_answered"),
-    (DeliveryOutcome::NotStarted, "not_started"),
-    (DeliveryOutcome::Complained, "complained"),
-];
-
-impl DeliveryOutcome {
-    fn as_str(self) -> &'static str {
-        OUTCOMES
-            .iter()
-            .find(|(outcome, _)| *outcome == self)
-            .map_or("", |(_, text)| *text)
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        OUTCOMES
-            .iter()
-            .find(|(_, known)| *known == text)
-            .map(|(outcome, _)| *outcome)
-    }
-
-    /// Failed, or never arrived: what a success rate takes off.
-    fn is_failure(self) -> bool {
-        matches!(self, Self::Failed | Self::Undelivered)
-    }
+/// Projects affected in the last hour and the last 24 hours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsAffectedWindows {
+    pub last_hour: ProjectsAffected,
+    pub last_day: ProjectsAffected,
 }
 
-/// What one count is of (`NotificationDeliveryLedgerKey`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LedgerKey {
+/// One channel's messages (`NotificationDeliveryChannelSummary`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelSummary {
+    #[serde(serialize_with = "serialize_channel")]
     pub channel: DeliveryChannel,
+    pub last_hour: DeliveryWindow,
+    pub last_day: DeliveryWindow,
+    pub projects_affected: ProjectsAffectedWindows,
+}
+
+/// Why messages of a channel failed, sent by whose settings
+/// (`NotificationDeliveryReasonSummary`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasonSummary {
+    #[serde(serialize_with = "serialize_channel")]
+    pub channel: DeliveryChannel,
+    #[serde(serialize_with = "serialize_config")]
+    pub config: DeliveryConfig,
+    /// The kept code, or "" when nothing said why.
+    pub reason: String,
+    /// The code as the page names it, in every language: "Twilio 20003"; "" with none.
+    pub label: String,
+    /// What it means, a key of the Admin Dashboard's locales; `None` for a
+    /// code the server has no words for.
+    pub meaning: Option<String>,
+    /// Its provider's page.
+    pub url: Option<String>,
+    pub last_hour: u64,
+    pub last_day: u64,
+}
+
+/// Every on-call page, on every channel, over both windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallPagesSummary {
+    pub last_hour: DeliveryWindow,
+    pub last_day: DeliveryWindow,
+}
+
+/// On-call policy runs that never started, over both windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyRunsNotStarted {
+    pub last_hour: u64,
+    pub last_day: u64,
+}
+
+/// The server's own emails of the last 24 hours, and those its mail service
+/// said bounced for good or were marked as spam (#12950, `EmailReputationCounts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct EmailReputation {
+    pub sent: u64,
+    pub bounced: u64,
+    pub complained: u64,
+}
+
+/// The body of `GET /api/admin/health/delivery` (`NotificationDeliveryAnswer`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryAnswer {
+    /// `false` when Valkey could not be read: nothing is then said of delivery.
+    pub is_checked: bool,
+    pub checked_at: String,
+    /// Every channel, in [`NOTIFICATION_DELIVERY_CHANNELS`]' order.
+    pub channels: Vec<ChannelSummary>,
+    /// Why messages failed, the most in the last hour first.
+    pub reasons: Vec<ReasonSummary>,
+    pub on_call_pages: OnCallPagesSummary,
+    pub policy_runs_not_started: PolicyRunsNotStarted,
+    pub email_reputation: EmailReputation,
+}
+
+/// One count of an hour, as the support bundle keeps it (`NotificationDeliveryLedgerCount`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleCount {
+    #[serde(serialize_with = "serialize_channel")]
+    pub channel: DeliveryChannel,
+    #[serde(serialize_with = "serialize_config")]
     pub config: DeliveryConfig,
     pub is_on_call_page: bool,
+    #[serde(serialize_with = "serialize_outcome")]
     pub outcome: DeliveryOutcome,
-    /// Why it failed, as `"<source>:<code>"`, or "" when nothing said.
     pub reason: String,
-}
-
-/// Whether a reason is "" or shaped as one: `"<source>:<code>"`.
-fn is_reason_shaped(reason: &str) -> bool {
-    if reason.is_empty() {
-        return true;
-    }
-    let Some((source, code)) = reason.split_once(':') else {
-        return false;
-    };
-    !source.is_empty()
-        && source.chars().all(|c| c.is_ascii_lowercase())
-        && (1..=48).contains(&code.len())
-        && code
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-}
-
-/// A reason as a finding names it: "Twilio 20003", "ECONNREFUSED" (`getReasonLabel`).
-fn reason_label(reason: &str) -> String {
-    if reason.is_empty() || !is_reason_shaped(reason) {
-        return String::new();
-    }
-    let (source, code) = reason.split_once(':').unwrap_or_default();
-    let name = match source {
-        "twilio" => "Twilio",
-        "meta" => "Meta",
-        "telegram" => "Telegram",
-        "expo" => "Expo",
-        "smtp" => "SMTP",
-        "http" => "HTTP",
-        "slack" => "Slack",
-        _ => "",
-    };
-    if name.is_empty() {
-        code.to_string()
-    } else {
-        format!("{name} {code}")
-    }
-}
-
-impl LedgerKey {
-    /// A count's field: its channel, settings, page, outcome and reason (`toField`).
-    pub fn to_field(&self) -> String {
-        [
-            self.channel.as_str(),
-            self.config.as_str(),
-            if self.is_on_call_page { "1" } else { "0" },
-            self.outcome.as_str(),
-            self.reason.as_str(),
-        ]
-        .join("|")
-    }
-
-    /// A field read back, or `None` for one this release does not write (`parseField`).
-    pub fn parse_field(field: &str) -> Option<Self> {
-        let parts: Vec<&str> = field.split(FIELD_SEPARATOR).collect();
-        let [channel, config, page, outcome, reason] = parts.as_slice() else {
-            return None;
-        };
-        let is_on_call_page = match *page {
-            "1" => true,
-            "0" => false,
-            _ => return None,
-        };
-        is_reason_shaped(reason).then_some(())?;
-        Some(Self {
-            channel: DeliveryChannel::parse(channel)?,
-            config: DeliveryConfig::parse(config)?,
-            is_on_call_page,
-            outcome: DeliveryOutcome::parse(outcome)?,
-            reason: (*reason).to_string(),
-        })
-    }
-}
-
-/// A count of one minute (`NotificationDeliveryLedgerMinuteCount`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MinuteCount {
-    pub key: LedgerKey,
-    pub minute_ms: i64,
     pub count: u64,
 }
 
-fn hour_start_ms(ms: i64) -> i64 {
-    ms.div_euclid(HOUR_MS) * HOUR_MS
+/// One hour of counts, as the support bundle keeps them (`NotificationDeliveryHourBucket`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourBucket {
+    /// When the hour starts, ISO.
+    pub hour_start: String,
+    pub counts: Vec<BundleCount>,
 }
 
-/// Where a window of `length_ms` ending now starts: its minute, read whole.
-fn window_start_ms(now_ms: i64, length_ms: i64) -> i64 {
-    (now_ms - length_ms).div_euclid(MINUTE_MS) * MINUTE_MS
+fn serialize_channel<S: serde::Serializer>(
+    channel: &DeliveryChannel,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(channel.as_str())
 }
 
-/// The counts in Valkey, under the Node release's keys or a test's own.
-#[derive(Debug, Clone)]
-pub struct DeliveryLedger {
-    valkey: Arc<ValkeyCacheBackend>,
-    prefix: String,
+fn serialize_config<S: serde::Serializer>(
+    config: &DeliveryConfig,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(config.as_str())
 }
 
-/// The ledger this process counts its on-call pages in, once the server
-/// installed it ([`install`]): none in a test's composition, which leaves
-/// no count in the Valkey the tests share.
-static INSTALLED: OnceLock<DeliveryLedger> = OnceLock::new();
-
-/// Installs the ledger this process counts its on-call pages in: once.
-pub fn install(ledger: DeliveryLedger) {
-    let _ = INSTALLED.set(ledger);
+fn serialize_outcome<S: serde::Serializer>(
+    outcome: &DeliveryOutcome,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(outcome.as_str())
 }
 
-/// Counts one on-call page's notification, `outcome` on `channel`, without
-/// waiting (`NotificationDeliveryLedger.record`): a send is never failed or
-/// slowed by its count. Nothing where no ledger is installed.
-pub fn record_on_call_page(channel: DeliveryChannel, outcome: DeliveryOutcome) {
-    let Some(ledger) = INSTALLED.get() else {
-        return;
-    };
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
-    let ledger = ledger.clone();
-    let key = LedgerKey {
-        channel,
-        // Whose account sent it is not known where the result is written.
-        config: DeliveryConfig::Server,
-        is_on_call_page: true,
-        outcome,
-        reason: String::new(),
-    };
-    runtime.spawn(async move {
-        if let Err(err) = ledger.write(&key, Utc::now()).await {
-            tracing::debug!("Could not count an on-call page for OneUptime Health: {err}");
-        }
-    });
+/// One count of either window: its key and how many.
+struct Counted<'a> {
+    key: &'a LedgerKey,
+    count: u64,
 }
 
-async fn bounded<T>(
-    command: impl std::future::Future<Output = Result<T, ou_cache::CacheError>>,
-) -> Result<T, String> {
-    match tokio::time::timeout(COMMAND_TIMEOUT, command).await {
-        Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(err)) => Err(err.to_string()),
-        Err(_) => Err(format!(
-            "Valkey did not answer within {} ms",
-            COMMAND_TIMEOUT.as_millis()
-        )),
-    }
+/// The counts of the last hour, read by the minute (`getLastHour`).
+fn last_hour<'a>(minutes: &'a [MinuteCount], now_ms: i64) -> Vec<Counted<'a>> {
+    let from_ms = window_start_ms(now_ms, HOUR_MS);
+    minutes
+        .iter()
+        // A server whose clock is ahead may have counted the next minute already.
+        .filter(|entry| entry.minute_ms >= from_ms && entry.minute_ms <= now_ms + MINUTE_MS)
+        .map(|entry| Counted {
+            key: &entry.key,
+            count: entry.count,
+        })
+        .collect()
 }
 
-impl DeliveryLedger {
-    /// The counts in `valkey`, under the Node release's keys.
-    pub fn new(valkey: Arc<ValkeyCacheBackend>) -> Self {
-        Self {
-            valkey,
-            prefix: String::new(),
-        }
-    }
-
-    /// The counts under keys that start with `prefix`: a test's own.
-    pub fn with_prefix(mut self, prefix: &str) -> Self {
-        self.prefix = prefix.to_string();
-        self
-    }
-
-    fn minutes_key(&self, hour_ms: i64) -> String {
-        format!("{}{MINUTES_KEY_PREFIX}{hour_ms}", self.prefix)
-    }
-
-    fn hours_key(&self, hour_ms: i64) -> String {
-        format!("{}{HOURS_KEY_PREFIX}{hour_ms}", self.prefix)
-    }
-
-    /// Counts one message at `at` (`write`): by its minute and by its hour.
-    /// A reason is kept for a failure alone.
-    pub async fn write(&self, key: &LedgerKey, at: DateTime<Utc>) -> Result<(), String> {
-        let mut key = key.clone();
-        if !key.outcome.is_failure() || !is_reason_shaped(&key.reason) {
-            key.reason = String::new();
-        }
-        let field = key.to_field();
-        let at_ms = at.timestamp_millis();
-        let hour_ms = hour_start_ms(at_ms);
-        let minute_ms = at_ms.div_euclid(MINUTE_MS) * MINUTE_MS;
-        bounded(self.valkey.hash_increment_with_expiry(
-            &self.minutes_key(hour_ms),
-            &format!("{minute_ms}|{field}"),
-            1,
-            TTL,
-        ))
-        .await?;
-        bounded(
-            self.valkey
-                .hash_increment_with_expiry(&self.hours_key(hour_ms), &field, 1, TTL),
+/// The counts of the last 24 hours (`getLastDay`): each whole hour's by the
+/// hour, and the minutes of the hour they start in that are in them.
+fn last_day<'a>(read: &'a LedgerRead, now_ms: i64) -> Vec<Counted<'a>> {
+    let from_ms = window_start_ms(now_ms, DAY_MS);
+    let first_hour = hour_start_ms(from_ms);
+    let this_hour = hour_start_ms(now_ms);
+    read.minutes
+        .iter()
+        .filter(|entry| hour_start_ms(entry.minute_ms) == first_hour && entry.minute_ms >= from_ms)
+        .map(|entry| Counted {
+            key: &entry.key,
+            count: entry.count,
+        })
+        .chain(
+            read.hours
+                .iter()
+                .filter(|entry| entry.hour_ms > first_hour && entry.hour_ms <= this_hour)
+                .map(|entry| Counted {
+                    key: &entry.key,
+                    count: entry.count,
+                }),
         )
-        .await?;
-        Ok(())
-    }
+        .collect()
+}
 
-    /// The counts by the minute of the hour `now` is in and of the hour
-    /// before it, which hold the last hour.
-    pub async fn read_last_hour(&self, now: DateTime<Utc>) -> Result<Vec<MinuteCount>, String> {
-        let this_hour = hour_start_ms(now.timestamp_millis());
-        let mut minutes = Vec::new();
-        for hour_ms in [this_hour - HOUR_MS, this_hour] {
-            let entries = bounded(self.valkey.hash_entries(&self.minutes_key(hour_ms))).await?;
-            for (field, value) in entries {
-                let Some((minute, rest)) = field.split_once(FIELD_SEPARATOR) else {
-                    continue;
-                };
-                let (Ok(minute_ms), Some(key), Ok(count)) = (
-                    minute.parse::<i64>(),
-                    LedgerKey::parse_field(rest),
-                    value.parse::<u64>(),
-                ) else {
-                    continue;
-                };
-                if count > 0 {
-                    minutes.push(MinuteCount {
-                        key,
-                        minute_ms,
-                        count,
+/// The counts of `entries` that `matches`, by outcome (`countOutcomes`).
+fn count_outcomes(entries: &[Counted<'_>], matches: impl Fn(&LedgerKey) -> bool) -> DeliveryCounts {
+    let mut counts = DeliveryCounts::default();
+    for entry in entries.iter().filter(|entry| matches(entry.key)) {
+        counts.add(entry.key.outcome, entry.count);
+    }
+    counts
+}
+
+/// The window's success (`getSuccessPercent`): of those handed to a provider,
+/// the share it took and did not report undelivered later.
+fn success_percent(counts: &DeliveryCounts) -> Option<f64> {
+    let handed_over = counts.sent + counts.failed;
+    if handed_over == 0 {
+        return None;
+    }
+    let succeeded = handed_over.saturating_sub(counts.failures());
+    Some((succeeded as f64 / handed_over as f64 * 100.0).min(100.0))
+}
+
+/// An on-call page's notification: every channel's, a policy's run apart.
+fn is_on_call_page(key: &LedgerKey) -> bool {
+    key.is_on_call_page && key.channel != DeliveryChannel::OnCallPolicy
+}
+
+/// Policy runs that never started (`countPolicyRunsNotStarted`).
+fn policy_runs_not_started(entries: &[Counted<'_>]) -> u64 {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.key.channel == DeliveryChannel::OnCallPolicy
+                && entry.key.outcome == DeliveryOutcome::NotStarted
+        })
+        .map(|entry| entry.count)
+        .sum()
+}
+
+/// How many projects a channel's failures reached (`getProjectsAffected`).
+fn projects_affected(
+    projects: &[ProjectsRead],
+    channel: DeliveryChannel,
+) -> ProjectsAffectedWindows {
+    let of = |config: DeliveryConfig| {
+        projects
+            .iter()
+            .find(|entry| entry.channel == channel && entry.config == config)
+    };
+    let server = of(DeliveryConfig::Server);
+    let project = of(DeliveryConfig::Project);
+    ProjectsAffectedWindows {
+        last_hour: ProjectsAffected {
+            server: server.map_or(0, |entry| entry.last_hour),
+            project: project.map_or(0, |entry| entry.last_hour),
+        },
+        last_day: ProjectsAffected {
+            server: server.map_or(0, |entry| entry.last_day),
+            project: project.map_or(0, |entry| entry.last_day),
+        },
+    }
+}
+
+/// Why messages failed, the most in the last hour first (`getReasons`), each
+/// said as the server says a code (`toAnswer`, `NotificationDeliveryReason.describe`).
+fn reasons(last_hour: &[Counted<'_>], last_day: &[Counted<'_>]) -> Vec<ReasonSummary> {
+    let mut found: Vec<ReasonSummary> = Vec::new();
+    let mut index: HashMap<(DeliveryChannel, DeliveryConfig, String), usize> = HashMap::new();
+    for (entries, is_last_hour) in [(last_hour, true), (last_day, false)] {
+        for entry in entries {
+            let key = entry.key;
+            if key.channel == DeliveryChannel::OnCallPolicy || !key.outcome.is_failure() {
+                continue;
+            }
+            let at = *index
+                .entry((key.channel, key.config, key.reason.clone()))
+                .or_insert_with(|| {
+                    let (label, meaning, url) = if key.reason.is_empty() {
+                        (String::new(), None, None)
+                    } else {
+                        let info = reason::describe(&key.reason);
+                        (info.label, info.meaning.map(str::to_string), info.url)
+                    };
+                    found.push(ReasonSummary {
+                        channel: key.channel,
+                        config: key.config,
+                        reason: key.reason.clone(),
+                        label,
+                        meaning,
+                        url,
+                        last_hour: 0,
+                        last_day: 0,
                     });
+                    found.len() - 1
+                });
+            if let Some(kept) = found.get_mut(at) {
+                if is_last_hour {
+                    kept.last_hour += entry.count;
+                } else {
+                    kept.last_day += entry.count;
                 }
             }
         }
-        Ok(minutes)
     }
+    found.sort_by(|a, b| {
+        b.last_hour
+            .cmp(&a.last_hour)
+            .then_with(|| b.last_day.cmp(&a.last_day))
+            .then_with(|| a.channel.page_order().cmp(&b.channel.page_order()))
+            .then_with(|| a.reason.cmp(&b.reason))
+    });
+    found
+}
+
+/// The server's own emails of the last 24 hours, bounced and marked as spam
+/// (`getEmailReputation`): a project's own mail server is its own account,
+/// judged by its own provider, and left out.
+fn email_reputation(last_day: &[Counted<'_>]) -> EmailReputation {
+    let mut counts = EmailReputation::default();
+    for entry in last_day.iter().filter(|entry| {
+        entry.key.channel == DeliveryChannel::Email && entry.key.config == DeliveryConfig::Server
+    }) {
+        match entry.key.outcome {
+            DeliveryOutcome::Sent => counts.sent += entry.count,
+            DeliveryOutcome::Undelivered => counts.bounced += entry.count,
+            DeliveryOutcome::Complained => counts.complained += entry.count,
+            _ => {}
+        }
+    }
+    counts
+}
+
+/// What `GET /api/admin/health/delivery` answers from one read (`summarize`,
+/// with each reason said as `toAnswer` says it).
+pub fn summarize(read: &LedgerRead, now: DateTime<Utc>) -> DeliveryAnswer {
+    let now_ms = now.timestamp_millis();
+    let hour = last_hour(&read.minutes, now_ms);
+    let day = last_day(read, now_ms);
+    let channels = NOTIFICATION_DELIVERY_CHANNELS
+        .iter()
+        .map(|channel| {
+            let is_channel = |key: &LedgerKey| key.channel == *channel;
+            ChannelSummary {
+                channel: *channel,
+                last_hour: DeliveryWindow::of(count_outcomes(&hour, is_channel)),
+                last_day: DeliveryWindow::of(count_outcomes(&day, is_channel)),
+                projects_affected: projects_affected(&read.projects, *channel),
+            }
+        })
+        .collect();
+    DeliveryAnswer {
+        is_checked: true,
+        checked_at: iso(now),
+        channels,
+        reasons: reasons(&hour, &day),
+        on_call_pages: OnCallPagesSummary {
+            last_hour: DeliveryWindow::of(count_outcomes(&hour, is_on_call_page)),
+            last_day: DeliveryWindow::of(count_outcomes(&day, is_on_call_page)),
+        },
+        policy_runs_not_started: PolicyRunsNotStarted {
+            last_hour: policy_runs_not_started(&hour),
+            last_day: policy_runs_not_started(&day),
+        },
+        email_reputation: email_reputation(&day),
+    }
+}
+
+/// What is answered when Valkey could not be read: nothing said of delivery
+/// (`getUncheckedAnswer`).
+pub fn unchecked_answer(now: DateTime<Utc>) -> DeliveryAnswer {
+    DeliveryAnswer {
+        is_checked: false,
+        checked_at: iso(now),
+        channels: Vec::new(),
+        reasons: Vec::new(),
+        on_call_pages: OnCallPagesSummary {
+            last_hour: DeliveryWindow::of(DeliveryCounts::default()),
+            last_day: DeliveryWindow::of(DeliveryCounts::default()),
+        },
+        policy_runs_not_started: PolicyRunsNotStarted::default(),
+        email_reputation: EmailReputation::default(),
+    }
+}
+
+/// The last 24 hours, by the hour, as the support bundle keeps them: the
+/// oldest first (`getHourBuckets`).
+pub fn hour_buckets(read: &LedgerRead, now: DateTime<Utc>) -> Vec<HourBucket> {
+    ou_delivery_ledger::day_hours(now.timestamp_millis())
+        .into_iter()
+        .map(|hour_ms| HourBucket {
+            hour_start: DateTime::<Utc>::from_timestamp_millis(hour_ms)
+                .map(iso)
+                .unwrap_or_default(),
+            counts: read
+                .hours
+                .iter()
+                .filter(|entry| entry.hour_ms == hour_ms)
+                .map(|entry| BundleCount {
+                    channel: entry.key.channel,
+                    config: entry.key.config,
+                    is_on_call_page: entry.key.is_on_call_page,
+                    outcome: entry.key.outcome,
+                    reason: entry.key.reason.clone(),
+                    count: entry.count,
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// The counts of one channel, or of every on-call page, over one window
 /// (`NotificationDeliveryCounts`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeliveryCounts {
     pub sent: u64,
     pub failed: u64,
@@ -633,37 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn a_count_s_field_is_the_node_release_s_and_reads_back() {
-        let key = page(
-            DeliveryChannel::Sms,
-            DeliveryOutcome::Failed,
-            "twilio:20003",
-        );
-        assert_eq!(key.to_field(), "sms|server|1|failed|twilio:20003");
-        assert_eq!(LedgerKey::parse_field(&key.to_field()), Some(key));
-        assert_eq!(
-            LedgerKey::parse_field("microsoft_teams|project|0|not_answered|"),
-            Some(LedgerKey {
-                channel: DeliveryChannel::MicrosoftTeams,
-                config: DeliveryConfig::Project,
-                is_on_call_page: false,
-                outcome: DeliveryOutcome::NotAnswered,
-                reason: String::new(),
-            })
-        );
-        for field in [
-            "sms|server|1|failed",
-            "fax|server|1|failed|",
-            "sms|server|2|failed|",
-            "sms|server|1|exploded|",
-            "sms|server|1|failed|+15551234567",
-            "sms|server|1|failed|Twilio:20003",
-        ] {
-            assert_eq!(LedgerKey::parse_field(field), None, "{field}");
-        }
-    }
-
-    #[test]
     fn the_last_hour_s_pages_are_counted_by_outcome_and_failures_by_channel_and_reason() {
         let minutes = vec![
             minute(
@@ -824,11 +808,299 @@ mod tests {
         );
     }
 
+    fn hour_count(key: LedgerKey, hours_ago: i64, count: u64) -> HourCount {
+        HourCount {
+            key,
+            hour_ms: hour_start_ms(now().timestamp_millis()) - hours_ago * HOUR_MS,
+            count,
+        }
+    }
+
+    fn of_project(key: LedgerKey) -> LedgerKey {
+        LedgerKey {
+            config: DeliveryConfig::Project,
+            is_on_call_page: false,
+            ..key
+        }
+    }
+
+    /// The Delivery page's answer is Node's `summarize`: each channel's last
+    /// hour by the minute and last day by the hour, the reasons the most in
+    /// the last hour first with what each means, every on-call page together,
+    /// the policy runs that never started, and the server's own emails.
     #[test]
-    fn a_reason_is_labelled_by_its_source_and_a_network_code_by_itself() {
-        assert_eq!(reason_label("twilio:20003"), "Twilio 20003");
-        assert_eq!(reason_label("net:ECONNREFUSED"), "ECONNREFUSED");
-        assert_eq!(reason_label(""), "");
-        assert_eq!(reason_label("not a reason"), "");
+    fn the_answer_counts_each_window_as_the_node_release_did() {
+        let failed_sms = page(
+            DeliveryChannel::Sms,
+            DeliveryOutcome::Failed,
+            "twilio:30003",
+        );
+        let read = LedgerRead {
+            minutes: vec![
+                minute(failed_sms.clone(), 5, 2),
+                minute(page(DeliveryChannel::Sms, DeliveryOutcome::Sent, ""), 5, 6),
+                // More than an hour ago: the day's alone, by the hour.
+                minute(failed_sms.clone(), 90, 40),
+                minute(
+                    page(
+                        DeliveryChannel::OnCallPolicy,
+                        DeliveryOutcome::NotStarted,
+                        "",
+                    ),
+                    3,
+                    1,
+                ),
+            ],
+            hours: vec![
+                hour_count(failed_sms.clone(), 0, 2),
+                hour_count(page(DeliveryChannel::Sms, DeliveryOutcome::Sent, ""), 0, 6),
+                hour_count(failed_sms.clone(), 3, 4),
+                hour_count(
+                    of_project(page(
+                        DeliveryChannel::Email,
+                        DeliveryOutcome::Failed,
+                        "smtp:535",
+                    )),
+                    2,
+                    3,
+                ),
+                hour_count(
+                    LedgerKey {
+                        is_on_call_page: false,
+                        ..page(DeliveryChannel::Email, DeliveryOutcome::Sent, "")
+                    },
+                    1,
+                    50,
+                ),
+                hour_count(
+                    LedgerKey {
+                        is_on_call_page: false,
+                        ..page(DeliveryChannel::Email, DeliveryOutcome::Undelivered, "")
+                    },
+                    1,
+                    2,
+                ),
+                hour_count(
+                    LedgerKey {
+                        is_on_call_page: false,
+                        ..page(DeliveryChannel::Email, DeliveryOutcome::Complained, "")
+                    },
+                    1,
+                    1,
+                ),
+                hour_count(
+                    page(
+                        DeliveryChannel::OnCallPolicy,
+                        DeliveryOutcome::NotStarted,
+                        "",
+                    ),
+                    0,
+                    1,
+                ),
+                hour_count(
+                    page(
+                        DeliveryChannel::OnCallPolicy,
+                        DeliveryOutcome::NotStarted,
+                        "",
+                    ),
+                    5,
+                    2,
+                ),
+                // Older than the last 24 hours: not read.
+                hour_count(failed_sms.clone(), 30, 99),
+            ],
+            projects: vec![ProjectsRead {
+                channel: DeliveryChannel::Sms,
+                config: DeliveryConfig::Server,
+                last_hour: 1,
+                last_day: 2,
+            }],
+        };
+        let answer = summarize(&read, now());
+        assert!(answer.is_checked);
+        assert_eq!(answer.checked_at, "2026-12-17T12:30:20.000Z");
+        assert_eq!(
+            answer
+                .channels
+                .iter()
+                .map(|channel| channel.channel.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "email",
+                "sms",
+                "call",
+                "push",
+                "whatsapp",
+                "telegram",
+                "slack",
+                "microsoft_teams",
+                "mattermost",
+                "matrix",
+                "webhook",
+                "custom_channel"
+            ]
+        );
+        let sms = &answer.channels[1];
+        assert_eq!(sms.last_hour.counts.failed, 2);
+        assert_eq!(sms.last_hour.counts.sent, 6);
+        assert_eq!(sms.last_hour.success_percent, Some(75.0));
+        // The day: this hour's 2 and 3 hours ago's 4, by the hour.
+        assert_eq!(sms.last_day.counts.failed, 6);
+        assert_eq!(
+            sms.projects_affected.last_hour,
+            ProjectsAffected {
+                server: 1,
+                project: 0
+            }
+        );
+        assert_eq!(sms.projects_affected.last_day.server, 2);
+        let email = &answer.channels[0];
+        assert_eq!(email.last_hour.success_percent, None);
+        assert_eq!(email.last_day.counts.sent, 50);
+        assert_eq!(email.last_day.counts.failed, 3);
+        assert_eq!(email.last_day.counts.undelivered, 2);
+        assert_eq!(
+            answer.reasons,
+            vec![
+                ReasonSummary {
+                    channel: DeliveryChannel::Sms,
+                    config: DeliveryConfig::Server,
+                    reason: "twilio:30003".to_string(),
+                    label: "Twilio 30003".to_string(),
+                    meaning: Some("The phone is off or out of reach.".to_string()),
+                    url: Some("https://www.twilio.com/docs/api/errors/30003".to_string()),
+                    last_hour: 2,
+                    last_day: 6,
+                },
+                ReasonSummary {
+                    channel: DeliveryChannel::Email,
+                    config: DeliveryConfig::Project,
+                    reason: "smtp:535".to_string(),
+                    label: "SMTP 535".to_string(),
+                    meaning: Some(
+                        "The mail server did not accept the username or the password.".to_string()
+                    ),
+                    url: Some("/docs/emails/smtp#troubleshooting".to_string()),
+                    last_hour: 0,
+                    last_day: 3,
+                },
+                ReasonSummary {
+                    channel: DeliveryChannel::Email,
+                    config: DeliveryConfig::Server,
+                    reason: String::new(),
+                    label: String::new(),
+                    meaning: None,
+                    url: None,
+                    last_hour: 0,
+                    last_day: 2,
+                },
+            ]
+        );
+        assert_eq!(answer.on_call_pages.last_hour.counts.failed, 2);
+        assert_eq!(answer.on_call_pages.last_hour.counts.sent, 6);
+        assert_eq!(answer.on_call_pages.last_day.counts.failed, 6);
+        assert_eq!(
+            answer.policy_runs_not_started,
+            PolicyRunsNotStarted {
+                last_hour: 1,
+                last_day: 3
+            }
+        );
+        assert_eq!(
+            answer.email_reputation,
+            EmailReputation {
+                sent: 50,
+                bounced: 2,
+                complained: 1
+            }
+        );
+    }
+
+    /// The answer in the keys the Admin Dashboard's Delivery page parses
+    /// (`NotificationDeliveryAnswer`): `channels[].lastDay.counts`,
+    /// `reasons[]`, `onCallPages`, `policyRunsNotStarted`.
+    #[test]
+    fn the_answer_is_written_in_the_keys_the_page_reads() -> Result<(), serde_json::Error> {
+        let read = LedgerRead {
+            minutes: vec![minute(
+                page(
+                    DeliveryChannel::Push,
+                    DeliveryOutcome::Failed,
+                    "expo:DeviceNotRegistered",
+                ),
+                1,
+                1,
+            )],
+            hours: vec![hour_count(
+                page(
+                    DeliveryChannel::Push,
+                    DeliveryOutcome::Failed,
+                    "expo:DeviceNotRegistered",
+                ),
+                0,
+                1,
+            )],
+            projects: Vec::new(),
+        };
+        let json = serde_json::to_value(summarize(&read, now()))?;
+        let push = &json["channels"][3];
+        assert_eq!(push["channel"], "push");
+        assert_eq!(
+            push["lastDay"]["counts"],
+            serde_json::json!({
+                "sent": 0, "failed": 1, "notSent": 0, "delivered": 0,
+                "undelivered": 0, "answered": 0, "notAnswered": 0
+            })
+        );
+        assert_eq!(push["lastDay"]["successPercent"], 0.0);
+        assert_eq!(
+            push["projectsAffected"]["lastDay"],
+            serde_json::json!({"server": 0, "project": 0})
+        );
+        assert_eq!(
+            json["channels"][0]["lastDay"]["successPercent"],
+            serde_json::Value::Null
+        );
+        assert_eq!(json["reasons"][0]["config"], "server");
+        assert_eq!(json["reasons"][0]["label"], "Expo DeviceNotRegistered");
+        assert_eq!(json["reasons"][0]["lastHour"], 1);
+        assert_eq!(json["onCallPages"]["lastHour"]["counts"]["failed"], 1);
+        assert_eq!(
+            json["policyRunsNotStarted"],
+            serde_json::json!({"lastHour": 0, "lastDay": 0})
+        );
+        assert_eq!(
+            json["emailReputation"],
+            serde_json::json!({"sent": 0, "bounced": 0, "complained": 0})
+        );
+        assert_eq!(json["isChecked"], true);
+        let unchecked = serde_json::to_value(unchecked_answer(now()))?;
+        assert_eq!(unchecked["isChecked"], false);
+        assert_eq!(unchecked["channels"], serde_json::json!([]));
+        assert_eq!(
+            unchecked["onCallPages"]["lastDay"]["successPercent"],
+            serde_json::Value::Null
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_support_bundle_keeps_each_of_the_last_24_hours_the_oldest_first() {
+        let read = LedgerRead {
+            minutes: Vec::new(),
+            hours: vec![hour_count(
+                page(DeliveryChannel::Call, DeliveryOutcome::Answered, ""),
+                2,
+                4,
+            )],
+            projects: Vec::new(),
+        };
+        let buckets = hour_buckets(&read, now());
+        assert_eq!(buckets.len(), 24);
+        assert_eq!(buckets[0].hour_start, "2026-12-16T13:00:00.000Z");
+        assert_eq!(buckets[23].hour_start, "2026-12-17T12:00:00.000Z");
+        assert_eq!(buckets[21].counts.len(), 1);
+        assert_eq!(buckets[21].counts[0].count, 4);
+        assert_eq!(buckets[21].counts[0].outcome, DeliveryOutcome::Answered);
     }
 }
