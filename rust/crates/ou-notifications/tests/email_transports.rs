@@ -8,6 +8,10 @@ use axum::routing::post;
 use axum::{Json, Router};
 use ou_cache::LocalCacheBackend;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::aws_credentials::{
+    AwsChainOptions, AwsDefaultCredentialChain, AwsEnvironment, AWS_EC2_METADATA_DISABLED_ENV,
+    NO_AWS_CREDENTIALS_MESSAGE,
+};
 use ou_notifications::email::{SmtpAuth, SmtpTlsMode};
 use ou_notifications::email_service::{
     EmailSendError, MailTransports, ProviderMailTransports, AMAZON_SES_IAM_ROLE_REGION_MESSAGE,
@@ -150,7 +154,21 @@ async fn each_transport_type_goes_through_its_own_service() -> TestResult {
 
 #[tokio::test]
 async fn amazon_ses_signs_in_as_nodes_provider_allows() -> TestResult {
-    let all = transports(true);
+    let mut all = transports(true);
+    // A server with no AWS credentials, whatever the machine running the test has.
+    all.aws_sts.chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
+        env: AwsEnvironment::Given(
+            [(
+                AWS_EC2_METADATA_DISABLED_ENV.to_string(),
+                "true".to_string(),
+            )]
+            .into(),
+        ),
+        ..AwsChainOptions::default()
+    }));
+    let no_server_role = format!(
+        "Amazon SES could not sign in with this server's IAM role. {NO_AWS_CREDENTIALS_MESSAGE}"
+    );
     let role = |id: Option<&str>, region: Option<&str>| EmailServer {
         id: id.map(str::to_string),
         aws_authentication_type: Some(AMAZON_SES_SERVER_IAM_ROLE.to_string()),
@@ -170,10 +188,7 @@ async fn amazon_ses_signs_in_as_nodes_provider_allows() -> TestResult {
             AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE,
         ),
         (role(None, None), AMAZON_SES_IAM_ROLE_REGION_MESSAGE),
-        (
-            role(None, Some("us-east-1")),
-            AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE,
-        ),
+        (role(None, Some("us-east-1")), no_server_role.as_str()),
         (
             project_role(None),
             AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE,

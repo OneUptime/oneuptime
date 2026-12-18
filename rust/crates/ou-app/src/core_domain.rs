@@ -20,10 +20,8 @@ use ou_domain_core::custom_domain_certificates::domains::CnameTargets;
 use ou_domain_core::state::{CoreDomainConfig, CoreDomainState};
 use ou_domain_core::{build_router_without_webauthn, PgCoreStore};
 use ou_frontend_host::acme::{AcmeOrderExecutor, PgAcmeStorage};
-use ou_frontend_host::tls::{
-    AcmeChallengeStore, AcmeConfig, Dns01Provider, Route53Dns01Provider, TlsError,
-    DEFAULT_ACME_DIRECTORY_URL,
-};
+use ou_frontend_host::dns01;
+use ou_frontend_host::tls::{AcmeChallengeStore, AcmeConfig, TlsError, DEFAULT_ACME_DIRECTORY_URL};
 use sqlx::PgPool;
 
 use crate::custom_domain_certificates::CertificateParts;
@@ -336,53 +334,8 @@ pub(crate) fn build_acme_executor(
         return Err(refusal);
     }
     let config = acme_config_from_env(env);
-    let dns_provider: Option<Arc<dyn Dns01Provider>> = if allow_dns01 {
-        match env
-            .get_non_empty("ACME_DNS_PROVIDER")
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("route53") => {
-                let zone_id = env
-                    .get_non_empty("ACME_DNS_ROUTE53_HOSTED_ZONE_ID")
-                    .ok_or_else(|| {
-                        "ACME_DNS_PROVIDER=route53 requires ACME_DNS_ROUTE53_HOSTED_ZONE_ID"
-                            .to_string()
-                    })?;
-                let access_key_id = env
-                    .get_non_empty("ACME_DNS_ROUTE53_ACCESS_KEY_ID")
-                    .ok_or_else(|| {
-                        "ACME_DNS_PROVIDER=route53 requires ACME_DNS_ROUTE53_ACCESS_KEY_ID"
-                            .to_string()
-                    })?;
-                let secret_access_key = env
-                    .get_non_empty("ACME_DNS_ROUTE53_SECRET_ACCESS_KEY")
-                    .ok_or_else(|| {
-                        "ACME_DNS_PROVIDER=route53 requires ACME_DNS_ROUTE53_SECRET_ACCESS_KEY"
-                            .to_string()
-                    })?;
-                let provider =
-                    Route53Dns01Provider::new(zone_id, access_key_id, secret_access_key, None)
-                        .map_err(|err| err.to_string())?;
-                Some(Arc::new(provider))
-            }
-            Some("cloudflare") => {
-                let _token = env
-                    .get_non_empty("ACME_DNS_CLOUDFLARE_API_TOKEN")
-                    .ok_or_else(|| {
-                        "ACME_DNS_PROVIDER=cloudflare requires ACME_DNS_CLOUDFLARE_API_TOKEN"
-                            .to_string()
-                    })?;
-                return Err(
-                    "ACME_DNS_PROVIDER=cloudflare requires automatic zone lookup before TXT creation"
-                        .to_string(),
-                );
-            }
-            Some(other) => {
-                return Err(format!("Unsupported ACME_DNS_PROVIDER '{other}'"));
-            }
-            None => None,
-        }
+    let dns_provider = if allow_dns01 {
+        dns01::read_provider(env)?
     } else {
         None
     };

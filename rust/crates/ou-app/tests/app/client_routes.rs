@@ -61,9 +61,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
-    ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
-    ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
-    ("POST", "/api/telemetry/traces/drop-filter-impact", "#14411"),
     ("GET", "/api/workspace-channel-members/alert-episode/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/alert-episode/{}/add", "#14411"),
     ("GET", "/api/workspace-channel-members/alert/{}", "#14411"),
@@ -75,8 +72,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("GET", "/api/workspace-channel-members/scheduled-maintenance/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
     ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
-    ("POST", "/api/workspace-notification-summary/test/{}", "#14411"),
-    ("GET", "/notification/server-aws-identity", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
     ("ANY", "/api/service-knowledge/{}", "#14411"),
     ("POST", "/api/telemetry-ai/fix", "#14411"),

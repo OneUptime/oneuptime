@@ -16,6 +16,7 @@ use crate::governance::{
 };
 use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
+use crate::linked_records::{Linked, LinkedRecords};
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
     CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
@@ -38,7 +39,7 @@ use flate2::read::MultiGzDecoder;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
-use ou_db_pg::props::{InteractionProps, UserType};
+use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
     seconds_until_window_end, window_index_for, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
@@ -593,6 +594,8 @@ pub struct RunbookServerState {
     pub key_lockout: WrongComponentKeyLimit,
     /// Optional PostgreSQL persistence store for production durability.
     pg_store: Option<Arc<PgRunbookStore>>,
+    /// With `pg_store`: who may start and move along a run about an incident or an alert.
+    linked_records: Option<LinkedRecords>,
     /// Optional `ou-base-api` `AuthResolver` for signed-in users, API keys, and master admins.
     auth_resolver: Option<Arc<dyn AuthResolver>>,
     /// Optional shared `RateLimitStore` (e.g. Valkey `CacheRateLimitStore`) for HA rate limiting.
@@ -660,6 +663,7 @@ impl RunbookServerState {
             webhook_limiter: SlidingMinuteLimiter::default(),
             key_lockout: WrongComponentKeyLimit::default(),
             pg_store: None,
+            linked_records: None,
             auth_resolver: None,
             rate_limit_store: None,
             rate_limit_prefix: "runbook:".to_string(),
@@ -685,6 +689,7 @@ impl RunbookServerState {
     /// Attaches a PostgreSQL [`PgRunbookStore`] for durable read-through / write-through persistence.
     pub fn with_pg_store(mut self, store: Arc<PgRunbookStore>) -> Self {
         self.engine.set_pg_store(store.clone());
+        self.linked_records = Some(LinkedRecords::new(store.pool().clone()));
         self.pg_store = Some(store);
         self
     }
@@ -1320,6 +1325,8 @@ struct OperatorPrincipal {
     can_execute: bool,
     can_advance: bool,
     can_manage_webhook: bool,
+    /// Who they are to the database, when this server read it (`auth_resolver`).
+    props: Option<InteractionProps>,
 }
 
 fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, Response> {
@@ -1355,6 +1362,7 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
         can_execute,
         can_advance: can_execute,
         can_manage_webhook,
+        props: None,
     })
 }
 
@@ -1394,6 +1402,10 @@ fn principal_from_interaction_props(
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "Project ID is required"))?;
 
+    let in_project = Some(InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        ..props.clone()
+    });
     if props.is_root || props.is_master_admin {
         let can_write = !props.is_read_only_credential;
         return Ok(OperatorPrincipal {
@@ -1402,6 +1414,7 @@ fn principal_from_interaction_props(
             can_execute: can_write,
             can_advance: can_write,
             can_manage_webhook: can_write,
+            props: in_project,
         });
     }
 
@@ -1439,6 +1452,7 @@ fn principal_from_interaction_props(
         can_execute,
         can_advance,
         can_manage_webhook,
+        props: in_project,
     })
 }
 
@@ -1727,6 +1741,36 @@ fn as_sentence(err: &EngineError) -> String {
 // Operator & Webhook Handlers (`/runbook/*`)
 // ============================================================================
 
+/// What an operator route answers for a refusal of the database's own.
+fn refusal_of(refused: &DbError) -> Response {
+    let status =
+        StatusCode::from_u16(refused.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json_error(status, &refused.to_string())
+}
+
+/// Refuses `principal` who may not move `run` along for the private record it is linked to. A
+/// run of another project is left to the engine, which refuses it.
+async fn check_may_advance(
+    state: &RunbookServerState,
+    principal: &OperatorPrincipal,
+    run: Option<&RunbookExecution>,
+) -> Result<(), Response> {
+    let run = run.filter(|run| run.project_id == principal.project_id);
+    let (Some(records), Some(props), Some(run)) = (&state.linked_records, &principal.props, run)
+    else {
+        return Ok(());
+    };
+    let linked = Linked {
+        incident: run.incident_id,
+        alert: run.alert_id,
+        ..Linked::default()
+    };
+    records
+        .check_may_advance(run.id, linked, props)
+        .await
+        .map_err(|refused| refusal_of(&refused))
+}
+
 async fn handle_operator_run_runbook(
     State(state): State<Arc<RunbookServerState>>,
     Path(runbook_id_str): Path<String>,
@@ -1806,6 +1850,20 @@ async fn handle_operator_run_runbook(
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
                 }
             }
+        }
+    }
+
+    // The record a run is linked to is one its starter may read, and a private one takes a run
+    // only from its owners.
+    if let (Some(records), Some(props)) = (&state.linked_records, &principal.props) {
+        let linked = Linked {
+            incident: incident_id,
+            alert: alert_id,
+            scheduled_maintenance: scheduled_maintenance_id,
+        };
+        let may_start = records.check_may_start(principal.project_id, linked, props);
+        if let Err(refused) = may_start.await {
+            return refusal_of(&refused);
         }
     }
 
@@ -1918,12 +1976,15 @@ async fn handle_manual_step_action(
         Ok(exec) => exec,
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    let is_known = loaded_exec.is_some_and(|exec| {
+    let is_known = loaded_exec.as_ref().is_some_and(|exec| {
         exec.project_id != principal.project_id
             || exec.step_executions.iter().any(|s| s.step.id == step_id)
     });
     if !is_known {
         return json_error(StatusCode::NOT_FOUND, "Step or execution not found");
+    }
+    if let Err(refused) = check_may_advance(&state, &principal, loaded_exec.as_ref()).await {
+        return refused;
     }
 
     match state
@@ -1967,6 +2028,9 @@ async fn handle_cancel_execution(
         Ok(exec) => exec,
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
+    if let Err(refused) = check_may_advance(&state, &principal, prior_exec.as_ref()).await {
+        return refused;
+    }
     let now = Utc::now();
 
     // Node's cancelExecution answers the status the run is left in: a run
