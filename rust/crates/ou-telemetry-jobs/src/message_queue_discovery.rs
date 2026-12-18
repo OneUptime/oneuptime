@@ -34,6 +34,7 @@ use ou_message_queues::service::{
 };
 use ou_message_queues::system::more_specific_messaging_system;
 use ou_message_queues::text::{js_number, truncate_to_length};
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::inventory::heartbeat::{write_sighting, HeartbeatTarget, MetadataValue};
 use ou_workers::ExecutorDeps;
 use sha2::{Digest, Sha256};
@@ -519,6 +520,15 @@ async fn find_or_create_by_identity(
     match inserted {
         Ok(done) if done.rows_affected() > 0 => {
             budget.note_created(project_id);
+            // Its project's label and owner rules, as `runCreatedSideEffects` applied them to
+            // the queue it made without hooks.
+            apply_rules_to_discovered_resource(
+                &deps.pool,
+                "MessageQueue",
+                &project_id.to_string(),
+                &id.to_string(),
+            )
+            .await;
             Ok(Some((id, true)))
         }
         // The same identity made by a racing writer: its row is this queue's.

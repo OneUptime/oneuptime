@@ -78,18 +78,25 @@ fn emailed_token(
     Ok(link.rsplit('/').next().unwrap_or_default().to_string())
 }
 
+/// The link of the newest email sent to a private user whose subject starts so, once the work
+/// after the answers is done.
+async fn emailed_private_link(
+    app: &TestApp,
+    subject: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    app.state.after_answer.wait().await;
+    let mail = app.mailer.sent_extended().into_iter().rev();
+    let mut mail = mail.filter(|mail| mail.subject.starts_with(subject));
+    Ok(mail
+        .next()
+        .and_then(|mail| mail.link)
+        .ok_or("no such email")?)
+}
+
 /// The token of the newest reset link emailed for a private user: the last
 /// part of a status page's or a dashboard's link, a form's in its query.
-fn emailed_private_reset_token(
-    mailer: &InMemoryAccountMailer,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let link = mailer
-        .sent()
-        .into_iter()
-        .rev()
-        .find(|mail| mail.subject.starts_with("Password Reset Request for "))
-        .and_then(|mail| mail.link)
-        .ok_or("no reset email")?;
+async fn emailed_private_reset_token(app: &TestApp) -> Result<String, Box<dyn std::error::Error>> {
+    let link = emailed_private_link(app, "Password Reset Request for ").await?;
     let token = match link.split_once("resetPasswordToken=") {
         Some((_, token)) => token,
         None => link.rsplit('/').next().unwrap_or_default(),
@@ -2086,8 +2093,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_fp, json!({}));
-    app.settled().await?;
-    let sp_reset_tok = emailed_private_reset_token(&app.mailer)?;
+    let sp_reset_tok = emailed_private_reset_token(&app).await?;
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
@@ -2105,8 +2111,8 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_ml, json!({}));
-    app.settled().await?;
-    let sp_ml_tok = emailed_token(&app.mailer, "/magic-link-login/")?;
+    let sp_ml_link = emailed_private_link(&app, "Sign in to ").await?;
+    let sp_ml_tok = sp_ml_link.rsplit('/').next().unwrap_or_default();
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/login-with-magic-link/{sp_id}"),
@@ -2177,8 +2183,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fp, json!({}));
-        app.settled().await?;
-        let reset_tok = emailed_private_reset_token(&app.mailer)?;
+        let reset_tok = emailed_private_reset_token(&app).await?;
         let kept = app.store.find_private_user_by_email(kind, res_id, email);
         let kept = kept.await?.and_then(|u| u.reset_password_token);
         assert!(kept.is_some_and(|kept| kept != reset_tok));

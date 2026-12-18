@@ -25,6 +25,10 @@ use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionP
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+/// Whether an Enterprise Edition feature works now (Node's
+/// `EnterpriseEdition.isFeatureActive`), and the Community Edition's answer,
+/// no: kept in `ou-db-pg`, where the workers and OneUptime Health ask it too.
+pub use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
@@ -6576,25 +6580,6 @@ impl GitHubAppConfig {
 /// Give feedback among them - at the server's own team (Node's
 /// `EnterpriseFeature.HelpAndSupport`, as a license names it).
 pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
-
-/// Whether an Enterprise Edition feature works now (Node's
-/// `EnterpriseEdition.isFeatureActive`): its runtime, as opposed to whether
-/// its configuration may be changed. The Community Edition's answer is no
-/// ([`CommunityEditionFeatures`]); an Enterprise server answers by its license.
-pub trait EnterpriseFeatures: Send + Sync + std::fmt::Debug {
-    /// Whether `feature` (`"help-and-support"`) works now.
-    fn is_feature_active(&self, feature: &str) -> bool;
-}
-
-/// The Community Edition's features: no Enterprise feature works.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CommunityEditionFeatures;
-
-impl EnterpriseFeatures for CommunityEditionFeatures {
-    fn is_feature_active(&self, _feature: &str) -> bool {
-        false
-    }
-}
 
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {

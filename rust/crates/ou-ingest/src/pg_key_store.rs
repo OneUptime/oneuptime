@@ -198,6 +198,9 @@ struct TrackedCloudStreamActivity {
 #[derive(Debug, Default)]
 struct CloudStreamActivityTracker {
     tracked: Mutex<HashMap<String, TrackedCloudStreamActivity>>,
+    /// One write at a time: each reads the stored summary, merges and writes it back, so two at
+    /// once would lose the first one's notes.
+    writing: tokio::sync::Mutex<()>,
 }
 
 impl CloudStreamActivityTracker {
@@ -310,7 +313,10 @@ impl CloudStreamActivityTracker {
             let tracker = Arc::clone(self);
             let conn_id = key.to_string();
             tokio::spawn(async move {
-                Self::write_one(&pool, &conn_id, &seen, now).await;
+                {
+                    let _one_at_a_time = tracker.writing.lock().await;
+                    Self::write_one(&pool, &conn_id, &seen, now).await;
+                }
                 if let Some(entry) = tracker.tracked.lock().get_mut(&conn_id) {
                     entry.is_writing = false;
                 }
@@ -326,6 +332,7 @@ impl CloudStreamActivityTracker {
             .map(|(k, v)| (k.clone(), v.seen.clone()))
             .collect();
         for (conn_id, seen) in entries {
+            let _one_at_a_time = self.writing.lock().await;
             Self::write_one(pool, &conn_id, &seen, now).await;
             if let Some(entry) = self.tracked.lock().get_mut(&conn_id) {
                 entry.written_at = Some(now);

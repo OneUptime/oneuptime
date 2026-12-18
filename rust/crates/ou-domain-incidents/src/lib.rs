@@ -18,6 +18,7 @@ pub mod link_pages;
 pub mod live_ai;
 pub mod live_notifications;
 pub mod live_transcripts;
+mod maintenance_phase;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
 pub mod node_dates;

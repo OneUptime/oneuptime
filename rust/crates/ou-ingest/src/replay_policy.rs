@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::js::{substring, trim as trim_js, utf16_len as js_length};
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::ttl_cache::{CacheClock, TtlCache};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -24,6 +25,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
+use uuid::Uuid;
 
 /// How long a policy is kept (`POLICY_CACHE_TTL_MS`).
 pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -570,7 +572,7 @@ const PROJECT_SQL: &str = r#"SELECT "isSessionReplayAllowed" FROM "Project" WHER
 
 /// `RumApplicationService.create`'s insert of an application first seen
 /// (`findOrCreateByAppIdentifier`), with the defaults Node gives it.
-const CREATE_APPLICATION_SQL: &str = r#"INSERT INTO "RumApplication" ("projectId", name, slug, "appIdentifier", "otelCollectorStatus", "lastSeenAt", "isProductAnalyticsEnabled", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, 'connected', $4, true, 1, 'System')"#;
+const CREATE_APPLICATION_SQL: &str = r#"INSERT INTO "RumApplication" ("projectId", name, slug, "appIdentifier", "otelCollectorStatus", "lastSeenAt", "isProductAnalyticsEnabled", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, 'connected', $4, true, 1, 'System') RETURNING "_id""#;
 
 /// `RumApplicationService.findOneBy` of the project's application of an
 /// identifier, whatever its case (`QueryHelper.findWithSameText`), newest
@@ -649,25 +651,36 @@ impl SessionReplayPolicySource for PgSessionReplayPolicySource {
         }
         // `checkMaxLengthOfFields` refuses what the columns cannot hold, as
         // JavaScript counts it; the refusal is caught as a failed insert.
-        let inserted = if js_length(app_identifier) > RUM_APPLICATION_TEXT_MAX_LENGTH {
-            false
+        let created: Option<Uuid> = if js_length(app_identifier) > RUM_APPLICATION_TEXT_MAX_LENGTH {
+            None
         } else {
             let slug = Slug::get_slug(app_identifier, Some(RUM_APPLICATION_TEXT_MAX_LENGTH));
-            sqlx::query(CREATE_APPLICATION_SQL)
+            sqlx::query_scalar(CREATE_APPLICATION_SQL)
                 .bind(project_id)
                 .bind(app_identifier)
                 .bind(slug)
                 .bind(chrono::SubsecRound::trunc_subsecs(Utc::now(), 3))
-                .execute(&self.pool)
+                .fetch_one(&self.pool)
                 .await
-                .is_ok()
+                .ok()
         };
+        if let Some(id) = created {
+            // Made through `RumApplicationService.create`, it took its project's label and owner
+            // rules (`onCreateSuccess`).
+            apply_rules_to_discovered_resource(
+                &self.pool,
+                "RumApplication",
+                project_id,
+                &id.to_string(),
+            )
+            .await;
+            return Ok(());
+        }
         // Another process may have made it first: it is found then.
-        if inserted
-            || self
-                .find_application(project_id, app_identifier)
-                .await?
-                .is_some()
+        if self
+            .find_application(project_id, app_identifier)
+            .await?
+            .is_some()
         {
             return Ok(());
         }

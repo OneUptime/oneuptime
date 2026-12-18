@@ -285,6 +285,10 @@ pub struct OnCreate {
     pub create_by: CreateBy,
     /// What the hook hands on to the create's later hooks.
     pub carry_forward: CarryForward,
+    /// Whether the record starts the workflows that listen for a new one of its kind, once
+    /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
+    /// `onTriggerWorkflow` that leaves a record out).
+    pub starts_workflows: bool,
 }
 
 impl OnCreate {
@@ -298,6 +302,7 @@ impl OnCreate {
         Self {
             create_by,
             carry_forward,
+            starts_workflows: true,
         }
     }
 }

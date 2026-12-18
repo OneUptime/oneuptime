@@ -2172,3 +2172,101 @@ async fn page_on_call_after_declaring_an_incident_starts_the_policy_about_it() -
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------------------
+// The step that posts a status page announcement
+// ---------------------------------------------------------------------------------------
+
+/// Post a status page announcement posts the step's announcement, now, on the project's status
+/// pages it names - not on one of another project - and says so with a link to it; a step whose
+/// pages are all gone fails, saying so.
+#[tokio::test]
+async fn post_a_status_page_announcement_posts_it_on_the_pages_the_step_names() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let (public, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, project, name) in [
+        (public, w.project, "Acme Status"),
+        (elsewhere, Uuid::new_v4(), "Another project's"),
+    ] {
+        if project != w.project {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+                   VALUES ($1, 1, 'Other', $2, NOW(), NOW())"#,
+            )
+            .bind(project)
+            .bind(format!("other-{}", project.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(format!("page-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let playbook = w
+        .playbook(
+            "Announce",
+            json!([step(
+                "announce",
+                "Post Status Page Announcement",
+                json!({
+                    "statusPageIds": [public, elsewhere],
+                    "announcementTitle": "Investigating a security event",
+                    "announcementDescription": "We are looking into it.",
+                    "notifySubscribers": false,
+                }),
+            )]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"]);
+
+    let (announcement, title, description, notifies): (Uuid, String, String, Option<bool>) =
+        sqlx::query_as(
+            r#"SELECT "_id", "title", "description", "shouldStatusPageSubscribersBeNotified"
+               FROM "StatusPageAnnouncement" WHERE "projectId" = $1"#,
+        )
+        .bind(w.project)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(title, "Investigating a security event");
+    assert_eq!(description, "We are looking into it.");
+    assert_eq!(notifies, Some(false));
+    let on: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "statusPageId" FROM "AnnouncementStatusPage" WHERE "announcementId" = $1"#,
+    )
+    .bind(announcement)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(on, [public]);
+    assert_eq!(
+        w.lines("Notification").await?,
+        [format!(
+            "⚙️ **Announce**, step 1 (Post a status page announcement): Posted the announcement [Investigating a security event](https://oneuptime.example.com/dashboard/{}/status-pages/announcements/{announcement}) on **Acme Status**.",
+            w.project
+        )]
+    );
+
+    // Its pages gone: nothing is posted, and the step says so.
+    sqlx::query(r#"UPDATE "StatusPage" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(public)
+        .execute(&pool)
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, _, _, error) = w.run_row(run).await?;
+    assert_eq!(status, "Failed");
+    assert_eq!(
+        error.as_deref(),
+        Some("Step 1 (Post a status page announcement) failed: None of the status pages this step posts on exists any more. Pick the pages again on the playbook.")
+    );
+    Ok(())
+}
