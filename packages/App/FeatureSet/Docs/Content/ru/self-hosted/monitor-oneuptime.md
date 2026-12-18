@@ -336,7 +336,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Метрика появляется, когда OneUptime записывает её впервые: метрики зонда — только в зондах, а метрики задания — после того, как задание выполнится.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; telemetry ingestion; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-запросы
 
@@ -354,7 +354,7 @@ This release records the tables of HTTP requests, background jobs and queues, sc
 
 ### Фоновые задания и очереди
 
-Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -448,7 +448,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 ### Приём телеметрии
 
-Журналы, метрики, трассировки и прочее, что OneUptime принимает для своих проектов. `telemetry.signal` — это вид данных, например `logs` или `traces`, а `telemetry.surface` — то, как они пришли: по OTLP, через совместимую конечную точку или загрузкой.
+Журналы, метрики, трассировки и прочее, что OneUptime принимает для своих проектов. `telemetry.signal` — это вид данных, например `logs` или `traces`, а `telemetry.surface` — то, как они пришли: по OTLP, через совместимую конечную точку или загрузкой. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and what it holds, and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size, the publishes MQTT drops, those answered while ingestion is switched off and the batches ClickHouse refuses once they were taken in. The rows waiting to be written are those still in memory: once in the write-ahead log on disk, they are counted in the bytes waiting until ClickHouse has them. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`. It refuses a write when its buffer is full rather than holding it, so it records no `oneuptime.telemetry.fanin.capacity_waiters`, and it keeps no address or user a scrub rule hid for Security Events, so it records neither `oneuptime.security.address_vault.write.count` nor `oneuptime.security.user_vault.write.count`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -571,6 +571,8 @@ This release records the answers to the status checks and the lines OneUptime lo
 | `oneuptime.realtime.before_write.decision.skipped.count` | Счётчик | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Изменения, для которых не нужно было проверять, кто может читать затронутые записи |
 
 ### Рабочие процессы, сборники инструкций, Runner и ИИ
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |

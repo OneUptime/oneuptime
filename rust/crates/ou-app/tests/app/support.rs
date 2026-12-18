@@ -15,8 +15,9 @@ use ou_app::database::AppDatabase;
 use ou_app::features::{Composition, Started};
 use ou_app::frontend::admin::AdminPageAccess;
 use ou_app::{edition, AppFiles, AppServer, BootPolicy, BootStep, Datastores, ServerInputs};
-use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::crypto_tokens::{JsonWebToken, TokenSigningKey, UserSessionClaims};
 use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::store::{IdentityStore, UserRecord};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_config::{AppConfig, EnvSource};
@@ -267,6 +268,50 @@ pub fn signing_key() -> TokenSigningKey {
 pub fn identity_store(pool: sqlx::PgPool) -> PgIdentityStore {
     let auth = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, "secret");
     PgIdentityStore::new(pool, &auth)
+}
+
+/// A master admin of the server on `pool`, signed in with the installation's key as `env`
+/// keeps it: the cookie their browser sends.
+pub async fn master_admin_cookie(pool: &sqlx::PgPool, env: &EnvSource) -> TestResult<String> {
+    let id = "7a3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    let email = "runtime-admin@example.com";
+    let store = identity_store(pool.clone());
+    store
+        .upsert_user(UserRecord {
+            id: id.into(),
+            email: email.into(),
+            name: "Admin".into(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: true,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let session = store.create_session(id, true, None, None).await?.id;
+    let claims = UserSessionClaims {
+        user_id: id.into(),
+        email: email.into(),
+        name: "Admin".into(),
+        timezone: None,
+        is_master_admin: true,
+        is_global_login: true,
+        session_id: session,
+        signed_in_at: None,
+        last_active_at: None,
+    };
+    let key = ou_app::keys::token_signing_key(pool, env).await?;
+    let token = JsonWebToken::sign_user_login_token(&key, &claims, 900, None)?;
+    Ok(format!("user-token={token}"))
 }
 
 /// Who may load the Admin Dashboard's page, read on `pool` with [`signing_key`].

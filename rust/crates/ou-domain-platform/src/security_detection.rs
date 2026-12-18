@@ -12,13 +12,15 @@
 //! - `SecurityEvents:ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`,
 //!   `ForwardSecurityEvents` (`#14474` Finding 3)
 //! - `ThreatIntel:PollThreatIntelFeeds`, `MatchThreatIntelIndicators` (`#14474` Finding 4)
-//! - `SecurityHunts:RunScheduledHunts`, `SendNotification` (`#14474` Finding 5)
+//! - `SecurityHunts:RunScheduledHunts` (`crate::security_hunts::scheduler`), `SendNotification`
+//!   (`crate::security_hunts::notifications`)
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
 //! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
 //!   (`security_case_targets`), `CheckResponseSteps`, `CheckResponseStepsNow`,
-//!   `FollowLinkedPullRequests`, `SendAiWeeklyDigest`, `SendNotification`
-//!   (`security_case_notifications`), `CloseSourceAlerts` (`#14475` Findings 5, 6, 7)
+//!   `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
+//!   `CloseSourceAlerts` (`#14475` Findings 5, 6, 7); `FollowLinkedPullRequests` is
+//!   [`crate::security_case_pull_request_follower`]'s
 //! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
 //!   (`#14475` Finding 7)
 
@@ -583,171 +585,21 @@ fn find_matching_threat_indicator(
 }
 
 // ============================================================================
-// 4. Scheduled Security Hunts (#14474 Finding 5)
+// 4. Scheduled Security Hunts: `crate::security_hunts::scheduler`
 // ============================================================================
 
-/// Executes all due scheduled `"SecurityHunt"` rows against ClickHouse
-/// `SecurityEventItemV1`, writes `"SecurityHuntRun"` rows, and advances
-/// `searchedUpToAt` / `nextRunAt` ONLY on success.
-pub async fn run_scheduled_security_hunts(
-    deps: &ExecutorDeps,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot run scheduled security hunts.".to_string());
-    };
-    let hunts = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "searchQuery", "schedule", "searchedUpToAt"
-           FROM "SecurityHunt"
-           WHERE "deletedAt" IS NULL
-             AND "schedule" IS NOT NULL
-             AND "schedule" != 'Off'
-             AND "nextRunAt" IS NOT NULL
-             AND "nextRunAt" <= $1
-           ORDER BY "nextRunAt" ASC
-           LIMIT 50"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due SecurityHunts: {err}"))?;
+// ============================================================================
+// 5. Security Watchlists URL Import & Expiry (#14474 Finding 6)
+// ============================================================================
 
-    let mut ran = 0u64;
-    for h in hunts {
-        let hunt_id: Uuid = h.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = h.try_get("projectId").map_err(|e| e.to_string())?;
-        let query_text: String = h
-            .try_get::<Option<String>, _>("searchQuery")
-            .unwrap_or(None)
-            .unwrap_or_default();
-        let schedule: String = h
-            .try_get("schedule")
-            .unwrap_or_else(|_| "Daily".to_string());
-        let window_start = h
-            .try_get::<Option<DateTime<Utc>>, _>("searchedUpToAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::hours(24));
-
-        let mut stmt = Statement::from_sql("SELECT toUInt64(count()) AS cnt FROM ");
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND time > ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(window_start),
-        );
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        let q_trim = query_text.trim();
-        if !q_trim.is_empty() {
-            let pat = format!("%{q_trim}%");
-            stmt.push_sql(" AND (message ILIKE ");
-            stmt.push_param(ChParamType::String, pat.clone());
-            stmt.push_sql(" OR principalUser ILIKE ");
-            stmt.push_param(ChParamType::String, pat.clone());
-            stmt.push_sql(" OR principalIp ILIKE ");
-            stmt.push_param(ChParamType::String, pat.clone());
-            stmt.push_sql(" OR processCommandLine ILIKE ");
-            stmt.push_param(ChParamType::String, pat);
-            stmt.push_sql(")");
-        }
-
-        let next_run = next_hunt_run_at(&schedule, now);
-        match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(rows) => {
-                let count = rows
-                    .first()
-                    .and_then(|r| r.get("cnt"))
-                    .and_then(|v| {
-                        v.as_u64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                    })
-                    .unwrap_or(0);
-                let _ = sqlx::query(
-                    r#"INSERT INTO "SecurityHuntRun" (
-                           "_id", "projectId", "securityHuntId", "windowStartAt", "windowEndAt",
-                           "eventCount", "version", "createdByActorType", "createdAt", "updatedAt"
-                       )
-                       VALUES ($1, $2, $3, $4, $5, $6, 1, 'System', $5, $5)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(hunt_id)
-                .bind(window_start)
-                .bind(now)
-                .bind(count as i32)
-                .execute(&deps.pool)
-                .await;
-
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityHunt"
-                       SET "lastRunAt" = $2,
-                           "searchedUpToAt" = $2,
-                           "lastRunEventCount" = $3,
-                           "lastRunError" = NULL,
-                           "lastFoundAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastFoundAt" END,
-                           "lastFoundSinceAt" = CASE WHEN $3 > 0 THEN $4 ELSE "lastFoundSinceAt" END,
-                           "lastFoundEventCount" = CASE WHEN $3 > 0 THEN $3 ELSE "lastFoundEventCount" END,
-                           "nextRunAt" = $5,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(hunt_id)
-                .bind(now)
-                .bind(count as i32)
-                .bind(window_start)
-                .bind(next_run)
-                .execute(&deps.pool)
-                .await;
-                ran += 1;
-            }
-            Err(err) => {
-                let err_str: String = err.to_string().chars().take(1000).collect();
-                let _ = sqlx::query(
-                    r#"INSERT INTO "SecurityHuntRun" (
-                           "_id", "projectId", "securityHuntId", "windowStartAt", "windowEndAt",
-                           "eventCount", "error", "version", "createdByActorType", "createdAt", "updatedAt"
-                       )
-                       VALUES ($1, $2, $3, $4, $5, 0, $6, 1, 'System', $5, $5)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(hunt_id)
-                .bind(window_start)
-                .bind(now)
-                .bind(&err_str)
-                .execute(&deps.pool)
-                .await;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityHunt"
-                       SET "lastRunError" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(hunt_id)
-                .bind(&err_str)
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(ran)
-}
-
-fn next_hunt_run_at(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+/// When a URL-sourced watchlist imported at `now` on `schedule` is read again.
+fn next_import_at(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
     match schedule.trim().to_ascii_lowercase().as_str() {
         "hourly" | "every hour" => now + Duration::hours(1),
         "weekly" | "every week" => now + Duration::days(7),
         _ => now + Duration::days(1),
     }
 }
-
-// ============================================================================
-// 5. Security Watchlists URL Import & Expiry (#14474 Finding 6)
-// ============================================================================
 
 /// Fetches remote URLs for due `"SecurityWatchlist"` rows, upserts parsed items,
 /// updates `valueCount`, and writes `lastImportError` on failure.
@@ -780,7 +632,7 @@ pub async fn read_watchlists_from_urls(
             .try_get::<Option<String>, _>("importSchedule")
             .unwrap_or(None)
             .unwrap_or_else(|| "Daily".to_string());
-        let next_import = next_hunt_run_at(&schedule, now);
+        let next_import = next_import_at(&schedule, now);
 
         match http_get_text(ssrf_policy, &import_url, None).await {
             Ok(body) => {
@@ -1815,26 +1667,35 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityHunts:RunScheduledHunts" => {
-                let n = run_scheduled_security_hunts(&self.deps, now)
+                // Hunts are started while a minute of the job's time is left; a hunt left over
+                // is still due next minute.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let pass = crate::security_hunts::scheduler::run_due_hunts(&self.deps, now, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Executed {n} scheduled security hunts"),
+                    records_processed: pass.ran,
+                    summary: format!(
+                        "Ran {} scheduled hunts in {} projects: {} found events, {} could not run, {} were left for the next minute",
+                        pass.ran, pass.projects, pass.found, pass.failed, pass.left
+                    ),
                 })
             }
             "SecurityHunts:SendNotification" => {
-                let recipients = if let Some(pid) = payload_uuid(ctx, "projectId") {
-                    who_can_read_security_cases(&self.deps.pool, pid)
-                        .await
-                        .map_err(HandlerError::Failed)?
-                        .len() as u64
-                } else {
-                    0
-                };
+                let told = crate::security_hunts::notifications::SecurityHuntNotifications::new(
+                    &self.deps,
+                )
+                .run_job(&ctx.payload)
+                .await
+                .map_err(HandlerError::Failed)?;
+                let people = if told.len() == 1 { "person" } else { "people" };
                 Ok(JobExecutionResult {
-                    records_processed: recipients,
-                    summary: format!("Resolved {recipients} hunt notification recipient(s)"),
+                    records_processed: u64::try_from(told.len()).unwrap_or(u64::MAX),
+                    summary: format!("Told {} {people} what a scheduled hunt found", told.len()),
                 })
             }
             "SecurityWatchlists:ReadListsFromUrls" => {
@@ -1920,14 +1781,6 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityCases:FollowLinkedPullRequests" => {
-                // Never stamp fake followedAt without checking real PR status!
-                Ok(JobExecutionResult {
-                    records_processed: 0,
-                    summary: "No GitHub PR client configured; linked PR statuses left unmutated"
-                        .to_string(),
-                })
-            }
             "SecurityCases:SendNotification" => {
                 let run = crate::security_case_notifications::run_job(&self.deps, &ctx.payload)
                     .await
@@ -1954,10 +1807,17 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityCases:CloseSourceAlerts" => Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: "Checked closed security cases for source alert closure".to_string(),
-            }),
+            "SecurityCases:CloseSourceAlerts" => {
+                // A closed case's alerts, closed where they came from (`SecurityCaseSourceAlerts`).
+                let summary = SecurityConnections::new(self.deps.clone())
+                    .close_source_alerts(&ctx.payload, ctx.is_last_attempt())
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: 1,
+                    summary,
+                })
+            }
             "SecurityBlocklist:CheckFeedsAreRead" => {
                 let mail = self.deps.effective_mail_service();
                 let checked = crate::security_blocklist_feed_health::check_feeds(

@@ -16,6 +16,7 @@
 //! and the outages a test simulates.
 
 use crate::attribution::SignUpAttribution;
+use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::pg_store::PgIdentityStore;
 use crate::saml::SsoTeamMembershipOutcome;
@@ -472,6 +473,12 @@ impl IdentityStore for TwinStore {
         self.ready().await?.can_send_email_publicly().await
     }
 
+    async fn instance_saml_signing_key(
+        &self,
+    ) -> Result<Option<crate::saml::SamlSigningKey>, AuthError> {
+        self.ready().await?.instance_saml_signing_key().await
+    }
+
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
         if self.is_postgres_down(&self.is_config_down) {
             return Ok(false);
@@ -759,6 +766,20 @@ impl IdentityStore for TwinStore {
     ) -> Result<(), AuthError> {
         let store = self.ready().await?;
         store.record_session_saml_sign_in(session_id, sign_in).await
+    }
+
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError> {
+        let store = self.ready().await?;
+        store.record_session_oidc_sign_in(session_id, sign_in).await
+    }
+
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError> {
+        let store = self.ready().await?;
+        store.forget_identity_provider_sign_out(session_id).await
     }
 
     async fn list_webauthn_credentials(

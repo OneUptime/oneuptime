@@ -21,12 +21,16 @@ use super::common::{
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
 use crate::security_case_notifications::{case_assigned_job, case_reached_priority_job};
 use crate::security_case_values::CaseValues;
+use crate::security_connections::source_alerts::case_closed_job;
+use crate::security_signals::entities::{merge_security_entities, SecurityEntity};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgRow, UpdateBy,
 };
+use ou_security::log_parsers::js::{js_number_to_string, js_trim};
+use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -45,6 +49,124 @@ const STATUS_KEYS: [&str; 2] = ["securityCaseStatusId", "securityCaseStatus"];
 const PRIORITY_KEYS: [&str; 2] = ["securityCasePriorityId", "securityCasePriority"];
 const ASSIGNEE_KEYS: [&str; 2] = ["assignedToUserId", "assignedToUser"];
 const ASSIGNED_TEAM_KEYS: [&str; 2] = ["assignedToTeamId", "assignedToTeam"];
+
+/// What a closed case may turn out to be (`SecurityCaseVerdict`), in the order the close dialog
+/// offers them.
+const VERDICTS: [&str; 4] = [
+    "True Positive",
+    "Benign Positive",
+    "False Positive",
+    "Undetermined",
+];
+
+/// What a case whose title is empty is told.
+pub const CASE_TITLE_REQUIRED: &str = "A case needs a title.";
+/// What a case given another verdict is told.
+pub const CASE_VERDICT_REFUSED: &str =
+    "Verdict must be True Positive, Benign Positive, False Positive or Undetermined.";
+/// What a case given entities that are not a list is told.
+pub const CASE_ENTITIES_REFUSED: &str = "Entities must be a list of { type, value }.";
+
+/// JavaScript's `String(value)`, for a value a write names.
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number
+            .as_f64()
+            .map_or_else(|| number.to_string(), js_number_to_string),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Null => "null".to_string(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                item => js_string(item),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+/// Whether JavaScript reads `value` as false: absent, `null`, `false`, `0` or empty text.
+fn is_falsy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null | Value::Bool(false)) => true,
+        Some(Value::String(text)) => text.is_empty(),
+        Some(Value::Number(number)) => number.as_f64().is_none_or(|n| n == 0.0 || n.is_nan()),
+        Some(_) => false,
+    }
+}
+
+/// `normalizeWrite`: what a write of a case says, the one way - a title trimmed and never
+/// empty, a status and a priority changed but never cleared, a verdict of the four, entities a
+/// list of `{ type, value }` kept as a case keeps them, and ATT&CK ids as the matrix names them.
+///
+/// # Errors
+///
+/// What cannot be kept, in the words the case form shows.
+pub fn normalize_case_write(data: &mut PgRow) -> Result<(), DbError> {
+    if let Some(title) = data.get("title").filter(|title| !title.is_null()) {
+        let title = js_string(title);
+        let title = js_trim(&title);
+        if title.is_empty() {
+            return Err(DbError::BadData(CASE_TITLE_REQUIRED.to_string()));
+        }
+        let title = title.to_string();
+        data.insert("title".to_string(), Value::String(title));
+    }
+    // A case always has a status and a priority: which ones a project has is the project
+    // reference check's and the archived value check's.
+    for (keys, what) in [(&STATUS_KEYS, "status"), (&PRIORITY_KEYS, "priority")] {
+        if keys.iter().any(|key| data.get(*key) == Some(&Value::Null)) {
+            return Err(DbError::BadData(format!(
+                "A case always has a {what}: choose another one instead of clearing it."
+            )));
+        }
+    }
+    if let Some(verdict) = data.get("verdict").filter(|verdict| !verdict.is_null()) {
+        if !verdict
+            .as_str()
+            .is_some_and(|verdict| VERDICTS.contains(&verdict))
+        {
+            return Err(DbError::BadData(CASE_VERDICT_REFUSED.to_string()));
+        }
+    }
+    if let Some(entities) = data.get("entities").filter(|entities| !entities.is_null()) {
+        let Some(listed) = entities.as_array() else {
+            return Err(DbError::BadData(CASE_ENTITIES_REFUSED.to_string()));
+        };
+        let listed: Vec<SecurityEntity> = listed
+            .iter()
+            .filter_map(|item| {
+                let value = item.get("value")?.as_str()?;
+                let entity_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
+                Some(SecurityEntity::new(entity_type, value))
+            })
+            .collect();
+        let merged = merge_security_entities(&[&listed]);
+        data.insert("entities".to_string(), json!(merged));
+    }
+    for (column, kind) in [
+        ("mitreTactics", MitreIdKind::Tactic),
+        ("mitreTechniques", MitreIdKind::Technique),
+    ] {
+        if let Some(value) = data.get(column).filter(|value| !value.is_null()) {
+            let ids: Vec<String> = value
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            data.insert(column.to_string(), json!(normalize_mitre_ids(&ids, kind)));
+        }
+    }
+    Ok(())
+}
 /// What an update a playbook made carries as its name (`SECURITY_CASE_PLAYBOOK_NAME_KEY`).
 pub const PLAYBOOK_NAME_KEY: &str = "playbookName";
 /// Where an update carries OneUptime's stamps from `on_before_update` to `on_update_permitted`.
@@ -331,6 +453,8 @@ fn pick_default_priority(priorities: &[PriorityInfo]) -> Option<&PriorityInfo> {
 struct CaseUpdateCarry {
     prior_rows: Vec<PgRow>,
     new_status_name: Option<String>,
+    /// The status the update moves the cases to, when it moves them.
+    new_status_id: Option<String>,
     new_priority_name: Option<String>,
     new_priority_id: Option<String>,
     new_assignee_id: Option<Option<String>>,
@@ -410,6 +534,54 @@ impl SecurityCaseHooks {
             "SecurityCaseNotifications: could not queue an Assigned notification for case {case_id}:"
         );
         enqueue(self.deps.postgres.as_ref(), &job, &what).await;
+    }
+
+    /// The case closed with this update - its new status is closed, its old one was not: its
+    /// alerts are closed where they came from, on a job of their own, never waited on
+    /// (`SecurityCaseSourceAlerts.caseClosed`). Never fails the write.
+    async fn queue_source_alerts_closing(
+        &self,
+        prior: &PgRow,
+        project_id: &str,
+        case_id: &str,
+        carry: &CaseUpdateCarry,
+        values_by_project: &mut std::collections::HashMap<String, CaseValues>,
+    ) {
+        let uuid = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let Some(new_status) = uuid(carry.new_status_id.as_deref()) else {
+            return;
+        };
+        let old_status = uuid(id_of(prior, "securityCaseStatusId").as_deref());
+        let (Some(pool), Some(project)) = (self.deps.postgres.as_ref(), uuid(Some(project_id)))
+        else {
+            return;
+        };
+        if old_status == Some(new_status) {
+            return;
+        }
+        if !values_by_project.contains_key(project_id) {
+            match CaseValues::read(pool, project).await {
+                Ok(values) => {
+                    values_by_project.insert(project_id.to_string(), values);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "SecurityCaseService: could not read the case statuses of project {project_id}"
+                    );
+                    return;
+                }
+            }
+        }
+        let closes = values_by_project.get(project_id).is_some_and(|values| {
+            values.is_closed(Some(new_status)) && !values.is_closed(old_status)
+        });
+        if closes {
+            let what = format!(
+                "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
+            );
+            enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
+        }
     }
 
     /// One updated case's notices (`recordChanges`): its priority went up - it may reach
@@ -503,14 +675,10 @@ impl ModelHooks for SecurityCaseHooks {
             .entry("projectId".to_string())
             .or_insert_with(|| json!(project_id));
 
-        let title = truthy_text_of(&create_by.data, "title")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| DbError::BadData("A case needs a title.".to_string()))?
-            .to_string();
-        create_by
-            .data
-            .insert("title".to_string(), Value::String(title));
+        if is_falsy(create_by.data.get("title")) {
+            return Err(DbError::BadData(CASE_TITLE_REQUIRED.to_string()));
+        }
+        normalize_case_write(&mut create_by.data)?;
 
         // Normalize relation ID keys (accept either `*Id` or nested relation object).
         if let Some(uid) =
@@ -540,7 +708,7 @@ impl ModelHooks for SecurityCaseHooks {
                 .map(|s| s.id.clone())
                 .ok_or_else(|| {
                     DbError::BadData(
-                        "This project has no security case statuses configured. See Security Events > Settings > Case Statuses.".to_string(),
+                        "This project has no case status to open a case at. Add one under Security Events > Settings.".to_string(),
                     )
                 })?,
         };
@@ -556,7 +724,7 @@ impl ModelHooks for SecurityCaseHooks {
                     .map(|p| p.id.clone())
                     .ok_or_else(|| {
                         DbError::BadData(
-                            "This project has no security case priorities configured. See Security Events > Settings > Case Priorities.".to_string(),
+                            "This project has no case priority to open a case at. Add one under Security Events > Settings.".to_string(),
                         )
                     })?,
             };
@@ -766,6 +934,7 @@ impl ModelHooks for SecurityCaseHooks {
     ) -> Result<OnUpdate, DbError> {
         // Only this hook names the stamps it writes a stage later: never the request.
         update_by.misc_data_props.remove(STAMPS_KEY);
+        normalize_case_write(&mut update_by.data)?;
         let new_status_id = relation_id::read_consistent(&update_by.data, &STATUS_KEYS, "Status")?;
         if let Some(ref sid) = new_status_id {
             update_by
@@ -997,6 +1166,7 @@ impl ModelHooks for SecurityCaseHooks {
             CarryForward::new(CaseUpdateCarry {
                 prior_rows,
                 new_status_name,
+                new_status_id,
                 new_priority_name,
                 new_priority_id,
                 new_assignee_id,
@@ -1049,6 +1219,14 @@ impl ModelHooks for SecurityCaseHooks {
                 &case_id,
                 &carry,
                 playbook_name.as_deref(),
+                &mut values_by_project,
+            )
+            .await;
+            self.queue_source_alerts_closing(
+                row,
+                &project_id,
+                &case_id,
+                &carry,
                 &mut values_by_project,
             )
             .await;

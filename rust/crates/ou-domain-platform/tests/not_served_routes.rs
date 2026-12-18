@@ -268,8 +268,10 @@ fn master_admin_session(project_id: &'static str) -> TestResult<Vec<(&'static st
 }
 
 /// `DashboardAPI`, `MattermostAPI`, `VideoCallConnectionAPI`, `TopologyAPI`
-/// and the rule-run route beside it. The Service Map's details and the
-/// receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
+/// and the rule-run route beside it, which a server with no engines to run
+/// rules answers as Node's `RuleRunner` answered a kind of rule it had no
+/// engine for (`tests/rule_run.rs` runs them). The Service Map's details
+/// and the receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
 /// holds them to Node's answers.
 #[tokio::test]
 async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_not_served(
@@ -343,12 +345,12 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             not_a_member(),
         ),
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
-            not_served("Running a rule of this kind is not served by this OneUptime server yet."),
+            thrown(StatusCode::BAD_REQUEST, "This rule cannot be run."),
             credentials_required(),
             not_authorized(
                 "You do not have permission to edit this rule, which running it requires.",
             ),
-            not_served("Running a rule of this kind is not served by this OneUptime server yet."),
+            thrown(StatusCode::BAD_REQUEST, "This rule cannot be run."),
         ),
     ];
     for uri in [
@@ -761,10 +763,19 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some("Project Owners, Project Admins and Security Admins can turn blocking on and off."),
             "Turning blocking on and off is not served by this OneUptime server yet.",
         ),
-        for_members(
-            "/api/security-event-destination/test",
-            Some("Testing a destination takes Security Admin, or Project Owner or Project Admin."),
-            "Testing a destination is not served by this OneUptime server yet.",
+        // Served since #15389: security_destination_test.rs sends the test event on
+        // PostgreSQL. Here the store has no database to read a destination from, and who may
+        // not test one is refused as before.
+        Route::post("/api/security-event-destination/test").answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "This server has no database to read destinations from.",
+            ),
+            sign_in_required(),
+            not_authorized(
+                "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         for_principals(
             "/api/security-protected-entity/automatic",
@@ -1223,8 +1234,9 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
 }
 
 /// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
-/// test sends and `WorkspaceAskToConnectAPI`'s ask. `WorkspaceUserGroupAPI`
-/// is served (`tests/workspace_user_group_routes.rs`).
+/// test sends and `WorkspaceAskToConnectAPI`'s ask, each served: they refuse
+/// as Node does before anything is read. `WorkspaceUserGroupAPI` is served
+/// (`tests/workspace_user_group_routes.rs`).
 #[tokio::test]
 async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
@@ -1241,10 +1253,9 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             "/api/workspace-notification-rule/test/{}",
             Uuid::new_v4()
         ))
+        // Served: a rule that is not the project's is nobody's to test.
         .answers(
-            not_served(
-                "Testing a workspace notification rule is not served by this OneUptime server yet.",
-            ),
+            not_a_member(),
             credentials_required(),
             test_refused(),
             not_a_member(),
@@ -1284,7 +1295,8 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
     assert_routes(&router, &who, &routes).await?;
 
     // A member who may create a rule, but not a summary, may test only the
-    // rule; neither on a credential that may not make changes.
+    // rule (one of their project: this one is nobody's); neither on a
+    // credential that may not make changes.
     let rule_editor = member_headers(
         leak(Uuid::new_v4().to_string()),
         leak(who.project.clone()),
@@ -1299,9 +1311,7 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             None
         )
         .await?,
-        not_served(
-            "Testing a workspace notification rule is not served by this OneUptime server yet."
-        )
+        not_a_member()
     );
     assert_eq!(
         ask(

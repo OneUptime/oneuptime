@@ -12,21 +12,25 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
-use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
+use ou_cache::{
+    CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, SqlxPgExecutor,
 };
+use ou_delivery_ledger::{DeliveryLedger, HOUR_MS};
 use ou_monitor::evaluator::{
     default_status_root_causes, evaluation_lock_key, no_criteria_root_causes, EvaluationError,
     MonitorStatusWriter, PgMonitorEvaluator, StatusChange, StatusWrite, EVALUATION_LOCK_TTL,
 };
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
-    criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression, MonitorRecords,
-    OpenRecord, Opening, ProjectStates, RecordKind, RecordsError, Resolving, StateRow,
+    criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression,
+    MonitorRecordResources, MonitorRecords, OpenRecord, Opening, ProjectStates, RecordKind,
+    RecordsError, Resolving, StateRow,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -822,6 +826,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
         assert_eq!(json!(errors), scenario["errors"], "{name}");
         let mut opened = Vec::new();
         if let Some(met) = met {
+            let resources = MonitorRecordResources::for_evaluation(None);
             let opening = Opening {
                 monitor: &identity,
                 monitor_id,
@@ -829,6 +834,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
                 criteria: node.criteria(met)?,
                 root_cause,
                 check: &scenario["check"],
+                resources: &resources,
             };
             for (kind, open) in [RecordKind::Incident, RecordKind::Alert]
                 .into_iter()
@@ -1326,6 +1332,7 @@ async fn the_switches_turn_automatic_records_off_as_node_reads_them() -> TestRes
     .await?;
     let stand_ins = StandIns::new(&pool);
     let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
     let opening = Opening {
         monitor: &identity,
         monitor_id,
@@ -1333,6 +1340,7 @@ async fn the_switches_turn_automatic_records_off_as_node_reads_them() -> TestRes
         criteria: node.criteria_named("cOff")?,
         root_cause: "Root cause",
         check: &base["check"],
+        resources: &resources,
     };
     let none = DependencySuppression::default();
     for (switch, value, incidents, alerts) in [
@@ -1512,6 +1520,7 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
         name: Some(String::new()),
         ..node.identity()?
     };
+    let resources = MonitorRecordResources::for_evaluation(None);
     let unnamed = Opening {
         monitor: &identity,
         monitor_id,
@@ -1519,6 +1528,7 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
         criteria: unnamed.as_object().ok_or("a criteria")?,
         root_cause: "Root cause",
         check: &base["check"],
+        resources: &resources,
     };
     let numbered = Opening {
         criteria: numbered.as_object().ok_or("a criteria")?,
@@ -1773,6 +1783,7 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
     let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
     let criteria = node.criteria_named("cOff")?;
     let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
     let opening = Opening {
         monitor: &identity,
         monitor_id,
@@ -1780,6 +1791,7 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
         criteria,
         root_cause: "Monitor offline",
         check: &scenario["check"],
+        resources: &resources,
     };
 
     let incidents = records
@@ -1905,5 +1917,106 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
         verified_alert_run,
         "fixture cOff should open at least one alert with policy attached"
     );
+    Ok(())
+}
+
+/// An on-call policy run the fallback scheduler could not start pages nobody: it is counted
+/// for OneUptime Health > Delivery and Admin Health as a run not started (#14868, Node's
+/// `OnCallPolicyStartFailures.report`), as `record_on_call` counts one. The test PostgreSQL
+/// refuses every run here; keys of this test's own in the Valkey every test shares, taken out
+/// after.
+#[tokio::test]
+async fn an_on_call_policy_run_that_could_not_start_is_counted() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-monitor-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    ou_delivery_ledger::install(ledger.clone());
+    let node = Node::load()?;
+    let scenario = node.scenario("offline-opens")?;
+    seed_project(&pool, &node, scenario).await?;
+    let monitor_id = node.monitor_id()?;
+    seed_monitor(
+        &pool,
+        &node,
+        monitor_id,
+        "Shop",
+        node.steps(),
+        node.id("online")?,
+    )
+    .await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_the_run() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'the run is refused'; END $$ LANGUAGE plpgsql;
+           CREATE TRIGGER refuse_the_run BEFORE INSERT ON "OnCallDutyPolicyExecutionLog"
+           FOR EACH ROW EXECUTE FUNCTION refuse_the_run();"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
+    let opening = Opening {
+        monitor: &identity,
+        monitor_id,
+        project_id: node.project_id()?,
+        criteria: node.criteria_named("cOff")?,
+        root_cause: "Monitor offline",
+        check: &scenario["check"],
+        resources: &resources,
+    };
+    let incidents = records
+        .open_for_criteria(
+            RecordKind::Incident,
+            opening,
+            &[],
+            &DependencySuppression::default(),
+        )
+        .await;
+    let paged: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(DISTINCT "incidentId") FROM "IncidentOnCallDutyPolicy"
+           WHERE "incidentId" = ANY($1)"#,
+    )
+    .bind(&incidents)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        paged > 0,
+        "fixture cOff should open an incident with a policy"
+    );
+    let runs: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(runs, 0);
+
+    // Counted without being waited for.
+    let field = "on_call_policy|server|1|not_started|";
+    let mut counted = 0;
+    for _ in 0..50 {
+        let read = ledger.read(Utc::now()).await?;
+        counted = read
+            .hours
+            .iter()
+            .filter(|count| count.key.to_field() == field)
+            .map(|count| count.count)
+            .sum::<u64>();
+        if counted >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    for hour in [hour - HOUR_MS, hour] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    assert_eq!(i64::try_from(counted)?, paged);
     Ok(())
 }

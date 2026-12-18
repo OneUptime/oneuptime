@@ -873,12 +873,19 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
             .filter_map(|b| b["coveredSeconds"].as_f64())
             .sum();
         assert!(total_covered > 17_000.0, "expected ~5h coveredSeconds, got {total_covered}");
-        let has_paused = api_entry["buckets"]
+        // The hour an incident paused the monitor, summed over the days it falls on: in the
+        // first hour of a day it is split between that day's bucket and the day before's.
+        let paused_by_incident: f64 = api_entry["buckets"]
             .as_array()
             .ok_or("buckets")?
             .iter()
-            .any(|b| b["pausedBy"] == "Incident" && b["pausedSeconds"].as_f64().unwrap_or(0.0) > 3500.0);
-        assert!(has_paused, "expected pausedSeconds/pausedBy in uptimeDailyAggregate");
+            .filter(|b| b["pausedBy"] == "Incident")
+            .filter_map(|b| b["pausedSeconds"].as_f64())
+            .sum();
+        assert!(
+            paused_by_incident > 3500.0,
+            "expected ~1h pausedSeconds by Incident in uptimeDailyAggregate, got {paused_by_incident}"
+        );
         assert!(ov["monitorGroupUptimeDailyAggregate"]["monitorGroups"]
             .as_array()
             .is_some_and(|arr| !arr.is_empty()));
@@ -896,6 +903,58 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         assert_eq!(ov["episodePublicNotes"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["scheduledMaintenanceEvents"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["scheduledMaintenanceEvents"][0]["_id"], sm_shown);
+        // The uptime history names an episode's incidents while the page shows them there,
+        let titles = |overview: &Value| -> Vec<String> {
+            overview["timelineIncidents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|incident| incident["title"].as_str().map(str::to_string))
+                .collect()
+        };
+        assert!(titles(&ov).contains(&"API Outage".to_string()), "{:?}", titles(&ov));
+        assert_eq!(ov["timelineEpisodes"], json!([]));
+        // the episode in their place while it hides them, and only episodes on a page that
+        // shows no incidents: when and where, and never which incident it was.
+        for (column, left) in [
+            ("showRelatedIncidentsOnEpisodes", vec!["Hidden PM Incident".to_string()]),
+            ("showIncidentsOnStatusPage", Vec::new()),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "StatusPage" SET "{column}" = false WHERE "_id" = $1::uuid"#
+            )))
+            .bind(&page_id)
+            .execute(&pool)
+            .await?;
+            let hiding = send(
+                &router,
+                Method::GET,
+                &format!("/api/status-page/overview/{page_id}"),
+                &[],
+                None,
+            )
+            .await?
+            .json()?;
+            assert_eq!(titles(&hiding), left, "{column}");
+            let episodes = hiding["timelineEpisodes"].as_array().ok_or("episodes")?;
+            assert_eq!(episodes.len(), 1, "{column}");
+            assert_eq!(episodes[0]["_id"], ep_id, "{column}");
+            assert!(episodes[0]["title"].is_string() && episodes[0]["incidentSeverity"].is_object());
+            let of_episode = episodes[0]["incidents"].as_array().ok_or("incidents")?;
+            assert!(!of_episode.is_empty(), "{column}");
+            for incident in of_episode {
+                assert!(incident["declaredAt"].is_object() || incident["declaredAt"].is_string());
+                assert_eq!(incident["monitors"], json!([{ "_id": mon_id }]));
+                assert!(incident.get("_id").is_none() && incident.get("title").is_none());
+            }
+        }
+        sqlx::query(
+            r#"UPDATE "StatusPage" SET "showRelatedIncidentsOnEpisodes" = true,
+                   "showIncidentsOnStatusPage" = true WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&page_id)
+        .execute(&pool)
+        .await?;
 
         // 2. INCIDENTS list & item routes: postmortem stripping, monitor narrowing, partOfEpisodes.
         let inc_list = send(

@@ -614,13 +614,197 @@ impl SortDirection {
     }
 }
 
+/// Where a sort puts the records holding no value (`{ "direction": "DESC", "nulls": "LAST" }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortNulls {
+    /// `NULLS FIRST`.
+    First,
+    /// `NULLS LAST`.
+    Last,
+}
+
+impl SortNulls {
+    /// SQL after the direction.
+    pub const fn as_sql(self) -> &'static str {
+        match self {
+            Self::First => " NULLS FIRST",
+            Self::Last => " NULLS LAST",
+        }
+    }
+}
+
 /// Single validated sort key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortItem {
-    /// Column name on root table.
+    /// The relations of one record walked from the listed table to the column's own, in order:
+    /// none for a column of the listed table, `["currentMonitorStatus"]` for a monitor's status.
+    pub relations: Vec<String>,
+    /// The column, of the table the relations reach.
     pub column: String,
     /// Sort direction.
     pub direction: SortDirection,
+    /// Where the records holding no value go, when the sort says (`nulls`).
+    pub nulls: Option<SortNulls>,
+}
+
+/// A field's order as TypeORM reads it as written (Node's `SortValidator.isFieldOrder`): a
+/// direction, or `{ "direction", "nulls" }` holding nothing else, `nulls` "first" or "last" in
+/// any case and the direction ascending when it is left out.
+fn parse_field_order(order: &Value) -> Result<(SortDirection, Option<SortNulls>), DbError> {
+    let Some(fields) = order.as_object() else {
+        return Ok((SortDirection::parse(order)?, None));
+    };
+    let refuse = || {
+        DbError::BadData(
+            "Invalid sort direction. Expected ASC, DESC, 1, or -1, or { \"direction\": \"DESC\", \"nulls\": \"LAST\" } to say where records with no value go.".to_string(),
+        )
+    };
+    if fields
+        .keys()
+        .any(|key| key != "direction" && key != "nulls")
+    {
+        return Err(refuse());
+    }
+    let direction = match fields.get("direction") {
+        None | Some(Value::Null) => SortDirection::Asc,
+        Some(direction) => SortDirection::parse(direction)?,
+    };
+    let nulls = match fields.get("nulls") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(place)) if place.eq_ignore_ascii_case("first") => Some(SortNulls::First),
+        Some(Value::String(place)) if place.eq_ignore_ascii_case("last") => Some(SortNulls::Last),
+        Some(_) => return Err(refuse()),
+    };
+    Ok((direction, nulls))
+}
+
+/// One field of a sort, with the fields of the related records it orders by (Node's
+/// `SortValidator.checkLevel`): a column with its order, or a relation of one record with an
+/// object of that record's own fields, to any depth. A relation of many records orders nothing:
+/// each record holds a list of them, which has no one value.
+fn push_sort_items(
+    listed: &PgTableDescriptor,
+    table: &PgTableDescriptor,
+    relations: &[String],
+    field: &str,
+    order: &Value,
+    items: &mut Vec<SortItem>,
+) -> Result<(), DbError> {
+    let path = || {
+        relations
+            .iter()
+            .map(String::as_str)
+            .chain([field])
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    if find_column(table, field).is_some() {
+        let (direction, nulls) = parse_field_order(order)?;
+        items.push(SortItem {
+            relations: relations.to_vec(),
+            column: field.to_string(),
+            direction,
+            nulls,
+        });
+        return Ok(());
+    }
+    let Some(rel) = find_relation(table, field) else {
+        return Err(DbError::BadData(format!(
+            "Unknown sort column '{}' on '{}'.",
+            path(),
+            listed.table_name
+        )));
+    };
+    let target = target_table_of(rel);
+    let (Some(target), "many-to-one", Some(_)) = (target, rel.relation_type, rel.join_column)
+    else {
+        return Err(DbError::BadData(format!(
+            "{} cannot be sorted by \"{}\": it holds a list of {} for each {}, and a list of records cannot order a list, as it has no one value to sort by. Sort by a field that holds one value, as in {{ \"createdAt\": \"DESC\" }}.",
+            listed.plural_name,
+            path(),
+            target.map_or("records", |target| target.plural_name),
+            table.singular_name
+        )));
+    };
+    let Some(fields) = order.as_object() else {
+        let suggested = ["name", "title"]
+            .into_iter()
+            .find(|candidate| find_column(target, candidate).is_some())
+            .unwrap_or("createdAt");
+        return Err(DbError::BadData(format!(
+            "{} cannot be sorted by \"{}\" with {order}: it is a related record ({}), and a related record sorts the list by one of its own fields. Send {} to sort by its {suggested}, or name another of its fields.",
+            listed.plural_name,
+            path(),
+            target.singular_name,
+            sort_example(&path(), suggested)
+        )));
+    };
+    let mut deeper = relations.to_vec();
+    deeper.push(field.to_string());
+    for (related_field, related_order) in fields {
+        push_sort_items(listed, target, &deeper, related_field, related_order, items)?;
+    }
+    Ok(())
+}
+
+/// `{ "a": { "b": { "name": "ASC" } } }` for the path `a.b` and the field `name`.
+fn sort_example(path: &str, field: &str) -> String {
+    let mut example = format!("{{ \"{field}\": \"ASC\" }}");
+    for part in path.rsplit('.') {
+        example = format!("{{ \"{part}\": {example} }}");
+    }
+    example
+}
+
+/// What a sort item orders by, as SQL: a column of the listed row, or of the record its
+/// relations reach - each related record only while it is not deleted, as TypeORM joins one -
+/// and through a relation, only a related record `props` sees and reads the column on: any other
+/// holds no value to the order, so where a row falls says nothing about it.
+fn sort_value_sql(
+    table: &PgTableDescriptor,
+    alias: &str,
+    relations: &[String],
+    column: &str,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let Some((first, rest)) = relations.split_first() else {
+        return column_expr_sql(table.table_name, column, alias);
+    };
+    let unknown = || {
+        DbError::BadData(format!(
+            "Unknown sort column '{first}' on '{}'.",
+            table.table_name
+        ))
+    };
+    let rel = find_relation(table, first).ok_or_else(unknown)?;
+    let join_column = rel.join_column.ok_or_else(unknown)?;
+    let target = relation_target(rel)?;
+    let sub = binder.next_alias("srt");
+    let value = sort_value_sql(target, &sub, rest, column, props, binder)?;
+    let mut conditions = vec![format!(
+        "{sub}.\"_id\" = {alias}.{}",
+        quote_ident(join_column)?
+    )];
+    if find_column(target, "deletedAt").is_some() {
+        conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
+    }
+    let mut held = crate::record_privacy::relation_conditions(table, first, props, true);
+    if rest.is_empty() {
+        let mut read = Map::new();
+        read.insert(column.to_string(), Value::Bool(true));
+        held.extend(crate::related_columns::filter_conditions(
+            target, &read, props, None,
+        ));
+    }
+    for condition in &held {
+        conditions.push(condition.compile(&sub, binder)?);
+    }
+    Ok(format!(
+        "(SELECT {value} FROM {} {sub} WHERE {})",
+        quote_table_ident(target.table_name)?,
+        conditions.join(" AND ")
+    ))
 }
 
 /// Validates and compiles `ORDER BY` clauses:
@@ -643,6 +827,27 @@ pub fn compile_sort_with_order(
     raw_sort: Option<&Map<String, Value>>,
     sort_keys: Option<&[String]>,
 ) -> Result<(Vec<SortItem>, String), DbError> {
+    let mut binder = ParamBinder::new();
+    compile_sort_for(
+        table,
+        alias,
+        raw_sort,
+        sort_keys,
+        &InteractionProps::root(),
+        &mut binder,
+    )
+}
+
+/// Like [`compile_sort_with_order`], for a read of `props`: an order through a relation reads only
+/// the related records they see and read the column on, its parameters bound in `binder`.
+pub fn compile_sort_for(
+    table: &PgTableDescriptor,
+    alias: &str,
+    raw_sort: Option<&Map<String, Value>>,
+    sort_keys: Option<&[String]>,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<(Vec<SortItem>, String), DbError> {
     let empty = Map::new();
     let cleaned = sanitize_retired_sort(table, raw_sort.unwrap_or(&empty));
 
@@ -651,18 +856,22 @@ pub fn compile_sort_with_order(
         if let Some(spec) = list_order_spec(table.table_name) {
             // A movable list in its order: every one holds its order column.
             items.extend(find_column(table, spec.column).map(|_| SortItem {
+                relations: Vec::new(),
                 column: spec.column.to_string(),
                 direction: if spec.descending {
                     SortDirection::Desc
                 } else {
                     SortDirection::Asc
                 },
+                nulls: None,
             }));
         } else {
             // The newest first: every table holds `createdAt` (BaseModel).
             items.push(SortItem {
+                relations: Vec::new(),
                 column: "createdAt".to_string(),
                 direction: SortDirection::Desc,
+                nulls: None,
             });
         }
     } else {
@@ -688,32 +897,28 @@ pub fn compile_sort_with_order(
         }
 
         for (col_name, dir_val) in ordered_entries {
-            if find_column(table, col_name).is_none() {
-                return Err(DbError::BadData(format!(
-                    "Unknown sort column '{col_name}' on '{}'.",
-                    table.table_name
-                )));
-            }
-            let direction = SortDirection::parse(dir_val)?;
-            items.push(SortItem {
-                column: col_name.to_string(),
-                direction,
-            });
+            push_sort_items(table, table, &[], col_name, dir_val, &mut items)?;
         }
     }
 
     // `_id` last, so that rows the sort ties keep one order (every table holds `_id`).
-    if !items.iter().any(|i| i.column == "_id") {
+    if !items
+        .iter()
+        .any(|i| i.relations.is_empty() && i.column == "_id")
+    {
         items.push(SortItem {
+            relations: Vec::new(),
             column: "_id".to_string(),
             direction: SortDirection::Asc,
+            nulls: None,
         });
     }
 
     let mut parts = Vec::with_capacity(items.len());
     for item in &items {
-        let expr = column_expr_sql(table.table_name, &item.column, alias)?;
-        parts.push(format!("{expr} {}", item.direction.as_sql()));
+        let expr = sort_value_sql(table, alias, &item.relations, &item.column, props, binder)?;
+        let nulls = item.nulls.map_or("", SortNulls::as_sql);
+        parts.push(format!("{expr} {}{nulls}", item.direction.as_sql()));
     }
     Ok((items, parts.join(", ")))
 }
@@ -1600,40 +1805,27 @@ fn compile_held_relation_filter(
                         return Ok(format!("({})", parts.join(" AND ")));
                     }
                     Some(ObjectType::IncludesAnyOfGroups) => {
-                        let outer =
-                            map.get("value").and_then(Value::as_array).ok_or_else(|| {
-                                DbError::BadData(
-                                    "IncludesAnyOfGroups requires an array of ID arrays."
-                                        .to_string(),
-                                )
-                            })?;
-                        if outer.is_empty() {
-                            return Ok("FALSE".to_string());
-                        }
-                        let mut group_sql = Vec::with_capacity(outer.len());
-                        for g in outer {
-                            let arr = g.as_array().ok_or_else(|| {
-                                DbError::BadData(
-                                    "Each group in IncludesAnyOfGroups must be an array."
-                                        .to_string(),
-                                )
-                            })?;
-                            let ids = parse_uuid_list(arr)?;
+                        // A related record of each group (`QueryUtil`, one
+                        // `QueryHelper.anyOfEntitiesInManyToMany` per group): the groups
+                        // ANDed, the ids of a group ORed, and an empty group matches nothing.
+                        let groups = any_of_groups(map.get("value"))?;
+                        let mut group_sql = Vec::with_capacity(groups.len());
+                        for group in groups {
+                            let ids = group
+                                .iter()
+                                .map(|id| validate_uuid(id))
+                                .collect::<Result<Vec<_>, _>>()?;
                             if ids.is_empty() {
-                                group_sql.push("TRUE".to_string());
-                            } else {
-                                let mut ands = Vec::with_capacity(ids.len());
-                                for id in ids {
-                                    let sub = binder.next_alias("m2m");
-                                    let p = binder.push(SqlParam::Uuid(id));
-                                    ands.push(format!(
-                                        "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
-                                    ));
-                                }
-                                group_sql.push(format!("({})", ands.join(" AND ")));
+                                group_sql.push("FALSE".to_string());
+                                continue;
                             }
+                            let sub = binder.next_alias("m2m");
+                            let p = binder.push(SqlParam::UuidArray(ids));
+                            group_sql.push(format!(
+                                "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+                            ));
                         }
-                        return Ok(format!("({})", group_sql.join(" OR ")));
+                        return Ok(format!("({})", group_sql.join(" AND ")));
                     }
                     _ => {
                         return Err(DbError::BadData(format!(
@@ -2386,35 +2578,13 @@ fn compile_scalar_column_filter(
                         return Ok(format!("({})", parts.join(" AND ")));
                     }
                     ObjectType::IncludesAnyOfGroups => {
-                        let outer =
-                            map.get("value").and_then(Value::as_array).ok_or_else(|| {
-                                DbError::BadData(
-                                    "IncludesAnyOfGroups requires an array of arrays.".to_string(),
-                                )
-                            })?;
-                        if outer.is_empty() {
-                            return Ok("FALSE".to_string());
-                        }
-                        let mut groups_sql = Vec::with_capacity(outer.len());
-                        for g in outer {
-                            let arr = g.as_array().ok_or_else(|| {
-                                DbError::BadData(
-                                    "Each group in IncludesAnyOfGroups must be an array."
-                                        .to_string(),
-                                )
-                            })?;
-                            if arr.is_empty() {
-                                groups_sql.push("TRUE".to_string());
-                            } else {
-                                let mut ands = Vec::with_capacity(arr.len());
-                                for item in arr {
-                                    let p = bind_column_value(col, item, binder)?;
-                                    ands.push(format!("{col_ref} = {p}"));
-                                }
-                                groups_sql.push(format!("({})", ands.join(" AND ")));
-                            }
-                        }
-                        return Ok(format!("({})", groups_sql.join(" OR ")));
+                        // Node reads the groups first, then refuses them on anything but a
+                        // many-to-many relation (`QueryUtil`).
+                        any_of_groups(map.get("value"))?;
+                        return Err(DbError::BadData(
+                            "IncludesAnyOfGroups requires a many-to-many entity relation."
+                                .to_string(),
+                        ));
                     }
                     ObjectType::OnWatchlist | ObjectType::NotOnWatchlist => {
                         let raw_id = map.get("value").and_then(Value::as_str).ok_or_else(|| {
@@ -2469,6 +2639,59 @@ fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, Db
     }
     Ok(globs)
 }
+
+/// The groups of an `IncludesAnyOfGroups` filter, as Node's operator reads them: between 1 and 32
+/// groups of at most 1000 ids, 10000 in all, each id nonempty text of at most 256 characters,
+/// and an id a group repeats read once.
+fn any_of_groups(value: Option<&Value>) -> Result<Vec<Vec<String>>, DbError> {
+    let refuse = |message: &str| DbError::BadData(message.to_string());
+    let groups = value
+        .and_then(Value::as_array)
+        .filter(|groups| !groups.is_empty() && groups.len() <= MAX_ANY_OF_GROUPS)
+        .ok_or_else(|| refuse("IncludesAnyOfGroups requires between 1 and 32 groups."))?;
+    let mut total = 0usize;
+    let mut read = Vec::with_capacity(groups.len());
+    for group in groups {
+        let ids = group
+            .as_array()
+            .filter(|ids| ids.len() <= MAX_ANY_OF_GROUP_IDS)
+            .ok_or_else(|| refuse("IncludesAnyOfGroups requires arrays of at most 1000 ids."))?;
+        total += ids.len();
+        let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
+        let mut unique = Vec::with_capacity(ids.len());
+        for id in ids {
+            let text = id
+                .as_str()
+                .filter(|text| {
+                    !text.is_empty() && text.encode_utf16().count() <= MAX_ANY_OF_GROUP_ID_LENGTH
+                })
+                .ok_or_else(|| {
+                    refuse(
+                        "IncludesAnyOfGroups ids must be nonempty strings of at most 256 characters.",
+                    )
+                })?;
+            if seen.insert(text) {
+                unique.push(text.to_string());
+            }
+        }
+        read.push(unique);
+    }
+    if total > MAX_ANY_OF_GROUPS_IDS {
+        return Err(refuse(
+            "IncludesAnyOfGroups supports at most 10000 ids in total.",
+        ));
+    }
+    Ok(read)
+}
+
+/// The most groups an `IncludesAnyOfGroups` filter holds.
+const MAX_ANY_OF_GROUPS: usize = 32;
+/// The most ids one of its groups holds.
+const MAX_ANY_OF_GROUP_IDS: usize = 1000;
+/// The most ids it holds in all.
+const MAX_ANY_OF_GROUPS_IDS: usize = 10_000;
+/// The longest text one of its ids may be.
+const MAX_ANY_OF_GROUP_ID_LENGTH: usize = 256;
 
 fn parse_uuid_list(items: &[Value]) -> Result<Vec<Uuid>, DbError> {
     let mut out = Vec::with_capacity(items.len());
@@ -2885,7 +3108,6 @@ pub fn compile_paged_find_with_sort_keys(
     include_deleted: bool,
 ) -> Result<PagedFindPlan, DbError> {
     let select_plan = sanitize_select(table, raw_select)?;
-    let (sort_items, order_by_sql) = compile_sort_with_order(table, "t0", raw_sort, sort_keys)?;
 
     let strategy = match select_plan.m2m_relations.len() {
         0 => {
@@ -2900,6 +3122,12 @@ pub fn compile_paged_find_with_sort_keys(
     };
 
     let mut binder = ParamBinder::new();
+    // One row by its id reads no order: its sort is checked, and binds nothing.
+    let (sort_items, order_by_sql) = if strategy == FindStrategy::SinglePrimaryKeyLookup {
+        compile_sort_with_order(table, "t0", raw_sort, sort_keys)?
+    } else {
+        compile_sort_for(table, "t0", raw_sort, sort_keys, props, &mut binder)?
+    };
     let q_table = quote_table_ident(table.table_name)?;
 
     let mut select_exprs = Vec::with_capacity(select_plan.scalar_columns.len());
@@ -3282,13 +3510,12 @@ mod tests {
             .any(|p| matches!(p, SqlParam::Text(s) if s == "%50\\%\\_off%")));
 
         // Additional operators: GreaterThan, LessThan, LessThanOrEqual, NotWildcard, MultiSearch,
-        // IncludesAll, IncludesAnyOfGroups, OnWatchlist, NotOnWatchlist
+        // IncludesAll, OnWatchlist, NotOnWatchlist
         let q2 = json!({
             "incidentNumber": {"_type": "GreaterThan", "value": 5},
             "version": {"_type": "LessThan", "value": 9},
             "title": {"_type": "NotWildcard", "value": "tmp-*"},
             "slug": {"_type": "IncludesAll", "value": ["a"]},
-            "rootCause": {"_type": "IncludesAnyOfGroups", "value": [["x", "y"], []]},
             "description": {"_type": "OnWatchlist", "value": U1},
             "remediationNotes": {"_type": "NotOnWatchlist", "value": U2},
             "_search": {"_type": "MultiSearch", "value": "outage", "fields": ["title", "description"]}
@@ -3332,8 +3559,7 @@ mod tests {
                 "slug": {"_type": "NotWildcard", "value": []},
                 "projectId": {"_type": "Includes", "value": []},
                 "currentIncidentStateId": {"_type": "IncludesNone", "value": []},
-                "incidentSeverityId": {"_type": "IncludesAll", "value": []},
-                "rootCause": {"_type": "IncludesAnyOfGroups", "value": []}
+                "incidentSeverityId": {"_type": "IncludesAll", "value": []}
             }))],
             &props,
             true,
@@ -3854,7 +4080,6 @@ mod tests {
             json!({"labels": {"_type": "IncludesNone", "value": []}}),
             json!({"labels": {"_type": "IncludesNoneOrNull", "value": [U1]}}),
             json!({"labels": {"_type": "IncludesAll", "value": []}}),
-            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": []}}),
             json!({"labels": {"_type": "IncludesAnyOfGroups", "value": [[]]}}),
             json!({"labels": {"name": "Prod"}}),
         ];
@@ -3871,6 +4096,7 @@ mod tests {
             json!({"labels": {"_type": "IncludesAll", "value": "not-arr"}}),
             json!({"labels": {"_type": "IncludesAnyOfGroups", "value": "not-arr"}}),
             json!({"labels": {"_type": "IncludesAnyOfGroups", "value": ["not-inner-arr"]}}),
+            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": []}}),
         ] {
             let mut bm = ParamBinder::new();
             assert!(compile_branches_where(
@@ -4316,7 +4542,7 @@ mod tests {
         assert_eq!(Value::Object(sort.clone()), flat);
         assert_eq!(
             compile_sort(incident, "t0", Some(&sort)),
-            bad("Unknown sort column 'project' on 'Incident'.")
+            bad("Incidents cannot be sorted by \"project\" with 1: it is a related record (Project), and a related record sorts the list by one of its own fields. Send { \"project\": { \"name\": \"ASC\" } } to sort by its name, or name another of its fields.")
         );
         // Sorted by `_id` already: no second `_id` after it.
         let by_id = json!({"_id": -1});
@@ -4501,7 +4727,7 @@ mod tests {
             ("IncludesAll", "IncludesAll requires an array value."),
             (
                 "IncludesAnyOfGroups",
-                "IncludesAnyOfGroups requires an array of arrays.",
+                "IncludesAnyOfGroups requires between 1 and 32 groups.",
             ),
             (
                 "OnWatchlist",
@@ -4514,7 +4740,12 @@ mod tests {
         let not_a_group = column(json!({"_type": "IncludesAnyOfGroups", "value": [5]}));
         assert_eq!(
             where_sql(incident, not_a_group, &props),
-            bad("Each group in IncludesAnyOfGroups must be an array.")
+            bad("IncludesAnyOfGroups requires arrays of at most 1000 ids.")
+        );
+        let groups = column(json!({"_type": "IncludesAnyOfGroups", "value": [["x", "y"], []]}));
+        assert_eq!(
+            where_sql(incident, groups, &props),
+            bad("IncludesAnyOfGroups requires a many-to-many entity relation.")
         );
         for op in [
             json!({"_type": "NoSuchOperator"}),
@@ -4984,6 +5215,208 @@ mod tests {
         )?;
         assert!(!upd.sql.contains("inventoryStatus"));
         assert!(!upd.sql.contains("placementHost"));
+        Ok(())
+    }
+
+    /// `IncludesAnyOfGroups` on a many-to-many relation: a related record of each group, the
+    /// groups ANDed and the ids of a group ORed, as Node's `QueryUtil` reads it.
+    #[test]
+    fn label_groups_need_a_label_of_each_group() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let compile = |groups: Value| -> Result<(String, Vec<SqlParam>), DbError> {
+            let mut b = ParamBinder::new();
+            let sql = compile_branches_where(
+                incident,
+                "t0",
+                &[branch(
+                    json!({ "labels": { "_type": "IncludesAnyOfGroups", "value": groups } }),
+                )],
+                &props,
+                true,
+                &mut b,
+            )?;
+            Ok((sql, b.into_params()))
+        };
+        let uuids = |ids: &[&str]| -> Result<SqlParam, uuid::Error> {
+            Ok(SqlParam::UuidArray(
+                ids.iter()
+                    .map(|id| Uuid::parse_str(id))
+                    .collect::<Result<_, _>>()?,
+            ))
+        };
+
+        let (sql, params) = compile(json!([[U1], [U2, U3]]))?;
+        let label_exists = "EXISTS (SELECT 1 FROM \"IncidentLabel\"";
+        assert_eq!(sql.matches(label_exists).count(), 2, "{sql}");
+        assert_eq!(sql.matches("::uuid[])").count(), 2, "{sql}");
+        assert!(sql.contains(") AND EXISTS ("), "{sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+        assert_eq!(params, vec![uuids(&[U1])?, uuids(&[U2, U3])?]);
+
+        // An id a group repeats is read once.
+        let (_, params) = compile(json!([[U1, U1, U2]]))?;
+        assert_eq!(params, vec![uuids(&[U1, U2])?]);
+
+        // An empty group matches nothing, whatever the others match.
+        let (sql, params) = compile(json!([[U1], []]))?;
+        assert!(sql.contains(" AND FALSE)"), "{sql}");
+        assert_eq!(params, vec![uuids(&[U1])?]);
+
+        // Node's bounds, in Node's words.
+        let refusal = |groups: Value| match compile(groups) {
+            Err(DbError::BadData(message)) => message,
+            other => format!("not refused: {other:?}"),
+        };
+        let too_many: Vec<Value> = (0..33).map(|_| json!([U1])).collect();
+        assert_eq!(
+            refusal(json!(too_many)),
+            "IncludesAnyOfGroups requires between 1 and 32 groups."
+        );
+        let crowded: Vec<String> = (0..1001).map(|_| U1.to_string()).collect();
+        assert_eq!(
+            refusal(json!([crowded])),
+            "IncludesAnyOfGroups requires arrays of at most 1000 ids."
+        );
+        let full: Vec<Vec<String>> = (0..11)
+            .map(|_| (0..1000).map(|_| U1.to_string()).collect())
+            .collect();
+        assert_eq!(
+            refusal(json!(full)),
+            "IncludesAnyOfGroups supports at most 10000 ids in total."
+        );
+        for id in [
+            json!(""),
+            json!(5),
+            json!({"_type": "ObjectID", "value": U1}),
+            json!("x".repeat(257)),
+        ] {
+            assert_eq!(
+                refusal(json!([[id]])),
+                "IncludesAnyOfGroups ids must be nonempty strings of at most 256 characters."
+            );
+        }
+        // An id that is no UUID is refused as every id the relation compares is.
+        assert!(refusal(json!([["not-a-uuid"]])).contains("not-a-uuid"));
+        Ok(())
+    }
+
+    /// A sort through relations of one record by the related records' own fields, to any depth,
+    /// and `{ direction, nulls }`, as TypeORM read them (#15417): each related record read only
+    /// while it is not deleted.
+    #[test]
+    fn sorts_read_related_fields_and_where_empty_values_go(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let sort = json!({
+            "currentIncidentState": {"order": "DESC"},
+            "title": {"direction": "DESC", "nulls": "LAST"},
+            "rootCause": {"nulls": "first"},
+        });
+        let keys: Vec<String> = ["currentIncidentState", "title", "rootCause"]
+            .map(String::from)
+            .to_vec();
+        let (items, sql) = compile_sort_with_order(incident, "t0", sort.as_object(), Some(&keys))?;
+        assert_eq!(
+            items[0],
+            SortItem {
+                relations: vec!["currentIncidentState".to_string()],
+                column: "order".to_string(),
+                direction: SortDirection::Desc,
+                nulls: None,
+            }
+        );
+        assert_eq!(
+            (items[1].direction, items[1].nulls),
+            (SortDirection::Desc, Some(SortNulls::Last))
+        );
+        assert_eq!(
+            (items[2].direction, items[2].nulls),
+            (SortDirection::Asc, Some(SortNulls::First))
+        );
+        assert_eq!(
+            sql,
+            "(SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC, t0.\"title\" DESC NULLS LAST, t0.\"rootCause\" ASC NULLS FIRST, t0.\"_id\" ASC"
+        );
+
+        // Through two relations: the incident a timeline entry is of, then its state.
+        let timeline = find_pg_table("IncidentStateTimeline").ok_or("timeline")?;
+        let nested = json!({"incident": {"currentIncidentState": {"order": "ASC"}}});
+        let (items, sql) = compile_sort(timeline, "t0", nested.as_object())?;
+        assert_eq!(items[0].relations, ["incident", "currentIncidentState"]);
+        assert_eq!(
+            sql,
+            "(SELECT (SELECT srt2.\"order\" FROM \"IncidentState\" srt2 WHERE srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL) FROM \"Incident\" srt1 WHERE srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL) ASC, t0.\"_id\" ASC"
+        );
+
+        // What TypeORM could not read as written is refused, saying what to send.
+        let refusal = |sort: Value| match compile_sort(incident, "t0", sort.as_object()) {
+            Err(DbError::BadData(message)) => message,
+            other => format!("not refused: {other:?}"),
+        };
+        assert_eq!(
+            refusal(json!({"labels": {"name": "ASC"}})),
+            "Incidents cannot be sorted by \"labels\": it holds a list of Labels for each Incident, and a list of records cannot order a list, as it has no one value to sort by. Sort by a field that holds one value, as in { \"createdAt\": \"DESC\" }."
+        );
+        assert!(refusal(json!({"currentIncidentState": "DESC"})).starts_with(
+            "Incidents cannot be sorted by \"currentIncidentState\" with \"DESC\": it is a related record"
+        ));
+        assert_eq!(
+            refusal(json!({"currentIncidentState": {"nope": "ASC"}})),
+            "Unknown sort column 'currentIncidentState.nope' on 'Incident'."
+        );
+        for order in [
+            json!({"direction": "DESC", "nulls": "MIDDLE"}),
+            json!({"direction": "DESC", "order": 1}),
+            json!({"nulls": 5}),
+        ] {
+            let message = refusal(json!({ "title": order }));
+            assert!(
+                message.contains("{ \"direction\": \"DESC\", \"nulls\": \"LAST\" }"),
+                "{message}"
+            );
+        }
+        assert!(refusal(json!({"title": {"direction": "SIDEWAYS"}}))
+            .starts_with("Invalid sort direction"));
+        Ok(())
+    }
+
+    /// A read's order through a relation reads only the related records its caller reads the column
+    /// on; its one-row lookup by id binds nothing for the order it does not run.
+    #[test]
+    fn the_paged_read_binds_its_order_for_its_caller() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let sort =
+            json!({"currentIncidentState": {"order": {"direction": "DESC", "nulls": "LAST"}}});
+        let plan = compile_paged_find(
+            incident,
+            &[branch(json!({}))],
+            None,
+            sort.as_object(),
+            0,
+            10,
+            &InteractionProps::root(),
+            false,
+        )?;
+        assert!(
+            plan.primary_sql.sql.contains(
+                "ORDER BY (SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC NULLS LAST, t0.\"_id\" ASC"
+            ),
+            "{}",
+            plan.primary_sql.sql
+        );
+        let by_id = compile_paged_find(
+            incident,
+            &[branch(json!({"_id": U1}))],
+            None,
+            sort.as_object(),
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )?;
+        assert!(!by_id.primary_sql.sql.contains("ORDER BY"));
+        assert_eq!(by_id.sort_items[0].relations, ["currentIncidentState"]);
         Ok(())
     }
 }

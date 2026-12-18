@@ -13,6 +13,8 @@ use crate::pipelines::trim_js;
 use crate::service_resolution::TelemetryServiceResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -89,6 +91,22 @@ fn hash(value: &str) -> String {
 
 /// `getCloudResourceTypeDescriptor`: a type as the catalogue writes it, and what it is
 /// called.
+/// A resource type as the catalog spells it, whatever case it came in - so one type is stored
+/// and filtered under one spelling; a type the catalog does not list as it came, trimmed
+/// (`getCanonicalCloudResourceType`).
+pub fn canonical_cloud_resource_type(provider: &str, resource_type: &str) -> String {
+    catalogued_type(provider, resource_type).map_or_else(
+        || trim_js(resource_type).to_string(),
+        |(name, _)| name.to_string(),
+    )
+}
+
+/// Whether the catalog lists this type of `provider`, whatever case it is spelled in
+/// (`getCloudResourceTypeDescriptor` is not null).
+pub fn is_catalogued_type(provider: &str, resource_type: &str) -> bool {
+    catalogued_type(provider, resource_type).is_some()
+}
+
 fn catalogued_type(provider: &str, resource_type: &str) -> Option<(&'static str, &'static str)> {
     let resource_type = trim_js(resource_type);
     TYPE_LABELS
@@ -445,7 +463,7 @@ impl MonitoredResource {
 
     /// `isCloudProviderOwnResourceId`: whether its ID is its cloud's, and not one made of
     /// its labels.
-    fn has_its_own_id(&self) -> bool {
+    pub fn has_its_own_id(&self) -> bool {
         let id = &self.provider_resource_id;
         !id.contains(' ')
             && match self.provider {
@@ -677,18 +695,7 @@ impl TelemetryServiceResolver {
                 .claim_maintenance_fence("cloud-monitored-resource", &id, None)
                 .await
             {
-                let mut columns = resource.columns();
-                if resource.has_its_own_id() {
-                    columns.push((
-                        "providerResourceId",
-                        MetadataValue::Text(resource.provider_resource_id.clone()),
-                    ));
-                }
-                let said = columns
-                    .into_iter()
-                    .map(|(column, value)| (column, Some(value)))
-                    .collect();
-                heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, &id, &said).await;
+                record_sighting(pool, &id, &resource).await;
             }
         }
         if let Some(first) = failures.first() {
@@ -700,17 +707,115 @@ impl TelemetryServiceResolver {
     }
 }
 
+/// `recordMonitoredResourceSighting`: the row `id` of `resource` is seen now, with what its
+/// cloud's monitoring says of it - its provider ID only where it is the cloud's own, so a row
+/// a listing gave its ARN never goes back to a stand-in. Its name is never touched.
+pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResource) {
+    let mut columns = resource.columns();
+    if resource.has_its_own_id() {
+        columns.push((
+            "providerResourceId",
+            MetadataValue::Text(resource.provider_resource_id.clone()),
+        ));
+    }
+    let said = columns
+        .into_iter()
+        .map(|(column, value)| (column, Some(value)))
+        .collect();
+    heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, id, &said).await;
+}
+
+/// What a cloud connection's inventory knows of a resource beyond its metrics
+/// (`CloudResourceInventoryColumns`): written on the row it makes, and by every listing after.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedColumns {
+    /// `cloudTags`: the tags, one flat map.
+    pub tags: Value,
+    /// `cloudProperties`: the properties its type keeps.
+    pub properties: Value,
+    /// `cloudRelationships`: what it runs in, is part of, sends traffic to.
+    pub relationships: Value,
+    /// `cloudEndpoints`: the hosts and addresses it answers on.
+    pub endpoints: Value,
+    /// `cloudInventoryFingerprint`: a hash of all of it.
+    pub fingerprint: String,
+}
+
+/// A row [`find_or_create_listed`] found or made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundOrMade {
+    /// Its id.
+    pub id: Uuid,
+    /// It was made now.
+    pub created: bool,
+}
+
+impl MonitoredResource {
+    /// A resource a cloud's inventory names by its own id, which its monitoring never
+    /// reads (an AWS VPC, a Google Cloud network): an identity of the shape a reading's
+    /// would have, `provider|account|region|type|dimension=id` and the like, made by the
+    /// listing (Node's `getAwsInventoryIdentity` and `getGcpInventoryIdentity` for a type with
+    /// no metrics).
+    #[allow(clippy::too_many_arguments)]
+    pub fn listed(
+        provider: &'static str,
+        resource_type: &str,
+        name: &str,
+        provider_resource_id: &str,
+        account_id: &str,
+        region: &str,
+        identity_key: &str,
+        telemetry_attributes: Map<String, Value>,
+    ) -> Self {
+        Self {
+            provider,
+            resource_type: resource_type.to_string(),
+            name: name.to_string(),
+            provider_resource_id: provider_resource_id.to_string(),
+            account_id: account_id.to_string(),
+            region: region.to_string(),
+            resource_group: String::new(),
+            identity_key: identity_key.to_lowercase(),
+            telemetry_attributes,
+        }
+    }
+
+    /// The same resource under another name: what its cloud calls it, where that is not
+    /// what its readings say (an EC2 instance's Name tag).
+    pub fn named(&self, name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            ..self.clone()
+        }
+    }
+}
+
 /// `findOrCreateMonitoredResource`: the resource's row, made when there is none; none when
-/// the project has as many as it may.
-async fn find_or_create(
+/// the project has as many as it may. A cloud connection's read makes its resources' rows
+/// through this too, before their readings arrive.
+pub async fn find_or_create(
     pool: &PgPool,
     project_id: &str,
     resource: &MonitoredResource,
 ) -> Result<Option<Uuid>, InventoryWriteError> {
+    Ok(find_or_create_listed(pool, project_id, resource, None)
+        .await?
+        .map(|row| row.id))
+}
+
+/// [`find_or_create`] for a resource an inventory listed (`findOrCreateMonitoredResource`'s
+/// `inventory`): what the listing knows of it is set on the row it makes, before its label
+/// and owner rules run, so a rule on a tag sees the tag. Says whether it made the row.
+pub async fn find_or_create_listed(
+    pool: &PgPool,
+    project_id: &str,
+    resource: &MonitoredResource,
+    listed: Option<&ListedColumns>,
+) -> Result<Option<FoundOrMade>, InventoryWriteError> {
     let project = parse_id(project_id)?;
     let identifier = resource.identifier();
     if let Some(id) = find_row(pool, project, &identifier).await? {
-        return Ok(Some(id));
+        return Ok(Some(FoundOrMade { id, created: false }));
     }
     let budget = auto_create_budget();
     let live: i64 = sqlx::query_scalar(
@@ -748,17 +853,23 @@ async fn find_or_create(
         .iter()
         .find(|name| !taken.contains(&name.to_lowercase()))
         .unwrap_or(last);
-    let created = match create_row(pool, project, resource, &identifier, name).await {
+    let created = match create_row(pool, project, resource, &identifier, name, listed).await {
         // Another process made it first, or another resource took the name.
         Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
             match find_row(pool, project, &identifier).await? {
-                Some(id) => return Ok(Some(id)),
-                None => create_row(pool, project, resource, &identifier, last).await,
+                Some(id) => return Ok(Some(FoundOrMade { id, created: false })),
+                None => create_row(pool, project, resource, &identifier, last, listed).await,
             }
         }
         created => created,
     };
-    Ok(Some(created?))
+    let id = created?;
+    // What `CloudResourceService.onCreateSuccess` did for a resource it made: its feed line,
+    // then its project's label and owner rules, which match its tags. Neither fails the reading.
+    let record = id.to_string();
+    write_discovered_line_in(pool, "CloudResource", &record).await;
+    apply_rules_to_discovered_resource(pool, "CloudResource", project_id, &record).await;
+    Ok(Some(FoundOrMade { id, created: true }))
 }
 
 async fn find_row(
@@ -777,13 +888,15 @@ async fn find_row(
     .await
 }
 
-/// `createMonitoredResourceRow`.
+/// `createMonitoredResourceRow`: with what a listing knows of it, when an inventory listed it
+/// (`inventoriedAt` then too).
 async fn create_row(
     pool: &PgPool,
     project: Uuid,
     resource: &MonitoredResource,
     identifier: &str,
     name: &str,
+    listed: Option<&ListedColumns>,
 ) -> Result<Uuid, sqlx::Error> {
     let some = |value: &str| Some(short_text(value)).filter(|value| !value.is_empty());
     sqlx::query_scalar(
@@ -791,9 +904,11 @@ async fn create_row(
              ("projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
               "otelCollectorStatus", "lastSeenAt", "cloudProvider", "cloudResourceType",
               "providerResourceId", "telemetryAttributes", "cloudRegion", "cloudAccountId",
-              "cloudResourceGroup", "version", "createdByActorType")
+              "cloudResourceGroup", "version", "createdByActorType", "cloudTags",
+              "cloudProperties", "cloudRelationships", "cloudEndpoints",
+              "cloudInventoryFingerprint", "inventoriedAt")
            VALUES ($1, $2, $3, $4, 'resource', 'connected', now(), $5, $6, $7, $8, $9, $10, $11,
-              1, 'System')
+              1, 'System', $12, $13, $14, $15, $16, CASE WHEN $17 THEN now() END)
            RETURNING "_id""#,
     )
     .bind(project)
@@ -807,8 +922,89 @@ async fn create_row(
     .bind(some(&resource.region))
     .bind(some(&resource.account_id))
     .bind(some(&resource.resource_group))
+    .bind(listed.map(|columns| columns.tags.clone()))
+    .bind(listed.map(|columns| columns.properties.clone()))
+    .bind(listed.map(|columns| columns.relationships.clone()))
+    .bind(listed.map(|columns| columns.endpoints.clone()))
+    .bind(listed.map(|columns| columns.fingerprint.clone()))
+    .bind(listed.is_some())
     .fetch_one(pool)
     .await
+}
+
+/// `recordInventoryListing`: a resource an inventory listed is alive - listed is alive, so one
+/// with no metrics OneUptime reads never goes "not reporting" - and what the listing knows of it
+/// replaces what the last one did, with what and where it is. Its name is never touched (a
+/// person may have renamed it), nor the attributes that select its metrics: metrics that
+/// arrive in another shape wrote theirs. A listing is a reading, not an edit: no feed line, no
+/// hooks.
+pub async fn record_listing(
+    pool: &PgPool,
+    id: Uuid,
+    resource: &MonitoredResource,
+    listed: &ListedColumns,
+    listed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), sqlx::Error> {
+    let some = |value: &str| Some(short_text(value)).filter(|value| !value.is_empty());
+    sqlx::query(
+        r#"UPDATE "CloudResource"
+           SET "cloudProvider" = $2, "cloudResourceType" = $3, "providerResourceId" = $4,
+               "cloudRegion" = COALESCE($5, "cloudRegion"),
+               "cloudAccountId" = COALESCE($6, "cloudAccountId"),
+               "cloudResourceGroup" = COALESCE($7, "cloudResourceGroup"),
+               "cloudTags" = $8, "cloudProperties" = $9, "cloudRelationships" = $10,
+               "cloudEndpoints" = $11, "cloudInventoryFingerprint" = $12,
+               "inventoriedAt" = $13, "lastSeenAt" = $13, "otelCollectorStatus" = 'connected',
+               "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .bind(resource.provider)
+    .bind(short_text(&resource.resource_type))
+    .bind(&resource.provider_resource_id)
+    .bind(some(&resource.region))
+    .bind(some(&resource.account_id))
+    .bind(some(&resource.resource_group))
+    .bind(&listed.tags)
+    .bind(&listed.properties)
+    .bind(&listed.relationships)
+    .bind(&listed.endpoints)
+    .bind(&listed.fingerprint)
+    .bind(listed_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Rows marked listed in one statement at most (`INVENTORY_TOUCH_BATCH_SIZE`).
+const LISTED_TOUCH_BATCH_SIZE: usize = 1000;
+
+/// `markListedUnchanged`: resources a listing said the same of as the last one did, only marked
+/// listed - when, and alive (`lastSeenAt` never moves back) - a thousand rows a statement,
+/// pinned to the project. How many it marked.
+pub async fn mark_listed_unchanged(
+    pool: &PgPool,
+    project: Uuid,
+    ids: &[Uuid],
+    listed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<u64, sqlx::Error> {
+    let mut marked = 0;
+    for chunk in ids.chunks(LISTED_TOUCH_BATCH_SIZE) {
+        marked += sqlx::query(
+            r#"UPDATE "CloudResource"
+               SET "inventoriedAt" = $3,
+                   "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $3), $3),
+                   "otelCollectorStatus" = 'connected'
+               WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(chunk)
+        .bind(listed_at)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    }
+    Ok(marked)
 }
 
 /// `getMonitoredResourceAutoCreateBudget` (`CLOUD_RESOURCE_AUTO_CREATE_BUDGET`).
@@ -872,5 +1068,52 @@ mod tests {
         ] {
             assert_eq!(google_region(location), region);
         }
+    }
+
+    /// A resource a cloud's monitoring tells of first is listed under Cloud with the line its
+    /// feed gets, and takes its project's label and owner rules, as
+    /// `CloudResourceService.onCreateSuccess` gave them to the row it made (#14664).
+    #[tokio::test]
+    async fn a_resource_a_clouds_monitoring_adds_is_told_and_takes_its_rules() -> TestResult {
+        use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = "11111111-1111-4111-8111-111111111111";
+        let row = serde_json::json!({ "_id": project, "name": "Cloud", "slug": "cloud" });
+        seed(&pool, project, "Project", row).await?;
+        let rules = rules_for_every_new(&pool, project, "CloudResource").await?;
+        let attributes: Attributes = [(
+            AZURE_RESOURCE_ID.to_string(),
+            "/subscriptions/s-1/resourceGroups/rg-1/providers/Microsoft.Compute/virtualMachines/vm-1"
+                .to_string(),
+        )]
+        .into();
+        let resource = MonitoredResource::of("Percentage CPU", &attributes).ok_or("no resource")?;
+        let id = find_or_create(&pool, project, &resource)
+            .await?
+            .ok_or("the resource was not made")?;
+        assert_eq!(
+            ruled(&pool, "CloudResource", &id.to_string()).await?,
+            took(&rules)
+        );
+        let told: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "cloudResourceFeedEventType" FROM "CloudResourceFeed"
+               WHERE "cloudResourceId" = $1 ORDER BY "postedAt""#,
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            told.first().map(String::as_str),
+            Some("CloudResourceCreated")
+        );
+        // Found again: made once, told once.
+        assert_eq!(find_or_create(&pool, project, &resource).await?, Some(id));
+        let made: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "CloudResource""#)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(made, 1);
+        Ok(())
     }
 }

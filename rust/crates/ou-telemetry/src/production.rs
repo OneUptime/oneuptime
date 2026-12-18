@@ -44,6 +44,7 @@ use crate::valkey_gates::{
 };
 use crate::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use axum::Router;
+use ou_admin::telemetry_refusals::TelemetryIngestRefusalsFleet;
 use ou_billing::{BillingService, SubscriptionPlans};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -276,11 +277,18 @@ pub fn build_production_otlp_router(
         None => Arc::new(InMemoryRpmLimiter::new()),
     };
 
-    let shedder = Arc::new(ValkeyQueueShedder::new(
+    let mut shedder = ValkeyQueueShedder::new(
         Some(config.pool.clone()),
         valkey_client.clone(),
         config.shedder_settings,
-    ));
+    );
+    // What it refuses, where OneUptime Health reads it (#12764).
+    if let Some(valkey) = &config.valkey {
+        shedder = shedder.with_refusals_fleet(Arc::new(TelemetryIngestRefusalsFleet::new(
+            Arc::clone(valkey),
+        )));
+    }
+    let shedder = Arc::new(shedder);
 
     let budget_gate = Arc::new(PgValkeyBudgetGate::with_clock(
         config.pool.clone(),
@@ -331,6 +339,8 @@ pub fn build_production_otlp_router(
     snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
     inventory_settings::configure(config.inventory_settings);
     crate::inventory::heartbeat::configure(config.valkey.clone());
+    // Where one iOS crash's two reports are paired (#9923).
+    crate::apple_crash_register::configure(config.valkey.clone());
     crate::inventory::openstack::store::configure(config.openstack_stale_minutes.as_deref());
 
     let service = Arc::new(OtlpIngestService {

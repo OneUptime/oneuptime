@@ -2225,17 +2225,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(running["stoppedReporting"], json!([]));
     assert!(running.get("allSameVersion").is_none());
 
-    // POST /api/admin/health/network populates cache for GET /api/admin/health/network.
-    let (st, _, net_post) = send(
-        &router,
-        Method::POST,
-        "/api/admin/health/network",
-        &auth_hdr,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(net_post["checked"], true);
+    // GET /api/admin/health/network: no check in the last day, so no result,
+    // and the page around it; POST cannot check without the server's settings.
     let (st, _, net_get) = send(
         &router,
         Method::GET,
@@ -2245,7 +2236,18 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(net_get["checked"], true);
+    assert_eq!(net_get["result"], Value::Null);
+    assert!(net_get["page"]["readAt"].is_string(), "{net_get}");
+    assert_eq!(net_get["page"]["network"], Value::Null);
+    let (st, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // POST /api/admin/health/actions/{kind}: the page's fields, Node's answer.
     let (st, _, act_refused) = send(
@@ -3803,5 +3805,744 @@ async fn global_probes_that_stopped_are_read_with_what_they_leave_of_their_monit
     let stopped = &facts.disconnected[0];
     assert_eq!((stopped.id, stopped.name.as_str()), (eu, "Probe-EU"));
     assert_eq!((stopped.monitors, stopped.unchecked), (2, 1));
+    Ok(())
+}
+
+/// OneUptime Health > Capacity (#14868): `GET /api/admin/health/capacity`
+/// answers each limit judged from the server, in the keys the page parses
+/// (`InstanceCapacityUtil.parseAnswer`), with its trend and forecast from
+/// the Workers' hourly samples and its notification's hysteresis.
+#[tokio::test]
+async fn the_capacity_page_reads_each_limit_with_its_trend_and_when_it_runs_out() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    // A global probe that checks twelve monitors, eleven of them late.
+    let project_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Capacity Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("capacity-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "priority") VALUES ($1, NOW(), NOW(), 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'cap-k1', 'Probe-EU', 'probe-eu', '18.7.0', true, 'connected', NOW())"#,
+    )
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    for index in 0..12 {
+        let monitor = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId") VALUES ($1, NOW(), NOW(), 1, $2, $3, $3, 'Website', $4)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(format!("monitor-{index}"))
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+        let next_ping = if index < 11 {
+            Utc::now() - ChronoDuration::minutes(10)
+        } else {
+            Utc::now() + ChronoDuration::minutes(1)
+        };
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("_id", "createdAt", "updatedAt", "version", "projectId", "probeId", "monitorId", "isEnabled", "nextPingAt")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, true, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(probe_id)
+        .bind(monitor)
+        .bind(next_ping)
+        .execute(&pool)
+        .await?;
+    }
+    // A Worker job waiting for 15 minutes.
+    let jobs = PgJobQueue::new(pool.clone());
+    jobs.ensure_schema().await?;
+    jobs.enqueue(&EnqueueJob::new("Worker", json!({ "jobName": "Capacity" })))
+        .await?;
+    sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() - INTERVAL '15 minutes' WHERE "queue" = 'Worker'"#)
+        .execute(&pool)
+        .await?;
+    // The Workers' hourly samples of PostgreSQL's connections: one more a day.
+    for days_ago in 0..5_i64 {
+        sqlx::query(
+            r#"INSERT INTO "InstanceCapacitySample" ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt")
+               VALUES ($1, NOW(), NOW(), 1, 'postgres-connections', 'postgres', $2, 1000, $3)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(20.0 - days_ago as f64)
+        .bind(Utc::now() - ChronoDuration::days(days_ago) - ChronoDuration::minutes(5))
+        .execute(&pool)
+        .await?;
+    }
+    // The global probes' notification is open: their monitors stay near the
+    // limit down to 2% late.
+    sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog" ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message")
+           VALUES ($1, NOW() - INTERVAL '1 hour', NOW(), 1, 'ProbeBacklogNotification', 'NotificationActive', 'Probes behind'),
+                  ($2, NOW() - INTERVAL '2 hours', NOW(), 1, 'ValkeyCapacityNotification', 'NotificationActive', 'Valkey'),
+                  ($3, NOW() - INTERVAL '1 hour', NOW(), 1, 'ValkeyCapacityNotification', 'Resolved', 'Valkey')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let before = ou_admin::instance_capacity_read::read_near_limit_before(&pool)
+        .await
+        .ok_or("the instance health log")?;
+    assert_eq!(
+        before.get(&ou_admin::instance_capacity::CapacityCheck::ProbeBacklog),
+        Some(&true)
+    );
+    // Its last row is resolved: closed.
+    assert_eq!(
+        before.get(&ou_admin::instance_capacity::CapacityCheck::ValkeyMemory),
+        Some(&false)
+    );
+
+    let auth = Arc::new(InMemoryAuthResolver::new("capacity-jwt-secret"));
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
+    let router = build_admin_router(state);
+    let (_, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let (status, text, body) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        body["checkedAt"]
+            .as_str()
+            .is_some_and(|at| at.ends_with('Z')),
+        "{body}"
+    );
+    let results = body["results"].as_array().ok_or("results")?;
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result["check"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            json!("valkey-memory"),
+            json!("queue-backlog"),
+            json!("postgres-connections"),
+            json!("postgres-disk"),
+            json!("clickhouse-disk"),
+            json!("probe-backlog"),
+        ]
+    );
+
+    // No Valkey attached: Unknown, never healthy.
+    assert_eq!(results[0]["state"], "unknown", "{body}");
+    assert!(results[0].get("valkey").is_none());
+
+    // The Worker queue's job has waited past its ten minutes.
+    assert_eq!(results[1]["state"], "near-limit", "{body}");
+    assert_eq!(results[1]["queue"]["queue"], "Worker");
+    assert!(results[1]["queue"]["oldestWaitingMs"]
+        .as_f64()
+        .is_some_and(|waited| waited >= 15.0 * 60.0 * 1000.0));
+    assert_eq!(results[1]["setting"], "workers");
+    assert_eq!(results[1]["queueJobsRunBy"], "app");
+
+    // PostgreSQL's connections, read live, with their 30 days and when they run out.
+    assert_eq!(results[2]["state"], "healthy", "{body}");
+    assert!(results[2]["postgres"]["max"]
+        .as_f64()
+        .is_some_and(|max| max > 0.0));
+    assert_eq!(
+        results[2]["trend"].as_array().map(Vec::len),
+        Some(5),
+        "{body}"
+    );
+    assert_eq!(results[2]["forecast"]["basis"], "samples", "{body}");
+    assert_eq!(results[2]["forecast"]["perDay"], 1.0, "{body}");
+
+    // The install does not tell PostgreSQL's volume: nothing to measure.
+    assert_eq!(results[3]["state"], "unknown");
+    assert_eq!(results[3]["isNotApplicable"], true);
+
+    // No ClickHouse attached: Unknown, at the page's default line.
+    assert_eq!(results[4]["state"], "unknown");
+    assert_eq!(results[4]["nearLimitPercent"], 80.0);
+
+    // Eleven of the probe's twelve monitors are late.
+    assert_eq!(results[5]["state"], "near-limit", "{body}");
+    assert_eq!(results[5]["probe"]["probeName"], "Probe-EU");
+    assert_eq!(results[5]["probe"]["probeId"], probe_id.to_string());
+    assert_eq!(results[5]["probe"]["monitors"], 12.0);
+    assert_eq!(results[5]["probe"]["late"], 11.0);
+    assert_eq!(results[5]["connectedProbes"], 1);
+    assert_eq!(results[5]["setting"], "probe-capacity");
+
+    // One late of twelve: below the 10% line, but the open notification
+    // holds it near the limit until fewer than 2% are late.
+    sqlx::query(
+        r#"UPDATE "MonitorProbe" SET "nextPingAt" = NOW() + INTERVAL '1 minute'
+            WHERE "_id" IN (SELECT "_id" FROM "MonitorProbe" WHERE "probeId" = $1 AND "nextPingAt" <= NOW() LIMIT 10)"#,
+    )
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    let (_, _, held) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(held["results"][5]["probe"]["late"], 1.0, "{held}");
+    assert_eq!(held["results"][5]["state"], "near-limit", "{held}");
+    Ok(())
+}
+
+/// OneUptime Health > Capacity plan (#14868): `GET /api/admin/health/capacity/plan`
+/// reads the telemetry the metering job counted in `TelemetryUsageBilling`,
+/// the monitors and probes and the capacity checks, and answers the plan in
+/// the keys the page parses (`CapacityPlanUtil.parse`).
+#[tokio::test]
+async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_that_fits(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug") VALUES ($1, NOW(), NOW(), 1, 'Plan Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("plan-{}", &project_id.simple().to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    // Five complete days of 20 GB each, kept 15 days; today's is not counted yet.
+    let today = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|midnight| midnight.and_utc())
+        .ok_or("today's midnight")?;
+    for days_ago in 0..=5_i64 {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling" ("_id", "createdAt", "updatedAt", "version", "projectId", "day", "productType", "retainTelemetryDataForDays", "dataIngestedInGB", "totalCostInUSD", "primaryEntityId")
+               VALUES ($1, $2, NOW(), 1, $3, $4, 'Logs', 15, 20, 0, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(today - ChronoDuration::days(days_ago))
+        .bind(project_id)
+        .bind((today - ChronoDuration::days(days_ago)).format("%Y-%m-%d").to_string())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'plan-k1', 'Probe-EU', 'probe-eu', '18.7.0', true, 'connected', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new("plan-jwt-secret"));
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>);
+    let router = build_admin_router(state);
+    let (_, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let (status, text, plan) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let telemetry = &plan["measured"]["telemetry"];
+    assert_eq!(telemetry["days"], 5, "{plan}");
+    assert_eq!(telemetry["totalGb"], 100.0, "{plan}");
+    assert_eq!(telemetry["perDayGb"], 20.0, "{plan}");
+    assert_eq!(telemetry["busiestDayGb"], 20.0, "{plan}");
+    assert_eq!(telemetry["retentionDays"], 15.0, "{plan}");
+    assert_eq!(plan["measured"]["monitors"], 0, "{plan}");
+    assert_eq!(
+        plan["measured"]["probes"],
+        json!({"total": 1, "connected": 1})
+    );
+    // How this server was installed could not be told: the profile that fits,
+    // and the change for each install.
+    assert_eq!(plan["install"]["kind"], "unknown");
+    assert_eq!(plan["isCurrentKnown"], false);
+    assert_eq!(plan["telemetryProfile"], "medium");
+    assert_eq!(plan["recommended"], "medium");
+    assert_eq!(plan["reason"], "current-unknown");
+    assert_eq!(
+        plan["fits"][0],
+        json!({"resource": "telemetry", "fit": "ok"})
+    );
+    assert_eq!(plan["fits"][1]["resource"], "clickhouse-disk");
+    assert_eq!(plan["disk"]["basis"], "formula");
+    let kinds: Vec<Value> = plan["changes"]
+        .as_array()
+        .ok_or("changes")?
+        .iter()
+        .map(|change| change["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![json!("helm-upgrade"), json!("config-env")],
+        "{plan}"
+    );
+    assert_eq!(plan["changes"][0]["isForEitherInstall"], true);
+    assert!(plan["changes"][0]["code"]
+        .as_str()
+        .is_some_and(|code| code.contains("--set scale=medium")));
+
+    // A Docker Compose server that runs the scale overlay's tiers (#15298):
+    // docker-compose.base.yml and the overlay tell the app how npm start ran
+    // Compose, and the plan finds medium runs, with nothing to change.
+    let compose_env = EnvSource::from_pairs([
+        ("INSTALLED_WITH", "docker-compose"),
+        (
+            "ONEUPTIME_COMPOSE_FILE",
+            "docker-compose.yml:docker-compose.scale.yml",
+        ),
+        (
+            "ONEUPTIME_COMPOSE_PROFILES",
+            "worker,critical-worker,telemetry-writer,pgbouncer",
+        ),
+        ("ONEUPTIME_COMPOSE_PATH_SEPARATOR", ""),
+        ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
+        ("DISABLE_QUEUE_WORKERS", "true"),
+        ("WORKER_QUEUES", "-critical"),
+        ("TELEMETRY_WRITER_URL", "http://telemetry-writer:3002"),
+        ("DATABASE_HOST", "pgbouncer"),
+    ]);
+    let compose_state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_health_settings(ou_admin::HealthSettings::from_env(&compose_env, false));
+    let (status, text, plan) = send(
+        &build_admin_router(compose_state),
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(plan["install"]["kind"], "docker-compose", "{plan}");
+    assert_eq!(
+        plan["install"]["compose"],
+        json!({
+            "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+            "composeProfiles": "worker,critical-worker,telemetry-writer,pgbouncer",
+            "pathSeparator": null,
+            "hasScaleOverlay": true,
+            "tiersHandedWork": ["worker", "critical-worker", "telemetry-writer", "pgbouncer"],
+        })
+    );
+    assert_eq!(plan["isCurrentKnown"], true, "{plan}");
+    assert_eq!(plan["current"], "medium", "{plan}");
+    assert_eq!(plan["recommended"], "medium", "{plan}");
+    assert_eq!(plan["changes"], json!([]), "{plan}");
+    Ok(())
+}
+
+/// The server's settings, as a test hands them to the Network check.
+#[derive(Debug)]
+struct NetworkSettingsOf(ou_admin::network_targets::NetworkCheckSettings);
+
+#[async_trait::async_trait]
+impl ou_admin::network_targets::NetworkSettingsSource for NetworkSettingsOf {
+    async fn read(&self) -> Result<ou_admin::network_targets::NetworkCheckSettings, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The Network check runs on the admin's POST, for the hosts the settings use,
+/// and answers Node's `{ result, page }` (#14868): a host that answers is
+/// reachable with the time it took, one that refuses is a finding of the
+/// Outbound part, titled by the feature it is for. What it found is kept, so
+/// the page's GET reads it back without checking again.
+#[tokio::test]
+async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads_it() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let auth = Arc::new(InMemoryAuthResolver::new("network-jwt-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-network".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    // One host that answers, and one that refuses: a port nothing listens on any more.
+    let open = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let open_port = open.local_addr()?.port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = open.accept().await {
+            drop(socket);
+        }
+    });
+    let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await?
+        .local_addr()?
+        .port();
+    let settings = ou_admin::network_targets::NetworkCheckSettings {
+        update_check_url: Some(format!("http://127.0.0.1:{open_port}/releases")),
+        llm_base_urls: vec![format!("http://127.0.0.1:{closed_port}/v1")],
+        ..ou_admin::network_targets::NetworkCheckSettings::default()
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&cache))
+            .with_network_settings(Arc::new(NetworkSettingsOf(settings))),
+    );
+    let headers = [("authorization", auth_hdr.as_str())];
+
+    let (st, _, checked) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &headers,
+        Some(json!({ "address": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{checked}");
+    let hosts = checked["result"]["hosts"].as_array().ok_or("hosts")?;
+    assert_eq!(hosts.len(), 2, "{checked}");
+    let updates = &hosts[0];
+    assert_eq!(updates["service"], "updates");
+    assert_eq!(updates["host"], "127.0.0.1");
+    assert_eq!(updates["port"], open_port);
+    assert_eq!(updates["isTls"], false);
+    assert_eq!(updates["outcome"], "reachable", "{checked}");
+    assert!(updates["latencyMs"].is_u64(), "{updates}");
+    assert_eq!(updates["addresses"], json!(["127.0.0.1"]));
+    let ai = &hosts[1];
+    assert_eq!(ai["service"], "ai");
+    assert_eq!(ai["outcome"], "refused", "{checked}");
+    assert_eq!(ai["error"], "ECONNREFUSED");
+    // The page, built around it: the Outbound part's finding, in the catalogue's words.
+    let page = &checked["page"];
+    assert_eq!(page["network"], checked["result"]);
+    assert_eq!(page["address"], Value::Null);
+    // HTTP_PROTOCOL is http unless set.
+    assert_eq!(page["publicAddress"], "http://admin.example.test");
+    let outbound = page["findings"]["outbound"].as_array().ok_or("outbound")?;
+    assert_eq!(outbound.len(), 1, "{page}");
+    assert_eq!(
+        outbound[0]["id"],
+        format!("network-unreachable-ai-127.0.0.1-{closed_port}")
+    );
+    assert_eq!(outbound[0]["title"], "LLM provider");
+    assert_eq!(outbound[0]["level"], "warn");
+    assert_eq!(
+        outbound[0]["sentence"],
+        format!("OneUptime could not connect to 127.0.0.1 on port {closed_port}: the connection was refused.")
+    );
+    assert!(page["visitors"]["trustedProxyHops"].is_u64(), "{page}");
+    assert_eq!(page["visitors"]["windowDays"], 30);
+    assert_eq!(page["customDomains"]["total"], 0, "{page}");
+
+    // Kept: the page's GET reads what the check found, never a new one.
+    let (st, _, read) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/network",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(read["result"], checked["result"]);
+    assert_eq!(
+        read["page"]["findings"]["outbound"],
+        page["findings"]["outbound"]
+    );
+    let kept = cache
+        .get(ou_admin::network_check::NETWORK_CHECK_CACHE_KEY)
+        .await?
+        .ok_or("the check was not kept")?;
+    assert!(kept.contains("\"outcome\":\"refused\""), "{kept}");
+    Ok(())
+}
+
+/// The Delivery page reads what every sender counted (#14868, the Node
+/// release's `getDeliveryAnswer`): each channel's last hour and last day,
+/// why messages failed with what each code means and its provider's page, how
+/// many projects a failure reached, every on-call page together and the policy
+/// runs that never started - in the keys `NotificationDeliveryAnswer` has. The
+/// support bundle keeps the same, and each of the last 24 hours. Keys of this
+/// test's own in the Valkey every test shares, taken out after.
+#[tokio::test]
+async fn the_delivery_page_reads_what_every_sender_counted() -> TestResult {
+    use ou_admin::delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
+        NOTIFICATION_DELIVERY_CHANNELS,
+    };
+
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-admin-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let now = Utc::now();
+    let record =
+        |channel, config, is_on_call_page, outcome, reason: &str, project: Option<Uuid>| {
+            LedgerRecord {
+                key: LedgerKey {
+                    channel,
+                    config,
+                    is_on_call_page,
+                    outcome,
+                    reason: reason.to_string(),
+                },
+                project_id: project.map(|id| id.to_string()),
+                at: Some(now),
+            }
+        };
+    let project = Uuid::new_v4();
+    for written in [
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Sent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Sent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Sent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Undelivered,
+            "twilio:30003",
+            Some(project),
+        ),
+        record(
+            DeliveryChannel::Email,
+            DeliveryConfig::Project,
+            false,
+            DeliveryOutcome::Failed,
+            "smtp:535",
+            Some(project),
+        ),
+        record(
+            DeliveryChannel::Email,
+            DeliveryConfig::Server,
+            false,
+            DeliveryOutcome::NotSent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::OnCallPolicy,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::NotStarted,
+            "",
+            Some(project),
+        ),
+    ] {
+        ledger.write(&written).await?;
+    }
+    let auth = Arc::new(InMemoryAuthResolver::new("delivery-jwt-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-delivery".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+            .with_delivery_ledger_prefix(prefix.clone()),
+    );
+    let headers = [("authorization", auth_hdr.as_str())];
+    let (st, _, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/delivery",
+        &headers,
+        None,
+    )
+    .await?;
+    let (bundle_status, _, bundle) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/support-bundle",
+        &headers,
+        None,
+    )
+    .await?;
+    // Every key this test wrote, taken out of the Valkey the tests share.
+    let hour_ms = now.timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+    for hour in [hour_ms - 3_600_000, hour_ms] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in NOTIFICATION_DELIVERY_CHANNELS {
+        for config in DeliveryConfig::ALL {
+            valkey
+                .delete(&ledger.failed_projects_key(channel, config))
+                .await?;
+        }
+    }
+
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    assert_eq!(answer["isChecked"], true, "{answer}");
+    let channels = answer["channels"].as_array().ok_or("channels")?;
+    assert_eq!(channels.len(), 12);
+    let sms = &channels[1];
+    assert_eq!(sms["channel"], "sms");
+    assert_eq!(
+        sms["lastDay"]["counts"],
+        json!({"sent": 3, "failed": 0, "notSent": 0, "delivered": 0, "undelivered": 1, "answered": 0, "notAnswered": 0})
+    );
+    // Of the three handed to Twilio, one never arrived.
+    let success = sms["lastHour"]["successPercent"]
+        .as_f64()
+        .ok_or("successPercent")?;
+    assert!((success - 200.0 / 3.0).abs() < 1e-9, "{success}");
+    assert_eq!(
+        sms["projectsAffected"]["lastDay"],
+        json!({"server": 1, "project": 0})
+    );
+    let email = &channels[0];
+    assert_eq!(email["lastDay"]["counts"]["failed"], 1);
+    assert_eq!(email["lastDay"]["counts"]["notSent"], 1);
+    assert_eq!(
+        email["projectsAffected"]["lastDay"],
+        json!({"server": 0, "project": 1})
+    );
+    let reasons = answer["reasons"].as_array().ok_or("reasons")?;
+    assert_eq!(reasons.len(), 2, "{answer}");
+    let twilio = reasons
+        .iter()
+        .find(|reason| reason["reason"] == "twilio:30003")
+        .ok_or("twilio")?;
+    assert_eq!(twilio["channel"], "sms");
+    assert_eq!(twilio["config"], "server");
+    assert_eq!(twilio["label"], "Twilio 30003");
+    assert_eq!(twilio["meaning"], "The phone is off or out of reach.");
+    assert_eq!(
+        twilio["url"],
+        "https://www.twilio.com/docs/api/errors/30003"
+    );
+    assert_eq!(twilio["lastHour"], 1);
+    let smtp = reasons
+        .iter()
+        .find(|reason| reason["reason"] == "smtp:535")
+        .ok_or("smtp")?;
+    assert_eq!(smtp["config"], "project");
+    assert_eq!(smtp["url"], "/docs/emails/smtp#troubleshooting");
+    assert_eq!(answer["onCallPages"]["lastHour"]["counts"]["sent"], 3);
+    assert_eq!(
+        answer["onCallPages"]["lastHour"]["counts"]["undelivered"],
+        1
+    );
+    assert_eq!(
+        answer["policyRunsNotStarted"],
+        json!({"lastHour": 1, "lastDay": 1})
+    );
+    assert_eq!(
+        answer["emailReputation"],
+        json!({"sent": 0, "bounced": 0, "complained": 0})
+    );
+
+    assert_eq!(bundle_status, StatusCode::OK);
+    let delivery = &bundle["delivery"];
+    assert_eq!(delivery["isChecked"], true, "{delivery}");
+    assert_eq!(delivery["channels"], answer["channels"]);
+    let hours = delivery["hours"].as_array().ok_or("hours")?;
+    assert_eq!(hours.len(), 24);
+    let this_hour = hours.last().ok_or("this hour")?;
+    assert_eq!(
+        this_hour["counts"].as_array().map(Vec::len),
+        Some(5),
+        "{this_hour}"
+    );
+    Ok(())
+}
+
+/// Without Valkey, nothing is said of delivery: the page says the counts could
+/// not be read, never that nothing was sent (`getUncheckedAnswer`).
+#[tokio::test]
+async fn without_valkey_the_delivery_page_is_not_checked() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let auth = Arc::new(InMemoryAuthResolver::new("delivery-unchecked-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-delivery-unchecked".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>),
+    );
+    let (st, _, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/delivery",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(answer["isChecked"], false);
+    assert_eq!(answer["channels"], json!([]));
+    assert_eq!(
+        answer["onCallPages"]["lastDay"]["successPercent"],
+        Value::Null
+    );
     Ok(())
 }

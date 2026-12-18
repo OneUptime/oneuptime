@@ -1,13 +1,20 @@
 //! `GET /ai-agent-task-pull-request/outcome-stats` (`AIAgentTaskPullRequestService
 //! .getOutcomeStats`): how the pull requests AI opened fared - merged or closed, green in CI,
 //! and what production showed after each check - counting only those the caller may read.
+//!
+//! And `POST /ai-agent-task-pull-request/revert-pull-request`, which reverts a merged fix
+//! production showed made things worse ([`super::revert`]), and `/retry-regressed-fix`, which
+//! fixes it again in a second round told what the first changed and what production showed
+//! ([`super::round_two`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DbError, InteractionProps, ParamBinder, SqlParam};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -17,7 +24,130 @@ use super::access::table;
 use super::filter::{carried_records_sql, readable_runs_sql};
 use super::present::PRODUCTION_CHECKS;
 use super::reads::fetch;
-use super::{answer, caller, CodeTaskApiState};
+use super::revert::create_revert_pull_request;
+use super::round_two::trigger_manual_round_two_fix;
+use super::{
+    answer, body_of, caller, is_uuid, next_err, CodeTaskApiState, AUTHENTICATION_REQUIRED_MESSAGE,
+};
+
+/// `CommonAPI.assertAuthenticatedUser`'s refusal of a caller who is not a person.
+const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
+
+/// `CommonAPI.assertTenantScoped`'s refusal of a request with no project.
+const TENANT_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
+
+/// `AIAgentTaskPullRequestAPI.readPullRequestId`'s refusal.
+const PULL_REQUEST_ID_REQUIRED_MESSAGE: &str = "A valid pullRequestId is required.";
+
+/// What a follow-up of a merged fix is asked by and for.
+struct FollowUp {
+    project_id: Uuid,
+    user_id: Uuid,
+    pull_request_id: Uuid,
+}
+
+/// Node's checks of a follow-up (`assertAuthenticatedUser`, `assertTenantScoped`,
+/// `readPullRequestId`): a person, in a project, naming a pull request.
+fn follow_up_of(props: &InteractionProps, body: &Map<String, Value>) -> Result<FollowUp, DbError> {
+    if props.is_anonymous() {
+        return Err(DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|user| Uuid::parse_str(user.trim()).ok())
+        .ok_or_else(|| DbError::NotAuthorized(NOT_A_USER_MESSAGE.to_string()))?;
+    let project_id = props
+        .normalized_tenant_id()
+        .and_then(|tenant| Uuid::parse_str(&tenant).ok())
+        .ok_or_else(|| DbError::BadData(TENANT_REQUIRED_MESSAGE.to_string()))?;
+    let pull_request_id = body
+        .get("pullRequestId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| is_uuid(id))
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| DbError::BadData(PULL_REQUEST_ID_REQUIRED_MESSAGE.to_string()))?;
+    Ok(FollowUp {
+        project_id,
+        user_id,
+        pull_request_id,
+    })
+}
+
+/// `POST /ai-agent-task-pull-request/revert-pull-request` (`GitRevertPullRequest
+/// .createRevertPullRequest`): the revert of a merged fix that regressed, made or found made.
+pub(crate) async fn revert_pull_request(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let body = body_of(&raw);
+    let props = match caller(&state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result = async {
+        let asked = follow_up_of(&props, &body)?;
+        let reverted = create_revert_pull_request(
+            &state,
+            &props,
+            asked.project_id,
+            asked.user_id,
+            asked.pull_request_id,
+        )
+        .await?;
+        Ok(reverted.to_json())
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /ai-agent-task-pull-request/retry-regressed-fix` (`FixRegressionFollowUp
+/// .triggerManualRound2Fix`): the second round of a merged fix that regressed, started or found
+/// started - `{ runId, alreadyExisted }`.
+pub(crate) async fn retry_regressed_fix(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let body = body_of(&raw);
+    let props = match caller(&state, headers, HashMap::new(), &body).await {
+        Ok(props) => props,
+        Err(refusal) => return refusal,
+    };
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return next_err(&error, &props);
+    }
+    let result = async {
+        let asked = follow_up_of(&props, &body)?;
+        let started = trigger_manual_round_two_fix(
+            &state,
+            &props,
+            asked.project_id,
+            asked.user_id,
+            asked.pull_request_id,
+        )
+        .await?;
+        Ok(started.to_json())
+    }
+    .await;
+    answer(result, &props)
+}
 
 /// The production statuses a check decides (`DECIDED_STATUSES`), in the order counted.
 const DECIDED_STATUSES: [&str; 3] = ["Verified", "Regressed", "Unverifiable"];

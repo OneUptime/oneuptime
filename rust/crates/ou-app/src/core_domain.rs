@@ -32,7 +32,6 @@ use crate::enterprise;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
-use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
 /// read their environment ([`CoreDomainConfig::for_server`]), with the
@@ -201,17 +200,19 @@ where
     core.mail = Some(mail);
     // Which Enterprise features work now (Node's `isFeatureActive`): by the
     // license once the Enterprise module hands it over; none without one.
-    if edition.is_enterprise() {
-        core.enterprise_features = Arc::new(LicensedFeatures::new(
-            crate::billing_enabled(env),
-            database.licensing(),
-        ));
-    }
+    core.enterprise_features = crate::licensing::server_features(
+        edition.is_enterprise(),
+        crate::billing_enabled(env),
+        database.licensing(),
+    );
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =
         server_alert_tests(app, env, datastores, database, edition, cache_backend);
     core.billing_provider = billing_provider;
+    // A marketplace-billed project's plan change is told to the Enterprise Edition's
+    // marketplace billing, as Node's `ProjectService` told `getProjectBillingHooks`.
+    core.project_billing_hooks = enterprise::project_billing_hooks(edition.module());
     // The routes that end a membership build the person's permissions again through the
     // relay the membership's own hooks use, filled with the server's resolver.
     core.permissions = database.permissions();
@@ -243,6 +244,11 @@ fn server_alert_tests(
             .with_env(env.clone())
             .with_billing_enabled(crate::billing_enabled(env))
             .with_enterprise_edition(edition.is_enterprise())
+            .with_enterprise_features(crate::licensing::server_features(
+                edition.is_enterprise(),
+                crate::billing_enabled(env),
+                database.licensing(),
+            ))
             .with_mail_service(mail_service)
             .with_trial_gate(database.trial_gate());
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))

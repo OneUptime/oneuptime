@@ -2,10 +2,15 @@
 //! - Production `HttpMarketplacePurchaseResolver` for AWS (`ResolveCustomer` + SigV4),
 //!   Azure (SaaS Fulfillment `resolve`), and GCP (RS256 signup JWT + Procurement API)
 //! - Real Azure AD & GCP Pub/Sub OIDC RS256 JWT verification via runtime-generated RSA JWKS
-//! - Pub/Sub base64 envelope decoding and full Azure/GCP/AWS lifecycle webhooks + replay protection
+//! - Pub/Sub base64 envelope decoding, and Azure/GCP webhooks acted on as the marketplace has
+//!   the purchase
 //! - Atomic single-claim-per-purchase, claim token/cookie clearing, existing project selection,
 //!   and new project creation in `complete_claim_target` / `POST /marketplace/purchase/complete`.
 
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
+#[path = "support/google_service_account.rs"]
+mod google_service_account;
 #[path = "support/identity.rs"]
 mod identity;
 
@@ -15,23 +20,34 @@ use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderMap, Request, StatusCode};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
+use fake_marketplace::FakeMarketplace;
+use google_service_account::service_account_key;
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
 use ou_config::EnvSource;
+use ou_ee::cloud_marketplace_adapters::{
+    AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
+    GoogleCloudMarketplaceAdapter, MarketplacePurchaseFacts, PurchaseStatus,
+};
+use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_pg_cloud_marketplace_api_router,
-    parse_gcp_pubsub_event, CloudMarketplaceKind, CloudMarketplaceState, CompleteClaimError,
+    CloudMarketplaceKind, CloudMarketplaceState, CompleteClaimError,
     HttpMarketplacePurchaseResolver, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
     OidcJwtVerifier, OidcVerifyError, PgCloudMarketplaceState, PgMarketplaceStore,
-    ResolvedMarketplacePurchase, SelfHostedUsageStore, AWS_EVENTS_SECRET_HEADER,
-    AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,
+    ResolvedMarketplacePurchase, SelfHostedUsageStore, AZURE_MARKETPLACE_API_RESOURCE_ID,
+    MARKETPLACE_CLAIM_COOKIE,
 };
-use ou_ee::pg_marketplace::ClaimProjectTarget;
+use ou_ee::marketplace_api::{
+    marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
+    GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
+};
+use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -170,8 +186,80 @@ impl MarketplacePurchaseResolver for StaticResolver {
         _marketplace: CloudMarketplaceKind,
         _token: &str,
     ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
-        Ok(ResolvedMarketplacePurchase::new(self.0.clone()))
+        Ok(with_agreement(&self.0))
     }
+}
+
+/// An AWS purchase as AWS resolves it: its license, read back by its agreement.
+fn with_agreement(license: &str) -> ResolvedMarketplacePurchase {
+    ResolvedMarketplacePurchase {
+        external_subscription_id: license.to_string(),
+        facts: MarketplacePurchaseFacts {
+            external_entitlement_id: Some(format!("agmt-{license}")),
+            ..MarketplacePurchaseFacts::default()
+        },
+        status: None,
+    }
+}
+
+/// The marketplaces of a server selling through AWS Marketplace, played by `aws`: a purchase is
+/// set up while it answers that the agreement is active (`active_agreement`).
+async fn aws_marketplace(aws: &FakeMarketplace) -> TestResult<Arc<CloudMarketplaceAdapters>> {
+    Ok(Arc::new(CloudMarketplaceAdapters {
+        aws: Some(AwsMarketplaceAdapter::new(
+            AwsSellerApi::new(
+                marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT),
+                "AKIAOUSELLER",
+                "seller-secret",
+            )
+            .with_origin(aws.serve().await?),
+        )),
+        ..CloudMarketplaceAdapters::default()
+    }))
+}
+
+/// The marketplaces of a server selling through AWS Marketplace, Microsoft Marketplace and
+/// Google Cloud Marketplace, played by the fakes: Microsoft's API is `microsoft`, its tokens
+/// come from `entra`, Google's token endpoint and Procurement API are `google`.
+async fn all_marketplaces(
+    aws: &FakeMarketplace,
+    microsoft: &FakeMarketplace,
+    entra: &FakeMarketplace,
+    google: &FakeMarketplace,
+) -> TestResult<Arc<CloudMarketplaceAdapters>> {
+    let http = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
+    let key = service_account_key(
+        &RsaKeyPair::generate(KeySize::Rsa2048)?,
+        "marketplace@oneuptime-marketplace.iam.gserviceaccount.com",
+    )?;
+    let google_origin = google.serve().await?;
+    let service = "oneuptime-cloud.endpoints.oneuptime-marketplace.cloud.goog";
+    let mut adapters = Arc::into_inner(aws_marketplace(aws).await?).ok_or("the adapters")?;
+    adapters.azure = Some(AzureMarketplaceAdapter::new(
+        AzureSaasApi::new(http.clone(), "az-tenant-1", "az-client-1", "az-secret-1")
+            .with_origins(&microsoft.serve().await?, &entra.serve().await?),
+    ));
+    adapters.google_cloud = Some(GoogleCloudMarketplaceAdapter::new(
+        GoogleCloudMarketplaceApi::new(
+            http,
+            "oneuptime-provider",
+            GoogleServiceAccountKey::parse(&key).ok_or("a key")?,
+            Some(service.to_string()),
+        )
+        .with_endpoints(GoogleCloudEndpoints {
+            token_url: format!("{google_origin}/token"),
+            procurement_base_url: format!("{google_origin}/procurement/v1"),
+            service_control_base_url: format!("{google_origin}/control/v1"),
+        }),
+        service,
+        format!("{service}/usage_units"),
+    ));
+    Ok(Arc::new(adapters))
+}
+
+/// AWS's answer to the next agreement read: active.
+fn active_agreement(aws: &FakeMarketplace) {
+    aws.answer_json(200, json!({ "agreementId": "agmt", "status": "ACTIVE" }));
 }
 
 #[tokio::test]
@@ -286,7 +374,28 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                 {
-                    "az-ok" => (StatusCode::OK, Json(json!({ "id": "az-sub-1" }))),
+                    // Microsoft's answer: the subscription's ID, offer, plan and quantity
+                    // at the top, and the full subscription inside.
+                    "az-ok" => (StatusCode::OK, Json(json!({
+                        "id": "az-sub-1",
+                        "subscriptionName": "Contoso's OneUptime",
+                        "offerId": "oneuptime-cloud",
+                        "planId": "pay-as-you-go",
+                        "quantity": 3,
+                        "subscription": {
+                            "id": "az-sub-1",
+                            "name": "Contoso's OneUptime",
+                            "offerId": "oneuptime-cloud",
+                            "planId": "pay-as-you-go",
+                            "saasSubscriptionStatus": " PendingFulfillmentStart ",
+                            "beneficiary": { "emailId": "it@contoso.test", "tenantId": "tenant-contoso" },
+                            "purchaser": { "emailId": "buyer@contoso.test", "tenantId": "tenant-buyer" },
+                            "isFreeTrial": true,
+                            "isTest": false,
+                            "term": { "startDate": "2026-12-01", "endDate": "2027-12-01", "termUnit": "P1Y" },
+                            "autoRenew": true,
+                        },
+                    }))),
                     "az-nested" => (StatusCode::OK, Json(json!({ "subscription": { "id": "az-sub-2" } }))),
                     "az-expired" => (StatusCode::BAD_REQUEST, Json(json!({ "message": "expired" }))),
                     "az-500" => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))),
@@ -590,8 +699,11 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         ResolvedMarketplacePurchase {
             external_subscription_id: "arn:aws:license-manager::111122223333:license:l-abc"
                 .to_string(),
-            external_customer_id: Some("111122223333".to_string()),
-            external_entitlement_id: None,
+            facts: MarketplacePurchaseFacts {
+                external_customer_id: Some("111122223333".to_string()),
+                ..MarketplacePurchaseFacts::default()
+            },
+            status: None,
         }
     );
     assert_eq!(
@@ -602,8 +714,12 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         ResolvedMarketplacePurchase {
             external_subscription_id: "arn:aws:license-manager::111122223333:license:l-agmt"
                 .to_string(),
-            external_customer_id: Some("111122223333".to_string()),
-            external_entitlement_id: Some("agmt-123".to_string()),
+            facts: MarketplacePurchaseFacts {
+                external_customer_id: Some("111122223333".to_string()),
+                external_entitlement_id: Some("agmt-123".to_string()),
+                ..MarketplacePurchaseFacts::default()
+            },
+            status: None,
         }
     );
     assert_eq!(
@@ -637,23 +753,43 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         Err(MarketplaceTokenRefusal::Failed)
     );
 
-    // Azure resolve cases.
+    // Azure resolve cases: the subscription is recorded as Microsoft has it - its status,
+    // and its plan, offer, quantity, tenant, purchaser and trial (`resolveLandingToken`).
+    let az = resolver
+        .resolve(CloudMarketplaceKind::Azure, "az-ok")
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(az.external_subscription_id, "az-sub-1");
+    assert_eq!(az.status, Some(PurchaseStatus::Pending));
     assert_eq!(
-        resolver
-            .resolve(CloudMarketplaceKind::Azure, "az-ok")
-            .await
-            .map_err(|e| format!("{e:?}"))?
-            .external_subscription_id,
-        "az-sub-1"
+        (
+            az.facts.external_customer_id.as_deref(),
+            az.facts.external_offer_id.as_deref(),
+            az.facts.external_plan_id.as_deref(),
+            az.facts.quantity,
+            az.facts.purchaser_email.as_deref(),
+            az.facts.is_free_trial,
+            az.facts.external_state.as_deref(),
+        ),
+        (
+            Some("tenant-contoso"),
+            Some("oneuptime-cloud"),
+            Some("pay-as-you-go"),
+            Some(3),
+            Some("buyer@contoso.test"),
+            Some(true),
+            Some("PendingFulfillmentStart"),
+        )
     );
-    assert_eq!(
-        resolver
-            .resolve(CloudMarketplaceKind::Azure, "az-nested")
-            .await
-            .map_err(|e| format!("{e:?}"))?
-            .external_subscription_id,
-        "az-sub-2"
-    );
+    let details = az.facts.details.ok_or("the subscription's details")?;
+    assert_eq!(details["name"], json!("Contoso's OneUptime"));
+    assert_eq!(details["termEndDate"], json!("2027-12-01"));
+    let nested = resolver
+        .resolve(CloudMarketplaceKind::Azure, "az-nested")
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(nested.external_subscription_id, "az-sub-2");
+    assert_eq!(nested.status, None);
     assert_eq!(
         resolver
             .resolve(CloudMarketplaceKind::Azure, "az-expired")
@@ -878,11 +1014,6 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         Err(MarketplaceTokenRefusal::Failed)
     );
 
-    // parse_gcp_pubsub_event defaults missing eventType to ENTITLEMENT_ACTIVE.
-    let default_ev = parse_gcp_pubsub_event(&json!({ "entitlement": { "id": "e1" } }))
-        .ok_or("expected default gcp event")?;
-    assert_eq!(default_ev.event_type, "ENTITLEMENT_ACTIVE");
-
     Ok(())
 }
 
@@ -935,11 +1066,30 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     let p_a_str = ids.known_project(&project_a.to_string());
     ids.grant(&buyer_id.to_string(), p_a_str, &["ProjectOwner"])?;
     let buyer = ids.session_of(&buyer_id.to_string(), false)?;
+    // The buyer is a member of project A, through one of its teams.
+    let team_a = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Owners', 'owners-a')"#)
+        .bind(team_a)
+        .bind(project_a)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "teamId", "projectId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
+        .bind(Uuid::new_v4())
+        .bind(team_a)
+        .bind(project_a)
+        .bind(buyer_id)
+        .execute(&pool)
+        .await?;
 
     let env = EnvSource::from_pairs([
         ("BILLING_ENABLED", "true"),
         ("HOST", "oneuptime.test"),
         ("HTTP_PROTOCOL", "https"),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,growth,growth_y,22,220,2,0",
+        ),
+        ("SUBSCRIPTION_PLAN_SCALE", "Scale,scale,scale_y,49,490,3,0"),
         ("AWS_MARKETPLACE_EVENTS_SECRET", "aws-wh-sec"),
         ("AZURE_MARKETPLACE_TENANT_ID", "az-tenant-1"),
         ("AZURE_MARKETPLACE_CLIENT_ID", "az-client-1"),
@@ -955,8 +1105,13 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         ("GOOGLE_CLOUD_MARKETPLACE_OIDC_JWKS_URL", &jwks_url),
         ("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID", "oneuptime-provider"),
     ]);
+    let aws = FakeMarketplace::default();
+    let microsoft = FakeMarketplace::default();
+    let entra = FakeMarketplace::default();
+    let google = FakeMarketplace::default();
     let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state.purchase_resolver = Arc::new(StaticResolver("aws-purchase-atomic-1".to_string()));
+    state.adapters = all_marketplaces(&aws, &microsoft, &entra, &google).await?;
     let state = Arc::new(state);
     let app = build_pg_cloud_marketplace_api_router(Arc::clone(&state), ids.auth());
 
@@ -1065,6 +1220,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     );
 
     // Valid first claim linking existing project_a -> 200 OK, clears Set-Cookie & claimTokenHash!
+    active_agreement(&aws);
     let (st, comp_hdrs, comp_body) = send(
         &app,
         "POST",
@@ -1076,8 +1232,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         Some("application/json"),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(comp_body["completed"], json!(true));
+    assert_eq!(st, StatusCode::OK, "{comp_body}");
     assert_eq!(comp_body["projectId"], json!(project_a.to_string()));
     assert!(comp_hdrs
         .get(header::SET_COOKIE)
@@ -1098,13 +1253,15 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         .0,
         StatusCode::FORBIDDEN
     );
-    // Even if a raced claim token existed for the same subscription, atomic WHERE linkedAt IS NULL refuses with 409!
+    // A new claim token for the same purchase, set up already: the same project again, asking
+    // AWS nothing and linking nothing else.
     let raced_tok = store
         .record_claim(
             CloudMarketplaceKind::Aws,
             &ResolvedMarketplacePurchase::new("aws-purchase-atomic-1"),
         )
         .await?;
+    let asked = aws.seen().len();
     let raced_cookie: Header = (
         "cookie",
         Box::leak(format!("{MARKETPLACE_CLAIM_COOKIE}={raced_tok}").into_boxed_str()),
@@ -1120,18 +1277,15 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         Some("application/json"),
     )
     .await?;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(conflict["error"]
-        .as_str()
-        .is_some_and(|e| e.contains("already been claimed")));
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(conflict["projectId"], json!(project_a.to_string()));
+    assert_eq!(aws.seen().len(), asked);
 
     // Claiming a new purchase by creating a new project (`newProject` and `projectName`).
     let tok_new = store
-        .record_claim(
-            CloudMarketplaceKind::Azure,
-            &ResolvedMarketplacePurchase::new("az-sub-new-proj"),
-        )
+        .record_claim(CloudMarketplaceKind::Aws, &with_agreement("aws-new-proj"))
         .await?;
+    active_agreement(&aws);
     let cookie_new: Header = (
         "cookie",
         Box::leak(format!("{MARKETPLACE_CLAIM_COOKIE}={tok_new}").into_boxed_str()),
@@ -1157,19 +1311,26 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(owner_rows, 1);
+    // The Microsoft purchase the webhooks below change, billing the new project.
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceSubscription" (_id, version, marketplace, "externalSubscriptionId", status, "projectId", "linkedAt")
+           VALUES ($1, 1, 'Azure', 'az-sub-new-proj', 'Active', $2, NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(created_pid)
+    .execute(&pool)
+    .await?;
 
     // Also test empty JSON object `{}` fallback to session project + `projectName` shorthand.
     let tok_pn = store
-        .record_claim(
-            CloudMarketplaceKind::GoogleCloud,
-            &ResolvedMarketplacePurchase::new("gcp-acct-new-proj"),
-        )
+        .record_claim(CloudMarketplaceKind::Aws, &with_agreement("aws-shorthand"))
         .await?;
+    active_agreement(&aws);
     let cookie_pn: Header = (
         "cookie",
         Box::leak(format!("{MARKETPLACE_CLAIM_COOKIE}={tok_pn}").into_boxed_str()),
     );
-    let (st, _, _) = send(
+    let (st, _, shorthand) = send(
         &app,
         "POST",
         "/marketplace/purchase/complete",
@@ -1180,7 +1341,16 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         Some("application/json"),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{shorthand}");
+    // The Google Cloud purchase the events below end, billing the shorthand project.
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceSubscription" (_id, version, marketplace, "externalSubscriptionId", status, "projectId", "linkedAt")
+           VALUES ($1, 1, 'GoogleCloud', 'gcp-acct-new-proj', 'Active', $2::uuid, NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(shorthand["projectId"].as_str().ok_or("the shorthand project")?)
+    .execute(&pool)
+    .await?;
 
     // Verify CompleteClaimError Display impl.
     assert!(CompleteClaimError::AlreadyClaimed
@@ -1259,38 +1429,55 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
             StatusCode::UNAUTHORIZED
         );
     }
-    // ChangePlan, ChangeQuantity, Suspend, Reinstate, Unsubscribe + Replay!
-    assert_eq!(
-        send(&app, "POST", "/marketplace/azure/webhook", &[az_auth_ok], Some(serde_json::to_vec(&json!({"id":"az-op-plan","subscriptionId":"az-sub-new-proj","action":"ChangePlan","planId":"enterprise-plan"}))?), Some("application/json")).await?.0,
-        StatusCode::OK
+    // A signed call is acted on as Microsoft has it: the operation and the subscription are
+    // read back, whatever the call says.
+    entra.answer_json(
+        200,
+        json!({ "access_token": "entra-token", "expires_in": 3599 }),
     );
-    assert_eq!(
-        send(&app, "POST", "/marketplace/azure/webhook", &[az_auth_ok], Some(serde_json::to_vec(&json!({"id":"az-op-qty","subscriptionId":"az-sub-new-proj","action":"ChangeQuantity","quantity":25}))?), Some("application/json")).await?.0,
-        StatusCode::OK
+    microsoft.answer_json(
+        200,
+        json!({ "id": "az-op-susp", "action": "Suspend", "status": "Succeeded" }),
     );
-    assert_eq!(
-        send(
-            &app,
-            "POST",
-            "/marketplace/azure/webhook",
-            &[az_auth_ok],
-            Some(serde_json::to_vec(
-                &json!({"id":"az-op-susp","subscriptionId":"az-sub-new-proj","action":"Suspend"})
-            )?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
+    microsoft.answer_json(
+        200,
+        json!({ "id": "az-sub-new-proj", "planId": "pay-as-you-go", "saasSubscriptionStatus": "Suspended" }),
     );
-    let (az_plan, az_qty, az_status): (Option<String>, Option<i32>, String) = sqlx::query_as(
-        r#"SELECT "externalPlanId", quantity, status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'az-sub-new-proj'"#,
+    let (st, _, received) = send(
+        &app,
+        "POST",
+        "/marketplace/azure/webhook",
+        &[az_auth_ok],
+        Some(serde_json::to_vec(
+            &json!({"id":"az-op-susp","subscriptionId":"az-sub-new-proj","action":"Suspend","planId":"not-read"}),
+        )?),
+        Some("application/json"),
+    )
+    .await?;
+    assert_eq!(
+        (st, received),
+        (StatusCode::OK, json!({ "received": true }))
+    );
+    let read: Vec<String> = microsoft
+        .seen()
+        .iter()
+        .map(|seen| seen.uri.clone())
+        .collect();
+    assert_eq!(
+        read,
+        [
+            "/api/saas/subscriptions/az-sub-new-proj/operations/az-op-susp?api-version=2018-08-31",
+            "/api/saas/subscriptions/az-sub-new-proj?api-version=2018-08-31",
+        ]
+    );
+    let (az_plan, az_status): (Option<String>, String) = sqlx::query_as(
+        r#"SELECT "externalPlanId", status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'az-sub-new-proj'"#,
     )
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        (az_plan.as_deref(), az_qty, az_status.as_str()),
-        (Some("enterprise-plan"), Some(25), "Suspended")
+        (az_plan.as_deref(), az_status.as_str()),
+        (Some("pay-as-you-go"), "Suspended")
     );
     let proj_st: Option<String> = sqlx::query_scalar(
         r#"SELECT "paymentProviderSubscriptionStatus" FROM "Project" WHERE _id = $1"#,
@@ -1299,7 +1486,17 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(proj_st.as_deref(), Some("unpaid"));
-    // Reinstate then Replay `az-op-susp` -> replay returns replayed=true and MUST NOT re-suspend!
+    // A reinstatement Microsoft waits on is accepted, which is what reinstates it.
+    microsoft.clear();
+    microsoft.answer_json(
+        200,
+        json!({ "id": "az-op-rein", "action": "Reinstate", "status": "InProgress" }),
+    );
+    microsoft.answer_json(200, json!({}));
+    microsoft.answer_json(
+        200,
+        json!({ "id": "az-sub-new-proj", "planId": "pay-as-you-go", "saasSubscriptionStatus": "Suspended" }),
+    );
     assert_eq!(
         send(
             &app,
@@ -1315,21 +1512,15 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         .0,
         StatusCode::OK
     );
-    let (st, _, rep) = send(
-        &app,
-        "POST",
-        "/marketplace/azure/webhook",
-        &[az_auth_ok],
-        Some(serde_json::to_vec(
-            &json!({"id":"az-op-susp","subscriptionId":"az-sub-new-proj","action":"Suspend"}),
-        )?),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(rep["replayed"], json!(true));
-    let still_active: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'az-sub-new-proj'"#).fetch_one(&pool).await?;
-    assert_eq!(still_active, "Active");
+    let accepted = microsoft.seen();
+    assert_eq!(
+        accepted
+            .get(1)
+            .map(|seen| (seen.method.as_str(), seen.json())),
+        Some(("PATCH", json!({ "status": "Success" })))
+    );
+    let reinstated: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'az-sub-new-proj'"#).fetch_one(&pool).await?;
+    assert_eq!(reinstated, "Active");
 
     // ---- 3. GCP Pub/Sub OIDC RS256 Webhook + Base64 Envelope Decoding + Replay Protection ----
     let gcp_jwt_ok = signer.sign_jwt(
@@ -1411,56 +1602,22 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         .0,
         StatusCode::NO_CONTENT
     );
-    // Different providerId -> acknowledged & ignored!
+    // Another provider's event is acknowledged and left alone: Google is asked nothing.
     assert_eq!(
         send(&app, "POST", "/marketplace/google-cloud/events", &[gcp_auth_ok], Some(serde_json::to_vec(&pubsub_msg(&json!({"eventId":"gcp-ev-other","eventType":"ACCOUNT_DELETED","providerId":"other-provider","account":{"id":"gcp-acct-new-proj"}}), "m0"))?), Some("application/json")).await?.0,
         StatusCode::OK
     );
-    // Plan change via Pub/Sub envelope -> updates externalPlanId & externalEntitlementId!
-    assert_eq!(
-        send(&app, "POST", "/marketplace/google-cloud/events", &[gcp_auth_ok], Some(serde_json::to_vec(&pubsub_msg(&json!({"eventType":"ENTITLEMENT_PLAN_CHANGED","providerId":"oneuptime-provider","account":{"id":"gcp-acct-new-proj"},"entitlement":{"id":"gcp-ent-1","newPendingPlan":"scale-gcp"}}), "m1"))?), Some("application/json")).await?.0,
-        StatusCode::OK
-    );
-    // Account deletion via Pub/Sub envelope -> cancels subscription!
+    assert!(google.seen().is_empty());
+    // The account deleted -> the purchase it pays for is cancelled, and so is its project.
     assert_eq!(
         send(&app, "POST", "/marketplace/google-cloud/events", &[gcp_auth_ok], Some(serde_json::to_vec(&pubsub_msg(&json!({"eventId":"gcp-ev-del","eventType":"ACCOUNT_DELETED","providerId":"oneuptime-provider","account":{"id":"gcp-acct-new-proj"}}), "m2"))?), Some("application/json")).await?.0,
         StatusCode::OK
     );
-    let gcp_st: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'gcp-acct-new-proj'"#).fetch_one(&pool).await?;
-    assert_eq!(gcp_st, "Cancelled");
-    // Replay `gcp-ev-del` -> 200 { received: true, replayed: true }!
-    let (st, _, gcp_rep) = send(&app, "POST", "/marketplace/google-cloud/events", &[gcp_auth_ok], Some(serde_json::to_vec(&pubsub_msg(&json!({"eventId":"gcp-ev-del","eventType":"ACCOUNT_DELETED","providerId":"oneuptime-provider","account":{"id":"gcp-acct-new-proj"}}), "m2"))?), Some("application/json")).await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(gcp_rep["replayed"], json!(true));
-
-    // ---- 4. AWS Events Replay Protection ----
-    let aws_ev = serde_json::to_vec(
-        &json!({"eventId":"aws-ev-1","licenseArn":"aws-purchase-atomic-1","action":"subscribe-success"}),
-    )?;
+    let (gcp_st, gcp_state): (String, Option<String>) = sqlx::query_as(r#"SELECT status, "externalState" FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'gcp-acct-new-proj'"#).fetch_one(&pool).await?;
     assert_eq!(
-        send(
-            &app,
-            "POST",
-            "/marketplace/aws/events",
-            &[(AWS_EVENTS_SECRET_HEADER, "aws-wh-sec")],
-            Some(aws_ev.clone()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
+        (gcp_st.as_str(), gcp_state.as_deref()),
+        ("Cancelled", Some("ACCOUNT_DELETED"))
     );
-    let (st, _, aws_rep) = send(
-        &app,
-        "POST",
-        "/marketplace/aws/events",
-        &[(AWS_EVENTS_SECRET_HEADER, "aws-wh-sec")],
-        Some(aws_ev),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(aws_rep["replayed"], json!(true));
 
     // Azure webhook default JWKS URL path (malformed JWT rejected before any network call).
     let az_default_state = Arc::new(PgCloudMarketplaceState::from_env(
@@ -1469,6 +1626,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
             ("BILLING_ENABLED", "true"),
             ("AZURE_MARKETPLACE_TENANT_ID", "az-default-tenant"),
             ("AZURE_MARKETPLACE_CLIENT_ID", "az-default-client"),
+            ("AZURE_MARKETPLACE_CLIENT_SECRET", "az-default-secret"),
         ]),
     ));
     let az_default_app = build_pg_cloud_marketplace_api_router(az_default_state, ids.auth());
@@ -1624,12 +1782,11 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
 }
 
 #[tokio::test]
-async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
+async fn pg_marketplace_adapters_lifecycle() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
     let store = PgMarketplaceStore::new(pool.clone());
-    let now = Utc::now();
 
     // 1. Seed users & projects (one eligible, one already marketplace-linked).
     let ids = Identities::new();
@@ -1685,8 +1842,7 @@ async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
         .await?;
     }
 
-    // 2. Cover update_subscription_status, unlink_project_subscription, and
-    //    update_project_plan_on_marketplace.
+    // 2. Cover unlink_project_subscription and update_project_plan_on_marketplace.
     let sub_aws_linked = Uuid::new_v4();
     let sub_vercel = Uuid::new_v4();
     sqlx::query(
@@ -1702,16 +1858,6 @@ async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
     .bind(proj_linked)
     .execute(&pool)
     .await?;
-
-    let updated = store
-        .update_subscription_status(
-            CloudMarketplaceKind::Vercel,
-            "v-sub-status",
-            "Suspended",
-            Some("invoice-overdue"),
-        )
-        .await?;
-    assert_eq!(updated, 1);
 
     let plan_rows = store
         .update_project_plan_on_marketplace(proj_linked, "enterprise")
@@ -1730,93 +1876,14 @@ async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
     .await?;
     assert!(SelfHostedUsageStore::load(&store).await.is_err());
 
-    // 5. Mock Axum server for Azure OIDC JWKS, Azure OAuth token, Azure SaaS Fulfillment PATCH.
-    let rsa = EphemeralRsaSigner::generate()?;
-    let jwks = rsa.jwks_json("k-cov");
-    let jwks_for_az = jwks;
-    let mock_srv = Router::new()
-        .route(
-            "/jwks",
-            get(move || {
-                let body = jwks_for_az.clone();
-                async move { (StatusCode::OK, Json(body)) }
-            }),
-        )
-        .route(
-            "/oauth/token",
-            post(|| async { (StatusCode::OK, Json(json!({ "access_token": "az-tok" }))) }),
-        )
-        .route(
-            "/saas/subscriptions/az-sub-confirm/operations/op-ok",
-            patch(|| async { StatusCode::OK }),
-        )
-        .route(
-            "/saas/subscriptions/az-sub-confirm/operations/op-fail",
-            patch(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        );
-    let mock_base = spawn_router(mock_srv).await?;
-
     let env = EnvSource::from_pairs([
         ("BILLING_ENABLED", "true"),
         ("HOST", "oneuptime.test"),
         ("HTTP_PROTOCOL", "https"),
-        ("AZURE_MARKETPLACE_TENANT_ID", "tenant-cov"),
-        ("AZURE_MARKETPLACE_CLIENT_ID", "client-cov"),
-        ("AZURE_MARKETPLACE_CLIENT_SECRET", "secret-cov"),
     ]);
     let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
-    state.azure_jwks_url = Some(format!("{mock_base}/jwks"));
-    state.azure_token_url = Some(format!("{mock_base}/oauth/token"));
-    state.azure_api_base_url = mock_base.clone();
     state.purchase_resolver = Arc::new(StaticResolver("aws-details-cov".to_string()));
     let app = build_pg_cloud_marketplace_api_router(Arc::new(state), ids.auth());
-
-    // 6. Azure webhook operation confirmation: both 200 OK (ChangePlan) and 500 error (ChangeQuantity).
-    let exp = (now + ChronoDuration::minutes(10)).timestamp();
-    let az_jwt = rsa.sign_jwt(
-        "k-cov",
-        &json!({
-            "iss": "https://login.microsoftonline.com/tenant-cov/v2.0",
-            "aud": "client-cov",
-            "tid": "tenant-cov",
-            "appid": AZURE_MARKETPLACE_API_RESOURCE_ID,
-            "exp": exp,
-        }),
-    )?;
-    let az_auth_val = format!("Bearer {az_jwt}");
-    let az_auth = ("authorization", az_auth_val.as_str());
-    let (st, _, body) = send(
-        &app,
-        "POST",
-        "/marketplace/azure/webhook",
-        &[az_auth],
-        Some(serde_json::to_vec(&json!({
-            "id": "op-ok",
-            "subscriptionId": "az-sub-confirm",
-            "action": "ChangePlan",
-            "planId": "enterprise"
-        }))?),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["received"], json!(true));
-
-    let (st, _, _) = send(
-        &app,
-        "POST",
-        "/marketplace/azure/webhook",
-        &[az_auth],
-        Some(serde_json::to_vec(&json!({
-            "id": "op-fail",
-            "subscriptionId": "az-sub-confirm",
-            "action": "ChangeQuantity",
-            "quantity": 5
-        }))?),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // 7. POST /marketplace/purchase/details returning both an eligible project and an already-marketplace project.
     let (st, hdrs, _) = send(
@@ -1990,12 +2057,14 @@ async fn a_purchase_is_linked_only_to_a_project_its_buyer_may_move_over() -> Tes
         ("HOST", "oneuptime.test"),
         ("HTTP_PROTOCOL", "https"),
     ]);
-    let state = Arc::new(PgCloudMarketplaceState::from_env(store.clone(), &env));
-    let app = build_pg_cloud_marketplace_api_router(state, ids.auth());
+    let aws = FakeMarketplace::default();
+    let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
+    state.adapters = aws_marketplace(&aws).await?;
+    let app = build_pg_cloud_marketplace_api_router(Arc::new(state), ids.auth());
     let token = store
         .record_claim(
             CloudMarketplaceKind::Aws,
-            &ResolvedMarketplacePurchase::new("aws-claims-purchase"),
+            &with_agreement("aws-claims-purchase"),
         )
         .await?;
     let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}={token}");
@@ -2111,7 +2180,11 @@ async fn a_purchase_is_linked_only_to_a_project_its_buyer_may_move_over() -> Tes
     .await?;
     assert_eq!(linked, None);
 
+    // AWS was asked nothing: every refusal came before it.
+    assert!(aws.seen().is_empty());
+
     // Somebody who manages the project's billing links it.
+    active_agreement(&aws);
     let billing = pid("B Billing")?;
     let (status, _, body) =
         complete(Some(json!({ "projectId": billing.to_string() })), None).await?;
@@ -2181,12 +2254,14 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
         ("HOST", "oneuptime.test"),
         ("HTTP_PROTOCOL", "https"),
     ]);
-    let state = Arc::new(PgCloudMarketplaceState::from_env(store.clone(), &env));
-    let app = build_pg_cloud_marketplace_api_router(state, auth);
+    let aws = FakeMarketplace::default();
+    let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
+    state.adapters = aws_marketplace(&aws).await?;
+    let app = build_pg_cloud_marketplace_api_router(Arc::new(state), auth);
     let token = store
         .record_claim(
             CloudMarketplaceKind::Aws,
-            &ResolvedMarketplacePurchase::new("aws-unchecked-purchase"),
+            &with_agreement("aws-unchecked-purchase"),
         )
         .await?;
     let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}={token}");
@@ -2268,6 +2343,7 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
     )
     .execute(&pool)
     .await?;
+    active_agreement(&aws);
     let (status, _, answer) = link().await?;
     // PostgreSQL adds where in its own source it raised the error, which differs by release.
     let said = answer["message"].as_str().unwrap_or_default();
@@ -2288,14 +2364,16 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
     )
     .fetch_one(&pool)
     .await?;
-    let gone = store
-        .complete_claim_target(
-            purchase,
-            buyer_id,
-            ClaimProjectTarget::Existing(Some(Uuid::new_v4())),
-            CloudMarketplaceKind::Aws,
-        )
-        .await;
+    let no_facts = MarketplacePurchaseFacts::default();
+    let link = PurchaseLink {
+        purchase_id: purchase,
+        marketplace: CloudMarketplaceKind::Aws,
+        user_id: buyer_id,
+        target: LinkTarget::Existing(Uuid::new_v4()),
+        facts: &no_facts,
+        now: Utc::now(),
+    };
+    let gone = store.link_to_project(link).await;
     assert_eq!(
         gone,
         Err(CompleteClaimError::BadRequest(
@@ -2307,12 +2385,10 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
         .execute(&pool)
         .await?;
     let billed = store
-        .complete_claim_target(
-            purchase,
-            buyer_id,
-            ClaimProjectTarget::Existing(Some(project_id)),
-            CloudMarketplaceKind::Aws,
-        )
+        .link_to_project(PurchaseLink {
+            target: LinkTarget::Existing(project_id),
+            ..link
+        })
         .await;
     assert_eq!(
         billed,

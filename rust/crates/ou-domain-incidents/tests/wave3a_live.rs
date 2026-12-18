@@ -24,6 +24,7 @@ use ou_ai::{
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::LocalCacheBackend;
 use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -53,6 +54,7 @@ use ou_domain_incidents::state::{
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveAiDraftProvider, PgTranscriptProvider};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -723,7 +725,9 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
 async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
     seed_base_project(&pool).await?;
-    let store = PgOnCallStore::new(pool.clone(), "test-secret", None);
+    // A server whose license includes custom channels: readiness counts the one that is on.
+    let store = PgOnCallStore::new(pool.clone(), "test-secret", None)
+        .with_enterprise_features(Arc::new(EveryFeature));
 
     // Enable allowUnverifiedAdminPhoneNotifications on GlobalConfig.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -810,6 +814,20 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     assert_eq!(ada.timezone.as_deref(), Some("America/New_York"));
     assert_eq!(ada.team_ids, vec![TEAM_1.to_string()]);
     assert_eq!(ada.methods.len(), 11, "10 personal + 1 custom channel");
+    // Without such a license, none: no page reaches a custom channel then.
+    let unlicensed = PgOnCallStore::new(pool.clone(), "test-secret", None)
+        .get_user_readiness(PROJ, ADA)
+        .await?
+        .ok_or("missing ADA readiness")?;
+    assert_eq!(
+        unlicensed.methods.len(),
+        10,
+        "10 personal, no custom channel"
+    );
+    assert!(unlicensed
+        .methods
+        .iter()
+        .all(|method| method.method_id != custom_id.to_string()));
 
     // Verify masking & webhookUrl non-leakage & allowUnverifiedAdminPhoneNotifications.
     let email_m = ada
@@ -2402,8 +2420,8 @@ async fn the_worker_s_page_reaches_a_webhook_and_a_channel_the_api_saved_with_no
     .execute(&pool)
     .await?;
 
-    // The worker's job, on a server that set no ENCRYPTION_SECRET and allows this machine's
-    // address to its webhooks.
+    // The worker's job, on a server that set no ENCRYPTION_SECRET, allows this machine's
+    // address to its webhooks, and whose license covers custom channels.
     let deps = ExecutorDeps::new(
         pool.clone(),
         pg_service(&pool),
@@ -2412,9 +2430,30 @@ async fn the_worker_s_page_reaches_a_webhook_and_a_channel_the_api_saved_with_no
     .with_env(EnvSource::from_pairs([(
         "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
         "127.0.0.1",
-    )]));
+    )]))
+    .with_enterprise_features(Arc::new(EveryFeature));
+    run_pending_pages(&deps).await?;
+
+    let mut paths = posted.lock().clone();
+    paths.sort();
+    assert_eq!(paths, ["/channel/secret-path", "/person/secret-path"]);
+    Ok(())
+}
+
+/// A server whose license covers every Enterprise feature.
+#[derive(Debug)]
+struct EveryFeature;
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        true
+    }
+}
+
+/// Runs `UserOnCallLog:ExecutePendingExecutions` once, as a worker runs it with `deps`.
+async fn run_pending_pages(deps: &ExecutorDeps) -> TestResult {
     let mut registry = DomainExecutorRegistry::ported_only();
-    ou_domain_incidents::policy_runs::register_executors(&mut registry, &deps);
+    ou_domain_incidents::policy_runs::register_executors(&mut registry, deps);
     let spec =
         find_job_spec(USER_ON_CALL_EXECUTE_PENDING, false).ok_or("the catalog has the job")?;
     let ctx = WorkerJobContext::new(
@@ -2424,9 +2463,138 @@ async fn the_worker_s_page_reaches_a_webhook_and_a_channel_the_api_saved_with_no
         JobDeadline::none(),
     );
     registry.resolve(spec).execute(spec, &ctx).await?;
+    Ok(())
+}
 
-    let mut paths = posted.lock().clone();
-    paths.sort();
-    assert_eq!(paths, ["/channel/secret-path", "/person/secret-path"]);
+/// A service on this machine that answers every post with 200: its address, and the path of
+/// each post it is sent.
+async fn page_receiver() -> Result<(String, Arc<Mutex<Vec<String>>>), std::io::Error> {
+    let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let app = {
+        let posted = Arc::clone(&posted);
+        Router::new().fallback(move |request: Request<Body>| {
+            let posted = Arc::clone(&posted);
+            async move {
+                posted.lock().push(request.uri().path().to_string());
+                StatusCode::OK
+            }
+        })
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((address, posted))
+}
+
+// ============================================================================
+// #15174: custom channels are an Enterprise feature. While it is not active - on the Community
+// Edition, or under a license that leaves it out - a page to a custom channel is not sent: its
+// notification says why, in Node's words, as Node's `CustomNotificationChannelDeliveryService`
+// wrote it. The person's own webhook still gets the page, and a custom channel that pages
+// everyone is no fallback then.
+// ============================================================================
+
+#[tokio::test]
+async fn the_worker_s_page_to_a_custom_channel_is_not_sent_while_custom_channels_are_not_active(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
+    seed_base_project(&pool).await?;
+    let (receiver, posted) = page_receiver().await?;
+    let (webhook, channel) = (Uuid::new_v4(), Uuid::new_v4());
+    let (exec_id, exec_tl_id, uocl_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name", "webhookUrl", "version", "createdAt", "updatedAt")
+           VALUES ('{webhook}', '{PROJ}', '{ADA}', 'Phone bridge', '{receiver}/person', 1, now(), now());
+           INSERT INTO "CustomNotificationChannel" ("_id", "name", "secret", "webhookUrl", "isEnabled", "pageEveryoneByDefault", "version", "createdAt", "updatedAt")
+           VALUES ('{channel}', 'Company app', 'channel-secret', '{receiver}/channel', true, true, 1, now(), now());
+           INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "userWebhookId", "notifyAfterMinutes", "isOptOut", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', 'When incident on-call policy is executed', '{INC_SEV}', '{webhook}', 0, false, 1, now(), now());
+           INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "customNotificationChannelId", "notifyAfterMinutes", "isOptOut", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', 'When incident on-call policy is executed', '{INC_SEV}', '{channel}', 0, false, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+           VALUES ('{exec_id}', '{PROJ}', '{INC_1}', 'Executing', 'Started', 'Incident Created', 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status", "statusMessage", "version", "createdAt", "updatedAt")
+           VALUES ('{exec_tl_id}', '{PROJ}', '{exec_id}', 'Incident Created', 'Executing', 'Paging', 1, now(), now());
+           INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+           VALUES ('{uocl_id}', '{PROJ}', '{ADA}', '{INC_1}', '{exec_id}', '{exec_tl_id}', 'Executing', 'Waiting', 'Incident Created', 1, now(), now());"#,
+    )))
+    .execute(&pool)
+    .await?;
+
+    // The worker's job on a Community Edition server: nothing says custom channels are active.
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        pg_service(&pool),
+        Arc::new(LocalCacheBackend::new(64)),
+    )
+    .with_env(EnvSource::from_pairs([(
+        "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+        "127.0.0.1",
+    )]));
+    run_pending_pages(&deps).await?;
+
+    // Only the person's webhook got the page.
+    assert_eq!(*posted.lock(), ["/person"]);
+    let (status, message): (String, String) = sqlx::query_as(
+        r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline"
+           WHERE "customNotificationChannelId" = $1"#,
+    )
+    .bind(channel)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Error");
+    assert_eq!(message, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE);
+    let delivered: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "userWebhookId" = $1"#,
+    )
+    .bind(webhook)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(delivered, "Sent");
+    // The project's webhook log holds the page that went, and nothing of the channel.
+    let logged: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "WebhookLog" WHERE "projectId" = $1"#)
+            .bind(Uuid::parse_str(PROJ)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(logged, 1);
+
+    // Ada keeps no rule and no method of her own, and is paged again: the channel that pages
+    // everyone is no fallback while custom channels are not active, and the page reaches
+    // nobody.
+    let page_again = format!(
+        r#"UPDATE "UserOnCallLog" SET "status" = 'Executing', "executedNotificationRules" = NULL
+           WHERE "_id" = '{uocl_id}';"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"DELETE FROM "UserNotificationRule" WHERE "userId" = '{ADA}';
+           DELETE FROM "UserWebhook" WHERE "_id" = '{webhook}';
+           {page_again}"#,
+    )))
+    .execute(&pool)
+    .await?;
+    run_pending_pages(&deps).await?;
+    assert_eq!(*posted.lock(), ["/person"]);
+    let fallback: (String, String) =
+        sqlx::query_as(r#"SELECT "status", "statusMessage" FROM "UserOnCallLog" WHERE "_id" = $1"#)
+            .bind(uocl_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        fallback,
+        (
+            "Error".to_string(),
+            "No verified notification methods available for fallback.".to_string()
+        )
+    );
+
+    // Once a license covers custom channels, the channel is her fallback.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(page_again))
+        .execute(&pool)
+        .await?;
+    run_pending_pages(&deps.with_enterprise_features(Arc::new(EveryFeature))).await?;
+    assert_eq!(*posted.lock(), ["/person", "/channel"]);
     Ok(())
 }

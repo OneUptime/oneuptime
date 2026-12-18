@@ -25,6 +25,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
 # The certificate people get at HOST, read with Node's words for a refusal.
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
@@ -37,6 +38,8 @@ ou-setup.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
+# A proxy's user name and password, as its URL holds them (network_check.rs).
+percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -53,6 +56,8 @@ x509-parser.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 log.workspace = true
+# A clock a test moves itself: the kept answer's deadlines (stored_answer.rs).
+tokio = { workspace = true, features = ["test-util"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true

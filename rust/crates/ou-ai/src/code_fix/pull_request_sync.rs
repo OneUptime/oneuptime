@@ -19,10 +19,12 @@
 //! ([`super::ci_repair`]): how a failure on GitLab, Forgejo and Gitea is found, and one on
 //! GitHub whose webhook was missed.
 //!
-//! Not ported (the job's entry in `ou_workers::not_ported`): the repository's lessons from a
-//! merged or closed pull request (`CodeRepositoryLessonStore`), and the production check a
-//! merged fix is watched with (`fieldsWhenMerged`), which nothing here watches yet
-//! (`AIAgent:VerifyFixesInProduction`).
+//! A pull request read merged or closed has its lessons kept for its repository
+//! ([`super::lessons::capture`]), on every host.
+//!
+//! Not ported (the job's entry in `ou_workers::not_ported`): the production watch of a merged
+//! fix whose check this server does not run yet (`AIAgent:VerifyFixesInProduction` checks the
+//! fixes of exceptions, slow operations and incidents' and alerts' root causes alone).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -284,6 +286,16 @@ impl PullRequestSync {
     #[must_use]
     pub fn with_ci_repairs(mut self, ci_repairs: CiRepairs) -> Self {
         self.ci_repairs = Some(ci_repairs);
+        self
+    }
+
+    /// Keeps what a merged or closed pull request teaches its repository, with `capture`.
+    #[must_use]
+    pub fn with_lessons(
+        mut self,
+        capture: crate::code_fix::lessons::capture::LessonCapture,
+    ) -> Self {
+        self.reads = self.reads.with_lessons(capture);
         self
     }
 

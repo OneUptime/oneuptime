@@ -8,23 +8,38 @@
 //! new row from `Detected` to `ActionRequired`. What waits for a triage then gets one
 //! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
 //!
-//! The detectors that run here are [`PORTED_INSIGHT_TYPES`]. Every other detector of Node's
-//! ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI Insights and
-//! telemetry AI settings pages say so. Neither does what Node did with a new finding after
+//! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
+//! exceptions and error log spikes, the Exceptions lane's missing stack traces, the Profiles
+//! lane's slow code, the Traces lane's failing, slow and untraced operations (one look at the
+//! project's traces an hour, shared by the lane's three detectors, [`lane_look`]) and the Logs
+//! lane's error, missing and noisy logs (one look at its logs an hour, [`logs`]). Every other
+//! detector of Node's ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI
+//! Insights and telemetry AI settings pages say so. Neither does what Node did with a new finding after
 //! filing it: its fix pull request, the priority ranking before the cap, the correlation of
 //! findings into one episode and the detector tuning learnt from verdicts.
 
 pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
+pub mod lane_look;
+pub mod log_insight;
+pub mod log_pattern;
+pub mod logs;
+pub mod looks;
+pub mod profiles;
 pub mod scanner;
+pub mod stack_traces;
 pub mod store;
+pub mod trace_insight;
+pub mod traces;
+
+use std::collections::HashSet;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 pub use scanner::{InsightScanSummary, InsightScanner, ScannedProject};
@@ -36,14 +51,42 @@ pub const NEW_EXCEPTION: &str = "NewException";
 pub const EXCEPTION_SPIKE: &str = "ExceptionSpike";
 /// `AIInsightType.ErrorLogSpike`.
 pub const ERROR_LOG_SPIKE: &str = "ErrorLogSpike";
+/// `AIInsightType.ExceptionMissingStackTrace`.
+pub const EXCEPTION_MISSING_STACK_TRACE: &str = "ExceptionMissingStackTrace";
+/// `AIInsightType.ProfileHotspot`.
+pub const PROFILE_HOTSPOT: &str = "ProfileHotspot";
+/// `AIInsightType.TraceSlowOperation`.
+pub const TRACE_SLOW_OPERATION: &str = "TraceSlowOperation";
+/// `AIInsightType.TraceFailingOperation`.
+pub const TRACE_FAILING_OPERATION: &str = "TraceFailingOperation";
+/// `AIInsightType.TraceMissingTracing`.
+pub const TRACE_MISSING_TRACING: &str = "TraceMissingTracing";
+/// `AIInsightType.LogErrorPattern`.
+pub const LOG_ERROR_PATTERN: &str = "LogErrorPattern";
+/// `AIInsightType.LogMissingLogging`.
+pub const LOG_MISSING_LOGGING: &str = "LogMissingLogging";
+/// `AIInsightType.LogNoisyPattern`.
+pub const LOG_NOISY_PATTERN: &str = "LogNoisyPattern";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 3] = [NEW_EXCEPTION, EXCEPTION_SPIKE, ERROR_LOG_SPIKE];
+pub const PORTED_INSIGHT_TYPES: [&str; 11] = [
+    NEW_EXCEPTION,
+    EXCEPTION_SPIKE,
+    ERROR_LOG_SPIKE,
+    EXCEPTION_MISSING_STACK_TRACE,
+    PROFILE_HOTSPOT,
+    TRACE_FAILING_OPERATION,
+    TRACE_SLOW_OPERATION,
+    TRACE_MISSING_TRACING,
+    LOG_ERROR_PATTERN,
+    LOG_MISSING_LOGGING,
+    LOG_NOISY_PATTERN,
+];
 
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 15] = [
     "TraceLatencyRegression",
     "DeployRegression",
     "LlmBadAnswerSpike",
@@ -55,14 +98,6 @@ pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
     "MetricDrift",
     "DataDrift",
     "FeatureFlagRegression",
-    "ProfileHotspot",
-    "TraceFailingOperation",
-    "TraceSlowOperation",
-    "TraceMissingTracing",
-    "ExceptionMissingStackTrace",
-    "LogErrorPattern",
-    "LogMissingLogging",
-    "LogNoisyPattern",
     "MetricHighCardinality",
     "MetricHistogramBuckets",
     "MetricMissingMetrics",
@@ -73,6 +108,8 @@ pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
 pub const SEVERITY_HIGH: &str = "High";
 /// `AIInsightSeverity.Medium`.
 pub const SEVERITY_MEDIUM: &str = "Medium";
+/// `AIInsightSeverity.Low`.
+pub const SEVERITY_LOW: &str = "Low";
 
 /// One finding a detector hands the store (Node's `InsightCandidate`).
 #[derive(Debug, Clone, PartialEq)]
@@ -103,7 +140,7 @@ pub struct InsightCandidate {
 
 /// What a detector reads a project's telemetry with, for one scan (Node's
 /// `InsightScanContext`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DetectorContext<'a> {
     /// The server's database.
     pub pool: &'a PgPool,
@@ -113,6 +150,20 @@ pub struct DetectorContext<'a> {
     pub project_id: Uuid,
     /// The scan's one clock: every window is measured from it.
     pub now: DateTime<Utc>,
+    /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
+    /// without them.
+    pub telemetry: Option<&'a (dyn crate::code_task::telemetry::TelemetryReads + 'static)>,
+}
+
+/// The reads are a service, not data: only what the scan is about is printed.
+impl std::fmt::Debug for DetectorContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetectorContext")
+            .field("project_id", &self.project_id)
+            .field("now", &self.now)
+            .field("reads_profiles", &self.telemetry.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A deterministic sensor over one project's telemetry (Node's `InsightDetector`).
@@ -138,6 +189,47 @@ pub(crate) async fn service_name_of(pool: &PgPool, primary_entity_id: Uuid) -> O
     .flatten()
     .flatten()
     .filter(|name| !name.is_empty())
+}
+
+/// The company AI tools whose conversations a connection imports (`isCompanyToolProvider`).
+const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
+
+/// The project's services whose company AI tool's conversations only owners and admins read
+/// (`LlmConversationPrivacy.getRestrictedServiceIds`), a deleted connection's too, lower-cased:
+/// a detector leaves them out, since an insight is read by people who may not read those.
+pub(crate) async fn restricted_service_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<HashSet<String>, String> {
+    let rows = sqlx::query(
+        r#"SELECT "serviceId", "provider", "conversationReaders"
+             FROM "LlmObservabilityConnection"
+            WHERE "projectId" = $1 AND "serviceId" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut restricted = HashSet::new();
+    for row in &rows {
+        let service: Option<Uuid> = row
+            .try_get("serviceId")
+            .map_err(|error| error.to_string())?;
+        let provider: Option<String> =
+            row.try_get("provider").map_err(|error| error.to_string())?;
+        let readers: Option<String> = row
+            .try_get("conversationReaders")
+            .map_err(|error| error.to_string())?;
+        if let Some(service) = service {
+            let is_tool = provider
+                .as_deref()
+                .is_some_and(|provider| COMPANY_TOOL_PROVIDERS.contains(&provider));
+            if is_tool && readers.as_deref() != Some("everyone") {
+                restricted.insert(service.to_string());
+            }
+        }
+    }
+    Ok(restricted)
 }
 
 /// A time as ClickHouse reads a `DateTime64(9)` parameter (UTC).

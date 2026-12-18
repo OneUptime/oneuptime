@@ -1,0 +1,18 @@
+[package]
+name = "ou-openstack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+ou-kubernetes.workspace = true
+ou-markdown.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

@@ -22,7 +22,11 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_MONITORS,
   INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
   INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+  INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
+  INSTALLATION_HEALTH_NETWORK_WORDS,
   INSTALLATION_HEALTH_ON_CALL_PAGES,
+  INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+  INSTALLATION_HEALTH_PROBES,
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
@@ -39,6 +43,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
   INSTALLATION_HEALTH_WORDS,
+  INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON,
   InstallationHealthCheck,
   InstallationHealthFindingId,
   InstallationHealthUncheckedReason,
@@ -46,6 +51,9 @@ import InstallationHealthUtil, {
   SERVED_CERTIFICATE_UNNAMED_ISSUER,
   TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
   TLS_REASON_LENGTH,
+  INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+  INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS,
+  INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import DatastoreErrorsUtil, {
   INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
@@ -56,6 +64,13 @@ import DatastoreErrorsUtil, {
   InstallationHealthPingedDatastore,
 } from "../../../Types/InstallationHealth/DatastoreErrors";
 import { InstallKindWords } from "../../../Types/InstallationHealth/InstallKindWords";
+import {
+  WORKSPACE_APP_GUIDES,
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_TITLES,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import {
   INSTALLATION_HEALTH_BREAKING_CHANGES,
   INSTALLATION_HEALTH_UPDATE_WORDS,
@@ -147,7 +162,12 @@ import {
   INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
   INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
 } from "../../../Types/InstallationHealth/ScheduledJobsHealth";
-import { VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS } from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+} from "../../../Types/InstallationHealth/TelemetryRefusals";
 import {
   INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
   INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
@@ -424,7 +444,15 @@ const catalogue: () => Record<string, unknown> = (): Record<
     checkAdminPaths: sortedObject(
       Object.entries(INSTALLATION_HEALTH_CHECK_ADMIN_PATHS),
     ),
-    guides: sortedObject(Object.entries(INSTALLATION_HEALTH_GUIDES)),
+    guides: sortedObject([
+      ...Object.entries(INSTALLATION_HEALTH_GUIDES),
+      // Each Slack and Microsoft Teams app's guide to what to do when it does not work (workspace_apps.rs).
+      ...Object.values(WorkspaceApp).map(
+        (app: WorkspaceApp): [string, string] => {
+          return [`workspaceApp.${app}`, WORKSPACE_APP_GUIDES[app].fix];
+        },
+      ),
+    ]),
     // The words a finding chooses between, by "<group>.<case>".
     words: sortedObject(
       Object.entries({
@@ -525,6 +553,52 @@ const catalogue: () => Record<string, unknown> = (): Record<
           calls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls,
           both: TWILIO_CALLBACKS_NOT_REACHING_WORDS.both,
         },
+        // The Network check's findings (network_page.rs): each by what happened, and each feature's title.
+        network: {
+          refused: INSTALLATION_HEALTH_NETWORK_WORDS.refused,
+          timedOut: INSTALLATION_HEALTH_NETWORK_WORDS.timedOut,
+          noRoute: INSTALLATION_HEALTH_NETWORK_WORDS.noRoute,
+          directFix: INSTALLATION_HEALTH_NETWORK_WORDS.directFix,
+          tlsHandshake: INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.words,
+          tlsHandshakeFix: INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.fix,
+          dnsWithoutResolvers:
+            INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.words,
+          dnsWithoutResolversFix:
+            INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.fix,
+        },
+        networkServices: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
+        // The Slack and Microsoft Teams apps (workspace_apps.rs): each problem's words, and each app's title.
+        workspaceApp: Object.fromEntries(
+          Object.values(WorkspaceAppProblem).map(
+            (problem: WorkspaceAppProblem): [string, string] => {
+              return [problem, WORKSPACE_APP_PROBLEM_WORDS[problem].words];
+            },
+          ),
+        ),
+        workspaceAppTitle: Object.fromEntries(
+          Object.values(WorkspaceApp).map(
+            (app: WorkspaceApp): [string, string] => {
+              return [app, WORKSPACE_APP_TITLES[app]];
+            },
+          ),
+        ),
+        // The address mismatch's fix on each install (opened_address.rs).
+        addressMismatchFix: INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+        // The live updates connections refused, by the reason behind most of them (realtime_connections.rs).
+        realtimeConnectionErrors: {
+          upgradeNotForwarded:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS
+              .upgradeNotForwarded.words,
+          upgradeNotForwardedFix:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS
+              .upgradeNotForwarded.fix,
+          unknownSession:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
+              .words,
+          unknownSessionFix:
+            INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession
+              .fix,
+        },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -565,6 +639,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
         postgresMultixactWraparound:
           INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
         postgresIdleSlotFix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+        // PostgreSQL's read replica, answering, that failed reads (read_replica.rs).
+        postgresReadReplicaFallback:
+          INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
         clockSkewBehind: CLOCK_SKEW_BEHIND_WORDS,
         // The server's WhatsApp and Telegram, failing (extended_channels.rs).
         messagingChannelFailingSince:
@@ -637,6 +714,19 @@ const catalogue: () => Record<string, unknown> = (): Record<
           return [
             `telemetryLost.${reason}`,
             installWords({ both: said.fix, byInstallKind: said.fixOn || {} }),
+          ];
+        },
+      ),
+      // Each Slack and Microsoft Teams problem's fix, and the quickstart's own (workspace_apps.rs).
+      ...Object.values(WorkspaceAppProblem).map(
+        (problem: WorkspaceAppProblem): [string, Record<string, string>] => {
+          return [
+            `workspaceAppFix.${problem}`,
+            installWords({
+              both: WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+              byInstallKind:
+                INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem] || {},
+            }),
           ];
         },
       ),
@@ -740,6 +830,23 @@ const catalogue: () => Record<string, unknown> = (): Record<
         hostChecksEveryHour: HOST_CHECKS_EVERY.hour,
         probeDroppedResults: PROBE_REPLICA_DROPPED_RESULTS,
         monitors: INSTALLATION_HEALTH_MONITORS,
+        // The probes App replicas refused their work (probe_work_refusals.rs).
+        probes: INSTALLATION_HEALTH_PROBES,
+        // The telemetry OneUptime refuses (telemetry_refusals.rs): a project's batches waiting, of each signal.
+        ...Object.fromEntries(
+          Object.entries(TELEMETRY_REFUSED_BATCHES).map(
+            ([signal, words]: [string, { one: string; other: string }]): [
+              string,
+              { one: string; other: string },
+            ] => {
+              return [`telemetryRefusedBatches.${signal}`, words];
+            },
+          ),
+        ),
+        // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
+        liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+        telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
+        telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

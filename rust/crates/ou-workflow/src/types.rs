@@ -104,6 +104,23 @@ pub enum WorkflowError {
     Internal(String),
 }
 
+impl WorkflowError {
+    /// The HTTP status the workflow routes answer this refusal with: a bad request 400, a
+    /// permission the caller lacks 422 (`NotAuthorizedException`), a blocked project 403.
+    pub fn http_status(&self) -> u16 {
+        match self {
+            Self::BadData(_) | Self::CyclicWorkflow(_) | Self::PrivateRecordRefused(_) => 400,
+            Self::NotAuthorized(_) => 422,
+            Self::NotFound(_) => 404,
+            Self::Timeout(_) => 408,
+            Self::PayloadTooLarge(_) => 413,
+            Self::ServiceUnavailable(_) => 503,
+            Self::ProjectBlocked(_) => 403,
+            Self::Internal(_) => 500,
+        }
+    }
+}
+
 /// Lifecycle status of a `WorkflowLog` execution record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkflowStatus {
@@ -565,11 +582,37 @@ pub struct WorkflowStepTraceEntry {
     /// Redacted step return values.
     pub return_values: Value,
     /// Warnings emitted by this step (redacted).
-    pub warnings: Vec<String>,
+    pub warnings: Vec<WorkflowStepTraceWarning>,
     /// Optional error message (redacted).
     pub error_message: Option<String>,
     /// Timestamp when step finished.
     pub finished_at: DateTime<Utc>,
+}
+
+/// A warning about a step, as its trace entry keeps it for the Steps view
+/// (`WorkflowStepTraceWarning`): the sentence, and for one about a setting, which setting and
+/// the `{{...}}` references in it that did not resolve - what marks the setting Did not resolve.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStepTraceWarning {
+    /// What the warning says.
+    pub message: String,
+    /// The setting it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_id: Option<String>,
+    /// The references in that setting that did not resolve, as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_references: Vec<String>,
+}
+
+impl WorkflowStepTraceWarning {
+    /// A warning that says `message` and is about no setting.
+    pub fn saying(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Durable execution state stored in `WorkflowLog.resumeData` when suspended by `Sleep`
@@ -683,6 +726,11 @@ pub struct ExecuteWorkflowRequest {
     pub caller_run_as: Option<WorkflowRunAs>,
     /// Optional custom wall-clock timeout override in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Whether a step fails on a `{{...}}` reference in its settings that resolves to nothing,
+    /// rather than only warning about it (`failOnUnresolvedReferences`): asked by a person
+    /// running the workflow, or one step of it, from its Builder or over MCP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fail_on_unresolved_references: bool,
 }
 
 #[cfg(test)]

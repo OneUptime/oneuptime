@@ -609,6 +609,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_HOST",
       type: SettingType.String,
+      description:
+        "A ClickHouse endpoint the server sends its reads to: dashboards, searches and the analytics API. Inserts, deletes, migrations, what acts on what it reads, and the reads of ClickHouse's own system tables still go to CLICKHOUSE_HOST. Unset, everything goes to CLICKHOUSE_HOST.",
+      helm: "externalClickhouse.readReplica.host",
     },
     {
       name: "CLICKHOUSE_READ_MAX_BYTES_TO_READ",
@@ -625,20 +628,29 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_READ_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_PASSWORD.",
+      helm: "externalClickhouse.readReplica.password",
     },
     {
       name: "CLICKHOUSE_READ_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description: "The port of CLICKHOUSE_READ_HOST; unset, CLICKHOUSE_PORT.",
+      helm: "externalClickhouse.readReplica.port",
     },
     {
       name: "CLICKHOUSE_READ_USER",
       type: SettingType.String,
+      description: "CLICKHOUSE_READ_USERNAME's other name, which it wins over.",
       isSecret: true,
     },
     {
       name: "CLICKHOUSE_READ_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to CLICKHOUSE_READ_HOST as; unset, CLICKHOUSE_USER.",
       isSecret: true,
+      helm: "externalClickhouse.readReplica.username",
     },
     {
       name: "CLICKHOUSE_SHARDING_KEY",
@@ -686,7 +698,7 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.Duration,
       description:
         "How old a PostgreSQL connection the server uses may be before it is replaced; 0 keeps it.",
-      defaultValue: "1800000",
+      defaultValue: "600000",
       min: 0,
     },
     {
@@ -699,21 +711,23 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_DISABLE_JIT",
       type: SettingType.Boolean,
       description:
-        "The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. Unset or false, PostgreSQL keeps its own setting.",
-      defaultValue: "false",
+        "The server asks PostgreSQL for jit = off, so a short query does not pay to be compiled. false leaves PostgreSQL its own setting.",
+      defaultValue: "true",
     },
     {
       name: "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout). Unset or 0, no limit.",
+        "How long a transaction of the server may sit idle before PostgreSQL ends its session (idle_in_transaction_session_timeout); 0, no limit.",
+      defaultValue: "60000",
       min: 0,
     },
     {
       name: "DATABASE_IDLE_SESSION_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. Unset or 0, no limit.",
+        "How long a connection of the server may sit idle before PostgreSQL closes it (idle_session_timeout, PostgreSQL 14 or later); keep it above DATABASE_IDLE_TIMEOUT_MS. The queue's listeners and the sessions that hold a job's lock keep theirs open. 0, no limit.",
+      defaultValue: "300000",
       min: 0,
     },
     {
@@ -721,21 +735,23 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.Duration,
       description:
         "How long the server keeps a PostgreSQL connection it is not using; 0 keeps it.",
-      defaultValue: "600000",
+      defaultValue: "30000",
       min: 0,
     },
     {
       name: "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
       type: SettingType.Duration,
       description:
-        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed. Unset or 0, the operating system decides.",
+        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed; 0 leaves it to the operating system.",
+      defaultValue: "10000",
       min: 0,
     },
     {
       name: "DATABASE_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout). Unset or 0, as long as it takes.",
+        "How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout); 0 waits as long as it takes.",
+      defaultValue: "3000",
       min: 0,
     },
     {
@@ -772,7 +788,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_MIGRATION_LOCK_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes.",
+        "How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again; 0 waits as long as it takes. Keep it below DATABASE_LOCK_TIMEOUT_MS, so the server's queries queued behind a migration are delayed, not failed.",
+      defaultValue: "2000",
       min: 0,
     },
     {
@@ -785,18 +802,28 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_READ_REPLICA_HOST",
       type: SettingType.String,
+      description:
+        "A read replica of DATABASE_HOST the API reads from: counts, and the pages and records of timelines, feeds and logs, while the replica is at most a second behind and no write of the last 5 seconds could be missed. Writes, and every other read, go to DATABASE_HOST. Unset, everything goes to DATABASE_HOST. With CloudNativePG running more than one instance, the chart sets it.",
+      helm: "externalPostgres.readReplica.host",
     },
     {
       name: "DATABASE_READ_REPLICA_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_PASSWORD.",
     },
     {
       name: "DATABASE_READ_REPLICA_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The port of DATABASE_READ_REPLICA_HOST; unset, DATABASE_PORT.",
+      helm: "externalPostgres.readReplica.port",
     },
     {
       name: "DATABASE_READ_REPLICA_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_USERNAME.",
       isSecret: true,
     },
     {
@@ -831,7 +858,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_STATEMENT_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit.",
+        "How long one statement of the server may run before PostgreSQL cancels it (statement_timeout); 0 runs it as long as it takes. Migrations and backups run on connections of their own, without it.",
+      defaultValue: "30000",
       min: 0,
     },
     {

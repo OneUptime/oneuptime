@@ -22,7 +22,7 @@ use super::accounts::TaggedResource;
 use super::aws_resources::{self, Places, ResourceCostAsk};
 use super::records::{
     AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
-    BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY,
+    BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY, CLOUD_MAX_ORGANIZATION_ACCOUNTS,
 };
 use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::aws::{caller_identity, error_code, error_message, sign_in, AwsKeys};
@@ -42,7 +42,7 @@ pub const AWS_COST_MAX_PAGES: usize = 10;
 /// Pages of an organization's accounts at most.
 const ORGANIZATION_MAX_PAGES: usize = 50;
 /// The most accounts of an organization one connection reads (`AWS_MAX_ORGANIZATION_ACCOUNTS`).
-pub const AWS_MAX_ORGANIZATION_ACCOUNTS: usize = 50;
+pub const AWS_MAX_ORGANIZATION_ACCOUNTS: usize = CLOUD_MAX_ORGANIZATION_ACCOUNTS;
 
 /// Cost Explorer's metric of each basis.
 pub const AWS_BILLED_METRIC: &str = "UnblendedCost";
@@ -121,7 +121,7 @@ fn connection_partition(settings: &ConnectionSettings) -> &'static str {
 }
 
 /// The home Region of the connection's partition, where STS is asked who a key is.
-fn sts_region(settings: &ConnectionSettings) -> &'static str {
+pub(crate) fn sts_region(settings: &ConnectionSettings) -> &'static str {
     match connection_partition(settings) {
         "aws-cn" => "cn-north-1",
         "aws-us-gov" => "us-gov-west-1",
@@ -161,8 +161,14 @@ pub fn is_resource_costs_on(settings: &ConnectionSettings) -> bool {
     settings.config_text(RESOURCE_COSTS_FIELD_KEY) == "on"
 }
 
-/// One AWS JSON API call's failure, with the code AWS named.
-fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError {
+/// One AWS JSON API call's failure, with the code AWS named, said of `provider_title`.
+fn classify(
+    provider_title: &str,
+    step: &str,
+    status: u16,
+    body: &str,
+    secrets: &[&str],
+) -> CloudError {
     let code = error_code(body);
     let message = error_message(body);
     let detail = if !message.is_empty() {
@@ -178,7 +184,7 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
     };
     let mut error = CloudError::from_status(
         scrub(
-            &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+            &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
             secrets,
         ),
         status,
@@ -194,18 +200,36 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
     error
 }
 
-/// Which AWS JSON 1.1 operation is called, where, and what the person reads if it fails.
+/// Which AWS JSON operation is called, where, and what the person reads if it fails.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct JsonCall<'a> {
-    pub(super) service: &'a str,
-    pub(super) region: &'a str,
-    pub(super) target: &'a str,
-    pub(super) step: &'a str,
+pub(crate) struct JsonCall<'a> {
+    pub(crate) service: &'a str,
+    pub(crate) region: &'a str,
+    pub(crate) target: &'a str,
+    pub(crate) step: &'a str,
+    /// The protocol's version: "1.1" (Cost Explorer, Organizations) or "1.0" (CloudWatch).
+    pub(crate) json_version: &'a str,
+    /// Who a failure is said of: "AWS", "Amazon CloudWatch".
+    pub(crate) provider_title: &'a str,
 }
 
-/// A call of an AWS JSON 1.1 API (`sendAwsRequest`): signed when it is sent, every try a
-/// request of the read's budget, sent again when AWS asks to slow down or fails for now.
-pub(super) async fn send_json(
+impl<'a> JsonCall<'a> {
+    /// An AWS JSON 1.1 call, its failures said of AWS.
+    pub(crate) fn v1_1(service: &'a str, region: &'a str, target: &'a str, step: &'a str) -> Self {
+        Self {
+            service,
+            region,
+            target,
+            step,
+            json_version: "1.1",
+            provider_title: PROVIDER_TITLE,
+        }
+    }
+}
+
+/// A call of an AWS JSON API (`sendAwsRequest`): signed when it is sent, every try a request
+/// of the read's budget, sent again when AWS asks to slow down or fails for now.
+pub(crate) async fn send_json(
     clouds: &Clouds,
     keys: &AwsKeys,
     call: JsonCall<'_>,
@@ -217,7 +241,10 @@ pub(super) async fn send_json(
         region,
         target,
         step,
+        json_version,
+        provider_title,
     } = call;
+    let content_type = format!("application/x-amz-json-{json_version}");
     let url = clouds.endpoints.aws(service, region);
     let payload = body.to_string();
     let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
@@ -244,7 +271,7 @@ pub(super) async fn send_json(
             .post(&url)
             .headers(headers)
             .header("x-amz-target", target)
-            .header(reqwest::header::CONTENT_TYPE, "application/x-amz-json-1.1")
+            .header(reqwest::header::CONTENT_TYPE, content_type.as_str())
             .header(reqwest::header::ACCEPT, "application/json")
             .body(payload.clone())
             .send()
@@ -256,7 +283,7 @@ pub(super) async fn send_json(
                     clouds.pause(attempt).await;
                     continue;
                 }
-                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error).into());
+                return Err(CloudError::unreachable(provider_title, step, &error).into());
             }
         };
         let status = response.status().as_u16();
@@ -275,11 +302,11 @@ pub(super) async fn send_json(
             clouds.pause(attempt).await;
             continue;
         }
-        return Err(classify(step, status, &text, &secrets).into());
+        return Err(classify(provider_title, step, status, &text, &secrets).into());
     }
 }
 
-pub(super) fn text_of(value: Option<&Value>) -> String {
+pub(crate) fn text_of(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.trim().to_string(),
         Some(Value::Number(number)) => number.to_string(),
@@ -287,7 +314,7 @@ pub(super) fn text_of(value: Option<&Value>) -> String {
     }
 }
 
-pub(super) fn array_of(value: Option<&Value>) -> &[Value] {
+pub(crate) fn array_of(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
@@ -367,12 +394,7 @@ async fn read_cost_metrics(
         if !token.is_empty() {
             body["NextPageToken"] = json!(token);
         }
-        let call = JsonCall {
-            service: "ce",
-            region: ask.region,
-            target: COST_TARGET,
-            step: "cost request",
-        };
+        let call = JsonCall::v1_1("ce", ask.region, COST_TARGET, "cost request");
         let answer = send_json(clouds, keys, call, &body, budget).await?;
         for period in array_of(answer.get("ResultsByTime")) {
             let day = text_of(period.get("TimePeriod").and_then(|p| p.get("Start")));
@@ -512,12 +534,12 @@ pub async fn list_organization_accounts(
         } else {
             json!({"NextToken": token})
         };
-        let call = JsonCall {
-            service: "organizations",
+        let call = JsonCall::v1_1(
+            "organizations",
             region,
-            target: ORGANIZATIONS_TARGET,
-            step: "organization accounts request",
-        };
+            ORGANIZATIONS_TARGET,
+            "organization accounts request",
+        );
         let answer = send_json(clouds, keys, call, &body, budget).await?;
         for account in array_of(answer.get("Accounts")) {
             let id = text_of(account.get("Id"));
@@ -615,9 +637,19 @@ pub fn cost_accounts(settings: &ConnectionSettings, state: &Map<String, Value>) 
     accounts
 }
 
+/// Whether the organization's accounts are listed again: none are known, or they were listed
+/// a day ago or more (`getOrganizationAccounts`).
+pub(crate) fn organization_listing_due(state: &Map<String, Value>, now: DateTime<Utc>) -> bool {
+    let listed_at = state_text(state, "organizationListedAt")
+        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+        .map(|at| at.with_timezone(&Utc));
+    let fresh = listed_at.is_some_and(|at| now - at < ChronoDuration::days(1));
+    organization_accounts(state).is_empty() || !fresh
+}
+
 /// `getOrganizationAccounts`: the organization's accounts, listed from its management account
 /// once a day (or when none are known), and kept in the read state between.
-async fn refresh_organization_accounts(
+pub(crate) async fn refresh_organization_accounts(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     keys: &AwsKeys,
@@ -625,12 +657,7 @@ async fn refresh_organization_accounts(
     now: DateTime<Utc>,
     budget: &ReadBudget,
 ) -> Result<(), ReadError> {
-    let known = organization_accounts(state);
-    let listed_at = state_text(state, "organizationListedAt")
-        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
-        .map(|at| at.with_timezone(&Utc));
-    let fresh = listed_at.is_some_and(|at| now - at < ChronoDuration::days(1));
-    if !known.is_empty() && fresh {
+    if !organization_listing_due(state, now) {
         return Ok(());
     }
     let listed =
@@ -952,6 +979,7 @@ mod tests {
         let other = ReadError::Cloud(CloudError::settings("x".repeat(600)));
         assert_eq!(describe_cost_failure(&other).1.len(), 500);
         let classified = classify(
+            "AWS",
             "cost request",
             400,
             r#"{"__type":"com.amazon#UnrecognizedClientException","message":"bad"}"#,

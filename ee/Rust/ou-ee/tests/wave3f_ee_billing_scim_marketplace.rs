@@ -25,7 +25,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -54,6 +54,7 @@ use ou_ee::billing_hooks::{
     MONITOR_TABLE, PROJECT_TABLE, STATUS_PAGE_SUBSCRIBER_TABLE, STATUS_PAGE_TABLE,
     TELEMETRY_INGESTION_KEY_TABLE,
 };
+use ou_ee::cloud_marketplace_adapters::MarketplacePurchaseFacts;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
     LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
@@ -61,7 +62,7 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::CloudMarketplaceKind;
 use ou_ee::pg_governance::PgAuditLogRecorder;
-use ou_ee::pg_marketplace::{ClaimProjectTarget, PgMarketplaceStore};
+use ou_ee::pg_marketplace::{LinkTarget, PgMarketplaceStore, PurchaseLink};
 use ou_ee::pg_scim::PROJECT_SCIM_TABLE;
 use ou_ee::scim::{
     build_pg_scim_identity_router, hash_scim_bearer_token, PgScimApiState, PgScimStore,
@@ -77,6 +78,18 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[path = "support/scim.rs"]
+mod scim_service;
+
+/// The SCIM store over `pool`, writing teams and memberships through the hooks the app registers.
+fn scim_store(
+    pool: &sqlx::PgPool,
+    is_billing_enabled: bool,
+) -> Result<PgScimStore, Box<dyn std::error::Error>> {
+    let service = scim_service::service(pool, is_billing_enabled, Arc::default())?;
+    Ok(PgScimStore::new(pool.clone(), service, is_billing_enabled))
+}
 
 #[derive(Debug, Clone)]
 struct RecordedEmail {
@@ -1003,6 +1016,8 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         cache: Some(cache),
         semaphore: semaphore.clone(),
         plans: plans.clone(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     }));
     let mut hooks = PgHookRegistry::new();
     register_billing_model_hooks(&mut hooks, runtime_cell)?;
@@ -1228,7 +1243,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     let mailer = Arc::new(RecordingMailer::default());
     let license = make_license_provider(Some(5))?;
     let store = Arc::new(
-        PgScimStore::new(pool.clone(), false)
+        scim_store(&pool, false)?
             .with_encryption_secrets("new-secret".into(), Some("old-secret".into()))
             .with_mailer(mailer.clone(), "https://oneuptime.test".into()),
     );
@@ -1301,7 +1316,9 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     assert!(hdrs.get(header::LOCATION).is_some());
     assert_eq!(jdoe["userName"], json!("jdoe"));
     assert_eq!(jdoe["externalId"], json!("ExtCase123"));
-    assert_eq!(jdoe["displayName"], json!("Jane Doe"));
+    // Answered with what the identity provider sent (no display name), its name formatted.
+    assert!(jdoe.get("displayName").is_none(), "{jdoe}");
+    assert_eq!(jdoe["name"]["formatted"], json!("Jane Doe"));
     assert!(jdoe.get("unassignedTeam").is_none());
     let jdoe_id = Uuid::parse_str(jdoe["id"].as_str().ok_or("jdoe id")?)?;
 
@@ -1389,7 +1406,9 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     assert_eq!(u_name.as_deref(), Some("Jane M. Doe"));
     assert_eq!(u_phone.as_deref(), Some("+14155550999"));
 
-    // 7. Manual team membership & last-owner (`shouldHaveAtLeastOneMember=true`) preserved on deactivate (#14489 #5)
+    // 7. A deactivation that would take the last member out of a team that must keep one (Owners)
+    //    is refused whole, as Node's TeamMemberService refused it: every membership stays, the
+    //    one the identity provider never wrote included (#14489 #5).
     sqlx::query(
         r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
            VALUES ($1, 1, $2, $3, $4, true)"#,
@@ -1408,7 +1427,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
         Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let remaining_teams: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "teamId" FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -1418,7 +1437,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .await?;
     assert!(remaining_teams.contains(&owners_team));
     assert!(remaining_teams.contains(&manual_team));
-    assert!(!remaining_teams.contains(&default_team));
+    assert!(remaining_teams.contains(&default_team));
 
     // 8. Project.seatLimit = 2: 2nd user succeeds, 3rd user refused (#14489 #7)
     let (st, _, _) = send_json(
@@ -1532,7 +1551,7 @@ async fn wave3f_marketplace_project_creation_seeds_full_defaults() -> TestResult
     .execute(&pool)
     .await?;
 
-    // 1. Cloud Marketplace CreateNew claim seeds Owners/Admin/Members teams, permissions, states, severities, checklist (#14486 #1)
+    // 1. A project made for a marketplace purchase seeds Owners/Admin/Members teams, permissions, states, severities, checklist (#14486 #1)
     let sub_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MarketplaceSubscription"
@@ -1542,20 +1561,35 @@ async fn wave3f_marketplace_project_creation_seeds_full_defaults() -> TestResult
     .bind(sub_id)
     .execute(&pool)
     .await?;
-
+    let scale = SubscriptionPlan::from_env_value("Scale,plan_scale_m,plan_scale_y,49,490,3,14");
     let created_pid = store
-        .complete_claim_target(
-            sub_id,
-            creator_id,
-            ClaimProjectTarget::CreateNew {
-                name: "AWS Seeded Project".into(),
-                plan_id: Some("plan_scale_m".into()),
+        .link_to_project(PurchaseLink {
+            purchase_id: sub_id,
+            marketplace: CloudMarketplaceKind::Aws,
+            user_id: creator_id,
+            target: LinkTarget::New {
+                name: "AWS Seeded Project",
+                plan: &scale,
             },
-            CloudMarketplaceKind::Aws,
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?
-        .ok_or("expected new project id")?;
+            facts: &MarketplacePurchaseFacts::default(),
+            now: Utc::now(),
+        })
+        .await?
+        .project_id;
+    let (plan_id, billed_by, trial_ends_at): (
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    ) = sqlx::query_as(
+        r#"SELECT "paymentProviderPlanId", "billingMarketplace", "trialEndsAt"
+               FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(created_pid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(plan_id.as_deref(), Some("plan_scale_m"));
+    assert_eq!(billed_by.as_deref(), Some("AWS"));
+    assert!(trial_ends_at.is_some_and(|ends| ends > Utc::now() + ChronoDuration::days(13)));
 
     for (table, min_rows) in [
         ("Team", 3i64),
@@ -1947,6 +1981,8 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         cache: Some(cache.clone()),
         semaphore: semaphore.clone(),
         plans: plans.clone(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     }));
     assert!(
         format!("{:?}", ProjectBillingHooks::new(runtime_cell.clone()))
@@ -2162,6 +2198,8 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         cache: None,
         semaphore: semaphore.clone(),
         plans: plans.clone(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     });
     svc.update_by(proj_table, UpdateBy::new(pq, bd_upd, root.clone()))
         .await?;
@@ -3054,8 +3092,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
 
     // 4a. Self-hosted with tight license userLimit=1 -> refuses creating new User!
     let tight_lic = make_license_provider(Some(1))?;
-    let sh_store =
-        Arc::new(PgScimStore::new(pool.clone(), false).with_encryption_secrets("s".into(), None));
+    let sh_store = Arc::new(scim_store(&pool, false)?.with_encryption_secrets("s".into(), None));
     let sh_app = build_pg_scim_identity_router(Arc::new(PgScimApiState {
         license: tight_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret")),
@@ -3092,7 +3129,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // 4b. Hosted (is_billing_enabled=true) with mailer -> sends InviteMember.hbs!
     let hosted_lic = make_license_provider(None)?;
     let hosted_store = Arc::new(
-        PgScimStore::new(pool.clone(), true)
+        scim_store(&pool, true)?
             .with_encryption_secrets("s".into(), None)
             .with_mailer(mailer.clone(), "https://oneuptime.test".into()),
     );
@@ -3112,10 +3149,18 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
-    assert!(mailer
-        .sent()
-        .iter()
-        .any(|m| m.template == "InviteMember.hbs" && m.to == "promo-ok@w3f.test"));
+    // The invitation goes out from the membership's own create, as every invitation does: the
+    // server's email log names it (no mail server here, so it is logged as not sent).
+    let invitations: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EmailLog"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "templateType" = 'InviteMember.hbs'
+             AND lower("toEmail") = 'promo-ok@w3f.test'"#,
+    )
+    .bind(scim_proj)
+    .bind(u_ok)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(invitations, 1);
     let linked_uid = linked_u["id"].as_str().ok_or("linked uid")?.to_string();
 
     // Duplicate by existing User with DIFFERENT userName -> 409 Conflict!
@@ -3264,6 +3309,26 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // Add u2 to Unassigned team then DELETE u2 -> covers `delete_project_user` removing default_teams (with Owners count > 1) AND Unassigned!
     sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
         .bind(Uuid::new_v4()).bind(scim_proj).bind(t_unassigned).bind(Uuid::parse_str(&u2_id)?).execute(&pool).await?;
+    // u2 is the only Owner who accepted (the linked account's invitation still waits): Owners
+    // must keep somebody, so deleting u2 is refused whole (Node's ONE_MEMBER_REQUIRED) ...
+    assert_eq!(
+        send_json(
+            &hosted_app,
+            "DELETE",
+            &format!("/scim/v2/{scim_conn_id}/Users/{u2_id}"),
+            &[("authorization", &edge_auth)],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // ... until another Owner has accepted.
+    let keeper = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'keeper@edge.test', 'keeper-edge')"#)
+        .bind(keeper).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
+        .bind(Uuid::new_v4()).bind(scim_proj).bind(t_owners).bind(keeper).execute(&pool).await?;
     assert_eq!(
         send_json(
             &hosted_app,

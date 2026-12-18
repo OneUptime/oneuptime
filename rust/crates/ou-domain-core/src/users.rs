@@ -3,6 +3,7 @@
 //! `CustomNotificationChannel`, `ApiKeyAPI`, `ChannelVerification` engine (Email/SMS/Call/WhatsApp/
 //! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
 
+use crate::files_settings::build_file_response;
 use crate::projects::remove_user_memberships_in_project;
 use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
@@ -10,14 +11,14 @@ use crate::reauthentication::{
 use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    UserRecord, UserWebAuthnCredential, VerificationChannelKind,
+    StoredFileRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_master_admin, assert_master_admin_or_master_api_key,
     assert_permitted_in_project, assert_tenant_scoped, authenticate, client_ip,
     generate_random_secret_uuid, no_cache_json, no_store_json, parse_json_object, parse_uuid,
-    secret_hint, ClientPeer, DomainError,
+    secret_hint, ClientPeer, DomainError, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -42,6 +43,7 @@ use ou_config::EnvSource;
 use ou_crypto::{
     encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
 };
+use ou_db_pg::enterprise_features::{custom_channels_are_active, custom_channels_are_available};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
@@ -70,6 +72,7 @@ use ou_notifications::telephony_config::{
     load_server_telephony_config_with_pool,
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_security::{RateLimitDecision, VerificationCodeRateLimit, VerificationCodeRateLimitBucket};
 use ou_tz::Tz;
 use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
@@ -77,6 +80,7 @@ use rand::Rng;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -305,10 +309,11 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
                 &format!("{prefix}/verify"),
                 post(
                     move |State(st): State<Arc<CoreDomainState>>,
+                          ClientPeer(peer): ClientPeer,
                           headers: HeaderMap,
                           Query(qp): Query<HashMap<String, String>>,
                           body: Bytes| async move {
-                        handle_channel_verify(st, kind, headers, qp, body).await
+                        handle_channel_verify(st, kind, peer, headers, qp, body).await
                     },
                 ),
             )
@@ -316,10 +321,11 @@ pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
                 &format!("{prefix}/resend-verification-code"),
                 post(
                     move |State(st): State<Arc<CoreDomainState>>,
+                          ClientPeer(peer): ClientPeer,
                           headers: HeaderMap,
                           Query(qp): Query<HashMap<String, String>>,
                           body: Bytes| async move {
-                        handle_channel_resend(st, kind, headers, qp, body).await
+                        handle_channel_resend(st, kind, peer, headers, qp, body).await
                     },
                 ),
             )
@@ -523,6 +529,32 @@ fn resend_retry_after_seconds(sent_at_ms: Option<i64>, now_ms: i64, cooldown_sec
     (remaining_ms + 999) / 1_000
 }
 
+/// Counts one code tried, or asked for, for a notification method (Node's
+/// `VerificationCodeRateLimit` middleware): per method (`itemId` as the request names it), per
+/// person and per client address, before anything is read. Over a limit the request is refused
+/// with the bucket's words; a counter that cannot be read lets it go on, as Node's did.
+async fn assert_within_verification_limit(
+    state: &CoreDomainState,
+    bucket: VerificationCodeRateLimitBucket,
+    payload: &serde_json::Map<String, Value>,
+    caller_id: &str,
+    client_ip: &str,
+) -> Result<(), DomainError> {
+    let item_key =
+        VerificationCodeRateLimit::resolve_item_key(payload.get("itemId").and_then(Value::as_str));
+    let user_key = VerificationCodeRateLimit::resolve_user_key(Some(caller_id));
+    match state
+        .verification_rate_limit
+        .consume(bucket, &item_key, &user_key, client_ip)
+        .await
+    {
+        RateLimitDecision::RateLimited { .. } => Err(DomainError::TooManyRequests(
+            bucket.refusal_message().to_string(),
+        )),
+        RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => Ok(()),
+    }
+}
+
 async fn load_owned_member_channel(
     state: &CoreDomainState,
     kind: VerificationChannelKind,
@@ -548,6 +580,7 @@ async fn load_owned_member_channel(
 async fn handle_channel_verify(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
+    peer: Option<IpAddr>,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
@@ -555,6 +588,15 @@ async fn handle_channel_verify(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let caller_id = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Verify,
+        &payload,
+        &caller_id,
+        &address,
+    )
+    .await?;
     assert_credential_can_write(&props)?;
 
     let item_id_raw = payload
@@ -846,6 +888,7 @@ async fn dispatch_channel_verification_code(
 async fn handle_channel_resend(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
+    peer: Option<IpAddr>,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
@@ -853,6 +896,15 @@ async fn handle_channel_resend(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let caller_id = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &caller_id,
+        &address,
+    )
+    .await?;
     assert_credential_can_write(&props)?;
 
     let item_id_raw = payload
@@ -1755,35 +1807,102 @@ async fn bulk_update_profiles(
     })))
 }
 
+/// The picture of a person with none (`Common/UI/Images/users/blank-profile.svg`), and of one
+/// whoever asks does not know.
+const BLANK_PROFILE_PICTURE: &str = r##"<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="401px" height="401px" enable-background="new 312.809 0 401 401" version="1.1" viewBox="312.809 0 401 401">
+<g transform="matrix(1.223 0 0 1.223 -467.5 -843.44)">
+	<rect x="601.45" y="653.07" width="401" height="401" fill="#E4E6E7"/>
+	<path d="m802.38 908.08c-84.515 0-153.52 48.185-157.38 108.62h314.79c-3.87-60.44-72.9-108.62-157.41-108.62z" fill="#AEB4B7"/>
+	<path d="m881.37 818.86c0 46.746-35.106 84.641-78.41 84.641s-78.41-37.895-78.41-84.641 35.106-84.641 78.41-84.641c43.31 0 78.41 37.9 78.41 84.64z" fill="#AEB4B7"/>
+</g>
+</svg>"##;
+
+/// `GET /user/profile-picture/{userId}`: the person's picture to those who know them, and the
+/// blank picture to everybody else. Kept by no cache: whoever is let in changes.
 async fn profile_picture(
     State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
     Path(user_id): Path<String>,
-) -> Result<Response, DomainError> {
-    let uid = Uuid::parse_str(user_id.trim())
-        .map(|u| u.to_string())
-        .map_err(|_| DomainError::NotFound("Profile picture not found.".to_string()))?;
-    let Some(user) = state.store.get_user(&uid).await? else {
-        return Err(DomainError::NotFound(
-            "Profile picture not found.".to_string(),
-        ));
+) -> Response {
+    let picture = match Uuid::parse_str(user_id.trim()) {
+        Ok(person) => seen_profile_picture(&state, &headers, &person.to_string())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "A profile picture could not be read; the blank one is shown.");
+                None
+            }),
+        Err(_) => None,
     };
-    let Some(bytes) = user.profile_picture_bytes else {
-        return Err(DomainError::NotFound(
-            "Profile picture not found.".to_string(),
-        ));
+    let mut response = match picture {
+        Some(picture) => build_file_response(&picture, false, false, &headers),
+        None => (
+            [(header::CONTENT_TYPE, "image/svg+xml")],
+            BLANK_PROFILE_PICTURE,
+        )
+            .into_response(),
     };
-    let mime = user
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    response
+}
+
+/// The picture `person` uploaded, when whoever asks may see it
+/// (`PendingInviteeProfiles.maySeePicture`): the person themselves, a master admin, and the
+/// people of a project they have joined - never a project that has only invited them, nor
+/// somebody who only holds their id.
+async fn seen_profile_picture(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    person: &str,
+) -> Result<Option<StoredFileRecord>, DomainError> {
+    let Ok(reader) = authenticate(state, headers, HashMap::new(), HashMap::new(), None).await
+    else {
+        return Ok(None);
+    };
+    let Ok(reader_id) = assert_authenticated_user(&reader) else {
+        return Ok(None);
+    };
+    if !reader.is_master_admin && !reader_id.eq_ignore_ascii_case(person) {
+        let joined: HashSet<String> = state
+            .store
+            .list_team_members_for_user(person)
+            .await?
+            .into_iter()
+            .filter(|membership| membership.has_accepted_invitation)
+            .map(|membership| membership.project_id.to_ascii_lowercase())
+            .collect();
+        let shares_a_project = !joined.is_empty()
+            && state
+                .store
+                .list_team_members_for_user(&reader_id)
+                .await?
+                .iter()
+                .any(|membership| joined.contains(&membership.project_id.to_ascii_lowercase()));
+        if !shares_a_project {
+            return Ok(None);
+        }
+    }
+    let Some(user) = state.store.get_user(person).await? else {
+        return Ok(None);
+    };
+    let mime_type = user
         .profile_picture_mime
         .unwrap_or_else(|| "image/png".to_string());
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&mime) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=300"),
-    );
-    Ok(resp)
+    Ok(user.profile_picture_bytes.map(|bytes| StoredFileRecord {
+        id: String::new(),
+        project_id: None,
+        uploader_user_id: Some(person.to_string()),
+        image_access_token: None,
+        is_public: false,
+        is_icon: false,
+        name: "profile-picture".to_string(),
+        mime_type,
+        bytes,
+        readable_record_project_ids: Vec::new(),
+    }))
 }
 
 fn parse_non_negative_query_usize(
@@ -3122,9 +3241,8 @@ async fn admin_delete_notification_method(
 /// The server's custom channels that are on, for anybody signed in: what
 /// their notification methods and on-call rules may offer, by ID and name
 /// only (Node's `CustomNotificationChannelService.getChannelsThatAreOn`).
-/// Custom channels belong to the server, not to a project. Node lists none
-/// while its Enterprise license leaves the feature off, which no setting of
-/// this crate says.
+/// Custom channels belong to the server, not to a project. None while the
+/// Enterprise license leaves the feature off: nothing reaches a channel then.
 async fn custom_channel_available(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3132,6 +3250,9 @@ async fn custom_channel_available(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_authenticated_user(&props)?;
+    if !custom_channels_are_active(state.enterprise_features.as_ref()) {
+        return Ok(Json(json!({ "channels": [] })));
+    }
     let mut channels: Vec<CustomNotificationChannelRecord> = state
         .store
         .list_custom_notification_channels()
@@ -3153,6 +3274,54 @@ async fn custom_channel_available(
     Ok(Json(json!({ "channels": channels })))
 }
 
+/// Refuses a custom channel's test send while custom channels may not be used: an Enterprise
+/// feature, refused saying so without a license for it - on the Community Edition that it is an
+/// Enterprise Edition feature, on an Enterprise server that it needs a license that includes it
+/// (`402`, Node's `CustomChannelEdition.assertAvailable`). Asked once who is asking is settled,
+/// before anything is read or sent.
+fn assert_custom_channels_available(state: &CoreDomainState) -> Result<(), DomainError> {
+    custom_channels_are_available(state.enterprise_features.as_ref())
+        .map_err(|refusal| DomainError::PaymentRequired(refusal.message().to_string()))
+}
+
+/// What a person's test of a custom channel names no channel with (`readTestChannelId`).
+pub const CHOOSE_A_CUSTOM_CHANNEL_MESSAGE: &str = "Choose a custom channel to test.";
+
+/// What a test of a channel deleted since the page was opened is refused with.
+pub const CUSTOM_CHANNEL_GONE_MESSAGE: &str = "This custom channel no longer exists.";
+
+/// What a test of a channel a master admin turned off is refused with: `"<name> is turned off."`.
+fn custom_channel_turned_off_message(name: Option<&str>) -> String {
+    let name = name.filter(|name| !name.trim().is_empty());
+    format!("{} is turned off.", name.unwrap_or("This custom channel"))
+}
+
+/// The project a test to oneself is sent in, as a real page would be (Node's
+/// `TestSendAccess.assertSenderIsMemberOf`): one its sender is still a member of. One they
+/// are not in, or none, is refused like another project's data.
+fn assert_sender_is_member_of(
+    props: &InteractionProps,
+    project_id: Option<Uuid>,
+) -> Result<Uuid, DomainError> {
+    let is_member = |project: &Uuid| {
+        let member_of = props.user_global_access_permission.as_ref();
+        member_of.is_some_and(|access| {
+            access
+                .project_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&project.to_string()))
+        })
+    };
+    project_id
+        .filter(is_member)
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string()))
+}
+
+/// `POST /api/custom-notification-channel/test` (Node's `CustomNotificationChannelAPI`): a test
+/// a person sends to themselves through a channel that is on, in a project they are a member of,
+/// to see a page reach them. Asked in Node's order: a person, with a credential that may write
+/// (`TestSendAccess.assertMaySendTestToSelf`); the Enterprise feature; the channel, which must
+/// still exist and be on; then their membership of the project the body names.
 async fn custom_channel_test(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3161,31 +3330,23 @@ async fn custom_channel_test(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
-        "Only Project Owners or Admins can test custom notification channels.",
-    )?;
-    let channel_id = payload
-        .get("customNotificationChannelId")
-        .or_else(|| payload.get("channelId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("channelId is required.".to_string()))?;
+    assert_custom_channels_available(&state)?;
+    let body_id = |key: &str| {
+        let id = payload.get(key).and_then(Value::as_str).map(str::trim);
+        id.and_then(|id| Uuid::parse_str(id).ok())
+    };
+    let cid = body_id("customNotificationChannelId")
+        .ok_or_else(|| DomainError::BadData(CHOOSE_A_CUSTOM_CHANNEL_MESSAGE.to_string()))?;
 
     if let Some(pool) = state.store.pg_pool() {
-        let cid = Uuid::parse_str(channel_id).map_err(|_| {
-            DomainError::NotFound("Custom notification channel not found.".to_string())
-        })?;
         let row = sqlx::query(
             r#"SELECT "name", "webhookUrl", "secret", "transport", "deliveryHealth",
                       "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
                       "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
-                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
+                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem",
+                      COALESCE("isEnabled", false) AS "isEnabled"
                FROM "CustomNotificationChannel"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -3194,24 +3355,28 @@ async fn custom_channel_test(
         .await
         .map_err(|e| DomainError::Internal(e.to_string()))?;
         let Some(row) = row else {
-            return Err(DomainError::NotFound(
-                "Custom notification channel not found.".to_string(),
+            return Err(DomainError::BadData(
+                CUSTOM_CHANNEL_GONE_MESSAGE.to_string(),
             ));
         };
+        if !row.try_get::<bool, _>("isEnabled").unwrap_or(false) {
+            let name: Option<String> = row.try_get("name").ok().flatten();
+            return Err(DomainError::BadData(custom_channel_turned_off_message(
+                name.as_deref(),
+            )));
+        }
+        let project = assert_sender_is_member_of(&props, body_id("projectId"))?;
+        let project_id = project.to_string();
         let channel_cfg = custom_channel_config_from_row(&state, cid, &row);
-        let project_label = if let Ok(pid) = Uuid::parse_str(&project_id) {
-            sqlx::query_scalar::<_, String>(
-                r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let project_label = sqlx::query_scalar::<_, String>(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
         let person = load_custom_channel_person(pool, props.user_id.as_deref()).await;
         let test_payload = build_custom_channel_test_payload(&CustomChannelTestInput {
             sent_at: Utc::now(),
@@ -3235,21 +3400,20 @@ async fn custom_channel_test(
             Utc::now(),
         )
         .await;
+        // `sendTestAnswer`: what the Notification Methods page shows.
         return Ok(Json(json!({
             "ok": outcome.delivered,
-            "delivered": outcome.delivered,
-            "projectId": project_id,
-            "channelId": channel_id,
+            "responseStatusCode": outcome.status_code.filter(|code| *code != 0),
             "statusMessage": outcome.status_message,
-            "attempts": outcome.attempts,
-            "statusCode": outcome.status_code,
         })));
     }
 
+    // A server without its records sends nothing: the test is only checked.
+    assert_sender_is_member_of(&props, body_id("projectId"))?;
     Ok(Json(json!({
         "ok": true,
-        "projectId": project_id,
-        "channelId": channel_id,
+        "responseStatusCode": Value::Null,
+        "statusMessage": "",
     })))
 }
 
@@ -3262,6 +3426,7 @@ async fn custom_channel_instance_test(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
+    assert_custom_channels_available(&state)?;
     let explicit_url = payload
         .get("url")
         .or_else(|| payload.get("webhookUrl"))
@@ -3660,6 +3825,7 @@ async fn telegram_verification_info(
 
 async fn telegram_resend_verification_code(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
@@ -3667,6 +3833,15 @@ async fn telegram_resend_verification_code(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &uid,
+        &address,
+    )
+    .await?;
     let item_id = parse_uuid(
         payload
             .get("itemId")

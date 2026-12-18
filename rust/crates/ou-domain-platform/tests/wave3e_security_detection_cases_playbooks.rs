@@ -1,8 +1,9 @@
 //! Live PostgreSQL + ClickHouse + Axum integration tests for Wave 3E:
 //! - `#14474`: Sigma detection rule evaluation (with cursor preservation on error),
 //!   security event normalizer (OCSF/UDM/CEF/LEEF -> ClickHouse), connected products
-//!   polling & SIEM forwarding, threat intel polling & matching, scheduled hunts,
-//!   watchlists URL import & expiry, entity risk 7-day decay.
+//!   polling & SIEM forwarding, threat intel polling & matching,
+//!   watchlists URL import & expiry, entity risk 7-day decay. (Scheduled hunts:
+//!   `security_hunts_pg_ch.rs`.)
 //! - `#14475`: SecurityCase & 4 other hook-filled NOT NULL models + whole-schema
 //!   guard test, real `declare-incident`, honest AI button refusals, Security > Overview
 //!   metrics, AI hold expiry (`TimeRanOut`), deterministic
@@ -35,8 +36,7 @@ use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityData
 use ou_domain_platform::security_detection::{
     evaluate_due_detection_rules, match_threat_intel_indicators, poll_threat_intel_feeds,
     purge_expired_feed_fetches, read_watchlists_from_urls, refresh_entity_risk_scores,
-    remove_expired_watchlist_values, review_expired_ai_holds, run_scheduled_security_hunts,
-    who_can_read_security_cases,
+    remove_expired_watchlist_values, review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
     expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
@@ -320,7 +320,7 @@ async fn wave3e_hook_filled_not_null_models_succeed_via_pg_service_create() -> T
             table_desc("SecurityBlocklistFeed")?,
             json!({
                 "name": "Edge Firewall Feed",
-                "firewall": "Palo Alto",
+                "firewall": "PaloAlto",
                 "allowedSourceAddresses": "198.51.100.1, 2001:db8::/32"
             })
             .as_object()
@@ -556,12 +556,12 @@ detection:
 }
 
 // ============================================================================
-// TEST 3 (#14474 Findings 3, 4, 5, 6): SIEM forwarding, threat intel poll+match,
-// scheduled hunt, watchlist URL import+expiry
+// TEST 3 (#14474 Findings 3, 4, 6): SIEM forwarding, threat intel poll+match,
+// watchlist URL import+expiry
 // ============================================================================
 
 #[tokio::test]
-async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
+async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -632,28 +632,6 @@ async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
     let ti_matches =
         match_threat_intel_indicators(&deps, Utc::now() + Duration::seconds(5)).await?;
     assert_eq!(ti_matches, 1);
-
-    // 3. Scheduled Hunt execution
-    let hunt_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityHunt" (
-               "_id", "version", "projectId", "name", "searchQuery", "schedule",
-               "searchedUpToAt", "nextRunAt", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'MFA Hunt', 'MFA bypass', 'Daily', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 minute', 'System', NOW(), NOW())"#,
-    )
-    .bind(hunt_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    let hunts_ran = run_scheduled_security_hunts(&deps, Utc::now() + Duration::seconds(5)).await?;
-    assert_eq!(hunts_ran, 1);
-    let hunt_cnt: i32 = sqlx::query_scalar(
-        r#"SELECT "eventCount" FROM "SecurityHuntRun" WHERE "securityHuntId" = $1"#,
-    )
-    .bind(hunt_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(hunt_cnt, 1);
 
     // 4. Watchlist URL import + expiry recalculating valueCount
     let wl_id = Uuid::new_v4();

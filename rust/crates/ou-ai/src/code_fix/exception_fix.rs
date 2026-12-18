@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::on_its_way::{is_on_its_way, RunFacts};
 use crate::code_task::access::{table, Access};
-use crate::code_task::readiness::CodeFixReadiness;
+use crate::code_task::readiness::{CodeFixReadiness, ExceptionTrace};
 use crate::code_task::reads::Runs;
 use crate::daily_limits::to_iso_string;
 use crate::service::ProjectLlm;
@@ -64,6 +64,10 @@ pub struct ExceptionToFix {
     pub stack_trace: Option<String>,
     /// The service (or host, or cluster) it is of.
     pub service_id: Option<Uuid>,
+    /// The releases it was first and last seen in, whose source maps a minified trace's frames
+    /// resolve through.
+    pub first_seen_in_release: Option<String>,
+    pub last_seen_in_release: Option<String>,
     /// Whether it is marked as resolved.
     pub is_resolved: bool,
     /// Whether it is archived.
@@ -71,6 +75,28 @@ pub struct ExceptionToFix {
     /// Whether its last fix pull request was closed without merging, which stops its automatic
     /// fixes until a person asks for one.
     pub is_fix_declined: bool,
+}
+
+impl ExceptionToFix {
+    /// Its stack trace, with the service and releases a minified one resolves through.
+    pub fn trace(&self) -> ExceptionTrace<'_> {
+        ExceptionTrace {
+            stack_trace: self.stack_trace.as_deref(),
+            service_id: self.service_id,
+            last_seen_in_release: self.last_seen_in_release.as_deref(),
+            first_seen_in_release: self.first_seen_in_release.as_deref(),
+        }
+    }
+}
+
+/// Where a task of an exception is asked from, beside the person who asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExceptionFixAsked {
+    /// The AI insight it is the fix of: the finding links it, and one fix of the finding is on
+    /// its way at a time.
+    pub ai_insight_id: Option<Uuid>,
+    /// The repository the person picked, when none was found for certain: it is not resolved.
+    pub repository_id: Option<Uuid>,
 }
 
 /// The recipe a request's `taskType` names: the fix when it names none.
@@ -223,6 +249,19 @@ impl ExceptionFixes {
         exception: &ExceptionToFix,
         task_type: CodeFixTaskType,
     ) -> Result<Uuid, DbError> {
+        self.start_asked(props, exception, task_type, ExceptionFixAsked::default())
+            .await
+    }
+
+    /// [`Self::start`], asked from an AI insight, or in a repository the person picked
+    /// (`createCodeFixRunForException`'s `triggeredByAiInsightId` and `codeRepositoryId`).
+    pub async fn start_asked(
+        &self,
+        props: &InteractionProps,
+        exception: &ExceptionToFix,
+        task_type: CodeFixTaskType,
+        asked: ExceptionFixAsked,
+    ) -> Result<Uuid, DbError> {
         let project_id = exception.project_id;
         self.llm.assert_project_ai_enabled(project_id).await?;
         if exception.is_resolved {
@@ -231,14 +270,18 @@ impl ExceptionFixes {
         if exception.is_archived {
             return Err(bad(EXCEPTION_ARCHIVED_MESSAGE));
         }
-        let (readiness, repository_id) = self
-            .readiness
-            .exception_readiness_and_repository(
-                project_id,
-                exception.stack_trace.as_deref(),
-                exception.service_id,
-            )
-            .await?;
+        let (readiness, repository_id) = match asked.repository_id {
+            Some(picked) => {
+                self.readiness
+                    .exception_readiness_in_repository(project_id, picked)
+                    .await?
+            }
+            None => {
+                self.readiness
+                    .exception_readiness_and_repository(project_id, exception.trace())
+                    .await?
+            }
+        };
         let missing = readiness.missing_titles();
         let Some(repository_id) = repository_id.filter(|_| missing.is_empty()) else {
             return Err(bad(format!(
@@ -279,6 +322,10 @@ impl ExceptionFixes {
         ]);
         if let Some(user_id) = props.user_id.as_deref() {
             data.insert("userId".to_string(), json!(user_id));
+        }
+        // The finding it is for.
+        if let Some(insight_id) = asked.ai_insight_id {
+            data.insert("triggeredByAiInsightId".to_string(), json!(insight_id));
         }
         let created = self
             .db

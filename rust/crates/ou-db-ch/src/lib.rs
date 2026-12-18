@@ -16,6 +16,7 @@ pub mod rollup;
 pub mod schema;
 pub mod settings;
 pub mod statement;
+pub mod telemetry_writer;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tls;
@@ -33,8 +34,8 @@ pub use change_events::{
     MAX_CHANGE_EVENT_TITLE_LENGTH, MAX_CHANGE_EVENT_TYPE_LENGTH, RESERVED_CHANGE_ATTRIBUTE_PREFIX,
 };
 pub use client::{
-    de_i64_from_str_or_num, de_u64_from_str_or_num, deserialize_clickhouse_json_row,
-    is_clickhouse_timeout_response, is_lightweight_delete_refusal,
+    active_wal_inserts, collection_name, de_i64_from_str_or_num, de_u64_from_str_or_num,
+    deserialize_clickhouse_json_row, is_clickhouse_timeout_response, is_lightweight_delete_refusal,
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, JsonRowStream, RowDeletionKind, RowDeletionStatements,
     TableCompatibilityReport, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
@@ -98,6 +99,9 @@ pub use statement::{
     parse_datetime_value, to_array_text, to_hex_pieces_with_limit, to_int32_array_text,
     ChParamType, ParamOptions, QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH,
     MAX_WILDCARD_PATTERNS,
+};
+pub use telemetry_writer::{
+    TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED, TELEMETRY_WRITER_INSERT_ROUTE,
 };
 pub use wal::{
     IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,

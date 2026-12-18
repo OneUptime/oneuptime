@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use ou_ai::*;
+use ou_runtime::app_metrics::automation::{AI_TOOL_CALL_COUNT, AI_TOOL_CALL_DURATION};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
@@ -681,6 +682,27 @@ async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
     let result = run.run(&request).await?;
     assert!(result.success);
     assert_eq!(result.tool_call_count, 8);
+    // Each call is counted in OneUptime's own metrics, as Node's chat agent counted each: by
+    // the tool's name and outcome, timed unless the model garbled its arguments. The counters
+    // are this process's, and nextest runs each test in a process of its own.
+    let counted = |tool: &str, outcome: &str| {
+        AI_TOOL_CALL_COUNT.sum_of(&[("ai.tool.name", tool), ("outcome", outcome)])
+    };
+    assert_eq!(counted("query_metrics", "parse_error"), 1.0);
+    assert_eq!(
+        AI_TOOL_CALL_DURATION.count_of(&[
+            ("ai.tool.name", "query_metrics"),
+            ("outcome", "parse_error")
+        ]),
+        0
+    );
+    assert_eq!(counted("delete_everything", "error"), 1.0);
+    assert_eq!(counted("ext_throws", "error"), 1.0);
+    assert_eq!(counted("ext_ok", "success"), 1.0);
+    assert_eq!(
+        AI_TOOL_CALL_DURATION.count_of(&[("ai.tool.name", "ext_ok"), ("outcome", "success")]),
+        1
+    );
     let shown: Vec<String> = script.asked.lock()[1]
         .messages
         .iter()

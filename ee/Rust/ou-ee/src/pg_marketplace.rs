@@ -2,23 +2,35 @@
 //! `MarketplaceSubscription`, `MarketplaceUsageReport`, `MarketplaceCharge`,
 //! `VercelMarketplaceInstallation`) and HTTP routers (`#13706`).
 
+use crate::billing::StripeBillingProvider;
 use crate::caller::{sent, thrown, thrown_error, with_callers, Caller, EeAuth};
+use crate::cloud_marketplace_adapters::{
+    ActivationRefusal, CloudMarketplaceAdapters, CloudMarketplaceSettings, MarketplacePurchase,
+    MarketplacePurchaseFacts, PurchaseStatus,
+};
+use crate::cloud_marketplace_inbound::{
+    answer_notification, not_a_notification, not_authorized, parse_aws_marketplace_event,
+    parse_azure_webhook_call, parse_google_cloud_push, MarketplaceInbound,
+};
+use crate::cloud_marketplace_usage::{
+    effective_status, purchase_of, report_unreleased, select_purchases,
+    set_marketplace_billing_status, CloudMarketplaceBilling,
+};
+use crate::marketplace::vercel_sign_in_not_served;
 use crate::marketplace::{
-    claim_key, constant_time_secret_eq, is_azure_webhook_call, is_foreign_page_request,
-    posted_token, redirect_with_claim_cookie, refused_arrival, CloudMarketplaceKind,
-    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PendingMarketplaceClaim,
-    ResolvedMarketplacePurchase, SelfHostedUsageState, SelfHostedUsageStore,
-    StoredSelfHostedBilling, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
-    MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
-    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS, VERCEL_SIGN_IN_EXPIRED,
-    VERCEL_SIGN_IN_UNCHECKED,
+    claim_key, constant_time_secret_eq, is_foreign_page_request, posted_token,
+    redirect_with_claim_cookie, refused_arrival, CloudMarketplaceKind, MarketplacePurchaseResolver,
+    MarketplaceTokenRefusal, PendingMarketplaceClaim, ResolvedMarketplacePurchase,
+    SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling, AWS_EVENTS_SECRET_HEADER,
+    CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME,
+    NO_PURCHASE_WAITING, PLEASE_SIGN_IN, PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
 };
 use crate::marketplace_clients::{
-    confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
     HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,
-    AZURE_SAAS_API_BASE_URL, GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL,
+    GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL,
 };
-use crate::server::is_billing_enabled;
+use crate::pg_billing::{subscription_plans_from_env, PgBillingStore, PgPayAsYouGoService};
+use crate::server::{is_billing_enabled, stripe_client};
 use crate::vercel_marketplace_provider::VercelClient;
 use async_trait::async_trait;
 use aws_lc_rs::digest;
@@ -30,9 +42,10 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_billing::{SubscriptionPlan, SubscriptionPlans};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use parking_lot::RwLock;
-use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -43,47 +56,91 @@ use uuid::Uuid;
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const MAX_NEW_PROJECT_NAME_LENGTH: usize = 100;
-const MAX_PROCESSED_EVENT_IDS: usize = 10_000;
 
-/// Canonical `MarketplaceSubscriptionStatus` values stored in PostgreSQL
+/// A purchase billing a project, as `MarketplaceSubscription.status` stores it
 /// (`Common/Types/Marketplace/MarketplaceSubscriptionStatus.ts`).
-pub const MP_STATUS_PENDING: &str = "Pending";
-/// Canonical active status.
 pub const MP_STATUS_ACTIVE: &str = "Active";
-/// Canonical suspended status.
-pub const MP_STATUS_SUSPENDED: &str = "Suspended";
-/// Canonical cancelled status.
-pub const MP_STATUS_CANCELLED: &str = "Cancelled";
 
-/// Normalizes a marketplace subscription status (either Node PascalCase or legacy lowercase)
-/// into Node's canonical database value (`Pending`, `Active`, `Suspended`, `Cancelled`).
-pub fn normalize_marketplace_status(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "active" => MP_STATUS_ACTIVE,
-        "suspended" => MP_STATUS_SUSPENDED,
-        "cancelled" | "canceled" => MP_STATUS_CANCELLED,
-        _ => MP_STATUS_PENDING,
-    }
-}
-
-/// Target project selection for `POST /marketplace/purchase/complete`.
+/// What the buyer chose for `POST /marketplace/purchase/complete` to link the purchase to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimProjectTarget {
-    /// Link the purchase to an existing project (or none if omitted).
-    Existing(Option<Uuid>),
-    /// Create a brand-new project owned by the claiming user.
+    /// One of their projects.
+    Existing(Uuid),
+    /// A new project, owned by them.
     CreateNew {
-        /// New project display name (1..=100 chars trimmed).
+        /// Its name, as typed.
         name: String,
-        /// Optional plan ID/name to stamp on the new project.
-        plan_id: Option<String>,
+        /// The plan it starts on (a monthly or yearly price ID), empty when none was picked.
+        plan_id: String,
     },
 }
 
-/// Errors from atomically completing a marketplace purchase claim.
+/// Where a buyer arriving from a marketplace goes ([`PgMarketplaceStore::record_arrival`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Arrival {
+    /// The purchase pays for this project already: its billing page.
+    Linked(Uuid),
+    /// The purchase page, with this claim token in the browser's cookie.
+    Claim(String),
+}
+
+impl Arrival {
+    /// The answer that sends the buyer there (`sendBuyerToPurchasePage`); `claimed` is where
+    /// a claimed purchase goes.
+    fn into_redirect(self, claimed: &str) -> Response {
+        match self {
+            Self::Linked(project_id) => (
+                StatusCode::SEE_OTHER,
+                [(header::LOCATION, billing_page(project_id))],
+            )
+                .into_response(),
+            Self::Claim(token) => redirect_with_claim_cookie(&token, claimed),
+        }
+    }
+}
+
+/// A project's billing page in the Dashboard (`getProjectBillingRoute`).
+fn billing_page(project_id: Uuid) -> String {
+    format!("/dashboard/{project_id}/settings/billing")
+}
+
+/// What a purchase is linked to ([`PgMarketplaceStore::link_to_project`]).
+#[derive(Debug, Clone, Copy)]
+pub enum LinkTarget<'a> {
+    /// One of the buyer's projects.
+    Existing(Uuid),
+    /// A new project, owned by the buyer, on `plan`.
+    New {
+        name: &'a str,
+        plan: &'a SubscriptionPlan,
+    },
+}
+
+/// A purchase to link: what the buyer chose, and what the marketplace answered.
+#[derive(Debug, Clone, Copy)]
+pub struct PurchaseLink<'a> {
+    pub purchase_id: Uuid,
+    pub marketplace: CloudMarketplaceKind,
+    /// Who links it.
+    pub user_id: Uuid,
+    pub target: LinkTarget<'a>,
+    /// What the marketplace said while activating it.
+    pub facts: &'a MarketplacePurchaseFacts,
+    pub now: DateTime<Utc>,
+}
+
+/// A purchase linked: the project it pays for, and the card subscriptions that project had,
+/// to be ended now, each with a final invoice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedPurchase {
+    pub project_id: Uuid,
+    pub card_subscriptions: Vec<String>,
+}
+
+/// Errors from linking a marketplace purchase to a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompleteClaimError {
-    /// Another request already claimed/linked this purchase (`409 Conflict`).
+    /// Another request already linked this purchase (`409 Conflict`).
     AlreadyClaimed,
     /// Invalid target project choice or project already marketplace-billed (`400 Bad Request`).
     BadRequest(String),
@@ -96,6 +153,22 @@ impl fmt::Display for CompleteClaimError {
         match self {
             Self::AlreadyClaimed => write!(f, "This purchase has already been claimed."),
             Self::BadRequest(msg) | Self::Storage(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CompleteClaimError {}
+
+impl CompleteClaimError {
+    /// What the purchase page is answered.
+    fn into_response(self) -> Response {
+        match self {
+            Self::AlreadyClaimed => thrown(
+                StatusCode::CONFLICT,
+                "This purchase has already been claimed.",
+            ),
+            Self::BadRequest(msg) => thrown(StatusCode::BAD_REQUEST, &msg),
+            Self::Storage(msg) => db_error(msg),
         }
     }
 }
@@ -115,6 +188,18 @@ const NOT_A_MEMBER_OF_THE_PROJECT: &str = "You are not a member of this project.
 
 /// `MarketplacePurchaseClaim.validateChoice`: neither a project nor a new one was chosen.
 const CHOOSE_A_PROJECT_OR_NAME_ONE: &str = "Choose a project for this purchase, or name a new one.";
+
+/// `MarketplacePurchaseClaim.validateChoice`: the new project's plan is none of the plans.
+const CHOOSE_A_PLAN: &str = "Choose a plan for the new project.";
+
+/// `MarketplacePurchaseClaim.complete`: the purchase pays for a project the buyer is not in.
+const SET_UP_FOR_ANOTHER_PROJECT: &str = "This purchase is already set up for a project you are not a member of. Ask that project's owner to invite you.";
+
+/// `ProjectService.onBeforeCreate`: only master admins make projects on this server.
+const PROJECT_CREATION_RESTRICTED: &str = "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.";
+
+/// Where purchases are completed one at a time (`COMPLETE_LOCK_NAMESPACE`).
+const COMPLETE_LOCK_NAMESPACE: &str = "marketplace-purchase-complete";
 
 /// Why one of the buyer's projects cannot take a purchase
 /// (`MarketplacePurchaseProjectRefusal`).
@@ -166,36 +251,8 @@ impl ProjectRefusal {
     }
 }
 
-/// Inbound webhook lifecycle update for a `MarketplaceSubscription` row.
-#[derive(Debug, Clone, Copy)]
-pub struct SubscriptionLifecycleUpdate<'a> {
-    /// Marketplace platform.
-    pub marketplace: CloudMarketplaceKind,
-    /// External subscription or entitlement identifier.
-    pub external_id: &'a str,
-    /// Normalized status (`active`, `pending`, `suspended`, `cancelled`).
-    pub status: &'a str,
-    /// Provider-reported external state or action name.
-    pub external_state: Option<&'a str>,
-    /// Optional updated plan identifier.
-    pub plan_id: Option<&'a str>,
-    /// Optional updated seat/unit quantity.
-    pub quantity: Option<i32>,
-    /// Optional external entitlement identifier.
-    pub entitlement_id: Option<&'a str>,
-}
-
 fn clear_claim_cookie_header() -> String {
     format!("{MARKETPLACE_CLAIM_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure")
-}
-
-fn project_subscription_status_for_marketplace(status: &str) -> &'static str {
-    match status.trim().to_ascii_lowercase().as_str() {
-        "cancelled" | "canceled" => "canceled",
-        "suspended" => "unpaid",
-        "pending" => "incomplete",
-        _ => "active",
-    }
 }
 
 fn mp_err_str(err: impl fmt::Display) -> String {
@@ -248,64 +305,177 @@ impl PgMarketplaceStore {
         &self.pool
     }
 
-    /// Records or refreshes a buyer's claim token on `MarketplaceSubscription`,
-    /// with what the marketplace said of the buyer (`recordPurchase`), returning
-    /// the 64-character hex claim token to place in the HttpOnly cookie.
+    /// Records the purchase a marketplace resolved a buyer's token to (`recordPurchase`), and
+    /// a new claim token for the buyer's browser (`issueClaimToken`): the 64-character hex
+    /// token to place in the HttpOnly cookie.
     pub async fn record_claim(
         &self,
         marketplace: CloudMarketplaceKind,
         purchase: &ResolvedMarketplacePurchase,
     ) -> Result<String, String> {
-        let external_subscription_id = purchase.external_subscription_id.as_str();
+        let (id, _) = self.record_purchase(marketplace, purchase).await?;
+        self.issue_claim_token(id).await
+    }
+
+    /// Where a buyer arriving from a marketplace goes (`recordPurchase`, then
+    /// `sendBuyerToPurchasePage`): the purchase is recorded, and one that pays for a project
+    /// already takes them to it; any other is claimed for their browser.
+    pub async fn record_arrival(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        purchase: &ResolvedMarketplacePurchase,
+    ) -> Result<Arrival, String> {
+        match self.record_purchase(marketplace, purchase).await? {
+            (_, Some(project_id)) => Ok(Arrival::Linked(project_id)),
+            (id, None) => Ok(Arrival::Claim(self.issue_claim_token(id).await?)),
+        }
+    }
+
+    /// A new claim token for the buyer's browser (`issueClaimToken`): only its hash is kept,
+    /// and a later claim replaces an earlier one.
+    async fn issue_claim_token(&self, purchase_id: Uuid) -> Result<String, String> {
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let token_hash = hex::encode(digest::digest(&digest::SHA256, token.as_bytes()));
         let expires_at = Utc::now() + ChronoDuration::hours(MARKETPLACE_PURCHASE_TTL_HOURS);
-        let mp = marketplace_kind_str(marketplace);
-        let mp_legacy = legacy_marketplace_kind_str(marketplace);
-
-        let updated = sqlx::query(
+        sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
-               SET "marketplace" = $1,
-                   "claimTokenHash" = $4,
-                   "claimTokenExpiresAt" = $5,
-                   "externalCustomerId" = COALESCE($6, "externalCustomerId"),
-                   "externalEntitlementId" = COALESCE($7, "externalEntitlementId"),
-                   "updatedAt" = NOW()
-               WHERE "marketplace" IN ($1, $2)
-                 AND "externalSubscriptionId" = $3
-                 AND "deletedAt" IS NULL"#,
+               SET "claimTokenHash" = $2, "claimTokenExpiresAt" = $3, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
         )
-        .bind(mp)
-        .bind(mp_legacy)
-        .bind(external_subscription_id)
+        .bind(purchase_id)
         .bind(&token_hash)
         .bind(expires_at)
-        .bind(purchase.external_customer_id.as_deref())
-        .bind(purchase.external_entitlement_id.as_deref())
         .execute(&self.pool)
         .await
         .map_err(mp_err_str)?;
-
-        if updated.rows_affected() == 0 {
-            sqlx::query(
-                r#"INSERT INTO "MarketplaceSubscription" (
-                       "version", "marketplace", "externalSubscriptionId",
-                       "status", "claimTokenHash", "claimTokenExpiresAt",
-                       "externalCustomerId", "externalEntitlementId"
-                   )
-                   VALUES (1, $1, $2, 'Pending', $3, $4, $5, $6)"#,
-            )
-            .bind(mp)
-            .bind(external_subscription_id)
-            .bind(&token_hash)
-            .bind(expires_at)
-            .bind(purchase.external_customer_id.as_deref())
-            .bind(purchase.external_entitlement_id.as_deref())
-            .execute(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-        }
         Ok(token)
+    }
+
+    /// Writes down what a marketplace said of a purchase (`recordPurchase`), creating its
+    /// record the first time it is heard of: its ID and the project it pays for. A purchase
+    /// new here is never Active, as nobody has linked it to a project yet; one on record takes
+    /// the status the marketplace reports as `updatePurchase` takes it.
+    pub(crate) async fn record_purchase(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        purchase: &ResolvedMarketplacePurchase,
+    ) -> Result<(Uuid, Option<Uuid>), String> {
+        if let Some(recorded) = self.refresh_purchase(marketplace, purchase).await? {
+            return Ok(recorded);
+        }
+        let facts = &purchase.facts;
+        let status = match purchase.status {
+            Some(PurchaseStatus::Suspended) => PurchaseStatus::Suspended,
+            Some(PurchaseStatus::Cancelled) => PurchaseStatus::Cancelled,
+            _ => PurchaseStatus::Pending,
+        };
+        let inserted: Option<Uuid> = sqlx::query_scalar(
+            r#"INSERT INTO "MarketplaceSubscription" (
+                   "version", "marketplace", "externalSubscriptionId", "status",
+                   "isUsageMetered", "isFreeTrial", "lastSyncedAt", "externalCustomerId",
+                   "externalEntitlementId", "externalOfferId", "externalPlanId", "quantity",
+                   "usageReportingId", "purchaserEmail", "externalState", "details"
+               )
+               VALUES (1, $1, $2, $3, true, $4, NOW(), $5, $6, $7, $8, $9, $10, $11, $12, $13)
+               ON CONFLICT ("marketplace", "externalSubscriptionId") DO NOTHING
+               RETURNING "_id""#,
+        )
+        .bind(marketplace_kind_str(marketplace))
+        .bind(&purchase.external_subscription_id)
+        .bind(status.as_str())
+        .bind(facts.is_free_trial.unwrap_or(false))
+        .bind(facts.external_customer_id.as_deref())
+        .bind(facts.external_entitlement_id.as_deref())
+        .bind(facts.external_offer_id.as_deref())
+        .bind(facts.external_plan_id.as_deref())
+        .bind(facts.quantity)
+        .bind(facts.usage_reporting_id.as_deref())
+        .bind(facts.purchaser_email.as_deref())
+        .bind(facts.external_state.as_deref())
+        .bind(facts.details.as_ref())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        if let Some(id) = inserted {
+            return Ok((id, None));
+        }
+        // Another arrival for the same purchase - the landing page and the marketplace's
+        // own notification come within a second of each other - wrote it first: this one
+        // updates the row it wrote.
+        self.refresh_purchase(marketplace, purchase)
+            .await?
+            .ok_or_else(|| "Marketplace purchase could not be recorded.".to_string())
+    }
+
+    /// The purchase on record, if it is, given what the marketplace said: only what the
+    /// marketplace spoke of changes (`updatePurchase`), and a new status reaches the project it
+    /// pays for. Rows Rust builds wrote with a lowercase marketplace are repaired to Node's
+    /// spelling. Its ID and the project it pays for.
+    async fn refresh_purchase(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        purchase: &ResolvedMarketplacePurchase,
+    ) -> Result<Option<(Uuid, Option<Uuid>)>, String> {
+        let mp = marketplace_kind_str(marketplace);
+        let existing: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "_id", "status", "projectId" FROM "MarketplaceSubscription"
+               WHERE "marketplace" IN ($1, $2) AND "externalSubscriptionId" = $3
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(mp)
+        .bind(legacy_marketplace_kind_str(marketplace))
+        .bind(&purchase.external_subscription_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        let Some((id, current, project_id)) = existing else {
+            return Ok(None);
+        };
+        let new_status = effective_status(
+            PurchaseStatus::parse(&current),
+            purchase.status,
+            project_id.is_some(),
+        );
+        let facts = &purchase.facts;
+        sqlx::query(
+            r#"UPDATE "MarketplaceSubscription"
+               SET "marketplace" = $2,
+                   "status" = COALESCE($3, "status"),
+                   "externalCustomerId" = COALESCE($4, "externalCustomerId"),
+                   "externalEntitlementId" = COALESCE($5, "externalEntitlementId"),
+                   "externalOfferId" = COALESCE($6, "externalOfferId"),
+                   "externalPlanId" = COALESCE($7, "externalPlanId"),
+                   "quantity" = COALESCE($8, "quantity"),
+                   "usageReportingId" = COALESCE($9, "usageReportingId"),
+                   "purchaserEmail" = COALESCE($10, "purchaserEmail"),
+                   "isFreeTrial" = COALESCE($11, "isFreeTrial"),
+                   "externalState" = COALESCE($12, "externalState"),
+                   "details" = COALESCE($13, "details"),
+                   "lastSyncedAt" = NOW(),
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(mp)
+        .bind(new_status.map(PurchaseStatus::as_str))
+        .bind(facts.external_customer_id.as_deref())
+        .bind(facts.external_entitlement_id.as_deref())
+        .bind(facts.external_offer_id.as_deref())
+        .bind(facts.external_plan_id.as_deref())
+        .bind(facts.quantity)
+        .bind(facts.usage_reporting_id.as_deref())
+        .bind(facts.purchaser_email.as_deref())
+        .bind(facts.is_free_trial)
+        .bind(facts.external_state.as_deref())
+        .bind(facts.details.as_ref())
+        .execute(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        if let (Some(status), Some(project_id)) = (new_status, project_id) {
+            set_marketplace_billing_status(&self.pool, project_id, status).await?;
+        }
+        Ok(Some((id, project_id)))
     }
 
     /// Looks up a live (unexpired) pending claim by its SHA-256 `claim_token_hash`.
@@ -350,134 +520,198 @@ impl PgMarketplaceStore {
         )))
     }
 
-    /// Atomically completes a marketplace purchase claim once (`linkedAt IS NULL`), clears
-    /// `claimTokenHash`/`claimTokenExpiresAt`, and either links an eligible existing project
-    /// or creates a new project owned by `user_id`.
-    pub async fn complete_claim_target(
+    /// The purchase a marketplace knows by `external_subscription_id` (`findPurchase`): AWS's
+    /// license ARN, Microsoft's SaaS subscription, Google's procurement account.
+    pub async fn find_purchase(
         &self,
-        subscription_id: Uuid,
-        user_id: Uuid,
-        target: ClaimProjectTarget,
         marketplace: CloudMarketplaceKind,
-    ) -> Result<Option<Uuid>, CompleteClaimError> {
-        let mp = marketplace_kind_str(marketplace);
-        let mut tx = self.pool.begin().await?;
+        external_subscription_id: &str,
+    ) -> Result<Option<MarketplacePurchase>, String> {
+        let row = sqlx::query(select_purchases!(
+            r#""marketplace" IN ($1, $2) AND "externalSubscriptionId" = $3 LIMIT 1"#
+        ))
+        .bind(marketplace_kind_str(marketplace))
+        .bind(legacy_marketplace_kind_str(marketplace))
+        .bind(external_subscription_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        Ok(row.as_ref().and_then(purchase_of))
+    }
 
-        let resolved_project_id = match target {
-            ClaimProjectTarget::Existing(Some(pid)) => {
-                let row: Option<(Option<String>,)> = sqlx::query_as(
-                    r#"SELECT "billingMarketplace"
-                       FROM "Project"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL
-                       LIMIT 1"#,
-                )
-                .bind(pid)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let Some((existing_mp,)) = row else {
+    /// The purchase billed through `entitlement_id` (`findPurchaseByEntitlementId`): AWS's
+    /// agreement, Google's order.
+    pub async fn find_purchase_by_entitlement_id(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        entitlement_id: &str,
+    ) -> Result<Option<MarketplacePurchase>, String> {
+        let row = sqlx::query(select_purchases!(
+            r#""marketplace" IN ($1, $2) AND "externalEntitlementId" = $3 LIMIT 1"#
+        ))
+        .bind(marketplace_kind_str(marketplace))
+        .bind(legacy_marketplace_kind_str(marketplace))
+        .bind(entitlement_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        Ok(row.as_ref().and_then(purchase_of))
+    }
+
+    /// The purchase carries on under the marketplace's new ID for it: an AWS renewal's new
+    /// license (`AwsMarketplaceInbound.handleLicenseUpdated`).
+    pub async fn set_external_subscription_id(
+        &self,
+        purchase_id: Uuid,
+        external_subscription_id: &str,
+    ) -> Result<(), String> {
+        sqlx::query(
+            r#"UPDATE "MarketplaceSubscription"
+               SET "externalSubscriptionId" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(purchase_id)
+        .bind(external_subscription_id)
+        .execute(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        Ok(())
+    }
+
+    /// The purchase, as the marketplace code reads it (`findPurchaseById`).
+    pub async fn purchase(&self, id: Uuid) -> Result<Option<MarketplacePurchase>, String> {
+        let row = sqlx::query(select_purchases!(r#""_id" = $1"#))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(mp_err_str)?;
+        Ok(row.as_ref().and_then(purchase_of))
+    }
+
+    /// Links the purchase to the project the buyer chose, with what the marketplace answered
+    /// while activating it - its plan, entitlement and usage reporting ID - in one
+    /// transaction (`MarketplacePurchases.linkToProject`, `createProject` and the database
+    /// half of `ProjectService.moveBillingToMarketplace`): a new project is created billed
+    /// by the marketplace from the start; an existing one is checked again - still there, and
+    /// billed by no marketplace - and moves over. The claim token is spent, the usage clock
+    /// starts at `now`, and the project's card subscriptions are taken off it, to be ended
+    /// with a final invoice. Refused, keeping nothing, when another request linked the
+    /// purchase first.
+    pub async fn link_to_project(
+        &self,
+        link: PurchaseLink<'_>,
+    ) -> Result<LinkedPurchase, CompleteClaimError> {
+        let mp = marketplace_kind_str(link.marketplace);
+        let mut tx = self.pool.begin().await?;
+        let (project_id, card_subscriptions) = match link.target {
+            LinkTarget::Existing(project_id) => {
+                let project: Option<(Option<String>, Option<String>, Option<String>)> =
+                    sqlx::query_as(
+                        r#"SELECT "billingMarketplace", "paymentProviderSubscriptionId",
+                                  "paymentProviderMeteredSubscriptionId"
+                           FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL
+                           FOR UPDATE"#,
+                    )
+                    .bind(project_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let Some((billed_by, flat, metered)) = project else {
                     return Err(CompleteClaimError::BadRequest(
                         "Target project not found.".to_string(),
                     ));
                 };
-                if existing_mp.is_some() {
+                if billed_by.is_some() {
                     return Err(CompleteClaimError::BadRequest(
-                        "This project is already billed through a cloud marketplace purchase."
+                        ProjectRefusal::AlreadyBilledByMarketplace
+                            .words()
                             .to_string(),
                     ));
                 }
-                Some(pid)
+                (project_id, [flat, metered].into_iter().flatten().collect())
             }
-            ClaimProjectTarget::Existing(None) => None,
-            ClaimProjectTarget::CreateNew { name, plan_id } => {
-                let trimmed = name.trim();
-                if trimmed.is_empty() {
-                    return Err(CompleteClaimError::BadRequest(
-                        "Enter a name for the new project.".to_string(),
-                    ));
-                }
-                if trimmed.len() > MAX_NEW_PROJECT_NAME_LENGTH {
-                    return Err(CompleteClaimError::BadRequest(format!(
-                        "A project name can be at most {MAX_NEW_PROJECT_NAME_LENGTH} characters."
-                    )));
-                }
-                let new_pid = Uuid::new_v4();
+            LinkTarget::New { name, plan } => {
+                let project_id = Uuid::new_v4();
+                let trial = plan.trial_period().filter(|days| *days > 0);
                 let project = MarketplaceProject {
-                    name: trimmed,
+                    name,
                     marketplace: mp,
-                    plan_id: plan_id.as_deref(),
-                    ..MarketplaceProject::default()
+                    plan_id: plan.monthly_plan_id(),
+                    plan_name: Some(plan.name()),
+                    trial_ends_at: trial.map(|days| link.now + ChronoDuration::days(days)),
                 };
-                insert_marketplace_project(&mut tx, new_pid, user_id, project).await?;
-
-                Some(new_pid)
+                insert_marketplace_project(&mut tx, project_id, link.user_id, project).await?;
+                (project_id, Vec::new())
             }
         };
-
-        let updated = sqlx::query(
+        let facts = link.facts;
+        let linked = sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
-               SET "marketplace" = $4,
+               SET "projectId" = $2,
+                   "linkedByUserId" = $3,
+                   "linkedAt" = $4,
                    "status" = 'Active',
-                   "linkedByUserId" = $2,
-                   "linkedAt" = NOW(),
-                   "projectId" = COALESCE($3, "projectId"),
+                   "lastSyncedAt" = $4,
+                   "usageReportedUntil" = $4,
+                   "unreportedUsageInUSD" = 0,
                    "claimTokenHash" = NULL,
                    "claimTokenExpiresAt" = NULL,
+                   "externalCustomerId" = COALESCE($5, "externalCustomerId"),
+                   "externalEntitlementId" = COALESCE($6, "externalEntitlementId"),
+                   "externalOfferId" = COALESCE($7, "externalOfferId"),
+                   "externalPlanId" = COALESCE($8, "externalPlanId"),
+                   "quantity" = COALESCE($9, "quantity"),
+                   "usageReportingId" = COALESCE($10, "usageReportingId"),
+                   "purchaserEmail" = COALESCE($11, "purchaserEmail"),
+                   "isFreeTrial" = COALESCE($12, "isFreeTrial"),
+                   "externalState" = COALESCE($13, "externalState"),
+                   "details" = COALESCE($14, "details"),
                    "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "linkedAt" IS NULL
-                 AND "projectId" IS NULL"#,
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "projectId" IS NULL"#,
         )
-        .bind(subscription_id)
-        .bind(user_id)
-        .bind(resolved_project_id)
-        .bind(mp)
+        .bind(link.purchase_id)
+        .bind(project_id)
+        .bind(link.user_id)
+        .bind(link.now)
+        .bind(facts.external_customer_id.as_deref())
+        .bind(facts.external_entitlement_id.as_deref())
+        .bind(facts.external_offer_id.as_deref())
+        .bind(facts.external_plan_id.as_deref())
+        .bind(facts.quantity)
+        .bind(facts.usage_reporting_id.as_deref())
+        .bind(facts.purchaser_email.as_deref())
+        .bind(facts.is_free_trial)
+        .bind(facts.external_state.as_deref())
+        .bind(facts.details.as_ref())
         .execute(&mut *tx)
         .await?;
-
-        if updated.rows_affected() == 0 {
+        if linked.rows_affected() == 0 {
             return Err(CompleteClaimError::AlreadyClaimed);
         }
-
-        if let Some(pid) = resolved_project_id {
-            sqlx::query(
-                r#"UPDATE "Project"
-                   SET "billingMarketplace" = $2,
-                       "paymentProviderSubscriptionStatus" = 'active',
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .bind(mp)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        tx.commit().await?;
-        if let Some(pid) = resolved_project_id {
-            let _ = seed_default_notification_settings_for_user(&self.pool, pid, user_id).await;
-        }
-        Ok(resolved_project_id)
-    }
-
-    /// Marks a marketplace purchase claim completed atomically and links it to `user_id`
-    /// and optional `project_id`.
-    pub async fn complete_claim(
-        &self,
-        subscription_id: Uuid,
-        user_id: Uuid,
-        project_id: Option<Uuid>,
-        marketplace: CloudMarketplaceKind,
-    ) -> Result<(), String> {
-        self.complete_claim_target(
-            subscription_id,
-            user_id,
-            ClaimProjectTarget::Existing(project_id),
-            marketplace,
+        let status = PurchaseStatus::Active.project_subscription_status();
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "billingMarketplace" = $2,
+                   "paymentProviderSubscriptionId" = NULL,
+                   "paymentProviderMeteredSubscriptionId" = NULL,
+                   "paymentProviderSubscriptionStatus" = $3,
+                   "paymentProviderMeteredSubscriptionStatus" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
         )
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .bind(project_id)
+        .bind(mp)
+        .bind(status)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        tracing::info!(
+            "Marketplace purchase {} ({mp}) now bills project {project_id}.",
+            link.purchase_id
+        );
+        Ok(LinkedPurchase {
+            project_id,
+            card_subscriptions,
+        })
     }
 
     /// Clears a pending browser claim token from `MarketplaceSubscription`.
@@ -494,82 +728,6 @@ impl PgMarketplaceStore {
         .await
         .map_err(mp_err_str)?;
         Ok(())
-    }
-
-    /// Updates a subscription's lifecycle state (status, externalState, optional plan/quantity/
-    /// entitlement ID) from an inbound webhook/event and syncs linked project billing status.
-    /// Matches both canonical (`AWS`/`Azure`/`GoogleCloud`/`Vercel`) and legacy lowercase rows
-    /// and repairs the stored spelling to Node's canonical values.
-    pub async fn update_subscription_lifecycle(
-        &self,
-        update: SubscriptionLifecycleUpdate<'_>,
-    ) -> Result<u64, String> {
-        let mp = marketplace_kind_str(update.marketplace);
-        let mp_legacy = legacy_marketplace_kind_str(update.marketplace);
-        let status = normalize_marketplace_status(update.status);
-        let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            r#"UPDATE "MarketplaceSubscription"
-               SET "marketplace" = $1,
-                   "status" = $4,
-                   "externalState" = COALESCE($5, "externalState"),
-                   "externalPlanId" = COALESCE($6, "externalPlanId"),
-                   "quantity" = COALESCE($7, "quantity"),
-                   "externalEntitlementId" = COALESCE($8, "externalEntitlementId"),
-                   "lastSyncedAt" = NOW(),
-                   "updatedAt" = NOW()
-               WHERE "marketplace" IN ($1, $2)
-                 AND ("externalSubscriptionId" = $3 OR "externalEntitlementId" = $3)
-                 AND "deletedAt" IS NULL
-               RETURNING "_id", "projectId""#,
-        )
-        .bind(mp)
-        .bind(mp_legacy)
-        .bind(update.external_id)
-        .bind(status)
-        .bind(update.external_state)
-        .bind(update.plan_id)
-        .bind(update.quantity)
-        .bind(update.entitlement_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-
-        let proj_status = project_subscription_status_for_marketplace(status);
-        for (_, project_id) in &rows {
-            if let Some(pid) = project_id {
-                sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "paymentProviderSubscriptionStatus" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(proj_status)
-                .execute(&self.pool)
-                .await
-                .map_err(mp_err_str)?;
-            }
-        }
-        Ok(rows.len() as u64)
-    }
-
-    /// Updates a subscription's status from an inbound marketplace webhook/event.
-    pub async fn update_subscription_status(
-        &self,
-        marketplace: CloudMarketplaceKind,
-        external_subscription_id: &str,
-        status: &str,
-        external_state: Option<&str>,
-    ) -> Result<u64, String> {
-        self.update_subscription_lifecycle(SubscriptionLifecycleUpdate {
-            marketplace,
-            external_id: external_subscription_id,
-            status,
-            external_state,
-            plan_id: None,
-            quantity: None,
-            entitlement_id: None,
-        })
-        .await
     }
 
     /// Lists filed marketplace usage reports for `project_id`.
@@ -649,15 +807,14 @@ impl PgMarketplaceStore {
         Ok(row.get("_id"))
     }
 
-    /// Unlinks a deleted project's marketplace subscription so the purchase is closed/unlinked
-    /// cleanly (`#14480` Finding 5, Node `EnterpriseServerModule.afterProjectsDelete`).
+    /// A deleted project's purchases stop being billed against it
+    /// (`MarketplacePurchases.unlinkProject`): they stay on record, as the marketplace still
+    /// has them, so the buyer can link the same purchase to another project from the
+    /// marketplace's link, or cancel it there. How many were unlinked.
     pub async fn unlink_project_subscription(&self, project_id: Uuid) -> Result<u64, String> {
         let res = sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
-               SET "projectId" = NULL,
-                   "status" = 'Cancelled',
-                   "externalState" = 'project-deleted',
-                   "updatedAt" = NOW()
+               SET "projectId" = NULL, "updatedAt" = NOW()
                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
@@ -760,12 +917,6 @@ pub struct PgCloudMarketplaceState {
     pub azure_tenant_id: Option<String>,
     /// Azure AD client ID for Entra OIDC webhook JWT verification (`AZURE_MARKETPLACE_CLIENT_ID`).
     pub azure_client_id: Option<String>,
-    /// Azure AD client secret for confirming SaaS Fulfillment webhook operations (`AZURE_MARKETPLACE_CLIENT_SECRET`).
-    pub azure_client_secret: Option<String>,
-    /// Optional override for Azure OAuth2 token URL (`AZURE_MARKETPLACE_TOKEN_URL`).
-    pub azure_token_url: Option<String>,
-    /// Azure SaaS Fulfillment API base URL (`AZURE_MARKETPLACE_API_BASE_URL`).
-    pub azure_api_base_url: String,
     /// Optional override for Azure AD JWKS URL (`AZURE_MARKETPLACE_JWKS_URL`).
     pub azure_jwks_url: Option<String>,
     /// Optional static bearer fallback when GCP Pub/Sub OIDC env vars are unset.
@@ -785,12 +936,20 @@ pub struct PgCloudMarketplaceState {
     pub vercel_client: Option<VercelClient>,
     /// Shared RS256 OIDC JWKS verifier.
     pub oidc_verifier: Arc<OidcJwtVerifier>,
-    /// Outbound HTTP client for webhook operation confirmations.
-    pub http_client: Client,
-    /// Processed inbound webhook event IDs (`"{provider}:{event_id}"`) for replay protection.
-    pub processed_events: RwLock<HashSet<String>>,
     /// Buyer marketplace token resolver (production HTTP clients by default).
     pub purchase_resolver: Arc<dyn MarketplacePurchaseResolver>,
+    /// The marketplaces this server sells through (`MarketplaceAdapters`), which activate a
+    /// purchase as its buyer sets it up, and read it back when a notification comes about it.
+    pub adapters: Arc<CloudMarketplaceAdapters>,
+    /// The plans a new project can be created on (`SUBSCRIPTION_PLAN_*`).
+    pub plans: SubscriptionPlans,
+    /// Stripe, which ends a project's card subscriptions when a marketplace takes over its
+    /// billing.
+    pub stripe: Option<Arc<StripeBillingProvider>>,
+    /// Where a purchase is completed one at a time (Valkey's locks on a server that has it).
+    pub semaphore: Arc<Semaphore>,
+    /// The cache a project's pay-as-you-go answers are kept in.
+    pub cache: Option<Arc<dyn CacheBackend>>,
 }
 
 /// Never prints webhook secrets, bearer tokens, or OIDC tokens.
@@ -834,11 +993,6 @@ impl PgCloudMarketplaceState {
             env,
             Arc::clone(&oidc_verifier),
         ));
-        let http_client = Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_default();
         Self {
             store,
             is_billing_enabled: is_billing_enabled(env),
@@ -854,9 +1008,6 @@ impl PgCloudMarketplaceState {
                 .unwrap_or_default(),
             azure_tenant_id: env.get_non_empty("AZURE_MARKETPLACE_TENANT_ID"),
             azure_client_id: env.get_non_empty("AZURE_MARKETPLACE_CLIENT_ID"),
-            azure_client_secret: env.get_non_empty("AZURE_MARKETPLACE_CLIENT_SECRET"),
-            azure_token_url: None,
-            azure_api_base_url: AZURE_SAAS_API_BASE_URL.to_string(),
             azure_jwks_url: env.get_non_empty("AZURE_MARKETPLACE_JWKS_URL"),
             gcp_events_bearer: env
                 .get_non_empty("GCP_MARKETPLACE_EVENTS_BEARER")
@@ -869,42 +1020,32 @@ impl PgCloudMarketplaceState {
             gcp_provider_id: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID"),
             vercel_client: VercelClient::from_env(env),
             oidc_verifier,
-            http_client,
-            processed_events: RwLock::new(HashSet::new()),
             purchase_resolver,
+            adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
+                &CloudMarketplaceSettings::from_env(env),
+            )),
+            plans: subscription_plans_from_env(env),
+            stripe: stripe_client(env),
+            semaphore: Arc::new(Semaphore::in_process()),
+            cache: None,
         }
     }
 
-    /// Returns `true` if `(provider, event_id)` was already processed after a successful write.
-    fn is_event_processed(&self, provider: &str, event_id: &str) -> bool {
-        self.processed_events
-            .read()
-            .contains(&format!("{provider}:{event_id}"))
+    /// What a marketplace's notification is acted on with: the purchases, and the hourly
+    /// report's billing, which bills an ending purchase's last usage under the purchase's
+    /// report lock. `cache` is the server's, or `local` when it has none.
+    fn inbound<'a>(&'a self, local: &'a LocalCacheBackend) -> MarketplaceInbound<'a> {
+        MarketplaceInbound {
+            store: &self.store,
+            billing: CloudMarketplaceBilling {
+                pool: self.store.pool(),
+                adapters: &self.adapters,
+                plans: &self.plans,
+                semaphore: &self.semaphore,
+                cache: self.cache.as_deref().unwrap_or(local),
+            },
+        }
     }
-
-    /// Marks `(provider, event_id)` processed AFTER durable persistence succeeds, bounding the
-    /// in-memory set so it never grows without limit.
-    fn mark_event_processed(&self, provider: &str, event_id: &str) {
-        let mut guard = self.processed_events.write();
-        record_bounded_event(
-            &mut guard,
-            MAX_PROCESSED_EVENT_IDS,
-            format!("{provider}:{event_id}"),
-        );
-    }
-}
-
-fn record_bounded_event(set: &mut HashSet<String>, max_entries: usize, key: String) {
-    if set.len() >= max_entries {
-        set.clear();
-    }
-    set.insert(key);
-}
-
-fn azure_oauth_token_url(override_url: Option<&str>, tenant_id: &str) -> String {
-    override_url.map(str::to_string).unwrap_or_else(|| {
-        format!("https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token")
-    })
 }
 
 /// Builds the PostgreSQL-backed Cloud Marketplace `/api` router.
@@ -1008,71 +1149,43 @@ async fn pg_aws_register_post(
             ));
         }
     };
-    let claim_token = state
+    let arrival = state
         .store
-        .record_claim(CloudMarketplaceKind::Aws, &purchase)
+        .record_arrival(CloudMarketplaceKind::Aws, &purchase)
         .await
         .map_err(db_error)?;
-    Ok(redirect_with_claim_cookie(
-        &claim_token,
-        "/accounts/marketplace",
-    ))
+    Ok(arrival.into_redirect("/accounts/marketplace"))
 }
 
+/// An EventBridge event from the seller account, forwarded by its API destination with the
+/// shared secret (`MarketplaceAPI.handleAwsEvent`): acted on as AWS has the agreement
+/// ([`MarketplaceInbound::handle_aws_event`]). 404 where this server does not sell through
+/// AWS Marketplace.
 async fn pg_aws_events_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Response, Response> {
+) -> Response {
     if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let Some(aws) = state.adapters.aws.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let presented = headers
         .get(AWS_EVENTS_SECRET_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !constant_time_secret_eq(presented, &state.aws_events_secret) {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
+        return not_authorized();
     }
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) {
-        let event_id = json
-            .get("eventId")
-            .or_else(|| json.get("id"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
-        if let Some(eid) = event_id {
-            if state.is_event_processed("aws", eid) {
-                return Ok((
-                    StatusCode::OK,
-                    Json(serde_json::json!({ "received": true, "replayed": true })),
-                )
-                    .into_response());
-            }
-        }
-        if let Some(ev) = parse_aws_marketplace_event(&json) {
-            state
-                .store
-                .update_subscription_lifecycle(SubscriptionLifecycleUpdate {
-                    marketplace: CloudMarketplaceKind::Aws,
-                    external_id: &ev.external_id,
-                    status: ev.status,
-                    external_state: Some(&ev.external_state),
-                    plan_id: ev.offer_id.as_deref(),
-                    quantity: None,
-                    entitlement_id: ev.agreement_id.as_deref(),
-                })
-                .await
-                .map_err(db_error)?;
-        }
-        if let Some(eid) = event_id {
-            state.mark_event_processed("aws", eid);
-        }
-    }
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
-    )
-        .into_response())
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let Some(event) = parse_aws_marketplace_event(&body) else {
+        return not_a_notification("Not an EventBridge event.");
+    };
+    let local = LocalCacheBackend::new(1);
+    let outcome = state.inbound(&local).handle_aws_event(aws, &event).await;
+    answer_notification(&format!("AWS {}", event.detail_type), outcome)
 }
 
 #[derive(Deserialize)]
@@ -1102,9 +1215,9 @@ async fn pg_azure_landing_handler(
             "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.",
         ));
     };
-    let claim_token = state
+    let arrival = state
         .store
-        .record_claim(CloudMarketplaceKind::Azure, &purchase)
+        .record_arrival(CloudMarketplaceKind::Azure, &purchase)
         .await
         .map_err(db_error)?;
     let target = if !is_signed_in && state.microsoft_sign_in_configured {
@@ -1112,7 +1225,7 @@ async fn pg_azure_landing_handler(
     } else {
         "/accounts/marketplace"
     };
-    Ok(redirect_with_claim_cookie(&claim_token, target))
+    Ok(arrival.into_redirect(target))
 }
 
 async fn verify_azure_webhook_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -1151,103 +1264,37 @@ async fn verify_azure_webhook_auth(state: &PgCloudMarketplaceState, headers: &He
     constant_time_secret_eq(token, &state.azure_webhook_bearer)
 }
 
+/// A Microsoft connection webhook call (`MarketplaceAPI.handleAzureWebhook`): acted on once
+/// its bearer token checks out, as Microsoft has the operation and the subscription
+/// ([`MarketplaceInbound::handle_azure_webhook`]). 404 where this server does not sell
+/// through Microsoft Marketplace.
 async fn pg_azure_webhook_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
-) -> Result<Response, Response> {
+    body: Bytes,
+) -> Response {
     if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return StatusCode::NOT_FOUND.into_response();
     }
-    if !verify_azure_webhook_auth(&state, &headers).await {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
-    }
-    if !is_azure_webhook_call(&body) {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "message": "Not a Microsoft Marketplace webhook." })),
-        )
-            .into_response());
-    }
-    let op_id = body
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    if !op_id.is_empty() && state.is_event_processed("azure", op_id) {
-        return Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({ "received": true, "replayed": true })),
-        )
-            .into_response());
-    }
-    let ext_id = body
-        .get("subscriptionId")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    let action = body
-        .get("action")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    let status = match action {
-        "Unsubscribe" => MP_STATUS_CANCELLED,
-        "Suspend" => MP_STATUS_SUSPENDED,
-        _ => MP_STATUS_ACTIVE,
+    let Some(azure) = state.adapters.azure.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
     };
-    let plan_id = (action == "ChangePlan")
-        .then(|| body.get("planId").and_then(Value::as_str))
-        .flatten();
-    let quantity = (action == "ChangeQuantity")
-        .then(|| {
-            body.get("quantity")
-                .and_then(Value::as_i64)
-                .and_then(|q| i32::try_from(q).ok())
-                .filter(|&q| q > 0)
-        })
-        .flatten();
-    state
-        .store
-        .update_subscription_lifecycle(SubscriptionLifecycleUpdate {
-            marketplace: CloudMarketplaceKind::Azure,
-            external_id: ext_id,
-            status,
-            external_state: Some(action),
-            plan_id,
-            quantity,
-            entitlement_id: None,
-        })
-        .await
-        .map_err(db_error)?;
-    if matches!(action, "ChangePlan" | "ChangeQuantity" | "Reinstate") && !op_id.is_empty() {
-        if let (Some(tenant_id), Some(client_id), Some(client_secret)) = (
-            state.azure_tenant_id.as_deref(),
-            state.azure_client_id.as_deref(),
-            state.azure_client_secret.as_deref(),
-        ) {
-            let token_url = azure_oauth_token_url(state.azure_token_url.as_deref(), tenant_id);
-            if let Err(err) = confirm_azure_webhook_operation(
-                &state.http_client,
-                &token_url,
-                &state.azure_api_base_url,
-                client_id,
-                client_secret,
-                ext_id,
-                op_id,
-                plan_id,
-                quantity,
-            )
-            .await
-            {
-                tracing::warn!(%err, subscription_id = ext_id, operation_id = op_id, "failed to confirm Azure webhook operation");
-                return Err(db_error(err));
-            }
-        }
+    if !verify_azure_webhook_auth(&state, &headers).await {
+        tracing::warn!(
+            "Refused a Microsoft Marketplace webhook call: its bearer token does not check out."
+        );
+        return not_authorized();
     }
-    state.mark_event_processed("azure", op_id);
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
-    )
-        .into_response())
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let Some(call) = parse_azure_webhook_call(&body) else {
+        return not_a_notification("Not a Microsoft Marketplace webhook.");
+    };
+    let local = LocalCacheBackend::new(1);
+    let outcome = state
+        .inbound(&local)
+        .handle_azure_webhook(azure, &call)
+        .await;
+    answer_notification(&format!("Azure {}", call.action), outcome)
 }
 
 async fn pg_gcp_signup_get(State(state): State<Arc<PgCloudMarketplaceState>>) -> Response {
@@ -1290,15 +1337,12 @@ async fn pg_gcp_signup_post(
             ));
         }
     };
-    let claim_token = state
+    let arrival = state
         .store
-        .record_claim(CloudMarketplaceKind::GoogleCloud, &purchase)
+        .record_arrival(CloudMarketplaceKind::GoogleCloud, &purchase)
         .await
         .map_err(db_error)?;
-    Ok(redirect_with_claim_cookie(
-        &claim_token,
-        "/accounts/marketplace",
-    ))
+    Ok(arrival.into_redirect("/accounts/marketplace"))
 }
 
 async fn verify_gcp_events_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -1334,78 +1378,38 @@ async fn verify_gcp_events_auth(state: &PgCloudMarketplaceState, headers: &Heade
     constant_time_secret_eq(token, &state.gcp_events_bearer)
 }
 
+/// A Pub/Sub push from the listing's subscription (`MarketplaceAPI.handleGoogleCloudEvent`):
+/// acted on once its token checks out, as the Procurement API has the entitlement
+/// ([`MarketplaceInbound::handle_google_cloud_event`]). A message that is not a marketplace
+/// event is acknowledged, as it never becomes one. 404 where this server does not sell
+/// through Google Cloud Marketplace.
 async fn pg_gcp_events_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
-) -> Result<Response, Response> {
+    body: Bytes,
+) -> Response {
     if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let Some(google) = state.adapters.google_cloud.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     if !verify_gcp_events_auth(&state, &headers).await {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
+        tracing::warn!(
+            "Refused a Google Cloud Marketplace Pub/Sub delivery: its token does not check out."
+        );
+        return not_authorized();
     }
-    let Some(event) = parse_gcp_pubsub_event(&body) else {
-        return Ok(StatusCode::NO_CONTENT.into_response());
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let Some(event) = parse_google_cloud_push(&body) else {
+        return StatusCode::NO_CONTENT.into_response();
     };
-    if let (Some(expected_provider), Some(actual_provider)) = (
-        state.gcp_provider_id.as_deref(),
-        event.provider_id.as_deref(),
-    ) {
-        if expected_provider != actual_provider {
-            return Ok((
-                StatusCode::OK,
-                Json(serde_json::json!({ "received": true })),
-            )
-                .into_response());
-        }
-    }
-    if let Some(ref event_id) = event.event_id {
-        if state.is_event_processed("gcp", event_id) {
-            return Ok((
-                StatusCode::OK,
-                Json(serde_json::json!({ "received": true, "replayed": true })),
-            )
-                .into_response());
-        }
-    }
-    let target_id = if event.event_type == "ACCOUNT_DELETED" {
-        event.account_id.as_deref()
-    } else {
-        event
-            .entitlement_id
-            .as_deref()
-            .or(event.account_id.as_deref())
-    };
-    if let Some(ext_id) = target_id {
-        let status = match event.event_type.as_str() {
-            "ACCOUNT_DELETED" | "ENTITLEMENT_CANCELLED" | "ENTITLEMENT_DELETED" => {
-                MP_STATUS_CANCELLED
-            }
-            _ => MP_STATUS_ACTIVE,
-        };
-        state
-            .store
-            .update_subscription_lifecycle(SubscriptionLifecycleUpdate {
-                marketplace: CloudMarketplaceKind::GoogleCloud,
-                external_id: ext_id,
-                status,
-                external_state: Some(&event.event_type),
-                plan_id: event.plan_id.as_deref(),
-                quantity: None,
-                entitlement_id: event.entitlement_id.as_deref(),
-            })
-            .await
-            .map_err(db_error)?;
-    }
-    if let Some(ref event_id) = event.event_id {
-        state.mark_event_processed("gcp", event_id);
-    }
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
-    )
-        .into_response())
+    let local = LocalCacheBackend::new(1);
+    let outcome = state
+        .inbound(&local)
+        .handle_google_cloud_event(google, state.gcp_provider_id.as_deref(), &event)
+        .await;
+    answer_notification(&format!("Google Cloud {}", event.event_type), outcome)
 }
 
 async fn pg_claimed_purchase(
@@ -1470,56 +1474,25 @@ async fn assert_may_link(
     }
 }
 
-fn build_purchase_details_payload(
-    claim: &PendingMarketplaceClaim,
-    signed_in_email: &str,
-    projects: Vec<Value>,
-) -> Value {
-    let status = if claim.completed {
-        MP_STATUS_ACTIVE
-    } else {
-        MP_STATUS_PENDING
-    };
-    serde_json::json!({
-        "marketplace": claim.marketplace.as_db_str(),
-        "marketplaceName": claim.marketplace.display_name(),
-        "status": status,
-        "buyerId": claim.external_id,
-        "buyerEmail": Value::Null,
-        "marketplacePlan": Value::Null,
-        "isFreeTrial": false,
-        "linkedProjectId": Value::Null,
-        "signedInEmail": signed_in_email,
-        "projects": projects,
-        "plans": [],
-        "canCreateProject": !claim.completed,
-        "externalId": claim.external_id,
-        "completed": claim.completed,
-        "expiresAt": claim.expires_at,
-    })
+/// One of the buyer's projects, as the purchase page lists it.
+struct BuyerProject {
+    id: Uuid,
+    name: String,
+    refusal: Option<ProjectRefusal>,
 }
 
-async fn pg_purchase_details_handler(
-    State(state): State<Arc<PgCloudMarketplaceState>>,
-    Extension(caller): Extension<Caller>,
-    headers: HeaderMap,
-) -> Result<Response, Response> {
-    if !state.is_billing_enabled {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-    let (_, user_id, claim) = pg_claimed_purchase(&state, &headers, &caller).await?;
-    let email: String = sqlx::query_scalar(
-        r#"SELECT email FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-    )
-    .bind(user_id)
-    .fetch_optional(state.store.pool())
-    .await
-    .map_err(mp_err_str)
-    .map_err(db_error)?
-    .unwrap_or_default();
-    // Every project of the buyer's that is not blocked, each with why this purchase cannot
-    // pay for it, if it cannot (`MarketplacePurchaseClaim.listProjects`).
-    let project_rows: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
+/// Every project the buyer belongs to and that is not blocked, by name, each with why
+/// `purchase` cannot pay for it, if it cannot (`MarketplacePurchaseClaim.listProjects`):
+/// listed rather than hidden, so a buyer who cannot find their project knows what to do
+/// about it. The project the purchase already pays for is its own, not one billed by
+/// another marketplace purchase.
+async fn buyer_projects(
+    state: &PgCloudMarketplaceState,
+    caller: &Caller,
+    user_id: Uuid,
+    purchase: &MarketplacePurchase,
+) -> Result<Vec<BuyerProject>, Response> {
+    let rows: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
         r#"SELECT DISTINCT p."_id", p."name", p."billingMarketplace" IS NOT NULL,
                   p."resellerId" IS NOT NULL
            FROM "Project" p
@@ -1536,27 +1509,142 @@ async fn pg_purchase_details_handler(
     .await
     .map_err(mp_err_str)
     .map_err(db_error)?;
-    let mut projects: Vec<Value> = Vec::with_capacity(project_rows.len());
-    for (pid, name, is_billed_by_marketplace, is_resold) in project_rows {
+    let mut projects = Vec::with_capacity(rows.len());
+    for (id, name, is_billed_by_marketplace, is_resold) in rows {
         let buyer = caller
-            .user_in_project(&user_id.to_string(), &pid.to_string())
+            .user_in_project(&user_id.to_string(), &id.to_string())
             .await
             .map_err(|err| thrown_error(&err))?;
         let may_link = buyer.is_some_and(|buyer| buyer.holds_any_of(MAY_LINK_A_PURCHASE));
-        let refusal = ProjectRefusal::of(is_billed_by_marketplace, is_resold, may_link);
-        let mut item = serde_json::json!({
-            "id": pid.to_string(),
-            "name": name,
-            "isEligible": refusal.is_none(),
+        let is_billed_by_another = is_billed_by_marketplace && purchase.project_id != Some(id);
+        projects.push(BuyerProject {
+            id,
+            name,
+            refusal: ProjectRefusal::of(is_billed_by_another, is_resold, may_link),
         });
-        if let Some(refusal) = refusal {
-            item["refusal"] = serde_json::json!(refusal.as_str());
-        }
-        projects.push(item);
     }
+    Ok(projects)
+}
+
+/// The plans a new project can be created on: every plan with a list price
+/// (`MarketplacePurchaseClaim.getPlans`).
+fn purchase_plans(plans: &SubscriptionPlans) -> Vec<Value> {
+    plans
+        .plans()
+        .iter()
+        .filter(|plan| !plan.is_custom_pricing())
+        .filter_map(|plan| {
+            let plan_id = plan.monthly_plan_id().filter(|id| !id.is_empty())?;
+            Some(serde_json::json!({
+                "planId": plan_id,
+                "name": plan.name(),
+                "monthlyPricePerUserInUSD": plan.monthly_subscription_amount_in_usd(),
+                "isCustomPricing": false,
+            }))
+        })
+        .collect()
+}
+
+/// Whether `user_id` may create a project here: a master admin always, anybody else unless
+/// a master admin restricted project creation (`DatabaseConfig.shouldDisableUserProjectCreation`).
+/// Also the buyer's email.
+async fn may_create_project(pool: &PgPool, user_id: Uuid) -> Result<(String, bool), Response> {
+    let user: Option<(String, bool)> = sqlx::query_as(
+        r#"SELECT "email", COALESCE("isMasterAdmin", false) FROM "User"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(mp_err_str)
+    .map_err(db_error)?;
+    let Some((email, is_master_admin)) = user else {
+        return Err(thrown(StatusCode::BAD_REQUEST, "User not found."));
+    };
+    let is_restricted: bool = sqlx::query_scalar(
+        r#"SELECT COALESCE("disableUserProjectCreation", false) FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await
+    .map_err(mp_err_str)
+    .map_err(db_error)?
+    .unwrap_or(false);
+    Ok((email, is_master_admin || !is_restricted))
+}
+
+/// The purchase a claim was issued for, refused as gone when it no longer is.
+async fn claimed_purchase_record(
+    state: &PgCloudMarketplaceState,
+    purchase_id: Uuid,
+) -> Result<MarketplacePurchase, Response> {
+    state
+        .store
+        .purchase(purchase_id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| thrown(StatusCode::BAD_REQUEST, "This purchase was not found."))
+}
+
+/// What the purchase page shows of a purchase (`MarketplacePurchaseClaim.getDetails`): what
+/// the marketplace said of it and its buyer, the projects it can be linked to, and the plans
+/// a new project can start on.
+async fn pg_purchase_details_handler(
+    State(state): State<Arc<PgCloudMarketplaceState>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    if !state.is_billing_enabled {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let (purchase_id, user_id, _) = pg_claimed_purchase(&state, &headers, &caller).await?;
+    let purchase = claimed_purchase_record(&state, purchase_id).await?;
+    let (email, can_create_project) = may_create_project(state.store.pool(), user_id).await?;
+    let facts: (Option<String>, bool) = sqlx::query_as(
+        r#"SELECT "purchaserEmail", COALESCE("isFreeTrial", false)
+           FROM "MarketplaceSubscription" WHERE "_id" = $1"#,
+    )
+    .bind(purchase_id)
+    .fetch_one(state.store.pool())
+    .await
+    .map_err(mp_err_str)
+    .map_err(db_error)?;
+    let projects = buyer_projects(&state, &caller, user_id, &purchase).await?;
+    let linked_project_id = purchase
+        .project_id
+        .filter(|linked| projects.iter().any(|project| project.id == *linked));
+    let projects: Vec<Value> = projects
+        .into_iter()
+        .map(|project| {
+            let mut item = serde_json::json!({
+                "id": project.id.to_string(),
+                "name": project.name,
+                "isEligible": project.refusal.is_none(),
+            });
+            if let Some(refusal) = project.refusal {
+                item["refusal"] = serde_json::json!(refusal.as_str());
+            }
+            item
+        })
+        .collect();
+    let status = purchase.status.unwrap_or(PurchaseStatus::Pending);
     Ok((
         StatusCode::OK,
-        Json(build_purchase_details_payload(&claim, &email, projects)),
+        Json(serde_json::json!({
+            "marketplace": purchase.marketplace.as_db_str(),
+            "marketplaceName": purchase.marketplace.display_name(),
+            "status": status.as_str(),
+            "buyerId": purchase.external_customer_id,
+            "buyerEmail": facts.0,
+            "marketplacePlan": purchase.external_plan_id,
+            "isFreeTrial": facts.1,
+            "linkedProjectId": linked_project_id.map(|id| id.to_string()),
+            "signedInEmail": email,
+            "projects": projects,
+            "plans": purchase_plans(&state.plans),
+            "canCreateProject": can_create_project,
+        })),
     )
         .into_response())
 }
@@ -1571,47 +1659,66 @@ struct NewProjectChoice {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PgPurchaseCompleteBody {
-    project_id: Option<String>,
+    project_id: Option<Value>,
     project_name: Option<String>,
     plan_id: Option<String>,
     new_project: Option<NewProjectChoice>,
 }
 
-/// The project the buyer chose: `projectId`, else a new one (`newProject`, or `projectName`
-/// and `planId`). Neither is refused, as `MarketplacePurchaseClaim.validateChoice` refused it:
-/// the project the request otherwise names is not a choice.
-fn parse_claim_project_target(raw_body: &[u8]) -> Result<ClaimProjectTarget, Response> {
-    if raw_body.is_empty() {
-        return Err(thrown(
-            StatusCode::BAD_REQUEST,
-            CHOOSE_A_PROJECT_OR_NAME_ONE,
-        ));
+/// The project the buyer chose (`MarketplaceAPI`'s `purchase/complete`): `projectId` when it
+/// is an ID, else a new one named by `projectName` (and `newProject`) on `planId`. `None`
+/// when they chose neither, which is refused once the purchase is read.
+fn parse_claim_project_target(raw_body: &[u8]) -> Option<ClaimProjectTarget> {
+    let body: PgPurchaseCompleteBody = serde_json::from_slice(raw_body).unwrap_or_default();
+    match body.project_id {
+        Some(Value::String(raw)) => Uuid::parse_str(raw.trim())
+            .ok()
+            .map(ClaimProjectTarget::Existing),
+        Some(_) => None,
+        None => body
+            .project_name
+            .map(|name| ClaimProjectTarget::CreateNew {
+                name,
+                plan_id: body.plan_id.unwrap_or_default(),
+            })
+            .or_else(|| {
+                body.new_project.map(|np| ClaimProjectTarget::CreateNew {
+                    name: np.name,
+                    plan_id: np.plan_id.unwrap_or_default(),
+                })
+            }),
     }
-    let body: PgPurchaseCompleteBody = serde_json::from_slice(raw_body)
-        .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid JSON body."))?;
-    if let Some(raw_pid) = body.project_id.filter(|s| !s.trim().is_empty()) {
-        let pid = Uuid::parse_str(raw_pid.trim())
-            .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid projectId."))?;
-        return Ok(ClaimProjectTarget::Existing(Some(pid)));
-    }
-    if let Some(np) = body.new_project {
-        return Ok(ClaimProjectTarget::CreateNew {
-            name: np.name,
-            plan_id: np.plan_id,
-        });
-    }
-    if let Some(name) = body.project_name {
-        return Ok(ClaimProjectTarget::CreateNew {
-            name,
-            plan_id: body.plan_id,
-        });
-    }
-    Err(thrown(
-        StatusCode::BAD_REQUEST,
-        CHOOSE_A_PROJECT_OR_NAME_ONE,
-    ))
 }
 
+/// A new project's name and plan, checked (`MarketplacePurchaseClaim.validateChoice`).
+fn new_project_plan<'a>(
+    plans: &'a SubscriptionPlans,
+    name: &str,
+    plan_id: &str,
+) -> Result<&'a SubscriptionPlan, Response> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "Enter a name for the new project.",
+        ));
+    }
+    if name.chars().count() > MAX_NEW_PROJECT_NAME_LENGTH {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!("A project name can be at most {MAX_NEW_PROJECT_NAME_LENGTH} characters."),
+        ));
+    }
+    plans
+        .by_id(plan_id)
+        .filter(|plan| !plan.is_custom_pricing())
+        .ok_or_else(|| thrown(StatusCode::BAD_REQUEST, CHOOSE_A_PLAN))
+}
+
+/// Links the purchase (`POST /marketplace/purchase/complete`,
+/// `MarketplacePurchaseClaim.complete`), one completion of a purchase at a time, so two tabs,
+/// or a double click, cannot activate it twice or link it to two projects. Answers the
+/// project it now pays for, and where its billing page is.
 async fn pg_purchase_complete_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     Extension(caller): Extension<Caller>,
@@ -1621,33 +1728,164 @@ async fn pg_purchase_complete_handler(
     if !state.is_billing_enabled {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let (sub_id, user_id, claim) = pg_claimed_purchase(&state, &headers, &caller).await?;
-    let target = parse_claim_project_target(&raw_body)?;
-    if let ClaimProjectTarget::Existing(Some(project_id)) = target {
-        assert_may_link(&state, &caller, user_id, project_id).await?;
-    }
-    let linked_project_id = state
-        .store
-        .complete_claim_target(sub_id, user_id, target, claim.marketplace)
-        .await
-        .map_err(|err| match err {
-            CompleteClaimError::AlreadyClaimed => thrown(
-                StatusCode::CONFLICT,
-                "This purchase has already been claimed.",
-            ),
-            CompleteClaimError::BadRequest(msg) => thrown(StatusCode::BAD_REQUEST, &msg),
-            CompleteClaimError::Storage(msg) => db_error(msg),
-        })?;
+    let (purchase_id, user_id, _) = pg_claimed_purchase(&state, &headers, &caller).await?;
+    let target = parse_claim_project_target(&raw_body);
+    let lock = LockRequest {
+        lock_timeout: Some(std::time::Duration::from_secs(60)),
+        acquire_timeout: Some(std::time::Duration::from_secs(30)),
+        ..LockRequest::new(COMPLETE_LOCK_NAMESPACE, purchase_id.to_string())
+    };
+    let held = state.semaphore.lock(lock).await;
+    let held = held.map_err(|err| db_error(err.to_string()))?;
+    let completed = complete_purchase(&state, &caller, purchase_id, user_id, target).await;
+    report_unreleased(
+        "marketplace purchase completion",
+        state.semaphore.release(&held).await.err(),
+    );
+    let project_id = completed?;
     Ok((
         StatusCode::OK,
         [(header::SET_COOKIE, clear_claim_cookie_header())],
         Json(serde_json::json!({
-            "completed": true,
-            "marketplace": claim.marketplace,
-            "projectId": linked_project_id.map(|id| id.to_string()),
+            "projectId": project_id.to_string(),
+            "redirectUrl": billing_page(project_id),
         })),
     )
         .into_response())
+}
+
+/// The buyer's choice, checked: one of their projects they may move over, or a new one with
+/// a name and a plan.
+enum Choice<'a> {
+    Existing(Uuid),
+    New {
+        name: String,
+        plan: &'a SubscriptionPlan,
+    },
+}
+
+/// `MarketplacePurchaseClaim.complete`, under the purchase's lock: the buyer's choice checked
+/// first, then the marketplace asked to activate the purchase - which, on Microsoft
+/// Marketplace, is when billing starts - and only once it has it active is a project created
+/// or moved over, linked with what the marketplace answered. A refusal from the marketplace
+/// is shown to the buyer in its own words.
+async fn complete_purchase(
+    state: &PgCloudMarketplaceState,
+    caller: &Caller,
+    purchase_id: Uuid,
+    user_id: Uuid,
+    target: Option<ClaimProjectTarget>,
+) -> Result<Uuid, Response> {
+    let purchase = claimed_purchase_record(state, purchase_id).await?;
+    // Already set up: the same answer again, for the same buyer.
+    if let Some(linked) = purchase.project_id {
+        let projects = buyer_projects(state, caller, user_id, &purchase).await?;
+        if projects.iter().any(|project| project.id == linked) {
+            return Ok(linked);
+        }
+        return Err(thrown(StatusCode::BAD_REQUEST, SET_UP_FOR_ANOTHER_PROJECT));
+    }
+    let target =
+        target.ok_or_else(|| thrown(StatusCode::BAD_REQUEST, CHOOSE_A_PROJECT_OR_NAME_ONE))?;
+    let choice = match target {
+        ClaimProjectTarget::Existing(project_id) => {
+            assert_may_link(state, caller, user_id, project_id).await?;
+            Choice::Existing(project_id)
+        }
+        ClaimProjectTarget::CreateNew { name, plan_id } => {
+            let plan = new_project_plan(&state.plans, &name, &plan_id)?;
+            // Asked before the marketplace activates anything this could not then link.
+            let (_, may_create) = may_create_project(state.store.pool(), user_id).await?;
+            if !may_create {
+                return Err(thrown(StatusCode::FORBIDDEN, PROJECT_CREATION_RESTRICTED));
+            }
+            Choice::New { name, plan }
+        }
+    };
+    let marketplace = purchase.marketplace.display_name();
+    let Some(adapter) = state.adapters.get(purchase.marketplace) else {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!("{marketplace} is not available on this server."),
+        ));
+    };
+    let activation = adapter.activate(&purchase).await.map_err(|refusal| match refusal {
+        ActivationRefusal::Refused(words) => thrown(StatusCode::BAD_REQUEST, words),
+        ActivationRefusal::Unreachable(err) => {
+            tracing::error!(
+                "Could not activate marketplace purchase {purchase_id} on {marketplace}: {}",
+                err.message
+            );
+            thrown(
+                StatusCode::BAD_REQUEST,
+                &format!("We could not reach {marketplace} to set up your purchase. Please try again in a minute."),
+            )
+        }
+    })?;
+    let billing = PgBillingStore::new(state.store.pool().clone());
+    let (target, served_before) = match &choice {
+        Choice::Existing(project_id) => {
+            let served = billing.read_served_projects(&[*project_id]).await;
+            let served = served.map_err(mp_err_str).map_err(db_error)?;
+            (LinkTarget::Existing(*project_id), served)
+        }
+        Choice::New { name, plan } => (
+            LinkTarget::New {
+                name: name.trim(),
+                plan,
+            },
+            HashSet::new(),
+        ),
+    };
+    let link = PurchaseLink {
+        purchase_id,
+        marketplace: purchase.marketplace,
+        user_id,
+        target,
+        facts: &activation.facts,
+        now: Utc::now(),
+    };
+    let linked = state
+        .store
+        .link_to_project(link)
+        .await
+        .map_err(CompleteClaimError::into_response)?;
+    let project_id = linked.project_id;
+    if let Choice::New { .. } = choice {
+        // As for anyone who joins a project; one who has none is told by default.
+        let pool = state.store.pool();
+        let _ = seed_default_notification_settings_for_user(pool, project_id, user_id).await;
+    } else {
+        // A project the move serves again has its probe work made due now (#12697).
+        let resumed = billing
+            .resume_served_projects(&[project_id], &served_before, Utc::now())
+            .await;
+        resumed.map_err(mp_err_str).map_err(db_error)?;
+    }
+    end_card_subscriptions(state.stripe.as_deref(), &linked.card_subscriptions).await;
+    let payg =
+        PgPayAsYouGoService::new(Arc::new(billing), state.cache.clone(), state.plans.clone());
+    payg.invalidate(project_id).await;
+    Ok(project_id)
+}
+
+/// The card subscriptions of a project a marketplace now bills, each ended now and settled on
+/// one final invoice for what it already owes (`BillingService.cancelSubscriptionWithFinalInvoice`).
+/// Lenient, as Node's was: the marketplace already bills the project, so a cancellation that
+/// does not go through is logged for follow-up rather than undoing the move.
+async fn end_card_subscriptions(stripe: Option<&StripeBillingProvider>, subscriptions: &[String]) {
+    for subscription_id in subscriptions {
+        let cancelled = match stripe {
+            Some(stripe) => stripe
+                .cancel_subscription_with_final_invoice(subscription_id)
+                .await
+                .map_err(|err| err.to_string()),
+            None => Err("Stripe is not configured.".to_string()),
+        };
+        if let Err(err) = cancelled {
+            tracing::error!("Could not cancel subscription {subscription_id} with a final invoice after its project moved to marketplace billing: {err}");
+        }
+    }
 }
 
 async fn pg_purchase_dismiss_handler(
@@ -1716,14 +1954,8 @@ async fn pg_vercel_sso_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        format!(
-            "<html><body><h1>{VERCEL_SIGN_IN_EXPIRED}</h1><p>{VERCEL_SIGN_IN_UNCHECKED}</p></body></html>"
-        ),
-    )
-        .into_response()
+    // Not ported (#15042): nobody is signed in, and is told so.
+    vercel_sign_in_not_served()
 }
 
 /// A project billed through a marketplace, as it is made (`MarketplacePurchaseClaim.createProject`).
@@ -2391,75 +2623,92 @@ mod tests {
         );
         assert_eq!(parse_marketplace_kind("unknown"), None);
 
-        assert_eq!(normalize_marketplace_status("active"), MP_STATUS_ACTIVE);
-        assert_eq!(normalize_marketplace_status("Active"), MP_STATUS_ACTIVE);
+        // The plans a new project can start on: those with a list price and a monthly price.
+        let plans = SubscriptionPlans::from_env([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,plan_free,plan_free_y,0,0,1,0",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_GROWTH",
+                "Growth,plan_growth,plan_growth_y,22,220,2,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_ENTERPRISE",
+                "Enterprise,plan_ent,plan_ent_y,-1,-1,3,14",
+            ),
+        ]);
         assert_eq!(
-            normalize_marketplace_status("suspended"),
-            MP_STATUS_SUSPENDED
-        );
-        assert_eq!(
-            normalize_marketplace_status("cancelled"),
-            MP_STATUS_CANCELLED
-        );
-        assert_eq!(
-            normalize_marketplace_status("canceled"),
-            MP_STATUS_CANCELLED
-        );
-        assert_eq!(normalize_marketplace_status("pending"), MP_STATUS_PENDING);
-
-        assert_eq!(
-            project_subscription_status_for_marketplace("Cancelled"),
-            "canceled"
-        );
-        assert_eq!(
-            project_subscription_status_for_marketplace("Suspended"),
-            "unpaid"
-        );
-        assert_eq!(
-            project_subscription_status_for_marketplace("Pending"),
-            "incomplete"
-        );
-        assert_eq!(
-            project_subscription_status_for_marketplace("Active"),
-            "active"
+            purchase_plans(&plans),
+            vec![
+                serde_json::json!({
+                    "planId": "plan_free", "name": "Free", "monthlyPricePerUserInUSD": 0,
+                    "isCustomPricing": false,
+                }),
+                serde_json::json!({
+                    "planId": "plan_growth", "name": "Growth", "monthlyPricePerUserInUSD": 22,
+                    "isCustomPricing": false,
+                }),
+            ]
         );
 
-        let claim = PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::GoogleCloud,
-            external_id: "acct-123".to_string(),
-            completed: false,
-            expires_at: Utc::now() + ChronoDuration::hours(24),
-        };
-        let details = build_purchase_details_payload(&claim, "buyer@acme.com", vec![]);
-        assert_eq!(details["marketplace"], "GoogleCloud");
-        assert_eq!(details["marketplaceName"], "Google Cloud Marketplace");
-        assert_eq!(details["status"], "Pending");
-        assert_eq!(details["buyerId"], "acct-123");
-        assert_eq!(details["signedInEmail"], "buyer@acme.com");
-        assert_eq!(details["canCreateProject"], true);
-        let mut completed_claim = claim;
-        completed_claim.completed = true;
-        let active_details =
-            build_purchase_details_payload(&completed_claim, "buyer@acme.com", vec![]);
-        assert_eq!(active_details["status"], "Active");
+        // What the buyer chose, as the purchase page sends it.
+        let project = Uuid::new_v4();
+        for (body, chosen) in [
+            (
+                serde_json::json!({ "projectId": project.to_string() }),
+                Some(ClaimProjectTarget::Existing(project)),
+            ),
+            (serde_json::json!({ "projectId": "not-an-id" }), None),
+            (
+                serde_json::json!({ "projectId": 7, "projectName": "Acme" }),
+                None,
+            ),
+            (
+                serde_json::json!({ "projectName": "Acme", "planId": "plan_growth" }),
+                Some(ClaimProjectTarget::CreateNew {
+                    name: "Acme".to_string(),
+                    plan_id: "plan_growth".to_string(),
+                }),
+            ),
+            (
+                serde_json::json!({ "newProject": { "name": "Acme" } }),
+                Some(ClaimProjectTarget::CreateNew {
+                    name: "Acme".to_string(),
+                    plan_id: String::new(),
+                }),
+            ),
+            (serde_json::json!({}), None),
+        ] {
+            let raw = serde_json::to_vec(&body).unwrap_or_default();
+            assert_eq!(parse_claim_project_target(&raw), chosen, "{body}");
+        }
+        assert_eq!(parse_claim_project_target(b"{not json"), None);
 
-        assert_eq!(
-            legacy_marketplace_kind_str(CloudMarketplaceKind::Vercel),
-            "vercel"
-        );
-        let mut bounded = HashSet::new();
-        record_bounded_event(&mut bounded, 2, "a:1".to_string());
-        record_bounded_event(&mut bounded, 2, "a:2".to_string());
-        record_bounded_event(&mut bounded, 2, "a:3".to_string());
-        assert_eq!(bounded.len(), 1);
-        assert!(bounded.contains("a:3"));
-        assert_eq!(
-            azure_oauth_token_url(None, "tenant-1"),
-            "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token"
-        );
-        assert_eq!(
-            azure_oauth_token_url(Some("http://127.0.0.1/tok"), "tenant-1"),
-            "http://127.0.0.1/tok"
-        );
+        // What the purchase page is answered when the link is refused.
+        for (refused, status) in [
+            (CompleteClaimError::AlreadyClaimed, StatusCode::CONFLICT),
+            (
+                CompleteClaimError::BadRequest("Target project not found.".to_string()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                CompleteClaimError::Storage("the database is down".to_string()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            assert_eq!(refused.into_response().status(), status);
+        }
+
+        // What early Rust builds wrote, which every lookup still matches.
+        for (kind, legacy) in [
+            (CloudMarketplaceKind::Aws, "aws"),
+            (CloudMarketplaceKind::Azure, "azure"),
+            (CloudMarketplaceKind::GoogleCloud, "google-cloud"),
+            (CloudMarketplaceKind::Vercel, "vercel"),
+        ] {
+            assert_eq!(legacy_marketplace_kind_str(kind), legacy);
+            assert_eq!(parse_marketplace_kind(legacy), Some(kind));
+        }
     }
 }

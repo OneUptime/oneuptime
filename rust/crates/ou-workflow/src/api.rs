@@ -9,15 +9,20 @@ use crate::components::{
 };
 use crate::engine::{RunByHand, WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
-use crate::principal::RunPrincipal;
 use crate::record_events::is_update_watched;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
+use crate::run_records::{
+    as_cannot_read, resolve_run_record_values, search_run_records, NOT_A_RECORD_TRIGGER_MESSAGE,
+    RUN_RECORD_SEARCH_MAX_LENGTH, SEARCH_TOO_LONG_MESSAGE,
+};
 use crate::template::RefreshNowRefusal;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, OriginalUri, Path, RawQuery, State,
+    },
+    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -31,12 +36,14 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
+use ou_security::ClusterKeyAuthorization;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -123,6 +130,11 @@ pub struct WorkflowState {
     /// signed-in users (`user-token` cookie or `Authorization: Bearer`), API keys, and MCP
     /// delegation tokens on member routes.
     pub auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// The server's cluster key check, whose wrong-key limit every route that takes the
+    /// cluster key keeps (`WrongClusterKeyLimit`: 10 different wrong keys per 15 minutes per
+    /// address, in the counter every server shares). `None` counts nothing, as for a state of
+    /// tests.
+    pub cluster_key_authorization: Option<Arc<ClusterKeyAuthorization>>,
 }
 
 impl fmt::Debug for WorkflowState {
@@ -164,6 +176,7 @@ impl WorkflowState {
             huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
             auth_resolver: None,
+            cluster_key_authorization: None,
         }
     }
 
@@ -329,6 +342,23 @@ pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
         .collect()
 }
 
+/// The connection's address, when the server handed it over (`ConnectInfo`): who a client is
+/// counted as when no trusted proxy wrote its address.
+struct ClientPeer(Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip()),
+        ))
+    }
+}
+
 /// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts). The header is
 /// named through `CLUSTER_KEY_HEADER`: ou-http-kit's `cluster_key` module alone writes its name
 /// (packages/Common's ClusterKeyGuard).
@@ -353,15 +383,18 @@ const INVALID_CLUSTER_KEY_MESSAGE: &str = "Invalid cluster key provided";
 
 /// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`, which refuses with a 400
 /// (BadDataException) a request that names the key in its URL, sends none, sends a value
-/// the repository ships, or sends a wrong one.
+/// the repository ships, or sends a wrong one; and with a 429 a client that sent too many
+/// different wrong keys (`WrongClusterKeyLimit`), whichever key it carries, once its key was
+/// compared. `peer` is the connection's address, which the client is counted as when no
+/// trusted proxy wrote one.
 ///
-/// Not ported here: the limit on wrong keys a client may send (`WrongClusterKeyLimit`),
-/// and the key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from
-/// its token signing key - this refuses every key then. ou-security's
-/// `ClusterKeyAuthorization` has both; ou-workflow does not depend on it.
-fn verify_cluster_key(
+/// The key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from its token
+/// signing key is the server's to hand over as `cluster_key`
+/// ([`ClusterKeyAuthorization::installation_cluster_key`]); without it, every key is refused.
+async fn verify_cluster_key(
     state: &WorkflowState,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
     raw_query: Option<&str>,
 ) -> Result<(), Response> {
     let names_the_key = express_query(raw_query).keys().any(|name| {
@@ -414,6 +447,17 @@ fn verify_cluster_key(
         presented.len() == expected.len()
             && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
     });
+    // Too many different wrong keys from this client: refused, whichever key this request
+    // carries. A service that still holds an old key sends that one key, so it is never
+    // refused for it, and a private network address is never counted.
+    if let Some(authorization) = &state.cluster_key_authorization {
+        if let Some(refusal) = authorization
+            .refusal_for_wrong_keys(headers, peer, &presented, accepted)
+            .await
+        {
+            return Err(refusal);
+        }
+    }
     if !accepted {
         return Err(json_err(
             StatusCode::BAD_REQUEST,
@@ -783,18 +827,8 @@ fn not_authorized_for_project() -> Response {
 /// NotFoundException 404, TimeoutException 408, PayloadTooLargeException 413,
 /// ServiceUnavailableException 503, anything else 500.
 fn error_answer(error: WorkflowError) -> Response {
-    let status = match &error {
-        WorkflowError::BadData(_)
-        | WorkflowError::CyclicWorkflow(_)
-        | WorkflowError::PrivateRecordRefused(_) => StatusCode::BAD_REQUEST,
-        WorkflowError::NotAuthorized(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
-        WorkflowError::Timeout(_) => StatusCode::REQUEST_TIMEOUT,
-        WorkflowError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-        WorkflowError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-        WorkflowError::ProjectBlocked(_) => StatusCode::FORBIDDEN,
-        WorkflowError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
+    let status =
+        StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_err(status, &error.to_string())
 }
 
@@ -820,6 +854,7 @@ fn run_request(workflow_id: String, data: Value) -> ExecuteWorkflowRequest {
         started_by_user_id: None,
         caller_run_as: None,
         timeout_ms: None,
+        fail_on_unresolved_references: false,
     }
 }
 
@@ -947,9 +982,10 @@ async fn handle_update_workflow(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
     RawQuery(raw_query): RawQuery,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
 ) -> Response {
-    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers).await)
+    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers, peer).await)
 }
 
 /// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first, then the
@@ -960,8 +996,9 @@ async fn update_workflow(
     workflow_id: &str,
     raw_query: Option<&str>,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
 ) -> Result<Response, Response> {
-    verify_cluster_key(state, headers, raw_query)?;
+    verify_cluster_key(state, headers, peer, raw_query).await?;
     let workflow = state
         .store
         .get_workflow(workflow_id)
@@ -1025,6 +1062,72 @@ async fn handle_manual_run(
     )
 }
 
+/// A run of a workflow someone starts by hand outside the dashboard's routes - an AI agent
+/// over MCP, with an API key or as a person - and what it asks for (`handleTriggerWorkflow`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunByHandAsk {
+    /// The workflow.
+    pub workflow_id: String,
+    /// What its trigger runs with.
+    pub data: Value,
+    /// Whether the steps that change things only say what they would have done.
+    pub is_dry_run: bool,
+    /// Whether a step fails on a `{{...}}` reference that resolves to nothing.
+    pub fail_on_unresolved_references: bool,
+}
+
+/// Starts a run of a workflow by hand as `props` - a person or an API key - in the project
+/// their props are for, as Node's MCP tool `trigger_workflow` started one: Run Workflow's own
+/// gates (`WorkflowRunAccess.assertMayRunWorkflow`: the permission, the workflow's project,
+/// what it runs as, its labels and owned scope), the record a record trigger is named by
+/// looked up as them (`resolveRunRecordValues`), then the run queued
+/// (`QueueWorkflow.addWorkflowToQueue`). A person's run is theirs, which lets a workflow that
+/// is off run as a test run; an API key's names nobody, so an off workflow is refused, as Node
+/// refused it. Unlike the routes, an API key may start one, as Node's tool let it.
+pub async fn start_run_by_hand(
+    store: &dyn WorkflowStore,
+    queue: &dyn WorkflowQueue,
+    props: &InteractionProps,
+    ask: RunByHandAsk,
+) -> Result<(), WorkflowError> {
+    let member = member_from_interaction_props(props)
+        .filter(|member| !member.project_id.is_empty())
+        .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
+    // `assertHoldsAnyOf(WORKFLOW_RUN_PERMISSIONS)`, before anything is read.
+    if !(member.can_run_workflows || member.can_edit_workflows) {
+        return Err(WorkflowError::NotAuthorized(
+            WORKFLOW_RUN_REFUSED_MESSAGE.into(),
+        ));
+    }
+    // `assertInProject`: one of another project and one that does not exist are refused alike.
+    let wf = store
+        .get_workflow(&ask.workflow_id)
+        .await?
+        .filter(|wf| wf.project_id == member.project_id)
+        .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
+    let access = RunByHand {
+        props,
+        may_edit: member.can_edit_workflows,
+        may_run_only: member.can_run_workflows,
+        run_only_permissions: WORKFLOW_RUN_ONLY_PERMISSIONS,
+        one_step: false,
+        refusal: WORKFLOW_RUN_REFUSED_MESSAGE,
+    };
+    store.assert_may_run_by_hand(&wf, &access).await?;
+    let data = resolve_run_record_values(store, &wf, &member.project_id, props, ask.data).await?;
+    let started_by_user_id = props.user_id.clone();
+    let run = ExecuteWorkflowRequest {
+        is_test_run: !wf.is_enabled && started_by_user_id.is_some(),
+        started_by_user_id,
+        is_dry_run: ask.is_dry_run,
+        fail_on_unresolved_references: ask.fail_on_unresolved_references,
+        ..run_request(wf.id, data)
+    };
+    crate::engine::enqueue_workflow_run(store, queue, run, None)
+        .await
+        .map(|_| ())
+}
+
 /// `ManualAPI.manuallyRunWorkflow`.
 async fn manual_run(
     state: &WorkflowState,
@@ -1038,17 +1141,30 @@ async fn manual_run(
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
     assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
-    // `(req.body?.data as JSONObject) || {}`, and a dry run only when asked for with `true`.
-    // Not ported: resolveRunRecordValues, which looks up a record trigger's record when
-    // it is named by its number (INC-8), and failOnUnresolvedReferences, which
-    // ExecuteWorkflowRequest has no field for.
+    // `(req.body?.data as JSONObject) || {}`; a dry run, and failing on a reference that
+    // resolves to nothing, only when asked for with `true`.
     let data = request
         .body
         .get("data")
-        .filter(|data| crate::js::is_truthy(data));
+        .filter(|data| crate::js::is_truthy(data))
+        .cloned()
+        .unwrap_or(json!({}));
+    // A record trigger runs with a record, which a person may name by its number - INC-8 -
+    // rather than its ID: it is looked up in this project, with their own permissions, before
+    // the run is queued (`resolveRunRecordValues`).
+    let data = resolve_run_record_values(
+        state.store.as_ref(),
+        &wf,
+        &member.project_id,
+        &looked_up_as(&request, &member),
+        data,
+    )
+    .await
+    .map_err(error_answer)?;
     let run = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),
-        ..member_run(wf, member, data.cloned().unwrap_or(json!({})))?
+        fail_on_unresolved_references: is_fail_on_unresolved_references_asked(&request.body),
+        ..member_run(wf, member, data)?
     };
     enqueue_run(state, run).await?;
     Ok(scheduled())
@@ -1057,6 +1173,11 @@ async fn manual_run(
 /// `req.body?.isDryRun === true`.
 fn is_dry_run_asked(body: &Value) -> bool {
     body.get("isDryRun") == Some(&Value::Bool(true))
+}
+
+/// `req.body?.failOnUnresolvedReferences === true`.
+fn is_fail_on_unresolved_references_asked(body: &Value) -> bool {
+    body.get("failOnUnresolvedReferences") == Some(&Value::Bool(true))
 }
 
 /// `WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE` (Common/Types/Workflow/WorkflowRunAgain.ts).
@@ -1187,6 +1308,7 @@ async fn run_step(
     let pinned_step_outputs = parse_pinned_step_outputs(request.body.get("pinnedStepOutputs"))?;
     let step = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),
+        fail_on_unresolved_references: is_fail_on_unresolved_references_asked(&request.body),
         run_only_component_id: Some(component_id.to_string()),
         pinned_step_outputs,
         ..member_run(wf, member, json!({}))?
@@ -1380,9 +1502,6 @@ fn parse_component_ids(value: Option<&Value>) -> Result<Vec<String>, Response> {
     Ok(wanted)
 }
 
-/// The longest search a run-record lookup takes (`RUN_RECORD_SEARCH_MAX_LENGTH`).
-const RUN_RECORD_SEARCH_MAX_LENGTH: usize = 200;
-
 /// `RunRecordsAPI.parseSearch`.
 fn parse_search(value: Option<&Value>) -> Result<String, Response> {
     let search = match value {
@@ -1391,14 +1510,10 @@ fn parse_search(value: Option<&Value>) -> Result<String, Response> {
         Some(_) => return Err(bad_request("search must be text.")),
     };
     if crate::js::utf16_len(search) > RUN_RECORD_SEARCH_MAX_LENGTH {
-        return Err(bad_request("Type at most 200 characters."));
+        return Err(bad_request(SEARCH_TOO_LONG_MESSAGE));
     }
     Ok(search.clone())
 }
-
-/// `RunRecordMessages.notARecordTrigger` (Common/Types/Workflow/RunRecord.ts).
-const NOT_A_RECORD_TRIGGER_MESSAGE: &str =
-    "This workflow's trigger doesn't run on a record, so there is nothing to look up.";
 
 fn redact_preview_secret_keys(val: &Value) -> Value {
     match val {
@@ -1445,7 +1560,9 @@ async fn handle_run_records(
     )
 }
 
-/// `RunRecordsAPI.searchRunRecords`.
+/// `RunRecordsAPI.searchRunRecords`: the records Run Workflow can run a workflow with, for
+/// people who may run it - Run Workflow's own gate - read with their own permissions, in the
+/// workflow's project, never a private incident, alert or episode (`RunRecordSearch.search`).
 async fn run_records(
     state: &WorkflowState,
     workflow_id: &str,
@@ -1459,41 +1576,30 @@ async fn run_records(
     let member = assert_project_member(&request, raw_query, headers)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
+    assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
 
     let Some((table, _)) = wf.trigger_id.as_deref().and_then(record_trigger) else {
         return Err(bad_request(NOT_A_RECORD_TRIGGER_MESSAGE));
     };
-
-    let principal = RunPrincipal {
-        project_id: member.project_id.clone(),
-        workflow_id: wf.id.clone(),
-        workflow_name: Some(wf.name.clone()),
-        run_as: wf.run_as.clone(),
-        ..RunPrincipal::default()
-    };
-    let all = state
-        .model_store
-        .find_many(table.table_name, &principal, &Map::new(), 50)
-        .await
-        .map_err(error_answer)?;
-
-    // Not ported: RunRecordSearch, which looks records up by number, ID or name with the
-    // member's own permissions and answers RunRecordOptions; this answers the project's
-    // records whose JSON holds the search.
-    let q = search.trim().to_ascii_lowercase();
-    let filtered: Vec<Value> = all
-        .into_iter()
-        .filter(|rec| q.is_empty() || rec.to_string().to_ascii_lowercase().contains(&q))
-        .collect();
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "tableName": table.table_name,
-            "records": filtered
-        })),
+    let records = search_run_records(
+        state.store.as_ref(),
+        table,
+        &member.project_id,
+        &looked_up_as(&request, &member),
+        &search,
     )
-        .into_response())
+    .await
+    .map_err(|error| error_answer(as_cannot_read(table, error)))?;
+    Ok((StatusCode::OK, Json(json!({ "records": records }))).into_response())
+}
+
+/// Who a run's record is looked up as: the caller, as the session's resolver read them. A
+/// member a test signs in by token was read by none, and holds no permission to read with.
+fn looked_up_as(request: &MemberRequest, member: &AuthenticatedMember) -> InteractionProps {
+    request.props.clone().unwrap_or_else(|| InteractionProps {
+        tenant_id: Some(member.project_id.clone()),
+        ..InteractionProps::default()
+    })
 }
 
 /// The record trigger events, the combined one first so its suffix is not read as
@@ -1503,7 +1609,9 @@ const RECORD_TRIGGER_EVENTS: [&str; 4] =
 
 /// The table and event of a record trigger (`getRunRecordTrigger`): `<table>-<event>`, for
 /// a table whose `enableWorkflowOn` gives it that trigger.
-fn record_trigger(trigger_id: &str) -> Option<(&'static PgTableDescriptor, &'static str)> {
+pub(crate) fn record_trigger(
+    trigger_id: &str,
+) -> Option<(&'static PgTableDescriptor, &'static str)> {
     RECORD_TRIGGER_EVENTS.into_iter().find_map(|event| {
         let model_id = trigger_id.strip_suffix(event)?.strip_suffix('-')?;
         let table = find_model_table(model_id, event)?;
@@ -2040,6 +2148,7 @@ async fn handle_public_webhook_trigger(
             started_by_user_id: None,
             caller_run_as: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
         },
         None,
     )
@@ -2330,6 +2439,7 @@ async fn handle_huntress_webhook(
             started_by_user_id: None,
             caller_run_as: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
         },
         None,
     )
@@ -2503,10 +2613,11 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
 async fn handle_incoming_email_delivery(
     State(state): State<Arc<WorkflowState>>,
     RawQuery(raw_query): RawQuery,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    answer(deliver_email(&state, raw_query.as_deref(), &headers, &raw_body).await)
+    answer(deliver_email(&state, raw_query.as_deref(), &headers, peer, &raw_body).await)
 }
 
 /// `{ "status": <IncomingEmailTriggerDeliveryStatus> }`.
@@ -2524,10 +2635,11 @@ async fn deliver_email(
     state: &WorkflowState,
     raw_query: Option<&str>,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
-    verify_cluster_key(state, headers, raw_query)?;
+    verify_cluster_key(state, headers, peer, raw_query).await?;
     let secret_key = match body.get("secretKey") {
         Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
         _ => String::new(),
@@ -2578,6 +2690,7 @@ async fn handle_model_trigger(
     Path((project_id, model_id, event)): Path<(String, String, String)>,
     OriginalUri(uri): OriginalUri,
     RawQuery(raw_query): RawQuery,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
@@ -2592,7 +2705,7 @@ async fn handle_model_trigger(
         &record_event,
         &uri,
         raw_query.as_deref(),
-        &headers,
+        (&headers, peer),
         &raw_body,
     );
     answer(triggered.await)
@@ -2611,7 +2724,7 @@ async fn model_trigger(
     record_event: &RecordEvent,
     uri: &str,
     raw_query: Option<&str>,
-    headers: &HeaderMap,
+    (headers, peer): (&HeaderMap, Option<IpAddr>),
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
@@ -2626,7 +2739,7 @@ async fn model_trigger(
             &format!("Page not found - {uri}"),
         ));
     };
-    verify_cluster_key(state, headers, raw_query)?;
+    verify_cluster_key(state, headers, peer, raw_query).await?;
 
     let data = body.get("data");
     let record_is_private_flag = data

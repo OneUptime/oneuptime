@@ -10,6 +10,8 @@ pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod encrypted_json;
+pub mod enterprise_features;
+mod file_references;
 pub mod grant_ceiling;
 pub mod heap_future;
 pub mod hooks;
@@ -25,6 +27,7 @@ pub mod named_records;
 pub mod owned_scope;
 mod parent_write;
 pub mod permission_refresh;
+pub mod private_user_invitations;
 pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;
@@ -32,10 +35,13 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;
 pub mod relation_id;
+pub mod release;
+pub mod rule_emptied_limits;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
@@ -75,6 +81,10 @@ pub use project_references::{
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
+pub use release::{
+    applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
+    rust_schema_migrations,
+};
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,
@@ -103,23 +113,28 @@ pub use props::{
 pub use query::{
     column_expr_sql, compile_branches_where, compile_capped_count, compile_count_by_group,
     compile_delete, compile_insert, compile_m2m_batch_read, compile_paged_find,
-    compile_paged_find_with_sort_keys, compile_sort, compile_sort_with_order, compile_update,
-    decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
-    escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
-    sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
-    single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
-    FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,
-    ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
-    SqlParam, WhereOptions, COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
-    MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY,
-    MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+    compile_paged_find_with_sort_keys, compile_sort, compile_sort_for, compile_sort_with_order,
+    compile_update, decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex,
+    encode_bytea_wire, escape_like_literal, extract_uuid, glob_to_like_pattern,
+    holds_for_empty_column, is_virtual_column, quote_ident, quote_table_ident,
+    sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort, sanitize_select,
+    select_column_sql, single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid,
+    virtual_column_sql, CompiledSql, FindStrategy, OwnerTables, PagedFindPlan, ParamBinder,
+    RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation,
+    SortDirection, SortItem, SortNulls, SqlParam, WhereOptions, COUNT_BY_GROUP_MAX_COLUMNS,
+    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH,
+    MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS,
+    MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
     effective_column_permissions, effective_relation_permissions, plan_required_message,
     ColumnWithholdingPlan, EditionWriteGate, HeldPermissions, RbacCreateResult, RbacEngine,
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
+};
+pub use read_replica::{
+    MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
+    ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,
 };
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
@@ -129,11 +144,10 @@ pub use service::{
     FindExecRequest, FindResult, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
     ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
     MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
-    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
-    ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
-    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
-    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeDeleteDecision,
+    RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter, RecordingRealtimeEmitter,
+    RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

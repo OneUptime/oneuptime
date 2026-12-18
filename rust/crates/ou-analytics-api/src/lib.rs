@@ -18,6 +18,7 @@ pub mod base_api;
 pub mod caller;
 pub mod change_event_retention;
 pub mod cloud_cost;
+pub mod compatible_query_limit;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
@@ -56,8 +57,9 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 /// Default maximum bytes of source maps loaded in one resolve-stack-trace request
-/// (50 MiB, matching Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE`).
-pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize = 50 * 1024 * 1024;
+/// (512 MiB, Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` default).
+pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize =
+    ou_telemetry::source_maps::DEFAULT_MAX_BYTES_PER_RESOLVE;
 
 tokio::task_local! {
     static CURRENT_REQUEST_ID: Option<String>;
@@ -108,6 +110,9 @@ pub struct AnalyticsApiState {
     source_map_max_bytes: usize,
     /// Who is calling each route.
     callers: Arc<dyn CallerResolver>,
+    /// How many Prometheus- and Loki-compatible queries each project may send a minute
+    /// (`CompatibleQueryRateLimit`); `None` counts nothing.
+    compatible_query_limit: Option<Arc<compatible_query_limit::CompatibleQueryRateLimit>>,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -125,11 +130,7 @@ impl AnalyticsApiState {
     /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default
     /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
     pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
-        let source_map_max_bytes = std::env::var("SOURCE_MAP_MAX_BYTES_PER_RESOLVE")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE);
+        let source_map_max_bytes = ou_telemetry::source_maps::max_bytes_per_resolve();
         Self {
             client,
             cache: SnappedWindowCache::default(),
@@ -139,7 +140,24 @@ impl AnalyticsApiState {
             previous_encryption_secret: None,
             source_map_max_bytes,
             callers,
+            compatible_query_limit: None,
         }
+    }
+
+    /// Holds each project's Prometheus- and Loki-compatible queries to `limit`.
+    pub fn with_compatible_query_limit(
+        mut self,
+        limit: Arc<compatible_query_limit::CompatibleQueryRateLimit>,
+    ) -> Self {
+        self.compatible_query_limit = Some(limit);
+        self
+    }
+
+    /// What each project's Prometheus- and Loki-compatible queries are held to, if anything.
+    pub fn compatible_query_limit(
+        &self,
+    ) -> Option<&compatible_query_limit::CompatibleQueryRateLimit> {
+        self.compatible_query_limit.as_deref()
     }
 
     /// Replaces the cache backend (e.g. with a Valkey-backed `SnappedWindowCache`).

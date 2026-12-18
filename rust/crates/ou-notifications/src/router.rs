@@ -26,6 +26,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::uri::PathAndQuery;
@@ -226,7 +227,19 @@ pub struct NotificationRouterState {
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
+    /// The Microsoft Teams app this server is configured with: what the bot signs in with to
+    /// answer a press of a card's button in the conversation it was pressed in (else
+    /// [`Self::teams_bot_token`]).
+    pub teams_app: TeamsAppCredentials,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
+    /// The installation's token signing key (`TokenSigningKey.get`), which a playbook step's
+    /// approval buttons are signed under (a key derived from it for them alone). Without it no
+    /// press of them is read.
+    pub token_signing_key: Option<String>,
+    /// What decides a press of a playbook step's Approve, Approve Some… or Reject: the Security
+    /// product's own decision, as the member who pressed. Without it a press is answered that it
+    /// could not be checked.
+    pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
@@ -261,6 +274,9 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field("teams_app", &self.teams_app)
+            .field("has_token_signing_key", &self.token_signing_key.is_some())
+            .field("has_playbook_approvals", &self.playbook_approvals.is_some())
             .finish()
     }
 }
@@ -335,7 +351,10 @@ impl Default for NotificationRouterState {
             slack_bot_token: None,
             teams_client: None,
             teams_bot_token: None,
+            teams_app: TeamsAppCredentials::default(),
             bot_verifier: None,
+            token_signing_key: None,
+            playbook_approvals: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
@@ -421,6 +440,14 @@ impl NotificationRouterState {
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));
         }
+        // The SMPP sessions it binds write their SMSCs' delivery receipts to the SMS log.
+        self.alternative_dispatcher = Arc::new(
+            (*self.alternative_dispatcher)
+                .clone()
+                .with_smpp_receipts(Arc::new(alt_callbacks::StoreSmppReceipts::new(Arc::clone(
+                    &data_store,
+                )))),
+        );
         self.data_store = Some(data_store);
         self.incoming_call_store = Some(incoming_store);
         self.keypad_handler = Some(keypad);
@@ -798,10 +825,21 @@ async fn require_cluster_key(
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
-    let slack_auth = Arc::new(SlackAuthorization::new(
-        state.slack_signing_secret.clone(),
-        Arc::clone(&state.slack_replay_store),
-    ));
+    // Each request whose signature was checked says how the server's Slack
+    // app fares (#12944), for OneUptime Health.
+    let slack_auth = Arc::new(
+        SlackAuthorization::new(
+            state.slack_signing_secret.clone(),
+            Arc::clone(&state.slack_replay_store),
+        )
+        .with_outcome_hook(Arc::new(|is_accepted, content_type, raw_body| {
+            let _ = crate::workspace_app_outcomes::slack_request_checked(
+                is_accepted,
+                content_type,
+                raw_body,
+            );
+        })),
+    );
     let slack_webhooks = Router::new()
         .route(
             "/api/slack/events",
@@ -1608,9 +1646,10 @@ async fn handle_sms_send(
             alt.status_callback_url = explicit_callback;
         }
 
+        // A config the body names, or the project's own: the project's account.
         return match state
             .alternative_dispatcher
-            .dispatch(&alt, &to, &message, false)
+            .dispatch_on(&alt, &to, &message, false, true)
             .await
         {
             Ok(res) => {
@@ -2501,9 +2540,28 @@ async fn handle_sms_status_callback_per_log(
         .map(String::as_str);
 
     if !is_stale_sms_status(log.status.as_deref(), next_status) {
-        let _ = store
-            .update_sms_log_status(&log.id, next_status, error_message, error_code)
-            .await;
+        let moved = store
+            .move_sms_log_status(
+                &log.id,
+                log.status.as_deref(),
+                next_status,
+                error_message,
+                error_code,
+            )
+            .await
+            .unwrap_or(false);
+        // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its
+        // log into it, on the account its callback's address names (`recordDelivery`).
+        if moved {
+            crate::delivery_reports::count_sms_report(
+                log.status.as_deref(),
+                next_status,
+                crate::delivery_reports::provider_config_of_query(uri.query()),
+                log.user_on_call_log_timeline_id.is_some(),
+                log.project_id.as_deref(),
+                crate::delivery_reports::twilio_reason(error_code),
+            );
+        }
         if let (Some(tid), Some((tl_status, tl_default))) = (
             log.user_on_call_log_timeline_id.as_deref(),
             alt_callbacks::timeline_outcome_for_sms_status(next_status),
@@ -2593,9 +2651,28 @@ async fn handle_call_status_callback_per_log(
         .and_then(|v| v.first())
         .map(String::as_str);
 
+    // How the call ended, for OneUptime Health > Delivery (`recordCallEnd`): once a call, by its
+    // status callback - a machine's answer written first by its answering machine callback is
+    // an answered call too.
+    let config = crate::delivery_reports::provider_config_of_query(uri.query());
+    let is_on_call_page = log.user_on_call_log_timeline_id.is_some();
+    if log.status.as_deref() == Some("Voicemail") {
+        crate::delivery_reports::count_call_report(
+            "Voicemail",
+            config,
+            is_on_call_page,
+            log.project_id.as_deref(),
+        );
+    }
     if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
         || log.status.as_deref() == Some("Success")
     {
+        crate::delivery_reports::count_call_report(
+            next_status,
+            config,
+            is_on_call_page,
+            log.project_id.as_deref(),
+        );
         let _ = store
             .update_call_log_status(&log.id, next_status, None, error_code)
             .await;
@@ -3011,9 +3088,27 @@ async fn handle_gateway_status_callback_per_log(
             if !is_stale_sms_status(log.status.as_deref(), next_status) {
                 let default_msg = format!("Gateway reported SMS status: {next_status}.");
                 let msg = status_message.unwrap_or(&default_msg);
-                let _ = store
-                    .update_sms_log_status(&log.id, next_status, Some(msg), error_code)
-                    .await;
+                let moved = store
+                    .move_sms_log_status(
+                        &log.id,
+                        log.status.as_deref(),
+                        next_status,
+                        Some(msg),
+                        error_code,
+                    )
+                    .await
+                    .unwrap_or(false);
+                // The server's own gateway's report, counted once (`recordDelivery`).
+                if moved {
+                    crate::delivery_reports::count_sms_report(
+                        log.status.as_deref(),
+                        next_status,
+                        ou_delivery_ledger::DeliveryConfig::Server,
+                        log.user_on_call_log_timeline_id.is_some(),
+                        log.project_id.as_deref(),
+                        None,
+                    );
+                }
                 if let (Some(tid), Some((tl_status, _))) = (
                     log.user_on_call_log_timeline_id.as_deref(),
                     alt_callbacks::timeline_outcome_for_sms_status(next_status),
@@ -3064,6 +3159,13 @@ async fn handle_gateway_status_callback_per_log(
         {
             let default_msg = format!("Gateway reported call status: {next_status}.");
             let msg = status_message.unwrap_or(&default_msg);
+            // How the call ended on the server's own gateway (`recordCallEnd`).
+            crate::delivery_reports::count_call_report(
+                next_status,
+                ou_delivery_ledger::DeliveryConfig::Server,
+                log.user_on_call_log_timeline_id.is_some(),
+                log.project_id.as_deref(),
+            );
             let _ = store
                 .update_call_log_status(&log.id, next_status, Some(msg), error_code)
                 .await;
@@ -3948,8 +4050,9 @@ async fn handle_whatsapp_webhook_event(
             .transition_status(msg_id, next, status_message.as_deref())
             .await
         {
-            Ok(WhatsAppStatusTransition::Updated) => {
+            Ok(WhatsAppStatusTransition::Updated(moved)) => {
                 updated += 1;
+                crate::delivery_reports::count_whatsapp_report(&moved, next, item);
             }
             Ok(WhatsAppStatusTransition::Stale) => {}
             Ok(WhatsAppStatusTransition::NotFound) => {

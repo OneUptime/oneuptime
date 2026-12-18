@@ -150,7 +150,7 @@ struct Verified {
 }
 
 /// The caller `props` describe; `None` for an anonymous request.
-fn principal_of(props: &InteractionProps) -> Option<CallerPrincipal> {
+pub(crate) fn principal_of(props: &InteractionProps) -> Option<CallerPrincipal> {
     let kind = match props.user_type {
         UserType::Public | UserType::Workflow => return None,
         UserType::Api => CredentialKind::ApiKey,

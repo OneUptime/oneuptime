@@ -26,6 +26,12 @@
 //!   Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI, Code-Fix Server
 //!   APIs, Billing/Usage, LLM Providers, and External MCP Servers, with their records in memory
 //!   (not mounted: [`build_router`] serves the routes ported onto PostgreSQL).
+//! - `production_review`: production reviews of pull requests, ported a piece at a time ahead
+//!   of the reviews themselves: what a pull request changes, in the terms production can be
+//!   asked about (Node's `ProductionReviewDiff`).
+//! - `slo_budget`: what the SLOs of a change's services say about shipping it now - frozen, or
+//!   burning fast - and whether the change is a fix a freeze lets through (Node's
+//!   `SloBudgetPolicyCheck`), for the policy gateway and production reviews.
 //! - `store`, `tokens`, `daily_limits`, `daily_usage`, `usage`, `billing`, `api`, `hooks`: the
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
@@ -48,9 +54,12 @@ pub mod ask_ai;
 pub mod ask_ai_ratings;
 pub mod auto_remediation;
 pub mod billing;
+pub mod change_code;
+pub mod change_impact;
 pub mod closed_loop;
 pub mod code_connect;
 pub mod code_fix;
+pub mod code_host_commits;
 pub mod code_task;
 pub mod code_webhooks;
 mod command_switches;
@@ -69,6 +78,7 @@ pub mod investigation;
 pub mod investigation_card;
 pub(crate) mod investigation_engine;
 pub mod investigation_fix;
+pub mod investigation_grading;
 pub mod investigation_impact;
 pub mod investigation_references;
 pub mod investigation_report;
@@ -76,16 +86,21 @@ pub mod investigation_start;
 pub mod investigation_thread;
 pub mod llm;
 pub mod llm_connections;
+pub mod llm_context_window;
 pub mod llm_provider_choice;
 pub mod meaning;
 pub mod notifications;
 pub mod pipelines;
+pub mod policy_gateway;
 pub mod postmortem_memory;
+pub mod production_review;
 pub mod project_llm_backend;
 pub mod prompt_text;
 pub mod provider_exchanges;
 pub mod provider_test;
+pub mod recent_changes;
 pub mod redaction;
+pub(crate) mod redaction_readings;
 pub mod rejected_parameter;
 pub mod remediation;
 pub mod run_attempts;
@@ -94,7 +109,11 @@ pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
+pub mod setup_actions;
+pub mod slo_budget;
+pub mod stack_frame_enricher;
 pub mod store;
+pub mod suspect_commits;
 pub mod telemetry;
 pub mod telemetry_ai;
 pub mod tokens;
@@ -102,6 +121,7 @@ pub(crate) mod tool_frame;
 pub mod toolbox;
 pub mod unified_approval;
 pub mod usage;
+pub(crate) mod viewer;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -221,9 +241,9 @@ pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
-    ConfidenceSignal, GlobalLlmEntry, InvestigationGrade, InvestigationGrader, InvestigationRecord,
-    InvestigationSubjectLock, InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap,
-    PostmortemMemoryExtractor, RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
@@ -292,6 +312,14 @@ pub enum AiError {
     /// HTTP 429 Too Many Requests.
     #[error("{0}")]
     TooManyRequests(String),
+    /// HTTP 429 Too Many Requests, with when to try again in `Retry-After`.
+    #[error("{message}")]
+    TooManyRequestsRetryAfter {
+        /// What the caller is told.
+        message: String,
+        /// Seconds until the caller may try again (`>= 1`).
+        retry_after_seconds: u64,
+    },
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -307,7 +335,9 @@ impl AiError {
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
-            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::TooManyRequests(_) | Self::TooManyRequestsRetryAfter { .. } => {
+                ExceptionCode::TooManyRequestsException
+            }
             Self::Internal(_) => ExceptionCode::ServerException,
         }
     }
@@ -373,7 +403,18 @@ impl IntoResponse for AiError {
         );
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(Value::Object(envelope.body))).into_response()
+        let mut response = (status, Json(Value::Object(envelope.body))).into_response();
+        if let Self::TooManyRequestsRetryAfter {
+            retry_after_seconds,
+            ..
+        } = self
+        {
+            response.headers_mut().insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from(retry_after_seconds.max(1)),
+            );
+        }
+        response
     }
 }
 

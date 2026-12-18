@@ -15,6 +15,9 @@ use super::incident_templates::{
 };
 use super::lifecycle::{self, TimelineStateLock};
 use super::moved_together::{self, TakenAlongBy};
+use super::state_on_update::{
+    StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
+};
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
@@ -154,6 +157,7 @@ pub(super) fn register(
             Arc::new(TimelineHooks {
                 record,
                 postgres: deps.postgres.clone(),
+                project_llm: deps.project_llm.clone(),
                 feeds: deps.feeds(),
             }),
         )?;
@@ -228,6 +232,14 @@ impl Record {
             Self::Alert => WorkspaceEventType::Alert,
         };
         WorkspaceRecord::new(project_id, kind, record_id)
+    }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_STATE,
+            Self::Alert => &ALERT_STATE,
+        }
     }
 }
 
@@ -755,7 +767,15 @@ struct CarriedIncidentAlerts {
     acknowledged_alert_state_id: Option<String>,
     alert_ids_to_acknowledge: Vec<String>,
     carry_over_alert_owners: bool,
+    /// The name of the alert incident rule declaring the incident, which OneUptime's own engine
+    /// names (`INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY`).
+    declared_by_rule_name: Option<String>,
 }
+
+/// `miscDataProps` key naming the alert incident rule that declares an incident from its alert
+/// (`INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY`): read off OneUptime's own creates only, so no
+/// API request can put a rule's name on an incident it declared itself.
+pub(crate) const DECLARED_BY_ALERT_INCIDENT_RULE_KEY: &str = "declaredByAlertIncidentRule";
 
 /// Rows captured before an incident/alert/episode update so `on_update_success` knows each
 /// record's `projectId` for feed items and on-call rule re-evaluation.
@@ -813,6 +833,12 @@ impl ModelHooks for RecordHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the record: held to its timeline's rule before
+        // anything is written.
+        self.record
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
         if self.record == Record::Incident {
             self.before_incident_update(ctx, &mut update_by).await?;
         }
@@ -885,6 +911,12 @@ impl ModelHooks for RecordHooks {
                     .await;
             }
         }
+
+        // A state the update wrote is a change of the record's state, recorded on its timeline.
+        self.record
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
 
         let affects_on_call_or_owner_rules = data.contains_key("incidentSeverityId")
             || data.contains_key("alertSeverityId")
@@ -1057,6 +1089,7 @@ impl ModelHooks for RecordHooks {
         if let Some(alerts) = carried_alerts {
             apply_carried_incident_alerts(
                 ctx,
+                &self.feeds,
                 &record_id,
                 &project_id,
                 &created,
@@ -1114,8 +1147,17 @@ impl ModelHooks for RecordHooks {
             let now = Utc::now();
             if self.record == Record::Incident {
                 let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
+                let declared_at = created.get("declaredAt").and_then(moment_of);
+                let applied = apply_monitors_on_incident_create(
+                    ctx.service,
+                    pool,
+                    proj_uuid,
+                    rec_uuid,
+                    declared_at,
+                    &create_by.props,
+                );
                 or_logged(
-                    apply_monitors_on_incident_create(pool, proj_uuid, rec_uuid, starts_at).await,
+                    applied.await,
                     (),
                     "Applying monitor pause/status failed in IncidentService.onCreateSuccess",
                 );
@@ -1892,17 +1934,26 @@ async fn validate_incident_alert_links_on_create(
         acknowledged_alert_state_id = Some(ack_state_id);
     }
 
+    let declared_by_rule_name = misc
+        .get(DECLARED_BY_ALERT_INCIDENT_RULE_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| props.is_root && !name.is_empty())
+        .map(str::to_string);
+
     Ok(Some(CarriedIncidentAlerts {
         alert_ids_to_link: alert_ids,
         acknowledged_alert_state_id,
         alert_ids_to_acknowledge,
         carry_over_alert_owners,
+        declared_by_rule_name,
     }))
 }
 
 /// Post-create execution for `alertIdsToLink`, `carryOverAlertOwners`, and `acknowledgeAlertsToLink`.
 async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
     incident_id: &str,
     project_id: &str,
     created: &PgRow,
@@ -1911,6 +1962,30 @@ async fn apply_carried_incident_alerts(
 ) -> Result<(), DbError> {
     let root = InteractionProps::root();
     let link_table = table("IncidentAlert")?;
+
+    // 0. The alerts are told of once, in one "Declared from N alerts" entry, rather than once for
+    //    each link: declaring the incident from them is what made it, so the entry is the first
+    //    line of its feed. The declaring person is OneUptime's own engine's creator, or the
+    //    caller (`getDeclaringUserId`).
+    let declaring_user = if caller_props.is_root {
+        id_of(created, "createdByUserId")
+    } else {
+        caller_props.user_id.clone().unwrap_or_default()
+    };
+    let rule_id = id_of(created, "alertIncidentRuleId");
+    super::lifecycle::write_declared_from_alerts(
+        ctx.service,
+        feeds,
+        &WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id),
+        &alerts.alert_ids_to_link,
+        (Some(declaring_user.as_str()), caller_props),
+        (
+            alerts.declared_by_rule_name.as_deref(),
+            Some(rule_id.as_str()).filter(|id| !id.is_empty()),
+        ),
+        created.get("createdAt").and_then(moment_of),
+    )
+    .await;
 
     // 1. Insert IncidentAlert links.
     for alert_id in &alerts.alert_ids_to_link {
@@ -1934,11 +2009,16 @@ async fn apply_carried_incident_alerts(
                 ("incidentId", json!(incident_id)),
                 ("alertId", json!(alert_id)),
             ]);
-            if let Some(ref uid) = caller_props.user_id {
-                link_row.insert("createdByUserId".to_string(), json!(uid));
+            if !declaring_user.is_empty() {
+                link_row.insert("createdByUserId".to_string(), json!(declaring_user));
             }
+            let mut link = CreateBy::new(link_row, root.clone());
+            link.misc_data_props.insert(
+                super::lifecycle::DECLARED_WITH_INCIDENT_KEY.to_string(),
+                json!(true),
+            );
             ctx.service
-                .create_with(link_table, CreateBy::new(link_row, root.clone()))
+                .create_with(link_table, link)
                 .await
                 .map_err(|err| {
                     tracing::error!(
@@ -2692,7 +2772,7 @@ fn first_state_row(record: Record, created: &PgRow, is_first: bool) -> PgRow {
 
 /// Node's `FeedApiKeyActorUtil`: a write made with an API key by no person is OneUptime's, made
 /// for the key, which it names - "API key" for one with no name.
-fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
+pub(super) fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
     if let (None, Some(api_key_id)) = (&by.user_id, &by.api_key_id) {
         let name = js::trim(by.api_key_name.as_deref().unwrap_or_default());
         let name = if name.is_empty() { "API key" } else { name };
@@ -2922,6 +3002,9 @@ fn timeline_starts_at(at: Option<&Value>) -> Value {
 struct TimelineHooks {
     record: Record,
     postgres: Option<PgPool>,
+    /// The project's AI service, once the server hands it over: the investigation of a record
+    /// a change resolves is graded with it.
+    project_llm: ou_ai::ProjectLlmRelay,
     feeds: RecordFeeds,
 }
 
@@ -3158,7 +3241,7 @@ impl ModelHooks for TimelineHooks {
             StateTransitionSideEffects::default()
         };
 
-        lifecycle::apply_state_change_side_effects(
+        let is_root_cause_written = lifecycle::apply_state_change_side_effects(
             ctx,
             names.kind,
             &proj_id_str,
@@ -3168,6 +3251,14 @@ impl ModelHooks for TimelineHooks {
             &side_effects,
         )
         .await;
+        let grading = lifecycle::ResolveGrading {
+            project_llm: self.project_llm.get(),
+            state_before: state_before.clone(),
+            written_root_cause: side_effects
+                .written_root_cause
+                .clone()
+                .filter(|_| is_root_cause_written),
+        };
 
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
@@ -3211,12 +3302,13 @@ impl ModelHooks for TimelineHooks {
                             starts_at,
                             had_before,
                             on_create.create_by.props.user_id.as_deref(),
+                            &grading,
                         )
                         .await;
                     }
                     Record::Alert => {
                         lifecycle::run_alert_state_change_follow_ups(
-                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at,
+                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at, &grading,
                         )
                         .await;
                     }
@@ -3323,6 +3415,14 @@ impl EpisodeRecord {
             Self::Alert => WorkspaceEventType::AlertEpisode,
         };
         WorkspaceRecord::new(project_id, kind, episode_id)
+    }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_EPISODE_STATE,
+            Self::Alert => &ALERT_EPISODE_STATE,
+        }
     }
 }
 
@@ -3648,6 +3748,12 @@ impl ModelHooks for EpisodeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the episode: held to its timeline's rule before
+        // anything is written.
+        self.episode
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
         let needs_rows = has_record_feed_update(&update_by.data)
             || update_by.data.contains_key("incidentSeverityId")
             || update_by.data.contains_key("alertSeverityId")
@@ -3684,6 +3790,12 @@ impl ModelHooks for EpisodeHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        // A state the update wrote is a change of the episode's state, recorded on its
+        // timeline, which moves its members as every change of its state does.
+        self.episode
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
         let data = &on_update.update_by.data;
         let carried_rows = on_update
             .carry_forward
@@ -4713,20 +4825,23 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         .await;
 
         if is_current {
-            if let (Some(ref pool), Ok(proj_uuid), Ok(maint_uuid), Ok(state_uuid)) = (
+            if let (Some(ref pool), Ok(proj_uuid), Ok(event_id), Ok(state_id), Ok(timeline_id)) = (
                 &self.postgres,
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&maint_id),
                 Uuid::parse_str(&state_id),
+                Uuid::parse_str(&id_of(&created, "_id")),
             ) {
-                lifecycle::run_maintenance_state_change_follow_ups(
-                    pool,
-                    proj_uuid,
-                    maint_uuid,
-                    state_uuid,
-                    lifecycle::created_starts_at(&created),
-                )
-                .await;
+                let moved = lifecycle::MaintenanceMove {
+                    event_id,
+                    state_id,
+                    state_before: state_before
+                        .as_deref()
+                        .and_then(|before| Uuid::parse_str(before).ok()),
+                    timeline_id,
+                };
+                lifecycle::run_maintenance_state_change_follow_ups(ctx, pool, proj_uuid, moved)
+                    .await;
             }
         }
         let change = StateChange {
@@ -4776,7 +4891,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
 
 /// Node's `StateChangeFollowOn.getEventWriteProps`: OneUptime's own write, made for whoever
 /// changed the state and named as they are.
-fn follow_on_props(by: &InteractionProps) -> InteractionProps {
+pub(crate) fn follow_on_props(by: &InteractionProps) -> InteractionProps {
     let mut props = InteractionProps::root();
     props.user_id.clone_from(&by.user_id);
     props.user_type = by.user_type;

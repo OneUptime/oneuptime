@@ -7,7 +7,8 @@
 //! (`own_work`); the global probes; when OneUptime itself was not receiving
 //! (`receiving_history`); the clocks (`clock_skew`); the heartbeat to whoever
 //! watches this server from outside; this server's own settings and the TLS
-//! certificates of HOST (`tls_certificates`). Each finding has the id and the
+//! certificates of HOST (`tls_certificates`); the Slack and Microsoft Teams
+//! apps it runs with (`workspace_apps`). Each finding has the id and the
 //! words of OneUptime Health's catalogue (`health_catalogue`), as the Admin
 //! Dashboard and `npm run doctor` read them (#14399); each check this release
 //! does not make is said as one that did not run, and why. The checks that
@@ -26,6 +27,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, CacheError};
 use ou_config::setup::{EncryptionSettings, InstallKind};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::ReplicaReads;
 use ou_jobs::{
     PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
 };
@@ -41,8 +44,8 @@ use crate::clickhouse_health::{
 };
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::custom_channels::{
-    custom_channel_findings, read_custom_channels, CustomChannelFact, CUSTOM_CHANNELS_CHECK,
-    CUSTOM_CHANNEL_FAILING,
+    custom_channel_findings, read_custom_channels_that_are_on, CustomChannelFact,
+    CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING,
 };
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
@@ -67,6 +70,8 @@ use crate::host_checks::{
     host_check_findings, host_checks_facts, host_checks_lines, read_host_checks, HostChecksReport,
     CLUSTER_CHECK, CLUSTER_CHECKS_OVERDUE, HOST_CHECK, HOST_CHECKS_CHECK, HOST_CHECKS_OVERDUE,
 };
+use crate::network_check::NetworkCheckStore;
+use crate::network_page::network_findings;
 use crate::own_work::{
     global_runner_findings, own_checks_finding, process_started_at, read_global_runners,
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
@@ -78,8 +83,15 @@ use crate::postgres_health::{
 use crate::probe_fleet::{
     probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
 };
+use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
+use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_WORK_REFUSED};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
+use crate::read_replica::{read_replica_finding, POSTGRES_READ_REPLICA};
+use crate::realtime_connections::{
+    read_realtime_connections, realtime_connection_findings, RealtimeConnections,
+    RealtimeConnectionsKeys, REALTIME_CONNECTIONS_CHECK, REALTIME_CONNECTIONS_FINDINGS,
+};
 use crate::receiving_history::{
     read_receiving_history, receiving_findings, unchecked_receiving_finding, ReceivingHistory,
     RECEIVING_CHECK, RECEIVING_FINDINGS,
@@ -100,6 +112,11 @@ use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
     InstallationHealthLevel, StatusHealth,
 };
+use crate::telemetry_refusals::{
+    read_telemetry_ingest_refusals, telemetry_refused_findings, TelemetryIngestRefusals,
+    TelemetryIngestRefusalsFleet, TelemetryQueueValkeyMemory, TelemetryRefusalsKeys,
+    TELEMETRY_REFUSALS_CHECK, TELEMETRY_REFUSALS_FINDINGS,
+};
 use crate::tls_certificates::{
     check_served_certificate, read_primary_host_tls_certificate_issues,
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
@@ -113,6 +130,10 @@ use crate::update_available::{update_available_finding, UpdateSource};
 use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
+};
+use crate::workspace_apps::{
+    workspace_app_findings, WorkspaceAppFailureFact, WorkspaceAppSource, WORKSPACE_APPS_CHECK,
+    WORKSPACE_APP_FAILING,
 };
 
 /// Alive window for global probes before considered disconnected (5 minutes).
@@ -165,6 +186,9 @@ pub const CHECKS_MADE: &[&str] = &[
     EXTENDED_SENDING_CHANNELS_CHECK,
     TWILIO_CALLBACKS_CHECK,
     HOST_CHECKS_CHECK,
+    WORKSPACE_APPS_CHECK,
+    TELEMETRY_REFUSALS_CHECK,
+    REALTIME_CONNECTIONS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -190,6 +214,7 @@ pub const MONITORED_QUEUES: [&str; 3] = [PAGING_QUEUE, NOTIFICATIONS_QUEUE, "Wor
 /// `crate::health_history`).
 const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("postgres", "postgres"),
+    (POSTGRES_READ_REPLICA, "postgres"),
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
@@ -217,10 +242,12 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (CLUSTER_CHECK, HOST_CHECKS_CHECK),
     (HOST_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
     (CLUSTER_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
+    (WORKSPACE_APP_FAILING, WORKSPACE_APPS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
     ("global-probe-disconnected", "global-probes"),
+    (PROBE_WORK_REFUSED, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -264,6 +291,12 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if PROBE_FLEET_FINDINGS.contains(&kind) {
         return Some(PROBE_FLEET_CHECK);
+    }
+    if TELEMETRY_REFUSALS_FINDINGS.contains(&kind) {
+        return Some(TELEMETRY_REFUSALS_CHECK);
+    }
+    if REALTIME_CONNECTIONS_FINDINGS.contains(&kind) {
+        return Some(REALTIME_CONNECTIONS_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -630,6 +663,7 @@ fn first_line(text: &str) -> String {
 #[derive(Clone)]
 pub struct PgInstallationHealthFindings {
     pool: PgPool,
+    read_replica: Option<ReplicaReads>,
     clickhouse: Option<Arc<ClickHouseClient>>,
     cache: Option<Arc<dyn CacheBackend>>,
     thresholds: HealthThresholds,
@@ -651,10 +685,16 @@ pub struct PgInstallationHealthFindings {
     process_registry_keys: ProcessRegistryKeys,
     license: Option<Arc<dyn LicenseSource>>,
     extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
+    workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
+    probe_scheduling_key: String,
     delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
+    telemetry_refusals_keys: TelemetryRefusalsKeys,
+    realtime_connections_keys: RealtimeConnectionsKeys,
+    network_check: Option<NetworkCheckStore>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -675,6 +715,7 @@ impl PgInstallationHealthFindings {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            read_replica: None,
             clickhouse: None,
             cache: None,
             thresholds: HealthThresholds::default(),
@@ -696,11 +737,38 @@ impl PgInstallationHealthFindings {
             process_registry_keys: ProcessRegistryKeys::default(),
             license: None,
             extended_channels: None,
+            workspace_apps: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            probe_scheduling_key: PROBE_SCHEDULING_METRICS_KEY.to_string(),
             delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
+            telemetry_refusals_keys: TelemetryRefusalsKeys::default(),
+            realtime_connections_keys: RealtimeConnectionsKeys::default(),
+            network_check: None,
         }
+    }
+
+    /// Where the last Network check is kept: Valkey, and the process that
+    /// ran it. Without one, it is read from Valkey alone.
+    pub fn with_network_check_store(mut self, store: NetworkCheckStore) -> Self {
+        self.network_check = Some(store);
+        self
+    }
+
+    /// Where the App servers count the live updates connections: the Node
+    /// release's keys, or a test's own.
+    pub fn with_realtime_connections_keys(mut self, keys: RealtimeConnectionsKeys) -> Self {
+        self.realtime_connections_keys = keys;
+        self
+    }
+
+    /// Where the processes that take telemetry write what they refuse: the
+    /// Node release's keys, or a test's own.
+    pub fn with_telemetry_refusals_keys(mut self, keys: TelemetryRefusalsKeys) -> Self {
+        self.telemetry_refusals_keys = keys;
+        self
     }
 
     /// `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: the share of Valkey's
@@ -743,8 +811,28 @@ impl PgInstallationHealthFindings {
         self
     }
 
+    /// Where the App replicas write their probe scheduling views: the Node
+    /// release's hash, or a test's own.
+    pub fn with_probe_scheduling_key(mut self, key: &str) -> Self {
+        self.probe_scheduling_key = key.to_string();
+        self
+    }
+
+    /// Where the server's Slack and Microsoft Teams apps stand (`workspace-apps`).
+    pub fn with_workspace_app_source(mut self, apps: Option<Arc<dyn WorkspaceAppSource>>) -> Self {
+        self.workspace_apps = apps;
+        self
+    }
+
     pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
         self.license = license;
+        self
+    }
+
+    /// Which Enterprise features work now: the custom channels are read only while they are
+    /// active (`custom-channels`). Without it, none is, as on the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 
@@ -809,6 +897,13 @@ impl PgInstallationHealthFindings {
     /// is not made.
     pub fn with_tls_certificates(mut self, settings: TlsCertificateSettings) -> Self {
         self.tls_certificates = Some(settings);
+        self
+    }
+
+    /// Attaches PostgreSQL's read replica (`DATABASE_READ_REPLICA_HOST`), when there is one:
+    /// the PostgreSQL check asks whether it answers, and says when it failed reads.
+    pub fn with_read_replica(mut self, replica: Option<ReplicaReads>) -> Self {
+        self.read_replica = replica;
         self
     }
 
@@ -901,7 +996,7 @@ impl PgInstallationHealthFindings {
         let pg_start = Instant::now();
         let mut clickhouse_checks = Checks::default();
         let mut valkey_checks = Checks::default();
-        let ((pg_ping, pg_latency_ms), clickhouse, valkey) = tokio::join!(
+        let ((pg_ping, pg_latency_ms), clickhouse, valkey, read_replica) = tokio::join!(
             async {
                 let ping = ping_postgres(&self.pool).await;
                 (
@@ -911,7 +1006,17 @@ impl PgInstallationHealthFindings {
             },
             self.check_clickhouse(&mut clickhouse_checks),
             self.check_valkey(&mut valkey_checks),
+            // PostgreSQL's read replica, when there is one (Node's `postgres-read-replica`).
+            async {
+                match &self.read_replica {
+                    Some(replica) => read_replica_finding(replica, self.install_kind).await,
+                    None => None,
+                }
+            },
         );
+        if let Some(found) = read_replica {
+            checks.push(found);
+        }
         let postgres = match pg_ping {
             Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
@@ -965,9 +1070,13 @@ impl PgInstallationHealthFindings {
             shared_addresses,
             custom_channels,
             extended_channels,
+            workspace_apps,
             twilio_callbacks,
             host_checks,
             processes,
+            telemetry_refusals,
+            realtime_connections,
+            network_check,
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.as_ref()?;
@@ -1057,7 +1166,11 @@ impl PgInstallationHealthFindings {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
-                within_deadline(read_custom_channels(&self.pool)).await
+                within_deadline(read_custom_channels_that_are_on(
+                    &self.pool,
+                    self.enterprise_features.as_ref(),
+                ))
+                .await
             }),
             Box::pin(async {
                 let source = self.extended_channels.as_ref()?;
@@ -1065,6 +1178,13 @@ impl PgInstallationHealthFindings {
                     return Some(Err(UncheckedReason::DatastoreDown("postgres")));
                 }
                 Some(within_deadline(source.channels()).await)
+            }),
+            Box::pin(async {
+                let source = self.workspace_apps.as_ref()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                Some(within_deadline(source.failures()).await)
             }),
             Box::pin(async {
                 let cache = self.cache.as_deref()?;
@@ -1099,9 +1219,67 @@ impl PgInstallationHealthFindings {
                 );
                 Some(within_deadline(read).await)
             }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let fleet = TelemetryIngestRefusalsFleet::new(Arc::new(backend.clone()))
+                    .with_keys(self.telemetry_refusals_keys.clone());
+                let read = async {
+                    read_telemetry_ingest_refusals(
+                        &fleet,
+                        postgres.reachable.then_some(&self.pool),
+                        self.telemetry_refused_from_percent,
+                    )
+                    .await
+                    .map_err(|err| err.to_string())
+                };
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = async {
+                    read_realtime_connections(backend, &self.realtime_connections_keys, Utc::now())
+                        .await
+                        .map_err(|err| err.to_string())
+                };
+                Some(within_deadline(read).await)
+            }),
+            // What the last Network check found (#12778): a fact read beside
+            // the checks, within the deadline, and none when it is not there.
+            Box::pin(async {
+                let store = self
+                    .network_check
+                    .clone()
+                    .unwrap_or_else(|| NetworkCheckStore::new(self.cache.clone()));
+                within_deadline(store.read(Utc::now())).await.ok().flatten()
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
+        // Health's own reading of Valkey's memory, which the telemetry refusals read too.
+        let own_valkey_memory = match &valkey_health {
+            Some(Ok(Ok((info, _)))) => Some(TelemetryQueueValkeyMemory {
+                used_memory_in_bytes: info.used_memory,
+                max_memory_in_bytes: info.max_memory,
+            }),
+            _ => None,
+        };
+        self.judge_telemetry_refusals(
+            &mut checks,
+            telemetry_refusals,
+            own_valkey_memory,
+            valkey.reachable,
+        );
+        self.judge_realtime_connections(&mut checks, realtime_connections);
+        // The hosts the last Network check could not reach (`networkFindings`).
+        for found in network_findings(network_check.as_ref(), self.install_kind) {
+            checks.push(found);
+        }
         let unreachable: Vec<&str> = [
             (clickhouse.reachable, "ClickHouse"),
             (valkey.reachable, "Valkey"),
@@ -1135,6 +1313,7 @@ impl PgInstallationHealthFindings {
         self.judge_shared_addresses(&mut checks, shared_addresses);
         self.judge_custom_channels(&mut checks, custom_channels);
         self.judge_extended_channels(&mut checks, extended_channels);
+        self.judge_workspace_apps(&mut checks, workspace_apps);
         self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
         let host_checks = self.judge_host_checks(&mut checks, host_checks);
         match own_checks {
@@ -1917,6 +2096,81 @@ impl PgInstallationHealthFindings {
         }
     }
 
+    /// The telemetry OneUptime refuses now (`telemetry-refusals`, the Node
+    /// release's `telemetryRefusedFindings`): every project's, or one
+    /// project's signal, as the processes that take telemetry wrote it, and
+    /// every project's as Health's own reading of Valkey's memory shows. What
+    /// the processes wrote that could not be read is said. Not made where the
+    /// server has no Valkey.
+    fn judge_telemetry_refusals(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<Result<TelemetryIngestRefusals, String>, UncheckedReason>>,
+        own: Option<TelemetryQueueValkeyMemory>,
+        is_valkey_reachable: bool,
+    ) {
+        let refusals = match read {
+            Some(Ok(Ok(refusals))) => refusals,
+            Some(Ok(Err(err))) => {
+                let unread = TelemetryIngestRefusals::unread(self.telemetry_refused_from_percent);
+                for found in telemetry_refused_findings(
+                    Some(&unread),
+                    own,
+                    is_valkey_reachable,
+                    self.install_kind,
+                ) {
+                    checks.push(found);
+                }
+                checks.not_run(
+                    TELEMETRY_REFUSALS_CHECK,
+                    UncheckedReason::NotMade(first_line(&err)),
+                );
+                return;
+            }
+            Some(Err(reason)) => {
+                checks.not_run(TELEMETRY_REFUSALS_CHECK, reason);
+                return;
+            }
+            None => {
+                checks.not_made(
+                    TELEMETRY_REFUSALS_CHECK,
+                    "Valkey is not set up on this server",
+                );
+                return;
+            }
+        };
+        for found in
+            telemetry_refused_findings(Some(&refusals), own, is_valkey_reachable, self.install_kind)
+        {
+            checks.push(found);
+        }
+    }
+
+    /// The live updates connections (`realtime-connections`, the Node
+    /// release's `realtimeConnectionFindings` and
+    /// `liveUpdatesLongPollingFindings`): those the App servers refused in
+    /// the last hour, and which way the ones they took connected in the last
+    /// day, counted in Valkey. Not made where the server has no Valkey.
+    fn judge_realtime_connections(
+        &self,
+        checks: &mut Checks,
+        read: Option<Result<Result<RealtimeConnections, String>, UncheckedReason>>,
+    ) {
+        match read {
+            Some(Ok(Ok(connections))) => {
+                for found in realtime_connection_findings(&connections, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(REALTIME_CONNECTIONS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(REALTIME_CONNECTIONS_CHECK, reason),
+            None => checks.not_made(
+                REALTIME_CONNECTIONS_CHECK,
+                "Valkey is not set up on this server",
+            ),
+        }
+    }
+
     /// Twilio's callbacks (`twilio-callbacks`, the Node release's
     /// `twilioCallbackFindings`): refused, or not arriving. Not made without
     /// the cache the refusals are counted in.
@@ -1989,15 +2243,39 @@ impl PgInstallationHealthFindings {
         }
     }
 
+    /// The server's Slack and Microsoft Teams apps (`workspace-apps`, the Node
+    /// release's `workspaceAppFindings`): each problem of each that fails.
+    fn judge_workspace_apps(
+        &self,
+        checks: &mut Checks,
+        apps: Option<Result<Result<Vec<WorkspaceAppFailureFact>, String>, UncheckedReason>>,
+    ) {
+        match apps {
+            Some(Ok(Ok(failures))) => {
+                for found in workspace_app_findings(&failures, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(WORKSPACE_APPS_CHECK, err),
+            Some(Err(reason)) => checks.not_run(WORKSPACE_APPS_CHECK, reason),
+            None => checks.not_made(
+                WORKSPACE_APPS_CHECK,
+                "this process reads no state of the server's Slack and Microsoft Teams apps",
+            ),
+        }
+    }
+
     /// The custom notification channels that are on (`custom-channels`, the
-    /// Node release's `customChannelFindings`): each whose pages fail.
+    /// Node release's `customChannelFindings`): each whose pages fail. None
+    /// while custom channels are not active: nothing is sent to them then.
     fn judge_custom_channels(
         &self,
         checks: &mut Checks,
-        channels: Result<Result<Vec<CustomChannelFact>, String>, UncheckedReason>,
+        channels: Result<Result<Option<Vec<CustomChannelFact>>, String>, UncheckedReason>,
     ) {
         match channels {
             Ok(Ok(channels)) => {
+                let channels = channels.unwrap_or_default();
                 for found in custom_channel_findings(&channels, self.install_kind) {
                     checks.push(found);
                 }
@@ -2458,6 +2736,21 @@ impl PgInstallationHealthFindings {
     /// its monitors (`globalProbeDisconnectedFindings`). While none reports,
     /// the server setup checklist says so, as it always did.
     async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
+        // The App replicas that still answer most probe requests for work
+        // busy, from the views they write to Valkey (`probeWorkFindings`).
+        // Views that cannot be read say nothing, as in Node.
+        if let Some(cache) = self.cache.as_deref() {
+            let read = tokio::time::timeout(
+                READ_DEADLINE,
+                read_work_refusals(cache, &self.probe_scheduling_key, Utc::now()),
+            )
+            .await
+            .ok()
+            .flatten();
+            for found in probe_work_findings(read.as_ref(), self.install_kind) {
+                checks.push(found);
+            }
+        }
         let cutoff = Utc::now() - ChronoDuration::seconds(GLOBAL_PROBE_ALIVE_WINDOW_SECS);
         let rows = match sqlx::query(
             r#"
@@ -2719,7 +3012,7 @@ impl MigrateJob {
 }
 
 /// A Kubernetes object name, or nothing (`readKubernetesName`).
-fn kubernetes_name(value: Option<&str>) -> Option<String> {
+pub(crate) fn kubernetes_name(value: Option<&str>) -> Option<String> {
     let name = value.unwrap_or_default().trim();
     let bytes = name.as_bytes();
     let is_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();

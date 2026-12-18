@@ -41,17 +41,21 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
+use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
 use serde_json::Value;
 
+use crate::backup_api::build_pg_backup_router;
 use crate::billing::StripeBillingProvider;
 use crate::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+    MarketplacePlanChanges, VercelHookAccess,
 };
 use crate::caller::EeAuth;
+use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
 use crate::governance::validate_branding_image_data_url;
 use crate::help_and_support::BrandingImageKind;
 use crate::license::{
@@ -60,16 +64,16 @@ use crate::license::{
 use crate::license_hooks::{
     register_model_hooks_with_marketing, LicenseMarketingSinkCell, PgMarketingEventSink,
 };
+use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::pg_billing::{
     build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
     NotificationBillingMailer, PgBillingApiState, PgBillingStore,
 };
 use crate::pg_governance::{
-    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
-    build_pg_custom_channel_router, build_pg_help_and_support_router,
-    build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
-    register_governance_model_hooks, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
-    PgGovernanceStore,
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
+    build_pg_help_and_support_router, build_pg_session_length_router,
+    build_pg_team_compliance_router, build_pg_white_label_router, register_governance_model_hooks,
+    PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState, PgGovernanceStore,
 };
 use crate::pg_license::{
     build_pg_license_client_router, build_pg_license_server_router, parse_ed25519_signing_key_pem,
@@ -84,6 +88,7 @@ use crate::pg_scim::{
     PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
+use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_provider::{build_vercel_marketplace_router, VercelProvider};
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
@@ -527,6 +532,16 @@ impl OneUptimeEnterprise {
             cache,
             semaphore,
             plans: subscription_plans_from_env(env),
+            marketplace_adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
+                &CloudMarketplaceSettings::from_env(env),
+            )),
+            // A Vercel resource whose project is deleted is deleted on Vercel with its
+            // installation's token, as Node did whenever billing is on.
+            vercel: Some(Arc::new(VercelHookAccess {
+                api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT)),
+                encryption_secret: env.encryption_secret_or_default(),
+                previous_encryption_secret: env.previous_encryption_secret(),
+            })),
         });
         // The app's model hooks say what is wrong with these settings.
         self.billing_hook_runtime
@@ -626,9 +641,13 @@ impl EnterpriseModule for OneUptimeEnterprise {
             token_signing_key: context.signing_key.clone(),
             public_url: public_url.clone(),
             store: Arc::new(
-                PgScimStore::new(context.datastores.postgres.clone(), billing)
-                    .with_encryption_secrets(scim_secret, scim_prev_secret)
-                    .with_mailer(shared_mailer, public_url),
+                PgScimStore::new(
+                    context.datastores.postgres.clone(),
+                    context.database.service(),
+                    billing,
+                )
+                .with_encryption_secrets(scim_secret, scim_prev_secret)
+                .with_mailer(shared_mailer, public_url),
             ),
         });
 
@@ -652,10 +671,19 @@ impl EnterpriseModule for OneUptimeEnterprise {
             store: Arc::clone(governance_store),
         });
 
-        let marketplace_state = Arc::new(PgCloudMarketplaceState::from_env(
+        let mut marketplace = PgCloudMarketplaceState::from_env(
             PgMarketplaceStore::new(context.datastores.postgres.clone()),
             context.env,
-        ));
+        );
+        // A purchase is completed one at a time across the server's pods.
+        marketplace.semaphore =
+            Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
+        marketplace.cache = context
+            .datastores
+            .cache
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let marketplace_state = Arc::new(marketplace);
 
         let mut out = Vec::new();
         for spec in ENTERPRISE_ROUTERS
@@ -743,7 +771,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
                             Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
                             None => Arc::new(LocalCacheBackend::new(64)),
                         },
-                    );
+                    )
+                    // A resource's status page is made as one made in the Dashboard is.
+                    .with_records(context.database.service());
                     build_pg_cloud_marketplace_api_router(
                         Arc::clone(&marketplace_state),
                         auth.clone(),
@@ -807,6 +837,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
     ) -> Option<Arc<dyn BillingProvider>> {
         self.update_billing_hook_runtime(context.env, context.datastores);
         self.stripe_for(context.env, context.datastores)
+    }
+
+    fn project_billing_hooks(&self) -> Option<Arc<dyn CoreProjectBillingHooks>> {
+        Some(Arc::new(MarketplacePlanChanges::new(Arc::clone(
+            &self.billing_hook_runtime,
+        ))))
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
@@ -931,7 +967,7 @@ fn build_rate_limiter(datastores: &Datastores, env: &EnvSource) -> LicenseServer
 
 /// Stripe, with `BILLING_PRIVATE_KEY` (Node's `BillingPrivateKey`, empty when
 /// unset), or nothing, said in the log, when its HTTP client cannot be built.
-fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
+pub(crate) fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
     let key = env.get("BILLING_PRIVATE_KEY").unwrap_or_default();
     let provider = or_logged(StripeBillingProvider::new(key, None), STRIPE_NOT_BUILT)?;
     Some(Arc::new(provider))

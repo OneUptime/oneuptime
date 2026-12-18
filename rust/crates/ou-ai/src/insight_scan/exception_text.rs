@@ -264,7 +264,7 @@ fn is_message_line_needed(label: &str, message: &str) -> bool {
     !message.is_empty() && !label.contains(message)
 }
 
-fn line(literals: &[&str], values: &[&str]) -> MarkdownText {
+pub(crate) fn line(literals: &[&str], values: &[&str]) -> MarkdownText {
     let args: Vec<MarkdownArg<'_>> = values
         .iter()
         .map(|value| MarkdownArg::Text(value))
@@ -272,7 +272,7 @@ fn line(literals: &[&str], values: &[&str]) -> MarkdownText {
     FeedMarkdown::template(literals, &args)
 }
 
-fn plain(text: &str) -> MarkdownText {
+pub(crate) fn plain(text: &str) -> MarkdownText {
     FeedMarkdown::template(&[text], &[])
 }
 
@@ -315,7 +315,7 @@ fn describe_own_code(own_code: Option<&ExceptionOwnCodeReading>) -> Vec<Markdown
     }]
 }
 
-fn join_lines(lines: &[MarkdownText]) -> String {
+pub(crate) fn join_lines(lines: &[MarkdownText]) -> String {
     let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
     FeedMarkdown::join(&args, "\n").into_string()
 }
@@ -449,6 +449,82 @@ pub fn build_exception_spike_detail(detail: &ExceptionSpikeDetail<'_>) -> String
     join_lines(&lines)
 }
 
+/// What an exception finding is about (`ExceptionInsightKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionInsightKind {
+    /// A new exception.
+    New,
+    /// An exception that is rising.
+    Rising,
+    /// A service whose exceptions carry no stack trace.
+    MissingStackTrace,
+}
+
+impl ExceptionInsightKind {
+    /// The kind of an insight type, or none for one the Exceptions lane lacks
+    /// (`getExceptionInsightKind`).
+    pub fn of_insight_type(insight_type: &str) -> Option<Self> {
+        match insight_type {
+            "NewException" => Some(Self::New),
+            "ExceptionSpike" => Some(Self::Rising),
+            "ExceptionMissingStackTrace" => Some(Self::MissingStackTrace),
+            _ => None,
+        }
+    }
+}
+
+/// What the pull request of a new or rising exception does (`ExceptionFixKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionFixKind {
+    /// A fault of the code: fix it.
+    Fix,
+    /// An expected error the code lets escape: handle it better.
+    ImproveHandling,
+}
+
+impl ExceptionFixKind {
+    /// Its Code recipe (`EXCEPTION_FIX_TASK_TYPE_BY_KIND`).
+    pub fn task_type(self) -> ou_code_host::task_type::CodeFixTaskType {
+        match self {
+            Self::Fix => ou_code_host::task_type::CodeFixTaskType::FixException,
+            Self::ImproveHandling => {
+                ou_code_host::task_type::CodeFixTaskType::ImproveExceptionHandling
+            }
+        }
+    }
+}
+
+/// The investigation's verdicts that are an expected error: the user's bad input, or an
+/// intentional check doing its job (`EXCEPTION_EXPECTED_ERROR_CLASSIFICATIONS`).
+pub const EXCEPTION_EXPECTED_ERROR_CLASSIFICATIONS: [&str; 2] = ["user-error", "expected-denial"];
+
+fn is_expected_error(classification: Option<&str>) -> bool {
+    classification
+        .is_some_and(|verdict| EXCEPTION_EXPECTED_ERROR_CLASSIFICATIONS.contains(&verdict))
+}
+
+/// The pull request OneUptime AI opens on its own for a new or rising exception, by the
+/// investigation's verdict: a fix for a fault of the code, better handling for an expected
+/// error, and none for anything else - the environment, or a verdict it could not reach
+/// (`getAutomaticExceptionFixKind`).
+pub fn automatic_exception_fix_kind(classification: Option<&str>) -> Option<ExceptionFixKind> {
+    if classification == Some("code-fault") {
+        return Some(ExceptionFixKind::Fix);
+    }
+    is_expected_error(classification).then_some(ExceptionFixKind::ImproveHandling)
+}
+
+/// The pull request a person asks for with Fix with AI: better handling for an exception the
+/// investigation found to be an expected error, else a fix - the person decides, whatever the
+/// verdict was, or before there is one (`getPersonExceptionFixKind`).
+pub fn person_exception_fix_kind(classification: Option<&str>) -> ExceptionFixKind {
+    if is_expected_error(classification) {
+        ExceptionFixKind::ImproveHandling
+    } else {
+        ExceptionFixKind::Fix
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,5 +640,58 @@ mod tests {
         assert_eq!(format_count(0.0), "0");
         assert_eq!(format_count(999.4), "999");
         assert_eq!(format_count(1234567.0), "1,234,567");
+    }
+
+    #[test]
+    fn the_verdict_decides_the_pull_request_opened_on_its_own_and_a_persons_ask_is_a_fix_or_better_handling(
+    ) {
+        assert_eq!(
+            automatic_exception_fix_kind(Some("code-fault")),
+            Some(ExceptionFixKind::Fix)
+        );
+        for expected in ["user-error", "expected-denial"] {
+            assert_eq!(
+                automatic_exception_fix_kind(Some(expected)),
+                Some(ExceptionFixKind::ImproveHandling)
+            );
+            assert_eq!(
+                person_exception_fix_kind(Some(expected)),
+                ExceptionFixKind::ImproveHandling
+            );
+        }
+        for other in [
+            Some("infrastructure"),
+            Some("unknown"),
+            Some("Code-Fault"),
+            Some(""),
+            None,
+        ] {
+            assert_eq!(automatic_exception_fix_kind(other), None, "{other:?}");
+        }
+        for other in [
+            Some("code-fault"),
+            Some("infrastructure"),
+            Some("unknown"),
+            None,
+        ] {
+            assert_eq!(person_exception_fix_kind(other), ExceptionFixKind::Fix);
+        }
+        assert_eq!(
+            ExceptionFixKind::ImproveHandling.task_type().as_str(),
+            "ImproveExceptionHandling"
+        );
+        assert_eq!(ExceptionFixKind::Fix.task_type().as_str(), "FixException");
+        assert_eq!(
+            ExceptionInsightKind::of_insight_type("ExceptionSpike"),
+            Some(ExceptionInsightKind::Rising)
+        );
+        assert_eq!(
+            ExceptionInsightKind::of_insight_type("ExceptionMissingStackTrace"),
+            Some(ExceptionInsightKind::MissingStackTrace)
+        );
+        assert_eq!(
+            ExceptionInsightKind::of_insight_type("TraceSlowOperation"),
+            None
+        );
     }
 }

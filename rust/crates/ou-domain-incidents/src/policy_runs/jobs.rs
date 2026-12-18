@@ -172,7 +172,9 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     .with_billing_enabled(deps.billing_enabled)
     .with_public_base_url(deps.public_base_url())
     .with_env((*deps.env).clone())
-    .with_paging_feed(paging_feed_of(deps));
+    .with_paging_feed(paging_feed_of(deps))
+    .with_enterprise_features(Arc::clone(&deps.enterprise_features))
+    .with_workspace_messaging(Arc::clone(&deps.workspace_messaging));
     // Signing key is resolved by LiveNotificationDispatcher from PostgreSQL
     // `InstanceTokenSigningKey` or `ENCRYPTION_SECRET` (never a separate env var).
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
@@ -218,7 +220,8 @@ fn build_worker_paging_runtime(
     let dispatcher = build_live_dispatcher(deps);
     let oncall_store: Arc<dyn OnCallStore> = Arc::new(
         PgOnCallStore::new(deps.pool.clone(), secret, previous)
-            .with_paging_feed(paging_feed_of(deps)),
+            .with_paging_feed(paging_feed_of(deps))
+            .with_enterprise_features(Arc::clone(&deps.enterprise_features)),
     );
     (
         oncall_store,
@@ -876,7 +879,11 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         let previous = self.deps.env.previous_encryption_secret();
         let deps = DigestDeps {
             pool: self.deps.pool.clone(),
-            store: Arc::new(PgOnCallStore::new(self.deps.pool.clone(), secret, previous)),
+            // Who cannot be paged counts a custom channel only while custom channels are active.
+            store: Arc::new(
+                PgOnCallStore::new(self.deps.pool.clone(), secret, previous)
+                    .with_enterprise_features(Arc::clone(&self.deps.enterprise_features)),
+            ),
             cache: Arc::clone(&self.deps.cache),
             mail: self.deps.effective_mail_service(),
             dashboard_url: DashboardUrl::from_env(&self.deps.env),

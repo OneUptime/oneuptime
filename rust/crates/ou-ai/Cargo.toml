@@ -28,9 +28,12 @@ ou-cache.workspace = true
 ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-data-classifier.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+# The words of a record a setup action makes, in the language of the person it is made for.
+ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
@@ -38,7 +41,12 @@ ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+# What a resource AI agent will make of a command, judged before it is queued (Node's
+# chokepoint): the same pure policy the agent enforces.
+ou-resource-policy.workspace = true
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
+ou-security.workspace = true
 ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
@@ -59,6 +67,8 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests' GitHub App signs with an RSA key made when they run: no key is committed.
 aws-lc-rs.workspace = true
 ou-ai = { path = ".", features = ["testkit"] }

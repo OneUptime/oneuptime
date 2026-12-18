@@ -10,19 +10,33 @@
 //! the tick: two never record one check twice. A server that set no checks
 //! records nothing.
 //!
-//! Not ported: the answer Node kept for the Admin Dashboard to serve for 5
-//! minutes (`storeInstallationHealthAnswer`; the page here makes the checks
-//! when it is loaded), the upgrade reports Node wrote after a version change
-//! settled (`RecordUpgradeReports`), and the capacity forecasts of the
-//! digest (`readForecasts`).
+//! The digest also says what runs out within 30 days at its rate, from the
+//! answer OneUptime Health > Capacity reads (`readForecasts`,
+//! `ou_admin::instance_capacity_read`).
+//!
+//! Each check's answer is kept too, first, for the Admin Dashboard to serve
+//! while it is younger than 5 minutes (`storeInstallationHealthAnswer`,
+//! `ou_admin::stored_answer`), so loading OneUptime Health does not ask every
+//! datastore again, and for the banner's counts.
+//!
+//! Then, from the record it just wrote, the report of each upgrade whose
+//! new release has run for 15 minutes (`RecordUpgradeReports`, #12894,
+//! [`crate::executors::upgrade_reports`]): one that cannot be written is
+//! tried again at the next check.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Datelike as _, Duration, Utc, Weekday};
-use ou_admin::health_history::{self, DayScore, HistoryPeriod};
+use ou_admin::admin_health::{answer_of_report, AnswerFacts};
+use ou_admin::health_findings::InstallationHealthReport;
+use ou_admin::health_history::{self, DayScore, HealthCheck, HistoryPeriod};
+use ou_admin::instance_capacity::{forecast_days, CapacityCheck, CapacityResult, CapacityValkey};
+use ou_admin::instance_capacity_read::{read_capacity_answer_from, CapacitySources};
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::stored_answer::store_answer;
+use ou_admin::HealthSettings;
 use ou_cache::AtomicCacheBackend as _;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -35,6 +49,7 @@ use crate::executors::finding_alerts::{
     HEALTH_OVERVIEW_PATH,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::upgrade_reports::record_upgrade_reports;
 
 /// The row of the server's settings.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -128,8 +143,19 @@ pub async fn record_health_findings(
         return Ok(0);
     };
     let recorded = run_with_instance_health_lease(deps, RECORD_FINDINGS_LEASE, || async {
-        let report = source.evaluate().await;
-        let recorded = health_history::record_check(&deps.pool, &report)
+        let check = match source.evaluate_report().await {
+            Some(report) => {
+                let check = HealthCheck::of_report(&report);
+                // Kept first: the page is served it even if the record
+                // cannot be written.
+                if let Some(answer) = health_answer(deps, report).await {
+                    store_answer(deps.cache.as_ref(), &answer).await;
+                }
+                check
+            }
+            None => source.evaluate().await,
+        };
+        let recorded = health_history::record_check(&deps.pool, &check)
             .await
             .map_err(failed)?;
         if let Err(err) = health_history::prune(&deps.pool).await {
@@ -137,10 +163,36 @@ pub async fn record_health_findings(
                 "{RECORD_FINDINGS_JOB_NAME}: could not drop the record's oldest rows: {err}"
             );
         }
+        if let Err(err) = record_upgrade_reports(deps, Utc::now()).await {
+            tracing::error!("{RECORD_FINDINGS_JOB_NAME}: could not write an upgrade report: {err}");
+        }
         Ok(recorded)
     })
     .await?;
     Ok(u64::from(recorded.is_some()))
+}
+
+/// OneUptime Health's answer of `report`, as `GET /api/admin/health/doctor`
+/// serves it (`InstallationHealthUtil.getAnswer`, with no address proof).
+async fn health_answer(deps: &ExecutorDeps, report: InstallationHealthReport) -> Option<Value> {
+    let settings = HealthSettings::from_env(&deps.env, deps.is_enterprise_edition);
+    let app_version = deps.env.app_version();
+    let answer = answer_of_report(
+        report,
+        AnswerFacts {
+            pool: Some(&deps.pool),
+            settings: &settings,
+            app_version: &app_version,
+        },
+        None,
+        None,
+    )
+    .await;
+    serde_json::to_value(&answer)
+        .map_err(|err| {
+            tracing::warn!(error = %err, "{RECORD_FINDINGS_JOB_NAME}: could not write the answer down to keep it.");
+        })
+        .ok()
 }
 
 /// The week summed up: the seven whole days before the digest is sent
@@ -182,6 +234,96 @@ pub struct DigestEvent {
     pub admin_path: Option<String>,
 }
 
+/// What runs out within this many days is said (`WEEKLY_HEALTH_DIGEST_FORECAST_DAYS`).
+pub const WEEKLY_HEALTH_DIGEST_FORECAST_DAYS: f64 = 30.0;
+
+/// Something that runs out at its rate (`WeeklyHealthDigestForecast`):
+/// "ClickHouse disk default on ch-0".
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigestForecast {
+    /// What runs out, as OneUptime Health > Capacity names it.
+    pub name: String,
+    /// Days until it runs out: 0 when it has.
+    pub days: f64,
+}
+
+/// A capacity check's name (`INSTANCE_CAPACITY_TITLES`).
+fn capacity_title(check: CapacityCheck) -> &'static str {
+    match check {
+        CapacityCheck::ValkeyMemory => "Valkey memory",
+        CapacityCheck::QueueBacklog => "Background jobs",
+        CapacityCheck::PostgresConnections => "PostgreSQL connections",
+        CapacityCheck::PostgresDisk => "PostgreSQL disk",
+        CapacityCheck::ClickhouseDisk => "ClickHouse disk",
+        CapacityCheck::ProbeBacklog => "Global probes",
+    }
+}
+
+/// What a capacity check's result is of, named as OneUptime Health >
+/// Capacity names it (`getForecastName`).
+fn forecast_name(result: &CapacityResult) -> String {
+    if let Some(disk) = &result.clickhouse_disk {
+        return [
+            format!("ClickHouse disk {}", disk.disk_name),
+            disk.host.clone(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" on ");
+    }
+    if let Some(valkey) = &result.valkey {
+        return match valkey.instance {
+            CapacityValkey::Valkey => "Valkey memory".to_string(),
+            CapacityValkey::QueueValkey => "Queue Valkey memory".to_string(),
+        };
+    }
+    if let Some(queue) = &result.queue {
+        return format!(
+            "{}: the {} queue",
+            capacity_title(result.check),
+            queue.queue
+        );
+    }
+    if let Some(probe) = &result.probe {
+        return format!("Global probe {}", probe.probe_name);
+    }
+    capacity_title(result.check).to_string()
+}
+
+/// What runs out at its rate, of OneUptime Health > Capacity's results
+/// (`WeeklyHealthDigestUtil.getForecasts`, #12799).
+pub fn digest_forecasts(results: &[CapacityResult]) -> Vec<DigestForecast> {
+    results
+        .iter()
+        .filter_map(|result| {
+            let forecast = result
+                .clickhouse_disk
+                .as_ref()
+                .and_then(|disk| disk.forecast.as_ref())
+                .or(result.forecast.as_ref());
+            forecast_days(forecast).map(|days| DigestForecast {
+                name: forecast_name(result),
+                days,
+            })
+        })
+        .collect()
+}
+
+/// What runs out soon, from the answer OneUptime Health > Capacity reads
+/// (`readForecasts`): each part that could not be read says nothing.
+pub async fn read_digest_forecasts(deps: &ExecutorDeps) -> Vec<DigestForecast> {
+    let settings = HealthSettings::from_env(&deps.env, deps.is_enterprise_edition);
+    let answer = read_capacity_answer_from(&CapacitySources {
+        pool: Some(&deps.pool),
+        valkey: deps.valkey.as_deref(),
+        clickhouse: deps.clickhouse.as_ref(),
+        settings: &settings,
+    })
+    .await;
+    digest_forecasts(&answer.results)
+}
+
 /// A newer release than this server runs (`WeeklyHealthDigestVersion`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestVersion {
@@ -205,6 +347,8 @@ pub struct WeeklyHealthDigest {
     pub open_warn_count: usize,
     /// The seven whole days before it was sent, oldest first.
     pub days: Vec<DayScore>,
+    /// What runs out within 30 days at its rate, soonest first.
+    pub forecasts: Vec<DigestForecast>,
     /// A newer release than this server runs.
     pub version: Option<DigestVersion>,
 }
@@ -225,13 +369,15 @@ fn finding_value<'a>(period: &'a HistoryPeriod, name: &str) -> Option<&'a str> {
 
 /// The week to sum up from the record's periods and days, counted in UTC,
 /// or `None` when there is nothing to say: nothing open, nothing that
-/// opened or cleared in the week (`WeeklyHealthDigestUtil.getDigest`; the
-/// capacity forecasts are not ported). A period still open that no check
-/// saw in the week is left out, as nothing is known of it now: a finding
-/// of a kind this release does not check, kept open from before it ran.
+/// opened or cleared in the week, and nothing that runs out within 30 days
+/// at its rate (`WeeklyHealthDigestUtil.getDigest`). A period still open
+/// that no check saw in the week is left out, as nothing is known of it now:
+/// a finding of a kind this release does not check, kept open from before
+/// it ran.
 pub fn get_digest(
     periods: &[HistoryPeriod],
     days: &[DayScore],
+    forecasts: &[DigestForecast],
     now: DateTime<Utc>,
 ) -> Option<WeeklyHealthDigest> {
     let week_start = now - Duration::days(WEEKLY_HEALTH_DIGEST_DAYS);
@@ -312,7 +458,19 @@ pub fn get_digest(
             .then_with(|| length_of(b).cmp(&length_of(a)))
     });
 
-    if events.is_empty() && version.is_none() {
+    // What runs out within 30 days, soonest first.
+    let mut forecasts: Vec<DigestForecast> = forecasts
+        .iter()
+        .filter(|forecast| {
+            forecast.days.is_finite()
+                && forecast.days >= 0.0
+                && forecast.days < WEEKLY_HEALTH_DIGEST_FORECAST_DAYS
+        })
+        .cloned()
+        .collect();
+    forecasts.sort_by(|a, b| a.days.total_cmp(&b.days));
+
+    if events.is_empty() && forecasts.is_empty() && version.is_none() {
         return None;
     }
 
@@ -336,6 +494,7 @@ pub fn get_digest(
         open_fix_count,
         open_warn_count,
         days: whole_days.into_iter().skip(skip).collect(),
+        forecasts,
         version,
     })
 }
@@ -466,6 +625,25 @@ pub fn digest_text(
         lines.push(String::new());
     }
 
+    if !digest.forecasts.is_empty() {
+        lines.push(format!(
+            "Running out within {WEEKLY_HEALTH_DIGEST_FORECAST_DAYS}{NO_BREAK_SPACE}days at its rate:"
+        ));
+        for forecast in &digest.forecasts {
+            let days = forecast.days.round().max(1.0);
+            lines.push(if forecast.days == 0.0 {
+                format!("- {}: full now.", forecast.name)
+            } else {
+                format!(
+                    "- {}: in about {days}{NO_BREAK_SPACE}{}.",
+                    forecast.name,
+                    if days == 1.0 { "day" } else { "days" }
+                )
+            });
+        }
+        lines.push(String::new());
+    }
+
     if let Some(version) = &digest.version {
         lines.push(format!(
             "OneUptime {} is out; this server runs {}.",
@@ -570,10 +748,15 @@ pub async fn send_digest(
     let has_checked = history
         .last_check_at
         .is_some_and(|last_check_at| last_check_at >= week_start);
-    let Some(digest) = has_checked
-        .then(|| get_digest(&history.periods, &history.days, now))
-        .flatten()
-    else {
+    // What runs out soon is read whether or not a check ran: it is the
+    // capacity page's answer now, not the record's.
+    let forecasts = read_digest_forecasts(deps).await;
+    let (periods, days): (&[HistoryPeriod], &[DayScore]) = if has_checked {
+        (&history.periods, &history.days)
+    } else {
+        (&[], &[])
+    };
+    let Some(digest) = get_digest(periods, days, &forecasts, now) else {
         return Ok(WeeklyHealthDigestRun::skipped(DigestSkipped::NothingToSay));
     };
 
@@ -711,7 +894,7 @@ mod tests {
             at("2026-11-20T08:00:00Z")?,
             None,
         );
-        assert_eq!(get_digest(&[old, stale], &[], now), None);
+        assert_eq!(get_digest(&[old, stale], &[], &[], now), None);
         Ok(())
     }
 
@@ -754,7 +937,7 @@ mod tests {
                 Ok(day(starts_at, (offset != 2).then_some(99.65)))
             })
             .collect::<Result<_, _>>()?;
-        let digest = get_digest(&periods, &days, now).ok_or("a digest")?;
+        let digest = get_digest(&periods, &days, &[], now).ok_or("a digest")?;
         let keys: Vec<&str> = digest
             .events
             .iter()
@@ -834,13 +1017,142 @@ mod tests {
                 Some(at("2026-12-09T09:00:00Z")?),
             ),
         ];
-        let digest = get_digest(&periods, &[], now).ok_or("a digest")?;
+        let digest = get_digest(&periods, &[], &[], now).ok_or("a digest")?;
         assert_eq!(digest.event_count, 1);
         assert_eq!(
             digest.events.first().map(|event| event.level),
             Some(InstallationHealthLevel::Warn)
         );
         assert_eq!(digest.open_fix_count + digest.open_warn_count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn what_runs_out_within_30_days_is_said_soonest_first() -> TestResult {
+        use ou_admin::instance_capacity::{
+            evaluate_clickhouse_disk, evaluate_postgres, evaluate_probes, evaluate_queues,
+            evaluate_valkey, to_forecast, ClickhouseDiskReading, ForecastBasis, Growth,
+            PostgresReading, ProbeReading, QueueReading, ValkeyReading,
+        };
+        let now = at("2026-12-14T08:00:00Z")?;
+        let in_days = |days: f64| {
+            to_forecast(
+                Growth::Days(days),
+                Some(1.0),
+                Some(ForecastBasis::Samples),
+                now,
+            )
+        };
+        let disk = ClickhouseDiskReading {
+            host: "ch-0".to_string(),
+            disk_name: "default".to_string(),
+            used_bytes: 50.0,
+            total_bytes: 100.0,
+            forecast: Some(in_days(12.4)),
+        };
+        let mut results = vec![
+            evaluate_clickhouse_disk(Some(&[disk]), None, None, false),
+            evaluate_valkey(
+                &[ValkeyReading {
+                    instance: CapacityValkey::Valkey,
+                    used_bytes: Some(10.0),
+                    max_bytes: Some(100.0),
+                }],
+                85.0,
+                false,
+            ),
+            evaluate_queues(
+                &[QueueReading {
+                    queue: "Telemetry".to_string(),
+                    oldest_waiting_ms: Some(1000.0),
+                }],
+                false,
+                false,
+            ),
+            evaluate_postgres(
+                Some(PostgresReading {
+                    in_use: 99.0,
+                    max: 100.0,
+                }),
+                false,
+            ),
+            evaluate_probes(
+                Some(&[ProbeReading {
+                    probe_id: "p".to_string(),
+                    probe_name: "eu-west".to_string(),
+                    monitors: 50.0,
+                    late: 0.0,
+                }]),
+                Some(true),
+                false,
+            ),
+        ];
+        results[1].forecast = Some(in_days(0.6));
+        results[2].forecast = Some(in_days(45.0));
+        results[3].forecast = Some(to_forecast(Growth::Full, None, None, now));
+        results[4].forecast = Some(to_forecast(Growth::NotGrowing, None, None, now));
+        let forecasts = digest_forecasts(&results);
+        assert_eq!(
+            forecasts,
+            vec![
+                DigestForecast {
+                    name: "ClickHouse disk default on ch-0".to_string(),
+                    days: 12.4
+                },
+                DigestForecast {
+                    name: "Valkey memory".to_string(),
+                    days: 0.6
+                },
+                DigestForecast {
+                    name: "Background jobs: the Telemetry queue".to_string(),
+                    days: 45.0
+                },
+                DigestForecast {
+                    name: "PostgreSQL connections".to_string(),
+                    days: 0.0
+                },
+            ]
+        );
+        assert_eq!(forecast_name(&results[4]), "Global probe eu-west");
+
+        // Nothing open, nothing that cleared: the forecasts alone are something to say.
+        let digest = get_digest(&[], &[], &forecasts, now).ok_or("a digest")?;
+        assert_eq!(
+            digest
+                .forecasts
+                .iter()
+                .map(|forecast| forecast.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "PostgreSQL connections",
+                "Valkey memory",
+                "ClickHouse disk default on ch-0"
+            ]
+        );
+        let (title, body) = digest_text(
+            &digest,
+            "status.example.com",
+            "https://status.example.com/admin/health",
+            &|_| String::new(),
+            now,
+        );
+        assert_eq!(title, "OneUptime Health of status.example.com this week");
+        assert!(body.contains(
+            "Running out within 30\u{a0}days at its rate:\n- PostgreSQL connections: full now.\n- Valkey memory: in about 1\u{a0}day.\n- ClickHouse disk default on ch-0: in about 12\u{a0}days.\n"
+        ), "{body}");
+        // Nothing runs out within 30 days: nothing to say.
+        assert_eq!(
+            get_digest(
+                &[],
+                &[],
+                &[DigestForecast {
+                    name: "Valkey memory".to_string(),
+                    days: 30.0
+                }],
+                now
+            ),
+            None
+        );
         Ok(())
     }
 

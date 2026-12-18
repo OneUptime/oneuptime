@@ -5,10 +5,12 @@
 mod ceph;
 mod cloud_apps;
 mod cloud_resources;
+mod databases;
 mod discovery;
 mod harness;
 mod iot;
 mod openstack;
+mod openstack_events;
 mod proxmox;
 mod received;
 mod storage_arrays;

@@ -5,8 +5,36 @@
 
 use ou_config::PostgresSessionSettings;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::ConnectOptions;
+use sqlx::{ConnectOptions, PgConnection};
 use std::time::Duration;
+
+/// Keeps `conn`'s session open while it sits idle holding a session-level
+/// advisory lock for a job that works for long (#14725): `idle_session_timeout`
+/// (`DATABASE_IDLE_SESSION_TIMEOUT_MS`) would otherwise end the session, and
+/// free the lock, while the job still runs. Nothing changes where the session
+/// asked for none, or before PostgreSQL 14, which has none.
+pub async fn keep_while_idle(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT set_config(name, '0', false) FROM pg_settings \
+          WHERE name = 'idle_session_timeout' AND setting <> '0'",
+    )
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
+/// Gives `conn` back the `idle_session_timeout` it opened with, once the
+/// lock [`keep_while_idle`] kept it for is freed and before the pool lends
+/// it again.
+pub async fn stop_keeping_while_idle(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT set_config(name, reset_val, false) FROM pg_settings \
+          WHERE name = 'idle_session_timeout' AND setting <> reset_val",
+    )
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
 
 /// `options`, asking for `session`'s settings as each connection opens
 /// (libpq's `options` startup parameter), and logging a statement slower
@@ -46,7 +74,7 @@ pub fn with_pool_timings(pool: PgPoolOptions, session: &PostgresSessionSettings)
 mod tests {
     use super::*;
     use ou_testkit::TestPgDatabase;
-    use sqlx::Row;
+    use sqlx::{PgPool, Row};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -105,12 +133,135 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unset_settings_leave_the_server_and_sqlx_their_own() -> TestResult {
+    async fn unset_settings_take_nodes_defaults() -> TestResult {
         let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
         let base: PgConnectOptions = db.url().parse()?;
-        let unset = PostgresSessionSettings::default();
+        let unset =
+            PostgresSessionSettings::from_env(&ou_config::EnvSource::new(), &mut Vec::new());
         let pool = with_pool_timings(PgPoolOptions::new().max_connections(1), &unset)
             .connect_with(with_session_settings(base, &unset))
+            .await?;
+        for (name, expected) in [
+            ("statement_timeout", "30s"),
+            ("lock_timeout", "3s"),
+            ("idle_in_transaction_session_timeout", "1min"),
+            ("idle_session_timeout", "5min"),
+            ("jit", "off"),
+            ("tcp_keepalives_idle", "10"),
+        ] {
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!("SHOW {name}")))
+                .fetch_one(&pool)
+                .await?;
+            let value: String = row.try_get(0)?;
+            assert_eq!(value, expected, "{name}");
+        }
+        assert_eq!(
+            pool.options().get_idle_timeout(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            pool.options().get_max_lifetime(),
+            Some(Duration::from_secs(600))
+        );
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_session_kept_while_idle_holds_its_lock_past_the_idle_session_timeout() -> TestResult
+    {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let base: PgConnectOptions = db.url().parse()?;
+        let ends_idle_sessions = PostgresSessionSettings {
+            idle_session_timeout_ms: 1_000,
+            ..PostgresSessionSettings::default()
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with(with_session_settings(base, &ends_idle_sessions))
+            .await?;
+        let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
+            .fetch_one(&pool)
+            .await?;
+        if version < 140_000 {
+            return Ok(());
+        }
+        let is_held = |pool: PgPool| async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted \
+                    AND classid = 0 AND objid = 4242 AND objsubid = 1)",
+            )
+            .fetch_one(&pool)
+            .await
+        };
+
+        // A session that sits idle with its lock longer than PostgreSQL lets it is ended,
+        // and its lock with it.
+        let mut idle = pool.acquire().await?.detach();
+        sqlx::query("SELECT pg_try_advisory_lock(4242)")
+            .execute(&mut idle)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(1_600)).await;
+        assert!(sqlx::query("SELECT 1").execute(&mut idle).await.is_err());
+        assert!(!is_held(pool.clone()).await?);
+
+        // Kept while idle, it keeps the lock, and then opens with the pool's timeout again.
+        let mut kept = pool.acquire().await?;
+        keep_while_idle(&mut kept).await?;
+        sqlx::query("SELECT pg_try_advisory_lock(4242)")
+            .execute(&mut *kept)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(1_600)).await;
+        assert!(is_held(pool.clone()).await?);
+        let timeout: String = sqlx::query_scalar("SHOW idle_session_timeout")
+            .fetch_one(&mut *kept)
+            .await?;
+        assert_eq!(timeout, "0");
+        sqlx::query("SELECT pg_advisory_unlock(4242)")
+            .execute(&mut *kept)
+            .await?;
+        stop_keeping_while_idle(&mut kept).await?;
+        let timeout: String = sqlx::query_scalar("SHOW idle_session_timeout")
+            .fetch_one(&mut *kept)
+            .await?;
+        assert_eq!(timeout, "1s");
+        drop(kept);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keeping_a_session_that_asked_for_no_idle_session_timeout_changes_nothing() -> TestResult
+    {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let base: PgConnectOptions = db.url().parse()?;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(base)
+            .await?;
+        let mut conn = pool.acquire().await?;
+        keep_while_idle(&mut conn).await?;
+        stop_keeping_while_idle(&mut conn).await?;
+        let timeout: Option<String> =
+            sqlx::query_scalar("SELECT current_setting('idle_session_timeout', true)")
+                .fetch_one(&mut *conn)
+                .await?;
+        assert!(
+            matches!(timeout.as_deref(), None | Some("0")),
+            "{timeout:?}"
+        );
+        drop(conn);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_with_nothing_in_them_leave_the_server_and_sqlx_their_own() -> TestResult {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let base: PgConnectOptions = db.url().parse()?;
+        let nothing = PostgresSessionSettings::default();
+        let pool = with_pool_timings(PgPoolOptions::new().max_connections(1), &nothing)
+            .connect_with(with_session_settings(base, &nothing))
             .await?;
         let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
             .fetch_one(&pool)

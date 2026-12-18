@@ -86,7 +86,16 @@ where
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
+    // A blocklist feed holds its entries to everything the project protects, OneUptime Cloud's
+    // probes (`IP_WHITELIST`) among it.
+    let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config)
+        .with_protected_addresses(Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                context.datastores.postgres.clone(),
+                env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            ),
+        ));
     let workspace_cache = Arc::clone(&cache);
     // A connection's test asks its product, the worker queue and ClickHouse from here, and a run
     // it queues is one a worker carries out: both with what the workers' own runs have.
@@ -98,6 +107,11 @@ where
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(env.clone())
     .with_billing_enabled(crate::billing_enabled(env))
+    .with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(env),
+        context.database.licensing(),
+    ))
     .with_trial_gate(context.database.trial_gate());
     if let Some(valkey) = &context.datastores.cache {
         stores = stores.with_valkey(Arc::clone(valkey));
@@ -122,6 +136,7 @@ where
             Some(context.datastores.postgres.clone()),
             DashboardUrl::from_env(env),
         ),
+        DashboardUrl::from_env(env),
     )))
     .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
     .with_workspace_bot_posts(workspace_bot_posts_with(
@@ -129,7 +144,9 @@ where
         context.database.service(),
         env,
     ))
-    .with_security_connections(SecurityConnections::new(stores));
+    .with_security_connections(SecurityConnections::new(stores))
+    // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {

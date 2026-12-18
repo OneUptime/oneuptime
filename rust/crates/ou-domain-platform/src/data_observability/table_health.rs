@@ -14,7 +14,10 @@
 //! their collection fails, saying so.
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
-use crate::data_observability::check_planner::{PlannedDataCheck, PlannedFreshnessRead};
+use crate::data_observability::check_planner::{
+    PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
+};
+use crate::data_observability::failing_rows::mask_read_rows;
 use chrono::{DateTime, Utc};
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
@@ -493,7 +496,7 @@ fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// How the session of a store's connection string is opened.
-async fn open_session(
+pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
 ) -> Result<ReadOnlySession, SessionError> {
@@ -704,6 +707,24 @@ async fn collect_in_session(
     })
 }
 
+/// A few of a check's failing rows, masked, when the project keeps them and the check found any
+/// (`readFailingRowsOf`): none read when it found none; nothing said of them when they could not
+/// be read - they are extra to the number the check read, which stands without them.
+async fn failing_rows_of(
+    session: &mut ReadOnlySession,
+    sample: &PlannedSample,
+    values: &[CheckValue],
+) -> Option<Vec<Map<String, Value>>> {
+    if !values.iter().any(|value| value.value > 0.0) {
+        return Some(Vec::new());
+    }
+    session
+        .rows(&sample.sql, &params_of(&sample.params))
+        .await
+        .ok()
+        .map(|rows| mask_read_rows(&rows, &sample.masked_columns))
+}
+
 /// One check's aggregate, read-only; its failure the database's words, sanitized.
 async fn run_check(
     session: &mut ReadOnlySession,
@@ -711,13 +732,20 @@ async fn run_check(
     sanitize: &(dyn Fn(&str) -> String + Sync),
 ) -> DataCheckRunResult {
     match session.rows(&check.sql, &params_of(&check.params)).await {
-        Ok(rows) => DataCheckRunResult {
-            check_id: check.check_id.clone(),
-            values: read_check_rows(&check.check_type, check.is_segmented, &rows),
-            error: None,
-            failing_rows: None,
-            restarted_after: None,
-        },
+        Ok(rows) => {
+            let values = read_check_rows(&check.check_type, check.is_segmented, &rows);
+            let failing_rows = match &check.sample {
+                Some(sample) => failing_rows_of(session, sample, &values).await,
+                None => None,
+            };
+            DataCheckRunResult {
+                check_id: check.check_id.clone(),
+                values,
+                error: None,
+                failing_rows,
+                restarted_after: None,
+            }
+        }
         Err(error) => DataCheckRunResult::failed(
             check.check_id.clone(),
             ou_database_agent::js::utf16_prefix(&sanitize(&error.0), MAX_CHECK_ERROR_LENGTH),

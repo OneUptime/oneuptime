@@ -1097,6 +1097,10 @@
       "title": "Notification delivery"
     },
     {
+      "check": "workspace-apps",
+      "title": "Slack and Microsoft Teams"
+    },
+    {
       "check": "version",
       "title": "Version"
     },
@@ -1243,9 +1247,14 @@
     "twilioCallbacksRefused": "/docs/self-hosted/twilio-integration#3-configure-network-access",
     "updateTheQuickstart": "/docs/installation/docker-compose#update-the-quickstart",
     "upgrading": "/docs/installation/upgrading",
-    "versions": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings"
+    "versions": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings",
+    "workspaceApp.microsoft-teams": "/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work",
+    "workspaceApp.slack": "/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work"
   },
   "words": {
+    "addressMismatchFix.dockerCompose": "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in config.env, then run npm start. Otherwise, open OneUptime at {{linksAt}}.",
+    "addressMismatchFix.dockerComposeQuickstart": "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. Otherwise, open OneUptime at {{linksAt}}.",
+    "addressMismatchFix.kubernetes": "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
     "backgroundJobsFailing.one": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
     "backgroundJobsFailing.several": "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}",
     "composeProbeMoreFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in config.env to {{value}} and give it the CPU to match, then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
@@ -1280,6 +1289,26 @@
     "helmProbeFix.monitorChecksAtMax": "Its autoscaler already runs as many replicas as it may ({{max}}): raise {{maxSetting}} in the Helm values, or let each check more monitors at once with {{setting}}, and give them the CPU and memory to match.",
     "instanceHealthLogWho.aMasterAdmin": "A master admin",
     "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
+    "network.directFix": "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.",
+    "network.dnsWithoutResolvers": "The DNS servers this server uses gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    "network.dnsWithoutResolversFix": "Check that the DNS servers OneUptime's containers ask, in /etc/resolv.conf, can resolve {{hosts}}.",
+    "network.noRoute": "OneUptime could not connect to {{host}} on port {{port}}: this server has no network route to it.",
+    "network.refused": "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
+    "network.timedOut": "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
+    "network.tlsHandshake": "OneUptime reached {{host}} on port {{port}}, but the TLS handshake failed ({{error}}).",
+    "network.tlsHandshakeFix": "Check that {{host}} speaks TLS on port {{port}}, and that nothing on this network interrupts the connection.",
+    "networkServices.ai": "LLM provider",
+    "networkServices.certificates": "Let's Encrypt",
+    "networkServices.check-in": "Check-in with oneuptime.com",
+    "networkServices.email": "Email",
+    "networkServices.license": "License server",
+    "networkServices.microsoft-teams": "Microsoft Teams",
+    "networkServices.push": "Mobile app push notifications",
+    "networkServices.slack": "Slack",
+    "networkServices.sms-and-calls": "SMS and calls",
+    "networkServices.telegram": "Telegram",
+    "networkServices.updates": "Update check",
+    "networkServices.whatsapp": "WhatsApp",
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
@@ -1330,10 +1359,10 @@
     "processLogFix.kubernetes": "Read what it logged before it stopped: kubectl logs --previous {{host}}.",
     "processLogFix.quickstart": "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs {{service}}.",
     "processLogFix.unknown": "Read what it logged before it stopped: docker compose logs {{service}} on Docker Compose, or kubectl logs --previous {{host}} on Kubernetes.",
-    "processMemoryFix.dockerCompose": "Give it more memory: raise {{setting}} in config.env and run npm start. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
-    "processMemoryFix.kubernetes": "Give it more memory: raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
-    "processMemoryFix.quickstart": "Give it more memory: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
-    "processMemoryFix.unknown": "Give it more memory: on Docker Compose, raise {{setting}} in config.env and run npm start; on Kubernetes, raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values.",
+    "processMemoryFix.dockerCompose": "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    "processMemoryFix.kubernetes": "Give it more memory: raise {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
+    "processMemoryFix.quickstart": "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
+    "processMemoryFix.unknown": "Give it more memory: on Docker Compose, give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
     "processMixedVersionsFix.dockerCompose": "Run npm start, so every container is recreated on the release config.env names (APP_TAG). docker compose ps shows the image each container runs.",
     "processMixedVersionsFix.kubernetes": "Find why the new pods do not replace the old ones: kubectl rollout status deployment and kubectl describe pod show an image that cannot be pulled or a pod that cannot be scheduled. Then run helm upgrade again.",
     "processMixedVersionsFix.quickstart": "Run the update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d, so every container is recreated on the release compose.quickstart.yml names (APP_TAG). docker compose -f compose.quickstart.yml ps shows the image each container runs.",
@@ -1355,6 +1384,10 @@
     "raisedLogLevelAuditServices.runner": "the global Runner",
     "raisedLogLevelAuditServices.telemetry-writer": "the telemetry writer",
     "raisedLogLevelAuditServices.worker": "the worker",
+    "realtimeConnectionErrors.unknownSession": "{{connections}} to {{path}} failed in the last hour, most of them long-polling requests that reached an App server other than the one that opened them: a load balancer in front of OneUptime does not keep each page on one App server.",
+    "realtimeConnectionErrors.unknownSessionFix": "Turn on sticky sessions for {{path}} on the load balancer, or let WebSocket connections through it, so pages do not need long-polling.",
+    "realtimeConnectionErrors.upgradeNotForwarded": "{{connections}} to {{path}} failed in the last hour, most of them WebSocket requests that reached OneUptime without their Upgrade header: a proxy in front of OneUptime does not forward WebSocket connections, so browsers fall back to long-polling.",
+    "realtimeConnectionErrors.upgradeNotForwardedFix": "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
     "scheduledJobFailing.one": "The scheduled job {{job}} failed its last {{runs}}. The last error: {{error}}",
     "scheduledJobFailing.several": "{{jobs}} keep failing: {{names}}. {{job}} failed its last {{runs}}, the last with: {{error}}",
     "scheduledJobNotRunning.one": "The scheduled job {{job}} has not run since {{time}}: three of its intervals have passed without a run.",
@@ -1378,7 +1411,21 @@
     "update.breakingChanges": "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
     "update.routine": "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
     "update.securityAdvisory": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out.",
-    "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update."
+    "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+    "workspaceApp.app-disabled": "The Microsoft Teams app is disabled in Microsoft Entra ID: its sign-in has been refused since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.app-not-found": "Microsoft Entra ID has not found the Microsoft Teams app since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.bot-app-id-mismatch": "Microsoft Teams has sent this server messages for the app ID {{code}} since {{since}}, not for MICROSOFT_TEAMS_APP_CLIENT_ID ({{appId}}), so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
+    "workspaceApp.bot-cloud-mismatch": "Microsoft Teams has sent this server messages from the Bot Framework of another Azure cloud ({{code}}) since {{since}}, not the one MICROSOFT_TEAMS_CLOUD names, so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
+    "workspaceApp.bot-refused": "The Bot Framework has refused the Microsoft Teams bot since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.client-credentials-refused": "Slack has refused the Slack app's client ID or secret since {{since}} ({{code}}), so no project can connect Slack and nobody can sign in with it.",
+    "workspaceApp.secret-expired": "The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.secret-invalid": "Microsoft Entra ID has refused the Microsoft Teams app's client secret since {{since}} ({{code}}): it is not one of the app's secrets, so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.setting-missing": "The {{app}} app is only partly set up, so it does not fully work in any project. Not set: {{setting}}.",
+    "workspaceApp.sign-in-refused": "Microsoft Entra ID has refused the Microsoft Teams app's sign-in since {{since}} ({{error}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceApp.signing-secret-refused": "OneUptime has refused Slack's requests since {{since}}: their signature does not match SLACK_APP_SIGNING_SECRET, so buttons, slash commands and events from Slack do nothing in any project.",
+    "workspaceApp.tenant-not-found": "Microsoft Entra ID has not found the tenant MICROSOFT_TEAMS_APP_TENANT_ID names since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    "workspaceAppTitle.microsoft-teams": "Microsoft Teams",
+    "workspaceAppTitle.slack": "Slack"
   },
   "sentences": {
     "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
@@ -1394,6 +1441,7 @@
     "ownChecksCapacity": "OneUptime's capacity check has not run since {{time}}, so no email warns before this server runs out of room.",
     "postgresIdleSlotFix": "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
     "postgresMultixactWraparound": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
+    "postgresReadReplicaFallback": "The PostgreSQL read replica fell back to the primary database ({{count}} fallbacks recorded), which increases load on the primary.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
     "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",
     "slowPingFix": "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
@@ -1627,6 +1675,52 @@
     "valkeyNoMemoryLimit": {
       "both": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes, or the maxmemory of an external Valkey.",
       "docker-compose-quickstart": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or set the maxmemory of an external Valkey."
+    },
+    "workspaceAppFix.app-disabled": {
+      "both": "Under Enterprise applications in Microsoft Entra ID, open the app's Properties and set Enabled for users to sign-in to Yes."
+    },
+    "workspaceAppFix.app-not-found": {
+      "both": "Set MICROSOFT_TEAMS_APP_CLIENT_ID to the app's Application (client) ID and MICROSOFT_TEAMS_APP_TENANT_ID to its Directory (tenant) ID, from the app's Overview in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "In .env beside compose.quickstart.yml, set MICROSOFT_TEAMS_APP_CLIENT_ID to the app's Application (client) ID and MICROSOFT_TEAMS_APP_TENANT_ID to its Directory (tenant) ID, from the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.bot-app-id-mismatch": {
+      "both": "In the Azure portal, open the Azure Bot whose messaging endpoint is this server: its Configuration shows the Microsoft App ID Teams' messages are for. Set MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID to that app's registration, then restart OneUptime. The finding clears when the bot next accepts a message from Teams: send it one.",
+      "docker-compose-quickstart": "In the Azure portal, open the Azure Bot whose messaging endpoint is this server: its Configuration shows the Microsoft App ID Teams' messages are for. Set MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to that app's registration, then run docker compose -f compose.quickstart.yml up -d. The finding clears when the bot next accepts a message from Teams: send it one."
+    },
+    "workspaceAppFix.bot-cloud-mismatch": {
+      "both": "Set MICROSOFT_TEAMS_CLOUD (Helm: microsoftTeamsApp.cloud) to the cloud your Azure Bot is in: leave it empty, or set gcc, for Azure's public cloud; set gcc-high or dod for Azure Government. Then restart OneUptime. The finding clears when the bot next accepts a message from Teams: send it one.",
+      "docker-compose-quickstart": "Set MICROSOFT_TEAMS_CLOUD in .env beside compose.quickstart.yml to the cloud your Azure Bot is in: leave it empty, or set gcc, for Azure's public cloud; set gcc-high or dod for Azure Government. Then run docker compose -f compose.quickstart.yml up -d. The finding clears when the bot next accepts a message from Teams: send it one."
+    },
+    "workspaceAppFix.bot-refused": {
+      "both": "Open the Azure Bot in the Azure portal: its Configuration must show MICROSOFT_TEAMS_APP_CLIENT_ID as its Microsoft App ID and MICROSOFT_TEAMS_APP_TENANT_ID as its App Tenant ID, its type of app must be Single Tenant, and Microsoft Teams must be one of its Channels. The finding clears at the next post that goes out."
+    },
+    "workspaceAppFix.client-credentials-refused": {
+      "both": "Set SLACK_APP_CLIENT_ID and SLACK_APP_CLIENT_SECRET (Helm: slackApp.clientId and slackApp.clientSecret) to the Client ID and Client Secret under Basic Information on your Slack app's page at api.slack.com, then restart OneUptime.",
+      "docker-compose-quickstart": "Set SLACK_APP_CLIENT_ID and SLACK_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the Client ID and Client Secret under Basic Information on your Slack app's page, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.secret-expired": {
+      "both": "Create a new client secret under Certificates & secrets of the app's registration in Microsoft Entra ID, set MICROSOFT_TEAMS_APP_CLIENT_SECRET (Helm: microsoftTeamsApp.clientSecret) to its value, then restart OneUptime.",
+      "docker-compose-quickstart": "Create a new client secret under Certificates & secrets of the app's registration in Microsoft Entra ID, set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to its value, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.secret-invalid": {
+      "both": "Set MICROSOFT_TEAMS_APP_CLIENT_SECRET (Helm: microsoftTeamsApp.clientSecret) to the secret's Value, not its Secret ID, from Certificates & secrets in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "Set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the secret's Value, not its Secret ID, from Certificates & secrets in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.setting-missing": {
+      "both": "Set {{setting}} in config.env or your Helm values, then restart OneUptime.",
+      "docker-compose-quickstart": "Set {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.sign-in-refused": {
+      "both": "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID against the app's registration in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml against the app's registration in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.signing-secret-refused": {
+      "both": "Set SLACK_APP_SIGNING_SECRET (Helm: slackApp.signingSecret) to the Signing Secret under Basic Information on your Slack app's page at api.slack.com, then restart OneUptime.",
+      "docker-compose-quickstart": "Set SLACK_APP_SIGNING_SECRET in .env beside compose.quickstart.yml to the Signing Secret under Basic Information on your Slack app's page, then run docker compose -f compose.quickstart.yml up -d."
+    },
+    "workspaceAppFix.tenant-not-found": {
+      "both": "Set MICROSOFT_TEAMS_APP_TENANT_ID (Helm: microsoftTeamsApp.tenantId) to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then restart OneUptime.",
+      "docker-compose-quickstart": "Set MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
     }
   },
   "tlsFixByCause": {
@@ -1728,6 +1822,10 @@
       "one": "{{count}} hour",
       "other": "{{count}} hours"
     },
+    "liveUpdatesConnections": {
+      "one": "{{count}} live updates connection",
+      "other": "{{count}} live updates connections"
+    },
     "migrations": {
       "one": "{{count}} migration",
       "other": "{{count}} migrations"
@@ -1772,6 +1870,10 @@
       "one": "{{count}} check result",
       "other": "{{count}} check results"
     },
+    "probes": {
+      "one": "{{count}} probe",
+      "other": "{{count}} probes"
+    },
     "processRestarts": {
       "one": "{{count}} time",
       "other": "{{count}} times"
@@ -1795,6 +1897,46 @@
     "severalScheduledJobs": {
       "one": "{{count}} scheduled job",
       "other": "{{count}} scheduled jobs"
+    },
+    "telemetryRefusedBatches.kubernetes-cost": {
+      "one": "{{count}} batch of Kubernetes cost reports",
+      "other": "{{count}} batches of Kubernetes cost reports"
+    },
+    "telemetryRefusedBatches.logs": {
+      "one": "{{count}} batch of logs",
+      "other": "{{count}} batches of logs"
+    },
+    "telemetryRefusedBatches.metrics": {
+      "one": "{{count}} batch of metrics",
+      "other": "{{count}} batches of metrics"
+    },
+    "telemetryRefusedBatches.product-analytics-events": {
+      "one": "{{count}} batch of product analytics events",
+      "other": "{{count}} batches of product analytics events"
+    },
+    "telemetryRefusedBatches.profiles": {
+      "one": "{{count}} batch of profiles",
+      "other": "{{count}} batches of profiles"
+    },
+    "telemetryRefusedBatches.security-events": {
+      "one": "{{count}} batch of security events",
+      "other": "{{count}} batches of security events"
+    },
+    "telemetryRefusedBatches.session-replay": {
+      "one": "{{count}} batch of session replays",
+      "other": "{{count}} batches of session replays"
+    },
+    "telemetryRefusedBatches.traces": {
+      "one": "{{count}} batch of traces",
+      "other": "{{count}} batches of traces"
+    },
+    "telemetryRefusedLimit": {
+      "one": "{{count}} batch",
+      "other": "{{count}} batches"
+    },
+    "telemetryRefusedMoreProjects": {
+      "one": "{{count}} more project",
+      "other": "{{count}} more projects"
     },
     "twilioRefusedCallAnsweringMachine": {
       "one": "{{count}} answering machine report",

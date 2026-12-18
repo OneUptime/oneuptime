@@ -7,10 +7,13 @@
 //! goes through several cases.
 
 mod baseline;
+mod change_details;
 mod changes;
+mod feature_flags;
 mod gates;
 mod harness;
 mod insights;
+mod investigations;
 mod profiles;
 mod records;
 mod resources;

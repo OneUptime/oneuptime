@@ -40,6 +40,29 @@ use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The stack the tests whose creates nest run on: an incident's create runs its monitors' status
+/// changes, an episode a grouping rule opens runs its members', owners' and state timeline's
+/// creates inside its own, so an unoptimized build's frames outgrow a test thread's 2 MiB
+/// (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const ADA: &str = "a0000000-0000-4000-8000-000000000001";
 const BO: &str = "a0000000-0000-4000-8000-000000000002";
@@ -494,8 +517,12 @@ async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
-async fn a_grouping_rule_s_roles_reach_the_episode_it_opens_and_its_incident() -> TestResult {
+#[test]
+fn a_grouping_rule_s_roles_reach_the_episode_it_opens_and_its_incident() -> TestResult {
+    on_a_deep_stack(a_grouping_rule_s_roles_reaching_its_episode)
+}
+
+async fn a_grouping_rule_s_roles_reaching_its_episode() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };

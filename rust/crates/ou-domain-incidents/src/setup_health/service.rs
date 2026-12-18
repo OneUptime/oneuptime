@@ -2,14 +2,15 @@
 //! shared by whoever asks meanwhile, cut to what each caller may read, with the dismissed ones
 //! set apart.
 
-use super::facts::{read_dismissals, read_facts, Blockers};
+use super::facts::{read_dismissals, read_facts};
 use super::model::{
-    apply_dismissals, counts, findings_for_record, get_setup_health_findings, iso, record_ids,
-    redact_findings, Answer, Finding, Readable, RecordAnswer, RecordKind, READ_KINDS,
-    SETUP_HEALTH_CACHE_TTL_IN_MS,
+    apply_dismissals, counts, facts_for_reader, findings_for_record, get_setup_health_findings,
+    has_private_event, iso, record_ids, redact_findings, Answer, Facts, Finding, Readable,
+    RecordAnswer, RecordKind, READ_KINDS, SETUP_HEALTH_CACHE_TTL_IN_MS,
 };
-use super::{SetupHealthSettings, NOT_SERVED_CHAINS};
+use super::SetupHealthSettings;
 use crate::state::{DomainError, IncidentsDomainState};
+use crate::who_is_told::reader::read_hidden_from_caller;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::{Mutex, RwLock};
@@ -30,16 +31,19 @@ const LIMIT_PER_PROJECT: u32 = 10_000;
 /// What a caller waiting on a computation is told when it stopped without an answer.
 const STOPPED: &str = "Setup Health stopped working this project's findings out before it finished. Try again in a moment.";
 
-/// A project's findings, as worked out at `checked_at` (`ProjectFindings`), with what they
-/// leave out.
+/// A project's findings, as worked out at `checked_at` (`ProjectFindings`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFindings {
     /// The findings, in the order they are shown.
     pub findings: Vec<Finding>,
+    /// How many monitors' chains were looked at.
+    pub monitor_count: usize,
     /// When the facts were read.
     pub checked_at: String,
-    /// What the findings leave out.
-    pub blockers: Blockers,
+    /// The facts the findings were worked out from, kept only when a monitor would open a
+    /// private record: a person who may not read it is told them again without it
+    /// ([`findings_for_caller`]).
+    pub facts: Option<Arc<Facts>>,
 }
 
 type Outcome = Option<Result<Arc<ProjectFindings>, DomainError>>;
@@ -143,12 +147,37 @@ async fn compute(
 ) -> Result<ProjectFindings, DomainError> {
     let pool = pool_of(state)?;
     let settings = state.setup_health.settings();
-    let read = read_facts(&pool, state, &settings, project).await?;
+    let facts = read_facts(&pool, state, &settings, project).await?;
+    let findings = get_setup_health_findings(&facts);
+    let monitor_count = facts.chains.len();
+    let checked_at = iso(facts.now);
+    let facts = has_private_event(&facts).then(|| Arc::new(facts));
     Ok(ProjectFindings {
-        findings: get_setup_health_findings(&read.facts),
-        checked_at: iso(read.facts.now),
-        blockers: read.blockers,
+        findings,
+        monitor_count,
+        checked_at,
+        facts,
     })
+}
+
+/// The project's findings as this person's cards say them (`getFindingsForCaller`, #9370):
+/// without what a private record they may not read would raise - read as each monitor's card
+/// reads it for them - or the project's own, when nothing is hidden from them.
+async fn findings_for_caller(
+    pool: &PgPool,
+    computed: &ProjectFindings,
+    props: &InteractionProps,
+) -> Result<Vec<Finding>, DomainError> {
+    let Some(facts) = computed.facts.as_deref() else {
+        return Ok(computed.findings.clone());
+    };
+    let hidden = read_hidden_from_caller(pool, props, &facts.chains).await?;
+    Ok(
+        match facts_for_reader(facts, &|event| hidden.is_hidden(event)) {
+            Some(told) => get_setup_health_findings(&told),
+            None => computed.findings.clone(),
+        },
+    )
 }
 
 async fn wait(mut outcome: watch::Receiver<Outcome>) -> Result<Arc<ProjectFindings>, DomainError> {
@@ -207,24 +236,6 @@ pub async fn project_findings(
         let _previous = tell.send_replace(Some(worked));
     });
     wait(outcome).await
-}
-
-/// The refusal of an answer the findings leave something out of: whom a monitor's incidents
-/// and alerts page.
-fn refusal_of_answer(blockers: &Blockers) -> Option<&'static str> {
-    (!blockers.chain_monitor_ids.is_empty()).then_some(NOT_SERVED_CHAINS)
-}
-
-/// The refusal of a record's answer its findings leave something out of: what a monitor's
-/// incidents and alerts page is about the monitor and the policies they page. The people
-/// paged and the server are no record with a page.
-fn refusal_of_record(blockers: &Blockers, kind: RecordKind, id: &str) -> Option<&'static str> {
-    let is_left_out = match kind {
-        RecordKind::Monitor => blockers.chain_monitor_ids.contains(id),
-        RecordKind::OnCallDutyPolicy => !blockers.chain_monitor_ids.is_empty(),
-        _ => false,
-    };
-    is_left_out.then_some(NOT_SERVED_CHAINS)
 }
 
 /// The table a record kind is read from for a caller.
@@ -396,20 +407,17 @@ pub async fn answer_for_caller(
     refresh: bool,
 ) -> Result<Answer, DomainError> {
     let computed = project_findings(state, project, refresh).await?;
-    if let Some(refusal) = refusal_of_answer(&computed.blockers) {
-        return Err(DomainError::BadData(refusal.to_string()));
-    }
     let pool = pool_of(state)?;
-    let readable = read_readable(&pool, state, project, props, &computed.findings).await;
-    let visible = redact_findings(&computed.findings, &readable);
+    let findings = findings_for_caller(&pool, &computed, props).await?;
+    let readable = read_readable(&pool, state, project, props, &findings).await;
+    let visible = redact_findings(&findings, &readable);
     let dismissals = read_dismissals(&pool, project).await?;
     let (open, dismissed) = apply_dismissals(visible, &dismissals);
     Ok(Answer {
         counts: counts(&open),
         findings: open,
         dismissed,
-        // No monitor's chain is worked out: an answer is refused while one would be.
-        monitor_count: 0,
+        monitor_count: computed.monitor_count,
         checked_at: computed.checked_at.clone(),
     })
 }
@@ -424,18 +432,19 @@ pub async fn answer_for_record(
     refresh: bool,
 ) -> Result<RecordAnswer, DomainError> {
     let computed = project_findings(state, project, refresh).await?;
-    if let Some(refusal) = refusal_of_record(&computed.blockers, kind, id) {
-        return Err(DomainError::BadData(refusal.to_string()));
-    }
     let nothing = || RecordAnswer {
         findings: Vec::new(),
         checked_at: computed.checked_at.clone(),
     };
-    let about = findings_for_record(&computed.findings, kind, id);
+    let pool = pool_of(state)?;
+    let about = findings_for_record(
+        &findings_for_caller(&pool, &computed, props).await?,
+        kind,
+        id,
+    );
     if about.is_empty() {
         return Ok(nothing());
     }
-    let pool = pool_of(state)?;
     let readable = read_readable(&pool, state, project, props, &about).await;
     let visible = redact_findings(&about, &readable);
     if visible.is_empty() {
@@ -452,45 +461,6 @@ pub async fn answer_for_record(
 mod tests {
     use super::*;
 
-    fn blockers(monitors: &[&str]) -> Blockers {
-        Blockers {
-            chain_monitor_ids: monitors.iter().map(|id| (*id).to_string()).collect(),
-        }
-    }
-
-    #[test]
-    fn an_answer_is_refused_while_it_would_leave_a_monitors_chain_out() {
-        assert_eq!(refusal_of_answer(&blockers(&[])), None);
-        assert_eq!(
-            refusal_of_answer(&blockers(&["m"])),
-            Some(NOT_SERVED_CHAINS)
-        );
-    }
-
-    #[test]
-    fn a_record_is_refused_only_when_its_own_findings_would_be_left_out() {
-        let some = blockers(&["m"]);
-        assert_eq!(
-            refusal_of_record(&some, RecordKind::Monitor, "m"),
-            Some(NOT_SERVED_CHAINS)
-        );
-        assert_eq!(refusal_of_record(&some, RecordKind::Monitor, "other"), None);
-        assert_eq!(
-            refusal_of_record(&some, RecordKind::OnCallDutyPolicy, "p"),
-            Some(NOT_SERVED_CHAINS)
-        );
-        assert_eq!(
-            refusal_of_record(&some, RecordKind::OnCallDutyPolicySchedule, "s"),
-            None
-        );
-        assert_eq!(refusal_of_record(&some, RecordKind::StatusPage, "s"), None);
-        let none = blockers(&[]);
-        assert_eq!(
-            refusal_of_record(&none, RecordKind::OnCallDutyPolicy, "p"),
-            None
-        );
-    }
-
     #[test]
     fn kept_findings_last_a_minute() {
         let hub = SetupHealthHub::default();
@@ -498,8 +468,9 @@ mod tests {
             DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap_or(DateTime::<Utc>::MIN_UTC);
         let findings = Arc::new(ProjectFindings {
             findings: Vec::new(),
+            monitor_count: 0,
             checked_at: iso(at),
-            blockers: Blockers::default(),
+            facts: None,
         });
         hub.keep("p", Arc::clone(&findings), at);
         assert_eq!(hub.kept("p", at + Duration::seconds(60)), Some(findings));

@@ -99,7 +99,7 @@ pub(crate) fn is_tenant(value: &str) -> bool {
 }
 
 /// An ARM id OneUptime may send a request to: "/subscriptions/...", nothing that leaves it.
-fn is_resource_id(value: &str) -> bool {
+pub(crate) fn is_resource_id(value: &str) -> bool {
     value.starts_with("/subscriptions/")
         && !value.contains("..")
         && !value.contains(['?', '#', '\\', ' '])
@@ -107,7 +107,7 @@ fn is_resource_id(value: &str) -> bool {
 }
 
 /// Microsoft Entra refuses an expired client secret with AADSTS7000222.
-fn explain_expired_secret(error: CloudError) -> CloudError {
+pub(crate) fn explain_expired_secret(error: CloudError) -> CloudError {
     if format!("{} {}", error.body, error.message).contains("AADSTS7000222") {
         return CloudError {
             message: "The app's client secret has expired. Run the setup command again and paste what it prints.".to_string(),
@@ -125,11 +125,29 @@ pub(crate) async fn sign_in(
     settings: &ConnectionSettings,
     us_government: bool,
 ) -> Result<String, CloudError> {
+    sign_in_for(
+        clouds,
+        settings,
+        us_government,
+        Endpoints::azure_scope(us_government),
+    )
+    .await
+}
+
+/// The same for another of the cloud's resources, by its `scope`: a data plane's - an Event Hubs
+/// namespace's own address, `https://<namespace>.servicebus.windows.net/.default` (Node's
+/// `getDataPlaneToken`), where the role the app holds decides what it may do.
+pub(crate) async fn sign_in_for(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    us_government: bool,
+    scope: &str,
+) -> Result<String, CloudError> {
     let tenant = settings.config_text("tenantId");
     let client_id = settings.config_text("clientId");
     let secret = settings.secret_text("clientSecret");
     let key = format!(
-        "azure|{}|{tenant}|{client_id}|{us_government}",
+        "azure|{}|{tenant}|{client_id}|{us_government}|{scope}",
         settings.connection_id
     );
     if let Some(token) = clouds.kept_token(&key) {
@@ -144,7 +162,7 @@ pub(crate) async fn sign_in(
         "grant_type=client_credentials&client_id={}&client_secret={}&scope={}",
         utf8_percent_encode(&client_id, NON_ALPHANUMERIC),
         utf8_percent_encode(&secret, NON_ALPHANUMERIC),
-        utf8_percent_encode(Endpoints::azure_scope(us_government), NON_ALPHANUMERIC),
+        utf8_percent_encode(scope, NON_ALPHANUMERIC),
     );
     let response = clouds
         .http

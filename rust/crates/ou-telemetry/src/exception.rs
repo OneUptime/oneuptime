@@ -15,23 +15,38 @@
 //! - Full 8-candidate lookup `[v1, kv1, v2, kv2, v3, kv3, v4, kv4]` + rekey map.
 //! - Log exception extraction: fingerprinted PRE-scrub, stored POST-scrub!
 
+use crate::apple_crash_match::{
+    AppleCrashSignature, APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE, APPLE_CRASH_REPORTER_ATTRIBUTE,
+};
+use crate::apple_crash_register::{build_signature, RegisteredAppleCrash};
+use crate::apple_crash_report::{
+    get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report, AppleCrashFrame,
+    AppleCrashReport,
+};
+use crate::apple_symbolication::{symbolicate_stack_trace, AppleSymbolTableSource};
+use crate::billable::{EXCEPTION_SOURCE_ATTRIBUTE, EXCEPTION_SOURCE_LOG, EXCEPTION_SOURCE_SPAN};
+use crate::mobile_app_telemetry::with_app_installation_id;
 use crate::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
     SpanItemV3,
 };
-use crate::stack_trace_parser::{
-    apple_grouping_parts, clamp_str, detect_mobile_app_fault, looks_like_stack_trace,
-    parse_apple_crash_report, parse_log_error_header, parse_stack_trace_all_languages,
-    serialize_parsed_frames, to_readable_metrickit_stack_trace, MobileAppFaultKind,
-    MAX_EXTRACTED_MESSAGE_LEN, MAX_LOG_BODY_PARSE_LEN, MAX_STORED_STACK_TRACE_LEN,
+use crate::pipelines::{
+    CompiledScrubRule, LogPipeline, LogPipelineService, LogScrubRuleService, ScrubSidecars,
 };
+use crate::stack_trace_parser::{
+    clamp_str, detect_mobile_app_fault, looks_like_stack_trace, parse_log_error_header,
+    parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
+    MobileAppFaultKind, LOG_EVENT_NAME_ATTRIBUTE, MAX_EXTRACTED_MESSAGE_LEN,
+    MAX_LOG_BODY_PARSE_LEN, MAX_STORED_STACK_TRACE_LEN, METRICKIT_HANG_DURATION_ATTRIBUTE,
+};
+use crate::swift_demangle::{js_trim, to_apple_symbol_display_name};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use regex_automata::meta::Regex;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -556,28 +571,69 @@ fn build_frame_parts(frames: &[StackFrame]) -> Vec<String> {
 // 3. Grouping Keys (v1..v4) & HMAC-Keyed Fingerprints
 // ============================================================================
 
+/// An iOS crash or hang, by its crashed thread (Node's `getAppleGroupingParts`, #9922): each
+/// frame by its binary and its function - the name a dSYM gave it, the same in every release, or
+/// the one the device gave, read the same way, demangled - or, where nothing named it, by its
+/// offset into the binary, which holds within one build. The frames of the app's own binaries
+/// when it has any, every frame otherwise; a function repeated by recursion counts once. `None`
+/// when no frame of the thread says anything.
+pub fn apple_grouping_parts(
+    report: &AppleCrashReport,
+) -> Option<(ExceptionGroupingBasis, Vec<String>)> {
+    let thread = get_attributed_apple_thread(report)?;
+    let key_of = |frame: &AppleCrashFrame| -> String {
+        let binary = truncate_utf16(&frame.binary_name, MAX_FRAME_TEXT_LEN);
+        // An empty name is none, as JavaScript's `if (frame.symbol)` reads it.
+        if let Some(symbol) = frame.symbol.as_deref().filter(|symbol| !symbol.is_empty()) {
+            let shown = to_apple_symbol_display_name(symbol);
+            return format!("{binary}|{}", truncate_utf16(&shown, MAX_FRAME_TEXT_LEN));
+        }
+        match frame.offset {
+            Some(offset) => format!("{binary}|+{offset}"),
+            None => String::new(),
+        }
+    };
+    let collect = |frames: &mut dyn Iterator<Item = &AppleCrashFrame>| -> Vec<String> {
+        let mut parts: Vec<String> = Vec::new();
+        for frame in frames {
+            let key = key_of(frame);
+            if key.is_empty() || parts.last() == Some(&key) {
+                continue;
+            }
+            parts.push(key);
+            if parts.len() >= MAX_GROUPING_FRAMES {
+                break;
+            }
+        }
+        parts
+    };
+    let in_app = collect(
+        &mut thread
+            .frames
+            .iter()
+            .filter(|frame| is_apple_app_frame(report, frame)),
+    );
+    if !in_app.is_empty() {
+        return Some((ExceptionGroupingBasis::InAppFrames, in_app));
+    }
+    let all = collect(&mut thread.frames.iter());
+    (!all.is_empty()).then_some((ExceptionGroupingBasis::AllFrames, all))
+}
+
 /// Builds grouping v2 key (Apple crash report frames or parsed frames -> in-app -> all -> normalized message).
 pub fn grouping_key_v2(content: &ExceptionContent) -> ExceptionGroupingKey {
     let exception_type = content.exception_type.trim().to_string();
     if !content.stack_trace.is_empty() {
-        if let Some(report) = parse_apple_crash_report(&content.stack_trace) {
-            let (in_app_parts, all_parts) = apple_grouping_parts(&report, MAX_GROUPING_FRAMES);
-            if !in_app_parts.is_empty() {
-                return ExceptionGroupingKey {
-                    version: 2,
-                    basis: ExceptionGroupingBasis::InAppFrames,
-                    exception_type,
-                    parts: in_app_parts,
-                };
-            }
-            if !all_parts.is_empty() {
-                return ExceptionGroupingKey {
-                    version: 2,
-                    basis: ExceptionGroupingBasis::AllFrames,
-                    exception_type,
-                    parts: all_parts,
-                };
-            }
+        let bounded = truncate_utf16(&content.stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
+        if let Some((basis, parts)) =
+            parse_apple_crash_report(&bounded).and_then(|report| apple_grouping_parts(&report))
+        {
+            return ExceptionGroupingKey {
+                version: 2,
+                basis,
+                exception_type,
+                parts,
+            };
         }
     }
 
@@ -901,6 +957,117 @@ pub fn compute_occurrence_fingerprints(
     }
 }
 
+/// What an exception found in a log is grouped by (Node's `getOccurrenceFingerprints` with
+/// `findsGroupsOfStoredText`): what it arrived as, as a span's is - and, since an exception found
+/// in a log was grouped by what the scrub rules left of it before #10434, by what they leave now
+/// and what they left before #11030 (`earlier`, Node's `storedByEarlierRules`), so an exception
+/// made under either is still found. Its candidates are tried in Node's order, the stored text's
+/// first, then what it arrived as; returned beside them, those of the stored text alone (Node's
+/// `fingerprintsOfStoredText`), whose exception a rule split from the arrived one's (#10618).
+pub fn compute_log_occurrence_fingerprints(
+    project_id: &str,
+    primary_entity_id: &str,
+    arrived: &ExceptionContent,
+    stored: &ExceptionContent,
+    earlier: Option<&ExceptionContent>,
+    encryption_secret: &str,
+) -> (OccurrenceFingerprints, Vec<String>) {
+    let mut fps = compute_occurrence_fingerprints(
+        project_id,
+        primary_entity_id,
+        arrived,
+        Some(stored),
+        encryption_secret,
+    );
+    if arrived == stored {
+        return (fps, Vec::new());
+    }
+    let of_arrived = fps.candidates.clone();
+    let stored_v1_text = grouping_text_v1(project_id, primary_entity_id, stored);
+    let stored_v2_text = grouping_text(project_id, primary_entity_id, &grouping_key_v2(stored));
+    let earlier_fingerprints = fingerprints_of_earlier_stored_text(
+        project_id,
+        primary_entity_id,
+        earlier,
+        &stored_v1_text,
+        &stored_v2_text,
+        &mut fps.rekeys,
+        encryption_secret,
+    );
+    // What a log was grouped by before #10434: the text the rules left. One of what it arrived
+    // as is tried in its own place.
+    let mut of_stored = vec![sha256_hex(&stored_v1_text), sha256_hex(&stored_v2_text)];
+    of_stored.extend(
+        earlier_fingerprints
+            .into_iter()
+            .filter(|fingerprint| !of_arrived.contains(fingerprint)),
+    );
+    let mut stored_only: Vec<String> = Vec::new();
+    for fingerprint in &of_stored {
+        if !of_arrived.contains(fingerprint) && !stored_only.contains(fingerprint) {
+            stored_only.push(fingerprint.clone());
+        }
+    }
+    let mut candidates: Vec<String> = Vec::with_capacity(of_stored.len() + of_arrived.len());
+    for fingerprint in of_stored.iter().chain(&of_arrived) {
+        if !candidates.contains(fingerprint) {
+            candidates.push(fingerprint.clone());
+        }
+    }
+    fps.candidates = candidates;
+    (fps, stored_only)
+}
+
+/// What a log's exception was found by before #11030 (Node's `fingerprintsOfEarlierStoredText`).
+/// #11030 widened what a Phone Number or SSN rule hides, so what the rules leave now need not be
+/// what they left then: an occurrence also tries the fingerprints of the text the rules left
+/// before (`earlier`), after those of what they leave now. Each hashes what the rules hide now -
+/// the number they hide since - unless the two texts differ only where the normalizer folds: an
+/// exception found under it is moved to the keyed fingerprint of the same text, as #10619 moves
+/// one (`rekeys`, filled here), and that keyed one is tried right after it. None when there is no
+/// earlier text, or it is what the rules leave now.
+fn fingerprints_of_earlier_stored_text(
+    project_id: &str,
+    primary_entity_id: &str,
+    earlier: Option<&ExceptionContent>,
+    stored_v1_text: &str,
+    stored_v2_text: &str,
+    rekeys: &mut HashMap<String, String>,
+    encryption_secret: &str,
+) -> Vec<String> {
+    let Some(earlier) = earlier else {
+        return Vec::new();
+    };
+    let v1_text = grouping_text_v1(project_id, primary_entity_id, earlier);
+    let v2_text = grouping_text(project_id, primary_entity_id, &grouping_key_v2(earlier));
+    let mut fingerprints: Vec<String> = Vec::new();
+    for (text, stored_text, first_grouping) in [
+        (v1_text, stored_v1_text, true),
+        (v2_text, stored_v2_text, false),
+    ] {
+        if text == stored_text {
+            continue;
+        }
+        let fingerprint = sha256_hex(&text);
+        if !fingerprints.contains(&fingerprint) {
+            fingerprints.push(fingerprint.clone());
+        }
+        if is_changed_only_where_folded(&text, stored_text) {
+            continue;
+        }
+        let keyed = if first_grouping {
+            keyed_fingerprint_v1(encryption_secret, project_id, &text)
+        } else {
+            keyed_fingerprint_of_text(encryption_secret, project_id, &text)
+        };
+        if !fingerprints.contains(&keyed) {
+            fingerprints.push(keyed.clone());
+        }
+        rekeys.entry(fingerprint).or_insert(keyed);
+    }
+    fingerprints
+}
+
 /// Resolution result when looking up an occurrence against known exception groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedExceptionGroup {
@@ -1016,6 +1183,16 @@ pub fn extract_exceptions_with_fingerprints_from_span(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
             });
 
+        // Where it was found: a span, billed with Traces (#6590). Written over whatever the
+        // emitter put under the key, so only the logs ingest can mark an occurrence as found in
+        // a log.
+        let mut attributes = span.attributes.clone();
+        attributes.insert(
+            EXCEPTION_SOURCE_ATTRIBUTE.to_string(),
+            EXCEPTION_SOURCE_SPAN.to_string(),
+        );
+        let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+
         let row = ExceptionItemV3 {
             id: Uuid::now_v7().to_string(),
             created_at: format_ch_datetime(now),
@@ -1054,8 +1231,8 @@ pub fn extract_exceptions_with_fingerprints_from_span(
                 .or_else(|| span.attributes.get("deployment.environment"))
                 .cloned(),
             parsed_frames,
-            attributes: span.attributes.clone(),
-            attribute_keys: span.attribute_keys.clone(),
+            attributes,
+            attribute_keys,
             entity_keys: span.entity_keys.clone(),
             scalar_entity_keys: span.scalar_entity_keys.clone(),
             retention_date: format_retention_date(now, retention_days),
@@ -1087,6 +1264,7 @@ pub fn extract_exceptions_from_span(
     .collect()
 }
 
+#[derive(Debug, Clone)]
 struct ExtractedLogContent {
     content: ExceptionContent,
     parsed_frames: String,
@@ -1123,7 +1301,9 @@ fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, String)> {
     Some((content, parsed_frames))
 }
 
-fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
+/// The exception a log record holds, read with the severity the record arrived with (Node passes
+/// `data.severityNumber`, before the pipelines, for every reading of a record).
+fn extract_log_content(log: &LogItemV3, severity_number: i32) -> Option<ExtractedLogContent> {
     let fault = detect_mobile_app_fault(&log.attributes);
 
     // Path A: Explicit `exception.*` attributes (always runs regardless of severity or trace/span).
@@ -1211,7 +1391,7 @@ fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
     }
 
     // Path B: Raw ERROR/FATAL log body stack-trace extraction (outside spans only).
-    let is_error_or_fatal = (17..=24).contains(&log.severity_number);
+    let is_error_or_fatal = (17..=24).contains(&severity_number);
     if !is_error_or_fatal {
         return None;
     }
@@ -1228,6 +1408,221 @@ fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
     })
 }
 
+/// What a log record's exception said: as it arrived, before the scrub rules (what it is
+/// grouped by), and as the rules left it (what is stored), with whether the record is a mobile
+/// app's crash, ANR or hang. [`extract_log_exception_contents`] reads it, an iOS app's stacks
+/// may then be named by their dSYMs ([`symbolicate_log_exception`]), and
+/// [`finish_log_exception`] makes the occurrence.
+#[derive(Debug, Clone)]
+pub struct LogExceptionContents {
+    arrived: ExtractedLogContent,
+    stored: ExtractedLogContent,
+    /// Whether the record is a mobile app's fault (Node's `getMobileAppFaultKind` of the
+    /// record's attributes as the rules and pipelines left them).
+    pub is_mobile_app_fault: bool,
+    /// The record's severity before the pipelines, as its occurrence keeps it (Node's
+    /// `severityText` handed to `collectExceptionFromLog`).
+    severity_text: String,
+    /// What the scrub rules left of its exception before #11030, when that differs from what
+    /// they leave now (Node's `storedByEarlierRules`).
+    stored_by_earlier_rules: Option<ExceptionContent>,
+}
+
+/// A log record as the ingest read it for the exception it may hold (Node's
+/// `collectExceptionFromLog`): as it arrived, before the scrub rules; as the rules left it,
+/// before the pipelines; and as stored, after both.
+#[derive(Debug, Clone, Copy)]
+pub struct LogRecordReadings<'a> {
+    /// The record as it arrived, before the scrub rules.
+    pub arrived: &'a LogItemV3,
+    /// Whether the scrub rules changed it: its body, or any of its attributes ([`scrub_changed_record`]).
+    pub scrub_changed: bool,
+    /// The record as stored, after the rules and the pipelines.
+    pub stored: &'a LogItemV3,
+    /// The project's log pipelines, which can name an exception's parts from other attributes.
+    pub pipelines: &'a [LogPipeline],
+    /// The project's scrub rules as they read before #11030, when they hold a Phone Number or SSN
+    /// rule ([`crate::pipelines::with_own_phone_and_ssn_patterns`]).
+    pub earlier_rules: Option<&'a [CompiledScrubRule]>,
+    /// The installation's secret, which a Hash rule's tokens are keyed with.
+    pub encryption_secret: &'a str,
+    /// When the record is read.
+    pub now: DateTime<Utc>,
+}
+
+/// Whether the scrub rules changed a record: its body, or any of its attributes (Node's
+/// `scrubChangedRecord`), `scrubbed` read before the pipelines.
+pub fn scrub_changed_record(arrived: &LogItemV3, scrubbed: &LogItemV3) -> bool {
+    arrived.body != scrubbed.body || arrived.attributes != scrubbed.attributes
+}
+
+/// The exception as the rules left it before #11030 (Node's `storedByEarlierRules`): since
+/// #11030 a Phone Number or SSN rule hides what Data Security finds - an international number, a
+/// Social Security number set apart by dots, one in another script's digits - beside its own
+/// pattern's matches. Before #10434 an exception found in a log was grouped by what the rules
+/// left of it, and it is still found by that: read here as the rules left it then, from the
+/// record as it arrived, through the same pipelines and the same way. Counted nowhere: only
+/// read. `None` when the project has no Phone Number or SSN rule, or the rules leave the
+/// exception as they do now (`stored`).
+fn stored_by_earlier_rules(
+    readings: &LogRecordReadings<'_>,
+    severity_number: i32,
+    stored: &ExceptionContent,
+) -> Option<ExceptionContent> {
+    let earlier_rules = readings.earlier_rules?;
+    // Its own copy, and no counts of what the rules hid.
+    let mut row = readings.arrived.clone();
+    let mut uncounted = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(
+        &mut row,
+        earlier_rules,
+        readings.encryption_secret,
+        readings.now,
+        &mut uncounted,
+    );
+    if !readings.pipelines.is_empty() {
+        LogPipelineService::process_log(&mut row, readings.pipelines);
+    }
+    let earlier = extract_log_content(&row, severity_number)?.content;
+    (earlier != *stored).then_some(earlier)
+}
+
+/// Reads the exception a log record holds, as Node's `collectExceptionFromLog` reads it: what is
+/// stored, from the record as stored (none found, none is made); and, for a record the scrub
+/// rules changed, what it arrived as - the record before the rules, through the same pipelines,
+/// read the same way, so it is what would be stored had no rule hidden anything (what it is
+/// grouped by, #10434) - and what the rules left of it before #11030 (not for a mobile app's
+/// fault, whose frames are named by its dSYMs). Every reading takes the severity the record
+/// arrived with. Across all three Node paths:
+/// 1. Explicit `exception.*` attributes (with ANR/Hang defaults and MetricKit JSON tree formatting)
+/// 2. Mobile crash / ANR / Hang body fallback
+/// 3. ERROR/FATAL raw log body stack trace (first 16 KiB, outside spans only)
+pub fn read_log_exception_contents(
+    readings: &LogRecordReadings<'_>,
+) -> Option<LogExceptionContents> {
+    let severity_number = readings.arrived.severity_number;
+    let stored = extract_log_content(readings.stored, severity_number)?;
+    let is_mobile_app_fault = detect_mobile_app_fault(&readings.stored.attributes).is_some();
+    let mut arrived = stored.clone();
+    let mut earlier = None;
+    if readings.scrub_changed {
+        if !is_mobile_app_fault {
+            earlier = stored_by_earlier_rules(readings, severity_number, &stored.content);
+        }
+        let mut arrived_row = readings.arrived.clone();
+        if !readings.pipelines.is_empty() {
+            LogPipelineService::process_log(&mut arrived_row, readings.pipelines);
+        }
+        if let Some(found) = extract_log_content(&arrived_row, severity_number) {
+            arrived = found;
+        }
+    }
+    Some(LogExceptionContents {
+        arrived,
+        stored,
+        is_mobile_app_fault,
+        severity_text: readings.arrived.severity_text.clone(),
+        stored_by_earlier_rules: earlier,
+    })
+}
+
+/// Reads the exception a log record holds ([`read_log_exception_contents`]) from the record as
+/// it arrived and as it is stored, for a reader with no pipelines between the two.
+pub fn extract_log_exception_contents(
+    pre_scrub_log: &LogItemV3,
+    post_scrub_log: &LogItemV3,
+) -> Option<LogExceptionContents> {
+    read_log_exception_contents(&LogRecordReadings {
+        arrived: pre_scrub_log,
+        scrub_changed: scrub_changed_record(pre_scrub_log, post_scrub_log),
+        stored: post_scrub_log,
+        pipelines: &[],
+        earlier_rules: None,
+        encryption_secret: "",
+        now: Utc::now(),
+    })
+}
+
+/// An extracted exception with another stack trace - an iOS crash's, symbolicated from its
+/// dSYMs - clamped as every stored stack trace is, and its frames parsed again from it (Node's
+/// `LogExceptionExtractor.withStackTrace`).
+fn with_stack_trace(extracted: &ExtractedLogContent, stack_trace: &str) -> ExtractedLogContent {
+    let clamped = clamp_str(stack_trace, MAX_STORED_STACK_TRACE_LEN);
+    let frames = parse_stack_trace(&clamped);
+    ExtractedLogContent {
+        content: ExceptionContent {
+            stack_trace: clamped,
+            ..extracted.content.clone()
+        },
+        parsed_frames: serialize_parsed_frames(&frames),
+        escaped: extracted.escaped,
+    }
+}
+
+/// An iOS app's crash or hang with its stack trace named by its dSYMs; as it was when none
+/// resolves it (Node's `OtelLogsIngestService.symbolicated`).
+async fn symbolicated(
+    source: &Arc<dyn AppleSymbolTableSource>,
+    project_id: &str,
+    exception: ExtractedLogContent,
+) -> ExtractedLogContent {
+    if exception.content.stack_trace.is_empty() {
+        return exception;
+    }
+    match symbolicate_stack_trace(
+        Arc::clone(source),
+        project_id,
+        &exception.content.stack_trace,
+    )
+    .await
+    {
+        Some(symbolicated) => with_stack_trace(&exception, &symbolicated),
+        None => exception,
+    }
+}
+
+/// An iOS app's crash or hang (#9922): each frame whose binary has an uploaded dSYM named by its
+/// function before it is grouped, so it reads "CartViewController.checkout()" and groups by
+/// function across releases. A stack no dSYM resolves is kept as it was sent. The stack it
+/// arrived with is named too, once more only when a rule changed it. Anything but a mobile app's
+/// fault is left as it is.
+pub async fn symbolicate_log_exception(
+    contents: LogExceptionContents,
+    source: Arc<dyn AppleSymbolTableSource>,
+    project_id: &str,
+) -> LogExceptionContents {
+    if !contents.is_mobile_app_fault {
+        return contents;
+    }
+    let LogExceptionContents {
+        arrived,
+        stored: found,
+        is_mobile_app_fault,
+        severity_text,
+        stored_by_earlier_rules,
+    } = contents;
+    let stored = symbolicated(&source, project_id, found.clone()).await;
+    let arrived = if arrived.content.stack_trace == found.content.stack_trace {
+        ExtractedLogContent {
+            content: ExceptionContent {
+                stack_trace: stored.content.stack_trace.clone(),
+                ..arrived.content
+            },
+            parsed_frames: stored.parsed_frames.clone(),
+            escaped: arrived.escaped,
+        }
+    } else {
+        symbolicated(&source, project_id, arrived).await
+    };
+    LogExceptionContents {
+        arrived,
+        stored,
+        is_mobile_app_fault,
+        severity_text,
+        stored_by_earlier_rules,
+    }
+}
+
 /// Extracts an `ExceptionItemV3`, its [`OccurrenceFingerprints`], and any stored-only
 /// fingerprints (used for `splitFromTelemetryExceptionId` detection when scrubbing
 /// changed log content) from a log record across all three Node paths:
@@ -1235,7 +1630,9 @@ fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
 /// 2. Mobile crash / ANR / Hang body fallback
 /// 3. ERROR/FATAL raw log body stack trace (first 16 KiB, outside spans only)
 ///
-/// **Fingerprinted PRE-scrub, stored POST-scrub.**
+/// **Fingerprinted PRE-scrub, stored POST-scrub.** An iOS app's stacks are left as they were
+/// sent: [`extract_log_exception_contents`], [`symbolicate_log_exception`] and
+/// [`finish_log_exception`] name them by their dSYMs first.
 pub fn extract_exception_from_log_with_stored(
     pre_scrub_log: &LogItemV3,
     post_scrub_log: &LogItemV3,
@@ -1243,56 +1640,52 @@ pub fn extract_exception_from_log_with_stored(
     now: DateTime<Utc>,
     retention_days: i64,
 ) -> Option<(ExceptionItemV3, OccurrenceFingerprints, Vec<String>)> {
-    let arrived_ext = extract_log_content(pre_scrub_log);
-    let stored_ext = extract_log_content(post_scrub_log);
+    let contents = extract_log_exception_contents(pre_scrub_log, post_scrub_log)?;
+    Some(finish_log_exception(
+        contents,
+        post_scrub_log,
+        encryption_secret,
+        now,
+        retention_days,
+    ))
+}
 
-    let (arrived, stored_content, parsed_frames, escaped) = match (arrived_ext, stored_ext) {
-        (Some(arr), Some(sto)) => (arr.content, sto.content, sto.parsed_frames, sto.escaped),
-        (Some(arr), None) => (
-            arr.content.clone(),
-            arr.content,
-            arr.parsed_frames,
-            arr.escaped,
-        ),
-        (None, Some(sto)) => (
-            sto.content.clone(),
-            sto.content,
-            sto.parsed_frames,
-            sto.escaped,
-        ),
-        (None, None) => return None,
-    };
+/// The occurrence a log record's exception makes: grouped by what it said as it arrived, stored
+/// as the rules left it, with its [`OccurrenceFingerprints`] and the fingerprints of its stored
+/// text alone.
+pub fn finish_log_exception(
+    contents: LogExceptionContents,
+    post_scrub_log: &LogItemV3,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+    retention_days: i64,
+) -> (ExceptionItemV3, OccurrenceFingerprints, Vec<String>) {
+    let LogExceptionContents {
+        arrived,
+        stored,
+        severity_text,
+        stored_by_earlier_rules,
+        ..
+    } = contents;
+    let arrived = arrived.content;
+    let stored_content = stored.content;
+    let parsed_frames = stored.parsed_frames;
+    let escaped = stored.escaped;
 
-    let fps = compute_occurrence_fingerprints(
+    // Grouped by the exception as it arrived, stored as the rules left it; found by what the
+    // rules left of it now and before #11030 too, as an exception found in a log was grouped
+    // before #10434 (Node's `getOccurrenceFingerprints`, `findsGroupsOfStoredText`).
+    let (fps, stored_only) = compute_log_occurrence_fingerprints(
         &post_scrub_log.project_id,
         &post_scrub_log.primary_entity_id,
         &arrived,
-        Some(&stored_content),
+        &stored_content,
+        stored_by_earlier_rules.as_ref(),
         encryption_secret,
     );
 
-    // If scrubbing modified the exception text, also compute stored-only fingerprints so
-    // `resolve_group_fingerprints_in_pg` can link legacy scrub-split groups.
-    let mut stored_only = Vec::new();
-    if arrived != stored_content {
-        let sto_fps = compute_occurrence_fingerprints(
-            &post_scrub_log.project_id,
-            &post_scrub_log.primary_entity_id,
-            &stored_content,
-            None,
-            encryption_secret,
-        );
-        for cand in [
-            &sto_fps.hashes.v1,
-            &sto_fps.hashes.v2,
-            &sto_fps.hashes.v3,
-            &sto_fps.hashes.v4,
-        ] {
-            if !fps.candidates.contains(cand) && !stored_only.contains(cand) {
-                stored_only.push(cand.clone());
-            }
-        }
-    }
+    let attributes = log_exception_attributes(post_scrub_log, &severity_text, &stored_content);
+    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
     let row = ExceptionItemV3 {
         id: Uuid::now_v7().to_string(),
@@ -1310,12 +1703,9 @@ pub fn extract_exception_from_log_with_stored(
         trace_id: post_scrub_log.trace_id.clone(),
         span_id: post_scrub_log.span_id.clone(),
         session_id: post_scrub_log.session_id.clone(),
-        user_id: post_scrub_log
-            .attributes
-            .get("user.id")
-            .or_else(|| post_scrub_log.attributes.get("enduser.id"))
-            .cloned()
-            .unwrap_or_default(),
+        // The user the record names, read here because the row's attributes keep none of the
+        // record's.
+        user_id: read_exception_user_id(&[&post_scrub_log.attributes]),
         duplicate_of: String::new(),
         fingerprint: fps.primary_fingerprint.clone(),
         span_name: None,
@@ -1333,14 +1723,149 @@ pub fn extract_exception_from_log_with_stored(
             })
             .cloned(),
         parsed_frames: Some(parsed_frames),
-        attributes: post_scrub_log.attributes.clone(),
-        attribute_keys: post_scrub_log.attribute_keys.clone(),
+        attributes,
+        attribute_keys,
         entity_keys: post_scrub_log.entity_keys.clone(),
         scalar_entity_keys: post_scrub_log.scalar_entity_keys.clone(),
         retention_date: format_retention_date(now, retention_days),
     };
 
-    Some((row, fps, stored_only))
+    (row, fps, stored_only)
+}
+
+/// The attribute an exception found in a log keeps its record's severity in.
+pub const LOG_SEVERITY_TEXT_ATTRIBUTE: &str = "log.severityText";
+
+/// The attributes an exception found in a log record keeps (Node's `exceptionAttributes` and
+/// `rowAttributes`, `OtelLogsIngestService.collectExceptionFromLog`). None of the record's own -
+/// the record keeps them - but:
+/// - where it was found: a log, billed with Logs beside the record (#6590);
+/// - the record's severity;
+/// - for a mobile app's crash, ANR or hang, the event it was reported as (`app.crash`,
+///   `device.anr`, `metrickit.diagnostic.hang`), so an occurrence says which it was - a crash's
+///   own exception type does not - and for an iOS hang how long it lasted, which its message,
+///   the same for every hang so that they group, leaves out;
+/// - for an iOS crash, which of KSCrash and MetricKit reported it (#9923);
+/// - and the install it happened on, from the record's resource (#9716), so a mobile app's
+///   crash-free installs count the installs of its crashes as they count their sessions.
+///
+/// `log` is the record as the rules and pipelines left it, `severity_text` its severity before
+/// the pipelines, and `stored` its exception as stored.
+fn log_exception_attributes(
+    log: &LogItemV3,
+    severity_text: &str,
+    stored: &ExceptionContent,
+) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::from([
+        (
+            EXCEPTION_SOURCE_ATTRIBUTE.to_string(),
+            EXCEPTION_SOURCE_LOG.to_string(),
+        ),
+        (
+            LOG_SEVERITY_TEXT_ATTRIBUTE.to_string(),
+            severity_text.to_string(),
+        ),
+    ]);
+    if let Some(fault) = detect_mobile_app_fault(&log.attributes) {
+        attributes.insert(
+            LOG_EVENT_NAME_ATTRIBUTE.to_string(),
+            fault.event_name.to_string(),
+        );
+        if fault.kind == MobileAppFaultKind::Hang {
+            if let Some(duration) = log.attributes.get(METRICKIT_HANG_DURATION_ATTRIBUTE) {
+                attributes.insert(
+                    METRICKIT_HANG_DURATION_ATTRIBUTE.to_string(),
+                    duration.clone(),
+                );
+            }
+        }
+        if let Some(signature) = log_crash_signature(log, stored) {
+            attributes.insert(
+                APPLE_CRASH_REPORTER_ATTRIBUTE.to_string(),
+                signature.reporter.as_str().to_string(),
+            );
+        }
+    }
+    with_app_installation_id(&mut attributes, &log.attributes);
+    attributes
+}
+
+/// An iOS crash's signature (#9923), from its log record as stored and its exception as stored,
+/// at the time the record says it happened (Node's `AppleCrashRegister.buildSignature` of a
+/// crash): none for any other record, and for a crash that cannot be paired.
+pub fn log_crash_signature(
+    log: &LogItemV3,
+    stored: &ExceptionContent,
+) -> Option<AppleCrashSignature> {
+    let fault = detect_mobile_app_fault(&log.attributes)?;
+    if fault.kind != MobileAppFaultKind::Crash {
+        return None;
+    }
+    let time_ms = i64::try_from(log.time_unix_nano / 1_000_000).unwrap_or(i64::MAX);
+    build_signature(
+        &log.attributes,
+        &stored.stack_trace,
+        &stored.exception_type,
+        time_ms,
+    )
+}
+
+/// The second report of one iOS crash (#9923): kept under the first one's exception as evidence,
+/// named as a repeat of it (`duplicateOf`, [`APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE`]), and counted
+/// nowhere. Its fingerprints become the first report's, so the occurrence is filed where that
+/// one is (Node's `collectExceptionFromLog` with `repeats`).
+pub fn mark_crash_repeat(
+    row: &mut ExceptionItemV3,
+    fingerprints: &mut OccurrenceFingerprints,
+    stored_only: &mut Vec<String>,
+    first: &RegisteredAppleCrash,
+) {
+    row.duplicate_of = first.occurrence_id.clone();
+    row.attributes.insert(
+        APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE.to_string(),
+        first.occurrence_id.clone(),
+    );
+    row.attribute_keys = row.attributes.keys().cloned().collect();
+    *fingerprints = first.fingerprints_of_repeat(fingerprints);
+    row.fingerprint = fingerprints.primary_fingerprint.clone();
+    stored_only.clear();
+}
+
+/// The attributes an occurrence names its user in, the first one it carries winning
+/// (`EXCEPTION_USER_ID_ATTRIBUTE_KEYS`): the person, its older spelling, and the random id an
+/// application sends when it may not name the person.
+pub const EXCEPTION_USER_ID_ATTRIBUTE_KEYS: [&str; 3] =
+    ["user.id", "enduser.id", "enduser.pseudo.id"];
+
+/// The longest user id kept, in UTF-16 code units (`MAX_EXCEPTION_USER_ID_LENGTH`).
+pub const MAX_EXCEPTION_USER_ID_LENGTH: usize = 256;
+
+/// One attribute value as a user id: trimmed and cut, cut before trimming so a megabyte of text
+/// is never copied whole (Node's `toExceptionUserId`).
+fn to_exception_user_id(value: &str) -> String {
+    let cut = truncate_utf16(value, MAX_EXCEPTION_USER_ID_LENGTH * 2);
+    truncate_utf16(js_trim(&cut), MAX_EXCEPTION_USER_ID_LENGTH).into_owned()
+}
+
+/// The user an occurrence happened to, from its attribute bags in the order given (an exception
+/// event's, then its span's or log record's), as they are stored: each bag's own keys before any
+/// resource attribute, so a record that names its request's user wins over the user a whole
+/// process was started for. `""` when none of them names one (Node's `readExceptionUserId`).
+pub fn read_exception_user_id(bags: &[&BTreeMap<String, String>]) -> String {
+    for prefix in ["", "resource."] {
+        for bag in bags {
+            for key in EXCEPTION_USER_ID_ATTRIBUTE_KEYS {
+                let Some(value) = bag.get(&format!("{prefix}{key}")) else {
+                    continue;
+                };
+                let user_id = to_exception_user_id(value);
+                if !user_id.is_empty() {
+                    return user_id;
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 /// Extracts an `ExceptionItemV3` from a log record carrying `exception.*` attributes,

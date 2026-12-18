@@ -20,22 +20,25 @@ pub mod rate_limit;
 pub mod record_reading;
 pub mod siem_events;
 pub mod sigma;
+pub mod subscriber_messages;
 pub mod telemetry_signals;
 mod valkey_counters;
 pub mod watchlist;
+pub mod wrong_key_limit;
 
 pub use auth_middleware::{
     sign_mcp_delegation_token, verify_mcp_delegation_token, AllowAllMcpPolicyCheck,
     ClusterKeyAuthorization, McpDelegationAuthorization, McpDelegationClaims, McpDelegationContext,
-    McpDelegationPolicyCheck, SlackAuthorization, TelemetryIngestionDisabled,
-    WhatsAppAuthorization, INSTALLATION_CLUSTER_KEY_LABEL, MCP_DELEGATION_HEADER,
-    MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS, MCP_DELEGATION_MAX_LENGTH,
-    MCP_DELEGATION_TTL_SECONDS, SLACK_MAX_REQUEST_AGE_SECONDS, SLACK_REPLAY_CACHE_PREFIX,
+    McpDelegationPolicyCheck, SlackAuthorization, SlackRequestOutcomeHook,
+    TelemetryIngestionDisabled, WhatsAppAuthorization, INSTALLATION_CLUSTER_KEY_LABEL,
+    MCP_DELEGATION_HEADER, MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS,
+    MCP_DELEGATION_MAX_LENGTH, MCP_DELEGATION_TTL_SECONDS, SLACK_MAX_REQUEST_AGE_SECONDS,
+    SLACK_REPLAY_CACHE_PREFIX,
 };
 pub use client_ip::{
     canonicalize_ip, get_embedded_ipv4, get_ipv6_network_64, get_ipv6_network_rate_limit,
-    is_private_network_address, normalize_ip_candidate, resolve_client_ip, ClientIp,
-    ClientIpResolver, RateLimitClient, DEFAULT_TRUSTED_PROXY_HOPS,
+    ip_allowlist_allows, is_private_network_address, normalize_ip_candidate, resolve_client_ip,
+    ClientIp, ClientIpResolver, RateLimitClient, DEFAULT_TRUSTED_PROXY_HOPS,
     IPV6_NETWORK_RATE_LIMIT_ROOM_IN_ADDRESSES, MAX_IP_CANDIDATE_LENGTH,
 };
 pub use http_guards::{
@@ -72,4 +75,10 @@ pub use rate_limit::{
     VerificationCodeRateLimitConfig, VerificationCodeRateLimitScope, WrongClusterKeyLimit,
     WrongClusterKeyRefusal, MAX_KEY_SEGMENT_LENGTH, RATE_LIMIT_TTL_MULTIPLIER,
     SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
+};
+pub use wrong_key_limit::{
+    ComponentKeyCheck, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyCount, WrongKeyLimit,
+    WrongKeyLimitSpec, WrongKeyRefusal, WRONG_AGENT_KEYS_MESSAGE, WRONG_COMPONENT_KEYS_PER_ADDRESS,
+    WRONG_COMPONENT_KEY_DIGEST_LABEL, WRONG_COMPONENT_KEY_WINDOW_SECONDS, WRONG_KEY_COUNT_TIMEOUT,
+    WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
 };

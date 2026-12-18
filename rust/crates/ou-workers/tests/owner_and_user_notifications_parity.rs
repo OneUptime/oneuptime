@@ -20,6 +20,7 @@ use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
 use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -1364,7 +1365,8 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
         ..SsrfPolicy::default()
     })
-    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _);
+    .with_auto_recharge_handler(Arc::clone(&working_recharge) as _)
+    .with_enterprise_features(Arc::new(EveryFeature));
 
     let ok_out = dispatcher_ok
         .send_sms(
@@ -1570,7 +1572,8 @@ async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_
         .with_ssrf_policy(SsrfPolicy {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
             ..SsrfPolicy::default()
-        });
+        })
+        .with_enterprise_features(Arc::new(EveryFeature));
     let summary = UserNotificationService::new(dispatcher)
         .send_user_notification(&SendUserNotificationRequest {
             project_id,
@@ -1868,4 +1871,668 @@ async fn episode_owners_a_page_reached_are_left_out_and_a_stopped_send_does_not_
         "a send a stopped run left does not hold the episode back"
     );
     Ok(())
+}
+
+/// A server whose license covers every Enterprise feature.
+#[derive(Debug)]
+struct EveryFeature;
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        true
+    }
+}
+
+// ============================================================================
+// #15174: custom channels are an Enterprise feature. While it is not active - on the Community
+// Edition, or under a license that leaves it out - a notification reaches no custom channel
+// (Node's `getChannelsThatAreOn` read none), and once it is, the channel gets it
+// ============================================================================
+
+#[tokio::test]
+async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_active(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Custom channels",
+        "on-call@acme.test",
+        "Olive Oncall",
+        None,
+        None,
+    )
+    .await?;
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, "{}").await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+           ("_id", "name", "secret", "webhookUrl", "isEnabled", "version")
+           VALUES ($1, 'Company app', 'channel-secret', $2, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(format!("{receiver}/channel"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           ("_id", "projectId", "userId", "eventType", "alertByEmail", "alertByCustomChannel", "version")
+           VALUES ($1, $2, $3, $4, FALSE, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(EVENT_INCIDENT_STATE_CHANGED)
+    .execute(&pool)
+    .await?;
+    let request = SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: "Incident Resolved".to_owned(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_owned()),
+            vars: Map::new(),
+            body: None,
+            language: None,
+        },
+        sms_message: "Incident Resolved".to_owned(),
+        call_message: "Incident Resolved".to_owned(),
+        push_title: "Incident Resolved".to_owned(),
+        push_body: "Resolved".to_owned(),
+        push_url: None,
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            ..NotificationAbout::default()
+        },
+    };
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "http://localhost",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+
+    // Not active: nothing is posted to the channel, and nothing is counted of it.
+    assert!(!dispatcher.custom_channels_are_active());
+    let summary = UserNotificationService::new(dispatcher.clone())
+        .send_user_notification(&request)
+        .await?;
+    assert_eq!((summary.succeeded, summary.failed), (0, 0));
+    assert!(received.lock().is_empty(), "{:?}", received.lock());
+
+    // A license that covers custom channels: the channel gets the notification.
+    let summary =
+        UserNotificationService::new(dispatcher.with_enterprise_features(Arc::new(EveryFeature)))
+            .send_user_notification(&request)
+            .await?;
+    assert_eq!((summary.succeeded, summary.failed), (1, 0));
+    let posted: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(posted, ["/channel"]);
+    Ok(())
+}
+
+// ============================================================================
+// A Mattermost message goes to the address its server's host name was checked at (Node's
+// SafeWebhookRequest): looked up once, checked, and every request of the send pinned to it
+// ============================================================================
+
+/// Answers each host name from the test's own table, counting the lookups.
+#[derive(Debug, Default)]
+struct TableResolver {
+    answers: std::collections::HashMap<String, Vec<std::net::IpAddr>>,
+    lookups: AtomicUsize,
+}
+
+#[async_trait]
+impl ou_notifications::smtp_egress::HostResolver for TableResolver {
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.answers
+            .get(host)
+            .cloned()
+            .ok_or_else(|| format!("{host} is not a name this test knows"))
+    }
+}
+
+#[tokio::test]
+async fn a_mattermost_message_goes_to_the_address_its_server_was_checked_at() -> TestResult {
+    const SECRET: &str = "notifications-test-secret";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Chat",
+        "chat-owner@acme.test",
+        "Chat Owner",
+        None,
+        None,
+    )
+    .await?;
+    // Mattermost answers on a local port, under a host name only the test's resolver knows:
+    // the system's resolver cannot find it, so a request reaches it only at the address the
+    // check was made with.
+    let (receiver, received) =
+        start_recording_http_server(StatusCode::OK, r#"{"id":"mm-1"}"#).await?;
+    let port = receiver.rsplit(':').next().ok_or("a port")?.to_string();
+    let connection = json!({
+        "serverUrl": format!("http://chat.mattermost.test:{port}"),
+        "accessToken": "mm-bot-token",
+        "botUserId": "bot-1",
+    });
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           (_id, version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES ($1, 1, $2, 'Mattermost', 'team-1', $3, '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(connection.to_string())
+    .execute(&pool)
+    .await?;
+    let about = NotificationAbout {
+        project_id: Some(project_id),
+        user_id: Some(user_id),
+        ..NotificationAbout::default()
+    };
+    let mut env = EnvSource::new();
+    env.set("ENCRYPTION_SECRET", SECRET);
+    let local_allowed = SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+
+    // The name resolves to the server's own address, which the policy allows: the message is
+    // sent there, all of its requests at the address checked, after one lookup.
+    let resolver = Arc::new(TableResolver {
+        answers: [(
+            "chat.mattermost.test".to_string(),
+            vec![std::net::IpAddr::from([127, 0, 0, 1])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TableResolver::default()
+    });
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(local_allowed.clone())
+        .with_host_resolver(resolver.clone());
+    let sent = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert!(sent.sent, "{}", sent.status_message);
+    assert_eq!(sent.provider_id.as_deref(), Some("mm-1"));
+    let paths: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(paths, ["/api/v4/channels/direct", "/api/v4/posts"]);
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1);
+
+    // The same name resolving to an address the policy refuses: refused before anything is
+    // sent, and the bot token goes nowhere.
+    let refusing = Arc::new(TableResolver {
+        answers: [(
+            "chat.mattermost.test".to_string(),
+            vec![std::net::IpAddr::from([169, 254, 169, 254])],
+        )]
+        .into_iter()
+        .collect(),
+        ..TableResolver::default()
+    });
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(local_allowed)
+        .with_host_resolver(refusing);
+    let refused = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert!(!refused.sent);
+    assert!(
+        refused
+            .status_message
+            .starts_with("Mattermost server URL refused:"),
+        "{}",
+        refused.status_message
+    );
+    assert_eq!(received.lock().len(), 2);
+    Ok(())
+}
+
+// ============================================================================
+// #15426: a status page's subscriber is texted through the page's own Call & SMS config or
+//   the server's - never through the project's default config, which on-call texts take
+// ============================================================================
+
+/// A project with a default SMS config and another config a status page names: a text to the
+/// page's subscriber goes out on the page's config, or - for a page without one - on the
+/// server's account, charged; a team member's text on the project's default config, free.
+/// Each is in the project's SMS log on the account it went out on, and Twilio was asked on it.
+#[tokio::test]
+async fn a_status_page_subscriber_is_texted_through_the_page_s_config_or_the_server_s() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _owner_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Subscriber SMS Proj",
+        "subscriber-sms-owner@acme.test",
+        "Subscriber SMS Owner",
+        None,
+        None,
+    )
+    .await?;
+    let page_config_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig"
+           ("_id", "projectId", "name", "slug", "twilioAccountSID", "twilioAuthToken",
+            "twilioPrimaryPhoneNumber", "usedFor", "isProjectDefaultForSms", "isProjectDefaultForCalls",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'StatusPageTexts', 'status-page-texts', 'ACstatuspage', 'tok1', '+15550001111', 'SMS only', FALSE, FALSE, NOW(), NOW(), 1),
+                  ($3, $2, 'ProjectDefault', 'project-default', 'ACprojectdefault', 'tok2', '+15550002222', 'Calls and SMS', TRUE, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(page_config_id)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSmsNotifications" = TRUE, "smsOrCallCurrentBalanceInUSDCents" = 100
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (twilio, asked) =
+        start_recording_http_server(StatusCode::CREATED, r#"{"sid":"SM_subscriber_1"}"#).await?;
+    let env = EnvSource::from_pairs([
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "ACserver"),
+        ("GLOBAL_TWILIO_AUTH_TOKEN", "server-tok"),
+        ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15559998888"),
+        ("SMS_DEFAULT_COST_IN_CENTS", "10"),
+    ]);
+    let dispatcher =
+        ChannelDispatcher::new(pool.clone(), None, &env, true, "https://app.example.com")
+            .with_twilio_base_url(twilio);
+    // The status page the texts are about: the SMS log names it.
+    let page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Acme Status', $3, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("status-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+    let subscriber = |config: Option<Uuid>| NotificationAbout {
+        project_id: Some(project_id),
+        status_page_id: Some(page_id),
+        project_call_sms_config_id: config,
+        is_to_status_page_subscriber: true,
+        ..NotificationAbout::default()
+    };
+
+    let on_page = dispatcher
+        .send_sms("+14155550101", "Confirm", &subscriber(Some(page_config_id)))
+        .await;
+    let on_server = dispatcher
+        .send_sms("+14155550102", "Confirm", &subscriber(None))
+        .await;
+    // A team member's text takes the project's default config, as before.
+    let on_default = dispatcher
+        .send_sms(
+            "+14155550103",
+            "Incident",
+            &NotificationAbout {
+                project_id: Some(project_id),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(on_page.sent && on_server.sent && on_default.sent);
+    assert_eq!(
+        (
+            on_page.cost_cents,
+            on_server.cost_cents,
+            on_default.cost_cents
+        ),
+        (0, 10, 0)
+    );
+    let accounts: Vec<String> = asked.lock().iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(
+        accounts,
+        vec![
+            "/2010-04-01/Accounts/ACstatuspage/Messages.json".to_string(),
+            "/2010-04-01/Accounts/ACserver/Messages.json".to_string(),
+            "/2010-04-01/Accounts/ACprojectdefault/Messages.json".to_string(),
+        ]
+    );
+    let logged: Vec<(String, Option<String>, Option<Uuid>, i32)> = sqlx::query(
+        r#"SELECT "toNumber", "fromNumber", "statusPageId", "smsCostInUSDCents"
+           FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sent' ORDER BY "toNumber""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get("toNumber")?,
+            row.try_get("fromNumber")?,
+            row.try_get("statusPageId")?,
+            row.try_get("smsCostInUSDCents")?,
+        ))
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
+    assert_eq!(
+        logged,
+        vec![
+            (
+                "+14155550101".to_string(),
+                Some("+15550001111".to_string()),
+                Some(page_id),
+                0
+            ),
+            (
+                "+14155550102".to_string(),
+                Some("+15559998888".to_string()),
+                Some(page_id),
+                10
+            ),
+            (
+                "+14155550103".to_string(),
+                Some("+15550002222".to_string()),
+                None,
+                0
+            ),
+        ]
+    );
+    let balance: i32 = sqlx::query_scalar(
+        r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(balance, 90);
+    Ok(())
+}
+
+// ============================================================================
+// #15387: an SMS sent over SMPP learns how it ended from the SMSC's delivery receipt
+// ============================================================================
+
+/// One SMPP PDU, as an SMSC writes it.
+fn smpp_pdu(command_id: u32, status: u32, sequence: u32, body: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(16 + body.len()).unwrap_or(16);
+    let mut out = Vec::with_capacity(16 + body.len());
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&command_id.to_be_bytes());
+    out.extend_from_slice(&status.to_be_bytes());
+    out.extend_from_slice(&sequence.to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// A fake SMSC: binds every transceiver, takes each message as `MSG-<n>`, and a moment
+/// after its `submit_sm_resp` - as an SMSC does once the phone's network said - sends its
+/// delivery receipt, the first DELIVRD, the second UNDELIV with error 005. What it read.
+async fn fake_smsc_with_receipts() -> Result<(u16, Arc<Mutex<Vec<(u32, u32)>>>), std::io::Error> {
+    use tokio::io::AsyncWriteExt as _;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let read: Arc<Mutex<Vec<(u32, u32)>>> = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&read);
+    tokio::spawn(async move {
+        let mut taken: u32 = 0;
+        while let Ok((stream, _)) = listener.accept().await {
+            let read = Arc::clone(&kept);
+            let (mut reader, writer) = stream.into_split();
+            let writer = Arc::new(tokio::sync::Mutex::new(writer));
+            loop {
+                let Some((command, sequence, _)) = read_smpp_frame_half(&mut reader).await else {
+                    break;
+                };
+                read.lock().push((command, sequence));
+                let answer = match command {
+                    0x0000_0009 => smpp_pdu(0x8000_0009, 0, sequence, b"fake-smsc\0"),
+                    0x0000_0004 => {
+                        taken += 1;
+                        let id = format!("MSG-{taken}");
+                        let (stat, err) = if taken == 1 {
+                            ("DELIVRD", "000")
+                        } else {
+                            ("UNDELIV", "005")
+                        };
+                        let text =
+                            format!("id:{id} sub:001 dlvrd:001 stat:{stat} err:{err} text:x");
+                        let mut receipt = vec![0u8, 1, 1];
+                        receipt.extend_from_slice(b"14155550199\0");
+                        receipt.extend_from_slice(&[5, 0]);
+                        receipt.extend_from_slice(b"Acme\0");
+                        receipt.extend_from_slice(&[0x04, 0, 0, 0, 0, 0, 0, 0, 0]);
+                        receipt.push(u8::try_from(text.len()).unwrap_or(0));
+                        receipt.extend_from_slice(text.as_bytes());
+                        let writer = Arc::clone(&writer);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            let _ = writer
+                                .lock()
+                                .await
+                                .write_all(&smpp_pdu(0x0000_0005, 0, 7_000 + taken, &receipt))
+                                .await;
+                        });
+                        smpp_pdu(0x8000_0004, 0, sequence, format!("{id}\0").as_bytes())
+                    }
+                    0x0000_0015 => smpp_pdu(0x8000_0015, 0, sequence, &[]),
+                    0x0000_0006 => smpp_pdu(0x8000_0006, 0, sequence, &[]),
+                    _ => continue,
+                };
+                if writer.lock().await.write_all(&answer).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    Ok((port, read))
+}
+
+/// One PDU read from `stream`: its command id and sequence number, and its body.
+async fn read_smpp_frame_half(
+    stream: &mut tokio::net::tcp::OwnedReadHalf,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use tokio::io::AsyncReadExt as _;
+    let mut header = [0u8; 16];
+    stream.read_exact(&mut header).await.ok()?;
+    let length = usize::try_from(u32::from_be_bytes([
+        header[0], header[1], header[2], header[3],
+    ]))
+    .ok()?;
+    let mut body = vec![0u8; length.saturating_sub(16)];
+    stream.read_exact(&mut body).await.ok()?;
+    Some((
+        u32::from_be_bytes([header[4], header[5], header[6], header[7]]),
+        u32::from_be_bytes([header[12], header[13], header[14], header[15]]),
+        body,
+    ))
+}
+
+/// A project texts through its own SMPP account: both messages go out on one bound
+/// session, and each learns how it ended from the receipt the SMSC sends later - its SMS
+/// log moved to Delivered, or to Undelivered with the SMSC's error, every receipt answered,
+/// and how each ended counted once, on the project's account, for OneUptime Health >
+/// Delivery. Keys of this test's own in the Valkey every test shares, taken out after.
+#[tokio::test]
+async fn an_smpp_message_learns_how_it_ended_from_the_smsc_s_delivery_receipt() -> TestResult {
+    use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
+    use ou_delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS,
+    };
+
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-workers-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    ou_delivery_ledger::install(ledger.clone());
+    let (project_id, _owner_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "SMPP Proj",
+        "smpp-owner@acme.test",
+        "SMPP Owner",
+        None,
+        None,
+    )
+    .await?;
+    let (port, smsc) = fake_smsc_with_receipts().await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig"
+           ("_id", "projectId", "name", "slug", "providerType", "providerConfig", "providerSecrets",
+            "usedFor", "isProjectDefaultForSms", "isProjectDefaultForCalls", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'SMSC', 'smsc', 'Smpp', $3, $4, 'SMS only', TRUE, FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(json!({ "host": "127.0.0.1", "port": port, "systemId": "esme-acme", "fromNumber": "Acme" }))
+    .bind(json!({ "password": "smsc-secret" }).to_string())
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "https://app.example.com",
+    )
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let about = NotificationAbout {
+        project_id: Some(project_id),
+        ..NotificationAbout::default()
+    };
+    let first = dispatcher
+        .send_sms("+14155550199", "Incident #12 declared", &about)
+        .await;
+    let second = dispatcher
+        .send_sms("+14155550198", "Incident #12 resolved", &about)
+        .await;
+    assert!(first.sent && second.sent, "{first:?} {second:?}");
+    assert_eq!(first.provider_id.as_deref(), Some("MSG-1"));
+    assert_eq!(second.provider_id.as_deref(), Some("MSG-2"));
+
+    // The receipts come later, on the session.
+    let mut logged: Vec<(String, String, String, Option<String>)> = Vec::new();
+    for _ in 0..100 {
+        logged = sqlx::query(
+            r#"SELECT "providerMessageId", "status", "statusMessage", "errorCode" FROM "SmsLog"
+               WHERE "projectId" = $1 ORDER BY "providerMessageId""#,
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get::<Option<String>, _>("providerMessageId")?
+                    .unwrap_or_default(),
+                row.try_get("status")?,
+                row.try_get::<Option<String>, _>("statusMessage")?
+                    .unwrap_or_default(),
+                row.try_get("errorCode")?,
+            ))
+        })
+        .collect::<Result<_, sqlx::Error>>()?;
+        if logged.iter().all(|(_, status, _, _)| status != "Sent") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut read = LedgerRead::default();
+    for _ in 0..50 {
+        read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    for hour in [hour - HOUR_MS, hour] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for config in DeliveryConfig::ALL {
+        valkey
+            .delete(&ledger.failed_projects_key(DeliveryChannel::Sms, config))
+            .await?;
+    }
+    smpp_session_close_all().await;
+
+    assert_eq!(
+        logged,
+        vec![
+            (
+                "MSG-1".to_string(),
+                "Delivered".to_string(),
+                "SMPP delivery receipt: DELIVRD. Message ID: MSG-1".to_string(),
+                None
+            ),
+            (
+                "MSG-2".to_string(),
+                "Undelivered".to_string(),
+                "SMPP delivery receipt: UNDELIV (err: 005). Message ID: MSG-2".to_string(),
+                Some("005".to_string())
+            ),
+        ]
+    );
+    let mut counted: Vec<(String, u64)> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
+    counted.sort();
+    assert_eq!(
+        counted,
+        vec![
+            ("sms|project|0|delivered|".to_string(), 1),
+            ("sms|project|0|sent|".to_string(), 2),
+            ("sms|project|0|undelivered|".to_string(), 1),
+        ]
+    );
+    // One bind for both messages; each receipt answered.
+    let read = smsc.lock().clone();
+    assert_eq!(
+        read.iter()
+            .filter(|(command, _)| *command == 0x0000_0009)
+            .count(),
+        1,
+        "{read:?}"
+    );
+    for sequence in [7_001, 7_002] {
+        assert!(read.contains(&(0x8000_0005, sequence)), "{read:?}");
+    }
+    Ok(())
+}
+
+/// Unbinds every SMPP session this process keeps.
+async fn smpp_session_close_all() {
+    ou_notifications::smpp_session::close_all().await;
 }

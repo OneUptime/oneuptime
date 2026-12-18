@@ -63,6 +63,7 @@ pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod private_user_invitations;
 pub mod project_default_row;
 pub mod recommendation;
 pub mod record_entries;
@@ -72,6 +73,7 @@ pub mod required_tags;
 pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod resource_feeds;
+pub mod resource_rules;
 pub mod rule_criteria;
 pub mod rule_matching;
 pub mod rule_patterns;
@@ -114,6 +116,10 @@ pub mod workspace_project_auth_token;
 
 pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
+pub use private_user_invitations::{
+    InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
+    PrivateUserInvitationsRelay, PrivateUserResource,
+};
 use std::sync::Arc;
 
 /// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
@@ -335,7 +341,16 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(workspace_project_auth_token::WorkspaceProjectAuthTokenHooks),
         ),
         ("Domain", Arc::new(resource_defaults::DomainHooks)),
-        ("Monitor", Arc::new(resource_defaults::MonitorHooks)),
+        (
+            "Monitor",
+            Arc::new(resource_defaults::MonitorHooks::new(
+                deps.postgres.clone(),
+                record_entries::RecordFeeds::new(
+                    deps.dashboard_url.clone(),
+                    Arc::new(deps.workspace_messaging.clone()),
+                ),
+            )),
+        ),
         (
             "ScheduledMaintenance",
             Arc::new(resource_defaults::ScheduledMaintenanceHooks::new(
@@ -384,26 +399,36 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPagePrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::StatusPage,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::StatusPage,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "DashboardPrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::Dashboard,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::Dashboard,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "FormPrivateUser",
-            Arc::new(resource_defaults::PrivateUserHooks::new(
-                resource_defaults::PrivateUserTableKind::Form,
-            )),
+            Arc::new(
+                resource_defaults::PrivateUserHooks::new(
+                    resource_defaults::PrivateUserTableKind::Form,
+                )
+                .with_invitations(deps.private_user_invitations.clone()),
+            ),
         ),
         (
             "StatusPageSubscriber",
             Arc::new(resource_defaults::StatusPageSubscriberHooks::new(
                 deps.billing_enabled,
+                deps.postgres.clone(),
             )),
         ),
         (
@@ -507,6 +532,8 @@ pub fn register_model_hooks(
     )?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
+    // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
+    resource_rules::register_new_resource_rule_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -643,6 +670,7 @@ mod tests {
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
         }
+        tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

@@ -140,11 +140,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            "CloudStream:ReadDueEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
-            }
-            "CloudStream:ReadEventHubs" => {
-                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, true).await?
+            // An Azure connection's event hubs are read over Kafka and their events ingested:
+            // it is `ou_domain_core::cloud_streams`'s, which the server registers over this one.
+            "CloudStream:ReadDueEventHubs" | "CloudStream:ReadEventHubs" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud stream reader (ou_domain_core::cloud_streams), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // Infrastructure (15)
@@ -352,7 +354,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
-            // DataSecurity (19): the other six run in `ou-domain-platform`
+            // DataSecurity (17): the other eight run in `ou-domain-platform`
             "DataSecurity:AiEvaluateIssue"
             | "DataSecurity:AssessExposure"
             | "DataSecurity:DecideDataTypes"
@@ -366,9 +368,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "DataSecurity:ProposeTelemetryFixes"
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ReadDueConnections"
-            | "DataSecurity:ScanDueStores"
             | "DataSecurity:ScanProjectTelemetry"
-            | "DataSecurity:ScanStore"
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:SuggestFieldTypes"
             | "DataSecurity:TuneScans" => {
@@ -382,11 +382,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityWatchlists:ReadListsFromUrls" => {
                 advance_due_watchlists(&self.deps, &ctx.deadline).await?
             }
-            "SecurityHunts:RunScheduledHunts" => {
-                advance_scheduled_security_hunts(&self.deps, &ctx.deadline).await?
-            }
-            "SecurityHunts:SendNotification" => {
-                domain_jobs::send_security_hunt_notifications(&self.deps, &ctx.deadline).await?
+            // A hunt's scheduled runs and what they found told: `ou_domain_platform`'s, which
+            // the server registers over this one.
+            "SecurityHunts:RunScheduledHunts" | "SecurityHunts:SendNotification" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the security hunt executors (ou_domain_platform), which this process did not register.",
+                    spec.name
+                )));
             }
             "SecurityEntityRisk:Refresh" | "SecurityEntityRisk:RecomputeProject" => {
                 domain_jobs::refresh_security_entity_risk(&self.deps, ctx).await?
@@ -431,8 +433,15 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
                 check_security_case_response_steps(&self.deps, &ctx.deadline).await?
             }
+            // The pull requests linked to security cases are read from their code hosts by
+            // `ou_domain_platform`'s follower, which the server registers over this one.
+            "SecurityCases:FollowLinkedPullRequests" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the follower of linked pull requests (ou_domain_platform), which this process did not register.",
+                    spec.name
+                )));
+            }
             "SecurityCases:CloseSourceAlerts"
-            | "SecurityCases:FollowLinkedPullRequests"
             | "SecurityCases:SendAiWeeklyDigest"
             | "SecurityCases:SendNotification"
             | "SecurityCases:WorkCasesWithAi" => {
@@ -1809,40 +1818,6 @@ async fn advance_due_watchlists(
     )
     .bind(now)
     .bind(next_import)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn advance_scheduled_security_hunts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_run = now + ChronoDuration::hours(1);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityHunt"
-           SET "lastRunAt" = $1,
-               "searchedUpToAt" = $1,
-               "nextRunAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityHunt"
-               WHERE "deletedAt" IS NULL
-                 AND "nextRunAt" IS NOT NULL
-                 AND "nextRunAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_run)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await

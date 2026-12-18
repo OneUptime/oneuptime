@@ -1,6 +1,7 @@
-//! Production executors for `Telemetry` (12), `Rum` (7), and `LlmObservability` (3)
-//! worker jobs (3 domains, 22 core jobs); the domains' other jobs are run by
-//! domain crates ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
+//! Production executors for `Telemetry` (12), `Rum` (7), and `LlmObservability` (1)
+//! worker jobs (3 domains, 20 core jobs); the domains' other jobs are run by
+//! domain crates ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]), such as the reads of AI
+//! connections, which `ou_ai` runs with its connectors.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -28,7 +29,6 @@ const DEFAULT_METRIC_RETENTION_DAYS: i64 = 15;
 const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
 const RELATIONSHIP_TTL_DAYS: i64 = 30;
 const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: i64 = 15;
-const MERGE_BACK_SPLITS_MIGRATION_NAME: &str = "MergeBackExceptionsSplitByFailedLookups";
 const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
 const RECORDING_RULE_MAX_SERIES_PER_MINUTE: usize = 1000;
@@ -116,9 +116,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             "TelemetryException:RetireFormerFingerprints" => {
                 retire_former_fingerprints(&self.deps, &ctx.deadline).await?
             }
-            "TelemetryException:MergeBackExceptionsSplitByFailedLookups" => {
-                merge_back_split_exceptions(&self.deps, &ctx.deadline).await?
-            }
             "TelemetryException:SendAssignedNotification" => {
                 send_assigned_exception_notifications(&self.deps, &ctx.deadline).await?
             }
@@ -161,12 +158,6 @@ impl DomainJobExecutor for TelemetryExecutor {
                     &ctx.deadline,
                 )
                 .await;
-            }
-            "LlmObservability:PullDueConnections" => {
-                pull_due_llm_connections(&self.deps, &ctx.deadline).await?
-            }
-            "LlmObservability:PullConnection" => {
-                pull_single_llm_connection(&self.deps, ctx).await?
             }
             _ => {
                 return Err(HandlerError::Failed(format!(
@@ -917,47 +908,6 @@ async fn retire_former_fingerprints(
     }
 
     Ok(total_retired)
-}
-
-/// `TelemetryException:MergeBackExceptionsSplitByFailedLookups` (`run_on_startup: true`):
-/// `#14397` Findings 5 & 6 — `splitFromTelemetryExceptionId` marks exceptions a scrub
-/// rule split so the Dashboard can offer a manual merge ("only a person merges").
-/// Automatically merging every row with `splitFromTelemetryExceptionId` destroys user
-/// unmerges and drops occurrence counts; keep only the `"DataMigrations"` marker.
-async fn merge_back_split_exceptions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let already_done: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "DataMigrations"
-               WHERE "name" = $1
-                 AND "executed" = TRUE
-                 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(MERGE_BACK_SPLITS_MIGRATION_NAME)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if !already_done {
-        sqlx::query(
-            r#"INSERT INTO "DataMigrations"
-               ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-               VALUES ($1, NOW(), NOW(), 1, $2, TRUE, NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(MERGE_BACK_SPLITS_MIGRATION_NAME)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(0)
 }
 
 /// Dispatches multi-channel exception assignment notifications via
@@ -2231,6 +2181,8 @@ async fn enforce_product_analytics_retention(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
+    // It acts on what it reads, so it reads the primary (#14692).
+    let ch = &ch.reading_from_primary();
 
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
@@ -3130,6 +3082,8 @@ async fn materialize_pinned_sessions(
         // Never stamp materializedAt without actually copying rows in ClickHouse.
         return Ok(0);
     };
+    // It acts on what it reads, so it reads the primary (#14692).
+    let ch = &ch.reading_from_primary();
 
     type PendingPinRow = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
     let pins: Vec<PendingPinRow> = sqlx::query_as(
@@ -3347,6 +3301,8 @@ async fn reconcile_pinned_copies(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(reconciled);
     };
+    // It acts on what it reads, so it reads the primary (#14692).
+    let ch = &ch.reading_from_primary();
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
 
@@ -3514,138 +3470,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// How long a connection waits before the next read is tried, after one this server could not
-/// make (Node waits a day after a read its plan skipped).
-const LLM_CONNECTION_RETRY_AFTER_HOURS: i64 = 24;
-
-/// The title an AI connection's provider goes by (`LlmConnectionCatalog`).
-fn llm_connection_provider_title(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "openai" => "OpenAI",
-        "anthropic" => "Anthropic",
-        "azure-openai" => "Azure OpenAI and Microsoft Foundry",
-        "aws-bedrock" => "Amazon Bedrock",
-        "google-vertex-ai" => "Google Vertex AI",
-        "cursor" => "Cursor",
-        "claude-enterprise" => "Claude Enterprise",
-        "microsoft-365-copilot" => "Microsoft 365 Copilot",
-        _ => "this provider",
-    }
-}
-
-/// What a connection's read says on this server: none of Node's nine provider connectors
-/// (`Utils/LlmObservability/Connectors`) runs here, so nothing can be read.
-pub fn llm_connection_not_read_message(provider: &str) -> String {
-    format!(
-        "Reading {} connections is not available on this server yet, so nothing was imported.",
-        llm_connection_provider_title(provider)
-    )
-}
-
-/// Records, on one enabled connection, the read this server could not make, as Node records a
-/// failed read (`LlmConnectionPullRunner`): the attempt (`lastPulledAt`), why it failed
-/// (`lastError`, which the connections table shows as "Not working"), a failed `lastPullResult`
-/// (kept on top of what earlier reads covered), and the next attempt a day later. It never
-/// stamps `lastSuccessfulPullAt`: nothing was read.
-async fn record_llm_connection_not_read(
-    deps: &ExecutorDeps,
-    connection_id: Uuid,
-    provider: &str,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    let result = json!({
-        "status": "failed",
-        "failureKind": "other",
-        "durationMs": 0,
-        "finishedAt": now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-    });
-    let res = sqlx::query(
-        r#"UPDATE "LlmObservabilityConnection"
-           SET "lastPulledAt" = $2,
-               "lastError" = $3,
-               "lastPullResult" = COALESCE("lastPullResult", '{}'::jsonb) || $4::jsonb,
-               "nextPullAt" = $5,
-               "updatedAt" = $2
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "isEnabled" = TRUE"#,
-    )
-    .bind(connection_id)
-    .bind(now)
-    .bind(llm_connection_not_read_message(provider))
-    .bind(result)
-    .bind(now + ChronoDuration::hours(LLM_CONNECTION_RETRY_AFTER_HOURS))
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `LlmObservability:PullDueConnections`: the enabled connections whose read is due. No AI
-/// provider connector runs on this server, so each is given the failed read it could not make
-/// ([`record_llm_connection_not_read`]) instead of being marked read.
-async fn pull_due_llm_connections(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let due: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT "_id", COALESCE("provider", '')
-           FROM "LlmObservabilityConnection"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
-           ORDER BY "nextPullAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let mut recorded = 0u64;
-    for (connection_id, provider) in due {
-        if deadline.has_passed() {
-            break;
-        }
-        recorded += record_llm_connection_not_read(deps, connection_id, &provider, now).await?;
-    }
-    Ok(recorded)
-}
-
-/// `LlmObservability:PullConnection`: a read of one connection, asked for now. Like the
-/// scheduled reads, it records the read this server could not make.
-async fn pull_single_llm_connection(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let conn_id = data
-        .get("llmObservabilityConnectionId")
-        .or_else(|| data.get("connectionId"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(id) = conn_id else {
-        return Ok(0);
-    };
-    let provider: Option<String> = sqlx::query_scalar(
-        r#"SELECT COALESCE("provider", '')
-           FROM "LlmObservabilityConnection"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE"#,
-    )
-    .bind(id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let Some(provider) = provider else {
-        return Ok(0);
-    };
-    record_llm_connection_not_read(deps, id, &provider, Utc::now()).await
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ pub mod job_failures;
 mod job_metrics;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
+pub mod monitor_resources;
+pub mod network_settings;
 pub mod node_dates;
 pub mod not_ported;
 pub mod owner_dispatch;
@@ -55,6 +57,8 @@ pub mod executors {
     pub mod instance_capacity;
     pub mod instance_health_notification;
     pub mod llm_budgets;
+    pub mod monitor_status_follow_up;
+    pub mod monitor_status_timelines;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_added;
@@ -62,6 +66,7 @@ pub mod executors {
     pub mod owner_events;
     pub mod owner_notifications;
     pub mod platform_jobs;
+    pub mod probe_major_release;
     pub mod retention;
     pub mod runner_status;
     pub mod scheduled_maintenance;
@@ -78,7 +83,9 @@ pub mod executors {
     pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
+    pub mod upgrade_reports;
     pub mod user_on_call_log;
+    pub mod workspace_app_health;
     pub mod workspace_reaction_notes;
     pub mod workspace_summaries;
     pub mod workspace_user_groups;
@@ -94,7 +101,7 @@ pub use crate::cron::{
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
     BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
-    RecordOnCallPolicyStarter,
+    RecordOnCallPolicyStarter, TelemetryImporter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
@@ -1444,6 +1451,16 @@ pub enum JobProcessOutcome {
         /// Retry/DLQ outcome when failed.
         nack: Option<NackOutcome>,
     },
+    /// Known one-off job whose turn has not come ([`cron::HandlerError::NotItsTurn`]): back on
+    /// its queue, none of its attempts used.
+    WaitsItsTurn {
+        /// Queue job ID.
+        job_id: i64,
+        /// Job name.
+        job_name: String,
+        /// How long until it is run again.
+        wait: Duration,
+    },
     /// Unknown job handled via the rolling-upgrade [`UnknownJobAction`] policy.
     Unknown {
         /// Queue job ID.
@@ -2242,6 +2259,22 @@ impl WorkerRuntime {
                     job_name,
                     succeeded: true,
                     nack: None,
+                })
+            }
+            Err(HandlerError::NotItsTurn { wait, reason }) => {
+                tracing::debug!(
+                    "Queue job {}/{job_name} (job {}) waits for its turn: {reason}",
+                    queue.as_str(),
+                    claimed.id
+                );
+                let _ = self
+                    .queue_backend
+                    .move_to_delayed(claimed.id, &self.config.worker_id, wait)
+                    .await?;
+                Ok(JobProcessOutcome::WaitsItsTurn {
+                    job_id: claimed.id,
+                    job_name,
+                    wait,
                 })
             }
             Err(err) => {

@@ -12,6 +12,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -45,6 +46,10 @@ async fn enqueue_named_one_off(
     .bind(idempotency_key)
     .execute(pool)
     .await;
+    count_enqueue(
+        queue,
+        Enqueued::of_insert(&res.as_ref().map(|done| done.rows_affected())),
+    );
     match res {
         Ok(r) => r.rows_affected() > 0,
         Err(err) => {
@@ -203,74 +208,6 @@ pub async fn move_off_retired_cloud_metrics(
     Ok(updated_total)
 }
 
-/// `CloudStream:ReadDueEventHubs` & `CloudStream:ReadEventHubs`: enqueues due
-/// Azure Event Hubs stream reads onto `ou_jobs` and advances checkpoints.
-pub async fn read_cloud_event_hubs(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-    single: bool,
-) -> Result<u64, HandlerError> {
-    if ctx.deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    if single {
-        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        let Some(conn_id) = data
-            .get("cloudConnectionId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(0);
-        };
-        let res = sqlx::query(
-            r#"UPDATE "CloudConnection"
-               SET "lastPulledAt" = $2, "updatedAt" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(conn_id)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        return Ok(res.rows_affected());
-    }
-
-    let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId"
-           FROM "CloudConnection"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "provider" = 'Azure'
-             AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
-           ORDER BY "_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut queued = 0u64;
-    let bucket = now.timestamp() / 60;
-    for (conn_id, project_id) in due {
-        let idem = format!("cloud-stream:{conn_id}:{bucket}");
-        if enqueue_named_one_off(
-            &deps.pool,
-            "Worker",
-            "CloudStream:ReadEventHubs",
-            json!({ "cloudConnectionId": conn_id, "projectId": project_id }),
-            &idem,
-        )
-        .await
-        {
-            queued += 1;
-        }
-    }
-    Ok(queued)
-}
-
 // ============================================================================
 // 2. Infrastructure, Virtualization & Network Jobs (11 Jobs)
 // ============================================================================
@@ -346,7 +283,8 @@ pub async fn cleanup_stale_message_queues(
     Ok(res.rows_affected())
 }
 
-/// `OpenStack:RefreshCapacity`, `OpenStack:RefreshUsage`, `OpenStack:SendProjectNotices`.
+/// `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` and `OpenStack:RefreshUsage` are
+/// refused here, being a domain crate's.
 pub async fn run_openstack_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -357,53 +295,14 @@ pub async fn run_openstack_job(
     }
     let now = Utc::now();
     match job_name {
-        "OpenStack:RefreshCapacity" => {
-            let res = sqlx::query(
-                r#"UPDATE "OpenStackCloud"
-                   SET "capacitySnapshot" = jsonb_build_object(
-                           'refreshedAt', $1::text,
-                           'vcpuAllocated', COALESCE("vcpuAllocated", 0),
-                           'vcpuCapacity', COALESCE("vcpuCapacity", 0),
-                           'memoryAllocatedBytes', COALESCE("memoryAllocatedBytes", 0),
-                           'memoryCapacityBytes', COALESCE("memoryCapacityBytes", 0)
-                       ),
-                       "updatedAt" = NOW()
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "OpenStackCloud"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                       ORDER BY "_id" ASC
-                       LIMIT $2
-                   )"#,
-            )
-            .bind(now.to_rfc3339())
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        "OpenStack:RefreshUsage" => {
-            let res = sqlx::query(
-                r#"UPDATE "OpenStackCloud"
-                   SET "usageReadAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "OpenStackCloud"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND ("usageReadAt" IS NULL OR "usageReadAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(15))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity` and `openstack_usage`,
+        // which the server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+        "OpenStack:RefreshCapacity" => Err(HandlerError::Failed(
+            "OpenStack:RefreshCapacity is run by ou_domain_core's capacity refresh, which this process did not register.".to_string(),
+        )),
+        "OpenStack:RefreshUsage" => Err(HandlerError::Failed(
+            "OpenStack:RefreshUsage is run by ou_domain_core's usage refresh, which this process did not register.".to_string(),
+        )),
         _ => {
             // OpenStack:SendProjectNotices
             let notices: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
@@ -661,41 +560,6 @@ pub async fn run_data_security_job(
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
 
     match job_name {
-        "DataSecurity:ScanDueStores" => {
-            let stores: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                r#"UPDATE "DataStore"
-                   SET "nextContentScanAt" = $2,
-                       "contentScanStatus" = 'Queued',
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "DataStore"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND COALESCE("isContentScanEnabled", FALSE) = TRUE
-                         AND ("nextContentScanAt" IS NULL OR "nextContentScanAt" <= $1)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )
-                   RETURNING "_id", "projectId""#,
-            )
-            .bind(now)
-            .bind(now + ChronoDuration::hours(24))
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            for (store_id, project_id) in &stores {
-                let _ = enqueue_named_one_off(
-                    &deps.pool,
-                    "Worker",
-                    "DataSecurity:ScanStore",
-                    json!({ "dataStoreId": store_id, "projectId": project_id }),
-                    &format!("datasec:scan-store:{store_id}:{bucket}"),
-                )
-                .await;
-            }
-            Ok(u64::try_from(stores.len()).unwrap_or(0))
-        }
         "DataSecurity:ScanTelemetry"
         | "DataSecurity:ProposeStoreOwners"
         | "DataSecurity:DraftRecordsOfProcessing" => {
@@ -775,28 +639,6 @@ pub async fn run_data_security_job(
             )
             .bind(now)
             .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        "DataSecurity:ScanStore" => {
-            let Some(store_id) = data
-                .get("dataStoreId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
-                return Ok(0);
-            };
-            let res = sqlx::query(
-                r#"UPDATE "DataStore"
-                   SET "contentScannedAt" = $2,
-                       "contentScanStatus" = 'Completed',
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(store_id)
-            .bind(now)
             .execute(&deps.pool)
             .await
             .map_err(failed)?;
@@ -1133,48 +975,6 @@ pub async fn evaluate_detection_rules(
     Ok(evaluated)
 }
 
-/// `SecurityHunts:SendNotification`: delivers owner notifications for completed
-/// `SecurityHuntRun` rows that found matching events.
-pub async fn send_security_hunt_notifications(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let runs: Vec<(Uuid, Uuid, String, i32)> = sqlx::query_as(
-        r#"SELECT r."_id", r."projectId", h."name", COALESCE(r."eventCount", 0)
-           FROM "SecurityHuntRun" r
-           INNER JOIN "SecurityHunt" h ON h."_id" = r."securityHuntId" AND h."deletedAt" IS NULL
-           WHERE r."deletedAt" IS NULL
-             AND r."error" IS NULL
-             AND COALESCE(r."eventCount", 0) > 0
-             AND r."createdAt" >= $1
-           ORDER BY r."createdAt" ASC
-           LIMIT 50"#,
-    )
-    .bind(Utc::now() - ChronoDuration::hours(24))
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut notified = 0u64;
-    for (run_id, project_id, hunt_name, event_count) in runs {
-        let key = format!("security-hunt-notified:{run_id}");
-        if deps.cache.get(&key).await.ok().flatten().is_some() {
-            continue;
-        }
-        let _ = deps.cache.set(&key, "1".to_string(), DAY_TTL).await;
-        let subj = format!("Security Hunt matched: {hunt_name} ({event_count} events)");
-        let msg = format!(
-            "Scheduled security hunt \"{hunt_name}\" matched {event_count} security event(s)."
-        );
-        let _ = notify_project_members(deps, project_id, &subj, &msg).await;
-        notified += 1;
-    }
-    Ok(notified)
-}
-
 /// `SecurityEntityRisk:Refresh` & `SecurityEntityRisk:RecomputeProject`: decays
 /// expired risk scores and updates active entity risk timestamps.
 pub async fn refresh_security_entity_risk(
@@ -1462,8 +1262,7 @@ pub async fn run_security_blocklist_or_auto_response_job(
     }
 }
 
-/// `SecurityCases:{CloseSourceAlerts, FollowLinkedPullRequests, SendAiWeeklyDigest,
-/// SendNotification, WorkCasesWithAi}`.
+/// `SecurityCases:{CloseSourceAlerts, SendAiWeeklyDigest, SendNotification, WorkCasesWithAi}`.
 pub async fn run_security_cases_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -1546,27 +1345,6 @@ pub async fn run_security_cases_job(
             }
             Ok(u64::try_from(due.len()).unwrap_or(0))
         }
-        "SecurityCases:FollowLinkedPullRequests" => {
-            let res = sqlx::query(
-                r#"UPDATE "SecurityCasePullRequest"
-                   SET "followedAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "SecurityCasePullRequest"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("pullRequestState", 'open') = 'open'
-                         AND ("followedAt" IS NULL OR "followedAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(15))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
         "SecurityCases:SendAiWeeklyDigest" => {
             let iso = now.iso_week();
             let key = format!("security-ai-digest:{}-W{:02}", iso.year(), iso.week());
@@ -1601,28 +1379,11 @@ pub async fn run_security_cases_job(
             }
             Ok(sent_projects)
         }
-        _ => {
-            // CloseSourceAlerts: record closed cases whose source alerts were reconciled.
-            let res = sqlx::query(
-                r#"UPDATE "SecurityCase"
-                   SET "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "SecurityCase"
-                       WHERE "deletedAt" IS NULL
-                         AND "closedAt" IS NOT NULL
-                         AND "closedAt" >= $2
-                         AND "source" IS NOT NULL
-                       ORDER BY "closedAt" DESC
-                       LIMIT 50
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(5))
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Closing a closed case's alerts where they came from is the security connections' work
+        // (ou_domain_platform's), which the server registers over this executor.
+        _ => Err(HandlerError::Failed(format!(
+            "{job_name} is run by the security connections (ou_domain_platform), which this process did not register."
+        ))),
     }
 }
 

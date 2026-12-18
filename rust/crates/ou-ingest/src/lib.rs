@@ -28,6 +28,7 @@ pub mod probe_scheduling;
 pub mod probe_syslog_budgets;
 pub mod probe_work;
 pub mod product_analytics;
+pub mod pushed_alerts;
 pub mod replay_artifacts;
 pub mod replay_liveness;
 pub mod replay_policy;
@@ -37,7 +38,9 @@ pub mod secondary;
 pub mod secondary_decoders;
 pub mod secondary_stores;
 pub mod session_replay;
+pub mod session_replay_scrub;
 pub mod source_maps;
+pub mod telemetry_writer;
 pub mod wire;
 
 use axum::Router;

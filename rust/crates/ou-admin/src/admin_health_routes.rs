@@ -37,7 +37,7 @@
 //! - `POST /api/admin/health/actions/{kind}`
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
+use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -52,8 +52,9 @@ use uuid::Uuid;
 
 use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
-use crate::health_history::iso;
+use crate::delivery_ledger;
 use crate::master_admin_auth::MasterAdminPrincipal;
+use crate::read_replica::read_replica_diagnostics;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
 use crate::AdminState;
@@ -869,139 +870,26 @@ pub(crate) async fn handle_get_processes(State(state): State<AdminState>) -> Res
 // 9. Capacity (`GET /api/admin/health/capacity`) & Capacity Plan (`GET /api/admin/health/capacity/plan`)
 // ---------------------------------------------------------------------------
 
-async fn collect_capacity(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let summary = build_admin_health_summary(state).await;
-
-    let pg_reading = if let Some(pool) = state.postgres_pool() {
-        let in_use: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-        let max_str: String = sqlx::query_scalar("SHOW max_connections")
-            .fetch_one(pool)
-            .await
-            .unwrap_or_else(|_| "100".to_string());
-        let max_conn: i64 = max_str.trim().parse().unwrap_or(100);
-        json!({ "inUse": in_use, "max": max_conn })
-    } else {
-        Value::Null
-    };
-
-    let ch_disks: Vec<Value> = summary
-        .clickhouse
-        .disks
-        .iter()
-        .map(|d| {
-            json!({
-                "host": "clickhouse",
-                "diskName": d.name,
-                "usedBytes": d.total_bytes.saturating_sub(d.free_bytes),
-                "totalBytes": d.total_bytes,
-            })
-        })
-        .collect();
-
-    let mut queue_readings = Vec::new();
-    if let Some(pool) = state.postgres_pool() {
-        if pg_table_exists(pool, "ou_jobs").await {
-            if let Ok(rows) = sqlx::query(
-                r#"
-                SELECT "queue",
-                       EXTRACT(EPOCH FROM (NOW() - MIN("available_at")))::float8 * 1000.0 AS oldest_ms
-                FROM "ou_jobs"
-                WHERE "status" = 'queued'
-                GROUP BY "queue"
-                ORDER BY "queue" ASC
-                "#,
-            )
-            .fetch_all(pool)
-            .await
-            {
-                for row in rows {
-                    let q: String = row.try_get("queue").unwrap_or_default();
-                    let oldest_ms: Option<f64> = row.try_get("oldest_ms").ok().flatten();
-                    queue_readings.push(json!({
-                        "queue": q,
-                        "oldestWaitingMs": oldest_ms.map(|v| v.max(0.0).round() as i64),
-                    }));
-                }
-            }
-        }
-    }
-
-    let probes = if summary.probes.global_total > 0 {
-        json!([])
-    } else {
-        Value::Null
-    };
-
-    json!({
-        "checkedAt": now,
-        "status": summary.status,
-        "facts": {
-            "valkey": [],
-            "queues": queue_readings,
-            "postgres": pg_reading,
-            "clickhouseDisks": ch_disks,
-            "probes": probes,
-            "hasGlobalProbes": summary.probes.global_total > 0,
-            "isTelemetryWriterShedding": false,
-        },
-        "checks": [],
-    })
-}
-
+/// What this server is about to run out of (`getInstanceCapacityAnswer`,
+/// #14868): each limit judged now, in the keys the Capacity page parses,
+/// with its last 30 days and when it runs out.
 pub(crate) async fn handle_get_capacity(State(state): State<AdminState>) -> Response {
-    json_ok(collect_capacity(&state).await)
+    let answer = crate::instance_capacity_read::read_capacity_answer(&state).await;
+    json_ok(
+        serde_json::to_value(answer).unwrap_or_else(|_| json!({ "results": [], "checkedAt": "" })),
+    )
 }
 
+/// The capacity plan (`getCapacityPlan`, #14868): which scale profile fits
+/// what this server measures, each resource's fit and the changes to make,
+/// in the keys the Capacity plan page parses.
 pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let install_kind = install_kind_from_state(&state);
-    let summary = build_admin_health_summary(&state).await;
-
-    let monitors: Option<i64> = match state.postgres_pool() {
-        Some(pool) if pg_table_exists(pool, "Monitor").await => {
-            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Monitor" WHERE "deletedAt" IS NULL"#)
-                .fetch_one(pool)
-                .await
-                .ok()
-        }
-        _ => None,
-    };
-
-    let ch_cap = collect_clickhouse_capacity(&state).await;
-    let total_bytes = ch_cap["totalBytes"].as_u64();
-    let used_bytes = ch_cap["usedBytes"].as_u64().unwrap_or(0);
-
-    let recommended_profile = match monitors.unwrap_or(0) {
-        0..=50 => "small",
-        51..=250 => "medium",
-        _ => "large",
-    };
-
-    json_ok(json!({
-        "checkedAt": now,
-        "installKind": install_kind,
-        "measured": {
-            "telemetry": Value::Null,
-            "monitors": monitors,
-            "probes": {
-                "total": summary.probes.global_total + summary.probes.project_total,
-                "connected": summary.probes.global_connected + summary.probes.project_connected,
-            },
-        },
-        "disk": {
-            "steadyStateBytes": used_bytes,
-            "basis": "observed",
-            "totalBytes": total_bytes,
-            "neededBytes": used_bytes.saturating_mul(2),
-        },
-        "currentProfile": recommended_profile,
-        "recommendedProfile": recommended_profile,
-        "recommendations": [],
-    }))
+    let plan = crate::capacity_plan::read_capacity_plan(
+        &crate::instance_capacity_read::CapacitySources::of(&state),
+        &state.health_settings().plan_install,
+    )
+    .await;
+    json_ok(serde_json::to_value(plan).unwrap_or_else(|_| json!({})))
 }
 
 // ---------------------------------------------------------------------------
@@ -1284,36 +1172,52 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
 // 11. Delivery (`GET /api/admin/health/delivery`) & Receiving (`GET /api/admin/health/receiving`)
 // ---------------------------------------------------------------------------
 
-/// How the notifications of the last day went (`NotificationDeliveryAnswer`):
-/// not checked. Node kept each message's outcome in Valkey by the hour, which
-/// this release's senders do not write yet (#14868), so nothing is said of
-/// delivery, as Node said nothing without those counts.
-fn unchecked_delivery() -> Value {
-    let none = json!({
-        "counts": {
-            "sent": 0,
-            "failed": 0,
-            "notSent": 0,
-            "delivered": 0,
-            "undelivered": 0,
-            "answered": 0,
-            "notAnswered": 0,
-        },
-        "successPercent": Value::Null,
-    });
-    json!({
-        "isChecked": false,
-        "checkedAt": iso(Utc::now()),
-        "channels": [],
-        "reasons": [],
-        "onCallPages": { "lastHour": none.clone(), "lastDay": none },
-        "policyRunsNotStarted": { "lastHour": 0, "lastDay": 0 },
-        "emailReputation": { "sent": 0, "bounced": 0, "complained": 0 },
-    })
+/// How every project's notifications went in the last hour and the last 24
+/// hours (`getDeliveryAnswer`), from what each sender counted in Valkey:
+/// nothing is said of delivery when Valkey could not be read.
+async fn collect_delivery(state: &AdminState) -> delivery_ledger::DeliveryAnswer {
+    let now = Utc::now();
+    let Some(ledger) = state.delivery_ledger() else {
+        return delivery_ledger::unchecked_answer(now);
+    };
+    match ledger.read(now).await {
+        Ok(read) => delivery_ledger::summarize(&read, now),
+        Err(err) => {
+            tracing::warn!("Could not read how notifications were delivered: {err}");
+            delivery_ledger::unchecked_answer(now)
+        }
+    }
 }
 
-pub(crate) async fn handle_get_delivery() -> Response {
-    json_ok(unchecked_delivery())
+/// What the support bundle keeps of delivery (`getDeliveryBundle`): the same
+/// answer, and each of the last 24 hours' counts by the hour, the oldest first.
+async fn collect_delivery_bundle(state: &AdminState) -> Value {
+    let now = Utc::now();
+    let read = match state.delivery_ledger() {
+        Some(ledger) => ledger.read(now).await.map_err(|err| {
+            tracing::warn!("Could not read how notifications were delivered: {err}");
+        }),
+        None => Err(()),
+    };
+    let (answer, hours) = match read {
+        Ok(read) => (
+            delivery_ledger::summarize(&read, now),
+            delivery_ledger::hour_buckets(&read, now),
+        ),
+        Err(()) => (delivery_ledger::unchecked_answer(now), Vec::new()),
+    };
+    let mut bundle = serde_json::to_value(answer).unwrap_or(Value::Null);
+    if let Some(fields) = bundle.as_object_mut() {
+        fields.insert(
+            "hours".to_string(),
+            serde_json::to_value(hours).unwrap_or_else(|_| json!([])),
+        );
+    }
+    bundle
+}
+
+pub(crate) async fn handle_get_delivery(State(state): State<AdminState>) -> Response {
+    json_ok(serde_json::to_value(collect_delivery(&state).await).unwrap_or(Value::Null))
 }
 
 /// When OneUptime was not receiving data in the last `days`, and the
@@ -1454,78 +1358,195 @@ pub(crate) async fn handle_get_visitor_addresses(State(state): State<AdminState>
 // 15. Network (`GET /api/admin/health/network` & `POST /api/admin/health/network`)
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
-    if let Some(cached) = state.last_network_check() {
-        return json_ok(cached);
-    }
-    json_ok(json!({
-        "checked": false,
-        "checkedAt": Utc::now().to_rfc3339(),
-        "result": Value::Null,
-        "findings": [],
-    }))
-}
+/// How long each of the page's reads may take (`NETWORK_PAGE_READ_TIMEOUT_MS`):
+/// one that takes longer is shown as not read, so the page answers within
+/// seconds whatever is slow.
+const NETWORK_PAGE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(crate) async fn handle_post_network(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let host = state.ingress.host.to_string();
-    let start = Instant::now();
-    let mut addresses = Vec::new();
-    let outcome;
-    let mut err_msg: Option<String> = None;
-
-    if host.is_empty() {
-        outcome = "skipped";
-    } else {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            tokio::net::lookup_host((host.as_str(), 443)),
-        )
-        .await
-        {
-            Ok(Ok(addrs)) => {
-                for addr in addrs.take(8) {
-                    addresses.push(addr.ip().to_string());
-                }
-                outcome = "ok";
-            }
-            Ok(Err(e)) => {
-                outcome = "dns-failed";
-                err_msg = Some(e.to_string());
-            }
-            Err(_) => {
-                outcome = "timed-out";
-                err_msg = Some("DNS lookup timed out".to_string());
-            }
+/// One of the page's reads, within [`NETWORK_PAGE_READ_TIMEOUT`] (`readWithin`):
+/// `None` when it fails or takes longer, said in the log.
+async fn read_within<T, E: std::fmt::Display>(
+    read: impl std::future::Future<Output = Result<T, E>>,
+    what: &str,
+) -> Option<T> {
+    match tokio::time::timeout(NETWORK_PAGE_READ_TIMEOUT, read).await {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(err)) => {
+            tracing::error!("Network & domains could not read {what}: {err}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                "Network & domains: {what} took over {} ms to read, and is shown as not read.",
+                NETWORK_PAGE_READ_TIMEOUT.as_millis()
+            );
+            None
         }
     }
-    let latency_ms = start.elapsed().as_millis() as u64;
+}
 
-    let payload = json!({
-        "checked": true,
-        "checkedAt": now,
-        "result": {
-            "checkedAt": now,
-            "resolvers": [],
-            "hosts": [{
-                "service": "host",
-                "host": host,
-                "port": 443,
-                "isTls": true,
-                "usesProxy": false,
-                "outcome": outcome,
-                "via": Value::Null,
-                "latencyMs": latency_ms,
-                "addresses": addresses,
-                "issuer": Value::Null,
-                "error": err_msg,
-            }],
+/// The page around what the Network check found (`readNetworkPage`): HOST's
+/// certificate, the visitor addresses and the custom domains, each within its
+/// time; none runs a check. The address check is not kept by this release
+/// (#14868 lists it), so Your address reads as not checked.
+async fn read_network_page(
+    state: &AdminState,
+    network: Option<crate::network_check::NetworkCheckResult>,
+) -> crate::network_page::NetworkPageAnswer {
+    use crate::network_page::{
+        build, read_custom_domain_certificate_counts, read_custom_domain_counts, NetworkPageFacts,
+        NetworkPageVisitors, VisitorAddress,
+    };
+    let now = Utc::now();
+    let settings = state.health_settings();
+    let tls = &settings.tls_certificates;
+    let pool = state.postgres_pool();
+    let cache = state.cache_backend().map(|cache| cache.as_ref());
+    let unread = || async { Err::<(), String>("PostgreSQL is not attached".to_string()) };
+    let (served, visitors, counts, certificates, issues) = tokio::join!(
+        read_within(
+            async {
+                Ok::<_, String>(
+                    crate::tls_certificates::check_served_certificate(tls, now, false).await,
+                )
+            },
+            "the certificate people get at HOST",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => {
+                        crate::shared_visitor_addresses::read_shared_visitor_addresses(pool, now)
+                            .await
+                            .map(Some)
+                    }
+                    None => Ok(None),
+                }
+            },
+            "the visitor addresses",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => read_custom_domain_counts(pool)
+                        .await
+                        .map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Default::default()),
+                }
+            },
+            "the custom domains",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => read_custom_domain_certificate_counts(pool, cache, tls, now)
+                        .await
+                        .map_err(|err| err.to_string()),
+                    None => unread().await.map(|()| Default::default()),
+                }
+            },
+            "the custom domains' certificates",
+        ),
+        read_within(
+            async {
+                match pool {
+                    Some(pool) => {
+                        crate::tls_certificates::read_primary_host_tls_certificate_issues(
+                            pool, cache, tls, now,
+                        )
+                        .await
+                        .map_err(|err| err.to_string())
+                    }
+                    None => unread().await.map(|()| Vec::new()),
+                }
+            },
+            "HOST's certificate",
+        ),
+    );
+    let visitors = NetworkPageVisitors {
+        trusted_proxy_hops: settings.trusted_proxy_hops,
+        window_days: crate::shared_visitor_addresses::WINDOW_DAYS,
+        shared_addresses: visitors.flatten().map(|addresses| {
+            addresses
+                .into_iter()
+                .map(|entry| VisitorAddress {
+                    address: entry.address,
+                    people: entry.people,
+                })
+                .collect()
+        }),
+    };
+    // HTTP_PROTOCOL://HOST, as the server is set up: the address people open
+    // (`AddressCheck.targetOf`), when HOST is one.
+    let public_address = crate::network_page::public_address_of(&state.ingress.host, tls.is_https);
+    build(
+        NetworkPageFacts {
+            install_kind: Some(settings.install_kind),
+            public_address,
+            address: None,
+            served_certificate: served.flatten(),
+            visitors: Some(visitors),
+            custom_domain_counts: counts,
+            custom_domain_certificates: certificates,
+            tls_certificate_issues: issues,
+            network,
         },
-        "findings": [],
-    });
+        now,
+    )
+}
 
-    state.set_last_network_check(payload.clone());
-    json_ok(payload)
+/// `{ result, page }`: what the Network check found, or null when none ran in
+/// the last day, and Network & domains built around it (`answerNetworkCheck`).
+async fn network_answer(
+    state: &AdminState,
+    result: Option<crate::network_check::NetworkCheckResult>,
+) -> Value {
+    let page = read_network_page(state, result.clone()).await;
+    json!({
+        "result": result,
+        "page": page,
+    })
+}
+
+/// `GET /api/admin/health/network`: what the last check found, kept for a day,
+/// never a new one - loading the Health page, the doctor and the support
+/// bundle only read.
+pub(crate) async fn handle_get_network(State(state): State<AdminState>) -> Response {
+    let result = state.network_check_store().read(Utc::now()).await;
+    json_ok(network_answer(&state, result).await)
+}
+
+/// `POST /api/admin/health/network`: a Network check now, of the hosts this
+/// server's settings use, kept for a day (`runNetworkCheck`). A body asking for
+/// the address check too (`{ address: true }`) is answered with none: this
+/// release does not run it yet (#14868).
+pub(crate) async fn handle_post_network(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(source) = state.network_settings() else {
+        return server_error(
+            &headers,
+            "The Network check cannot read this server's settings in this process.",
+        );
+    };
+    let settings = match source.read().await {
+        Ok(settings) => settings,
+        Err(err) => {
+            tracing::error!("The Network check could not read this server's settings: {err}");
+            return server_error(
+                &headers,
+                "The Network check could not read this server's settings.",
+            );
+        }
+    };
+    let targets = crate::network_targets::build(&settings);
+    let options = Arc::clone(state.network_check_options());
+    let result = state
+        .network_check_store()
+        .run(async move { crate::network_check::run(targets, &options).await })
+        .await;
+    json_ok(network_answer(&state, Some(result)).await)
 }
 
 // ---------------------------------------------------------------------------
@@ -1546,7 +1567,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     let versions = collect_versions(state).await;
     let queue_failures = collect_queue_failures(state).await;
     let job_failures = collect_job_failures(state).await;
-    let delivery = unchecked_delivery();
+    let delivery = collect_delivery_bundle(state).await;
     let receiving = collect_receiving(state, 30).await;
     // The last 30 days, counted in UTC; whoever saved settings named by their
     // id alone: the bundle leaves the server.
@@ -1561,6 +1582,9 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     .and_then(|answer| serde_json::to_value(answer).ok())
     .unwrap_or(Value::Null);
     let instance_health_logs = collect_instance_health_logs(state, 100).await;
+    // PostgreSQL's read replica: whether it answers, the reads it failed and where the reads it
+    // could serve went (Node's `postgresReadReplica`).
+    let read_replica = read_replica_diagnostics(state.read_replica()).await;
 
     let (backup_last_run, host_checks) = match state.postgres_pool() {
         Some(pool) => {
@@ -1596,6 +1620,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
         "migrations": migrations,
         "clickhouseCapacity": ch_capacity,
         "clickhouseMutations": ch_mutations,
+        "postgresReadReplica": read_replica,
         "runningProcesses": running_processes,
         "processes": processes,
         "fleet": fleet,

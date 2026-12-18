@@ -19,8 +19,12 @@ use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::ConnectorDefinition;
 use serde_json::Value;
 
-/// The most alerts one poll adds risk from, the most severe first (`IMPORTED_ALERT_RISK_LIMIT`).
+/// The most findings one batch adds risk from, the most severe first (`IMPORTED_ALERT_RISK_LIMIT`).
 const RISK_LIMIT: usize = 200;
+/// The findings that add risk: every finding a connected product reports - vulnerability (2002),
+/// compliance (2003), detection (2004), incident (2005) (`SecurityEntityRiskFindings`'
+/// `IMPORTED_ALERT_CLASS_UIDS`).
+const RISK_CLASS_UIDS: [i32; 4] = [2002, 2003, 2004, 2005];
 
 /// Opens the cases of the alerts among `events`, stored as `rows`. They are stored already: a case
 /// that cannot be opened is logged, and never fails the poll.
@@ -31,7 +35,7 @@ pub async fn record_alerts(
     events: &[NormalizedEvent],
     rows: &[Value],
 ) {
-    let mut alerts: Vec<(&NormalizedEvent, &Value)> = events
+    let alerts: Vec<(&NormalizedEvent, &Value)> = events
         .iter()
         .zip(rows)
         .filter(|(event, _)| IMPORTED_ALERT_CLASS_UIDS.contains(&event.class_uid))
@@ -58,11 +62,41 @@ pub async fn record_alerts(
         }
     }
 
-    // After the cases, so a risk that reaches the threshold joins theirs.
-    alerts.sort_by_key(|(event, _)| {
+    // After the cases, so a risk that reaches the threshold joins theirs: every finding of the
+    // batch, as Node's `recordRisk` reads them, once it holds an alert.
+    if !alerts.is_empty() {
+        record_risk(runs, connection, definition, events).await;
+    }
+}
+
+/// Every finding of `events`, at any severity, adds to the risk of the user, host and workload it
+/// names (`recordRisk`, `riskFindingsForImportedAlerts`): the product judged it, and one below the
+/// connection's Open Cases From still says something about who it names. The most severe first,
+/// at most [`RISK_LIMIT`]. Never fails: what cannot be recorded is logged.
+pub async fn record_risk(
+    runs: &SecurityConnections,
+    connection: &Connection,
+    definition: &ConnectorDefinition,
+    events: &[NormalizedEvent],
+) {
+    let source = AlertSource {
+        project_id: connection.project_id,
+        connection_id: connection.id,
+        connection_name: if connection.name.is_empty() {
+            definition.product_name
+        } else {
+            &connection.name
+        },
+        product_name: definition.product_name,
+    };
+    let mut findings: Vec<&NormalizedEvent> = events
+        .iter()
+        .filter(|event| RISK_CLASS_UIDS.contains(&event.class_uid))
+        .collect();
+    findings.sort_by_key(|event| {
         std::cmp::Reverse(ocsf_severity_id(&event.severity_name).unwrap_or(0))
     });
-    for (event, _) in alerts.into_iter().take(RISK_LIMIT) {
+    for event in findings.into_iter().take(RISK_LIMIT) {
         let Some(risk) = imported_alert_risk(source, event) else {
             continue;
         };
@@ -79,7 +113,7 @@ pub async fn record_alerts(
         )
         .await;
         if let Err(error) = recorded {
-            tracing::warn!(connection_id = %connection.id, error = %error, "SecurityConnectionCases: the risk of an alert could not be recorded");
+            tracing::warn!(connection_id = %connection.id, error = %error, "SecurityConnectionCases: the risk of a finding could not be recorded");
         }
     }
 }

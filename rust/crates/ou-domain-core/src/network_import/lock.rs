@@ -78,6 +78,9 @@ impl AdvisoryLock {
             let _ = conn.close().await;
             return Ok(None);
         }
+        // Idle while the import works: PostgreSQL must not end the session, and free the
+        // lock, before the import is done (#14725).
+        ou_db_pg::session::keep_while_idle(&mut conn).await?;
         Ok(Some(Self {
             session: Session::Own(conn),
             space,
@@ -101,6 +104,11 @@ impl AdvisoryLock {
                 .fetch_one(&mut *conn)
                 .await?;
             if taken {
+                if let Err(error) = ou_db_pg::session::keep_while_idle(&mut conn).await {
+                    // Not back to the pool with the lock: closed, it frees it.
+                    conn.close_on_drop();
+                    return Err(error);
+                }
                 return Ok(Some(Self {
                     session: Session::Pooled(conn),
                     space,
@@ -126,7 +134,15 @@ impl AdvisoryLock {
                 let _ = conn.close().await;
             }
             Session::Pooled(mut conn) if freed.is_err() => conn.close_on_drop(),
-            Session::Pooled(_) => {}
+            // Back to the pool with the idle session timeout it opened with.
+            Session::Pooled(mut conn) => {
+                if ou_db_pg::session::stop_keeping_while_idle(&mut conn)
+                    .await
+                    .is_err()
+                {
+                    conn.close_on_drop();
+                }
+            }
         }
     }
 }

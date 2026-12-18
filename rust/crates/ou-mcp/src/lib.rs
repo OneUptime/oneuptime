@@ -14,6 +14,7 @@
 //!   lazy `RequestGate`, audit log emission, live closed-loop SSE events (`/mcp/events`), and
 //!   SSRF-guarded signed outbound webhooks (`/mcp/webhooks`).
 
+pub mod ai_outcomes;
 pub mod always_ask;
 pub mod api_client;
 pub mod authorization;
@@ -33,11 +34,13 @@ pub mod server;
 pub mod setup_health_tool;
 pub mod telemetry_tools;
 mod toolbox;
+pub mod workflow_runs;
 pub mod workflow_tools;
 
 use axum::Router;
 use std::sync::Arc;
 
+pub use ai_outcomes::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 pub use always_ask::{
     asks_in_every_mode_refusal, find_always_ask_changes, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
     ASKS_IN_EVERY_MODE_SUGGESTION,
@@ -135,6 +138,7 @@ pub use server::{
     SUPPORTED_PROTOCOL_VERSIONS,
 };
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
+pub use workflow_runs::{McpWorkflowRuns, WorkflowRunAsk, WorkflowRunRefusal};
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,
 /// OAuth 2.1 + PKCE + DCR + CIMD, RFC 9728/8414 discovery metadata, live SSE events, and webhooks.

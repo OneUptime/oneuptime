@@ -684,7 +684,7 @@ async fn the_enterprise_license_in_its_grace_period_is_to_fix() -> TestResult {
 #[tokio::test]
 async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
     use ou_admin::delivery_ledger::{
-        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey,
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
         NOTIFICATION_DELIVERY_CHECK,
     };
 
@@ -705,17 +705,19 @@ async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
         outcome: DeliveryOutcome::Failed,
         reason: String::new(),
     };
+    let now = |key: &LedgerKey| LedgerRecord {
+        key: key.clone(),
+        project_id: None,
+        at: Some(Utc::now()),
+    };
     for _ in 0..6 {
-        ledger.write(&failed, Utc::now()).await?;
+        ledger.write(&now(&failed)).await?;
     }
     ledger
-        .write(
-            &LedgerKey {
-                outcome: DeliveryOutcome::Sent,
-                ..failed.clone()
-            },
-            Utc::now(),
-        )
+        .write(&now(&LedgerKey {
+            outcome: DeliveryOutcome::Sent,
+            ..failed.clone()
+        }))
         .await?;
 
     let report = PgInstallationHealthFindings::new(pool)
@@ -924,10 +926,22 @@ async fn many_people_at_one_private_address_are_found_from_their_sessions() -> T
 /// A custom channel whose pages fail is found from its stored health
 /// (#14998, the Node release's `customChannelFindings`): one that pages
 /// everyone is to fix. One turned off, and one whose pages get through, say
-/// nothing.
+/// nothing. While custom channels are not active - on the Community Edition,
+/// or under a license that leaves them out - nothing is sent to them, and
+/// nothing is said of them (#15174).
 #[tokio::test]
 async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestResult {
     use ou_admin::custom_channels::CUSTOM_CHANNELS_CHECK;
+    use ou_db_pg::enterprise_features::EnterpriseFeatures;
+
+    #[derive(Debug)]
+    struct CustomChannelsActive;
+
+    impl EnterpriseFeatures for CustomChannelsActive {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "custom-notification-channels"
+        }
+    }
 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -959,25 +973,39 @@ async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestRes
         .await?;
     }
 
-    let report = PgInstallationHealthFindings::new(pool)
+    let channel_findings =
+        |report: &InstallationHealthReport| -> Vec<(String, InstallationHealthLevel)> {
+            assert!(
+                report
+                    .checked
+                    .iter()
+                    .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
+                "{:?}",
+                report.unchecked
+            );
+            report
+                .findings
+                .iter()
+                .filter(|finding| finding.id.starts_with("custom-channel-failing"))
+                .map(|finding| (finding.id.clone(), finding.level))
+                .collect()
+        };
+
+    // Not active: the check runs, and says nothing of the channels.
+    let inactive = PgInstallationHealthFindings::new(pool.clone())
         .evaluate_detailed()
         .await;
-    assert!(
-        report
-            .checked
-            .iter()
-            .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
-        "{:?}",
-        report.unchecked
-    );
-    let channels: Vec<(&str, InstallationHealthLevel)> = report
-        .findings
-        .iter()
-        .filter(|finding| finding.id.starts_with("custom-channel-failing"))
-        .map(|finding| (finding.id.as_str(), finding.level))
-        .collect();
+    assert!(channel_findings(&inactive).is_empty());
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_enterprise_features(Arc::new(CustomChannelsActive))
+        .evaluate_detailed()
+        .await;
     let id = format!("custom-channel-failing-{everyone}");
-    assert_eq!(channels, [(id.as_str(), InstallationHealthLevel::Fix)]);
+    assert_eq!(
+        channel_findings(&report),
+        [(id, InstallationHealthLevel::Fix)]
+    );
     Ok(())
 }
 
@@ -1051,6 +1079,168 @@ async fn the_server_s_whatsapp_failing_is_found_from_where_it_stands() -> TestRe
         "WhatsApp notifications have been failing since 2026-12-17 09:00 UTC: Meta answered 401: invalid token."
     );
     assert!(!ids(&report).contains(&"extended-sending-channel-failing-telegram"));
+    Ok(())
+}
+
+/// The server's Microsoft Teams app with an expired client secret is found
+/// from where its reader says the apps stand (#14707, the Node release's
+/// `workspaceAppFindings`): worth a look, in the problem's words, under a
+/// check of their own. Without a reader the check is not made, and a reader
+/// that fails says so.
+#[tokio::test]
+async fn the_server_s_teams_app_with_an_expired_secret_is_found_from_where_it_stands() -> TestResult
+{
+    use ou_admin::workspace_apps::{
+        WorkspaceAppFailureFact, WorkspaceAppSource, WORKSPACE_APPS_CHECK,
+    };
+
+    #[derive(Debug)]
+    struct TeamsSecretExpired;
+
+    #[async_trait::async_trait]
+    impl WorkspaceAppSource for TeamsSecretExpired {
+        async fn failures(&self) -> Result<Vec<WorkspaceAppFailureFact>, String> {
+            Ok(vec![WorkspaceAppFailureFact {
+                app: "microsoft-teams".to_string(),
+                problem: "secret-expired".to_string(),
+                since: DateTime::parse_from_rfc3339("2026-12-17T09:00:00Z")
+                    .ok()
+                    .map(|at| at.with_timezone(&Utc)),
+                code: Some("AADSTS7000222".to_string()),
+                error: Some(
+                    "AADSTS7000222: The provided client secret keys are expired.".to_string(),
+                ),
+                setting: None,
+                app_id: None,
+            }])
+        }
+    }
+
+    #[derive(Debug)]
+    struct Unreadable;
+
+    #[async_trait::async_trait]
+    impl WorkspaceAppSource for Unreadable {
+        async fn failures(&self) -> Result<Vec<WorkspaceAppFailureFact>, String> {
+            Err("relation \"GlobalConfig\" is gone".to_string())
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!without
+        .checked
+        .iter()
+        .any(|checked| checked == WORKSPACE_APPS_CHECK));
+
+    let report = PgInstallationHealthFindings::new(pool.clone())
+        .with_workspace_app_source(Some(Arc::new(TeamsSecretExpired)))
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == WORKSPACE_APPS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let teams = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "workspace-app-failing-microsoft-teams-secret-expired")
+        .ok_or_else(|| format!("the findings: {:?}", ids(&report)))?;
+    assert_eq!(teams.level, InstallationHealthLevel::Warn);
+    assert_eq!(teams.title, "Microsoft Teams");
+    assert_eq!(
+        teams.sentence,
+        "The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since 2026-12-17 09:00 UTC (AADSTS7000222), so OneUptime cannot post to Microsoft Teams in any project."
+    );
+
+    let failed = PgInstallationHealthFindings::new(pool)
+        .with_workspace_app_source(Some(Arc::new(Unreadable)))
+        .evaluate_detailed()
+        .await;
+    assert!(!failed
+        .checked
+        .iter()
+        .any(|checked| checked == WORKSPACE_APPS_CHECK));
+    assert!(
+        ids(&failed).contains(&"unchecked-workspace-apps"),
+        "{:?}",
+        ids(&failed)
+    );
+    Ok(())
+}
+
+/// An App replica that answers most probe requests for work busy is found
+/// from the view it writes to the cache (#14998, the Node release's
+/// `probeWorkFindings`): something to fix, naming it, under the global
+/// probes. One whose episode is over, or a view written by a replica that
+/// stopped, says nothing.
+#[tokio::test]
+async fn an_app_replica_refusing_probe_work_is_found_from_its_view() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now().timestamp_millis();
+    let view = |replica: &str, at: i64, is_refusing_now: bool| {
+        json!({
+            "replica": replica,
+            "at": at,
+            "windowSeconds": 60,
+            "lanes": {},
+            "dispatchLagSeconds": { "count": 0 },
+            "monitorTestWaitSeconds": { "count": 0 },
+            "refusalEpisodes": [{
+                "lane": "work",
+                "since": now - 20 * 60_000,
+                "lastRefusingAt": now - 60_000,
+                "isRefusingNow": is_refusing_now,
+                "asked": 120,
+                "refused": 110,
+                "probes": 6,
+            }],
+        })
+        .to_string()
+    };
+    let key = format!("probe-scheduling-metrics-test-{}", Uuid::new_v4().simple());
+    let views = json!({
+        "app-1": view("app-1", now - 5_000, true),
+        "app-2": view("app-2", now - 5_000, false),
+        // Written by a replica that stopped a minute ago.
+        "app-3": view("app-3", now - 60_000, true),
+    });
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    cache
+        .set(&key, views.to_string(), std::time::Duration::from_secs(60))
+        .await?;
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&cache))
+        .with_probe_scheduling_key(&key)
+        .evaluate_detailed()
+        .await;
+    let refused = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "probe-work-refused")
+        .ok_or_else(|| format!("the findings: {:?}", ids(&report)))?;
+    assert_eq!(refused.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        refused.values.get("replicas").map(String::as_str),
+        Some("app-1")
+    );
+    assert!(
+        refused.sentence.contains("refused 6 probes their work"),
+        "{}",
+        refused.sentence
+    );
+    assert!(report.checked.iter().any(|check| check == "global-probes"));
     Ok(())
 }
 
@@ -1137,6 +1327,68 @@ async fn twilio_callbacks_refused_and_not_arriving_are_found() -> TestResult {
                 InstallationHealthLevel::Warn
             ),
         ]
+    );
+    Ok(())
+}
+
+/// What the last Network check found is said on OneUptime Health too
+/// (#14998, the Node release's `networkFindings`, #12778): read from where
+/// the check kept it - Valkey, and this process - beside the checks.
+#[tokio::test]
+async fn the_hosts_the_last_network_check_could_not_reach_are_findings() -> TestResult {
+    use ou_admin::network_check::{
+        NetworkCheckHostResult, NetworkCheckOutcome, NetworkCheckResult, NetworkCheckService,
+        NetworkCheckStore, NetworkCheckTarget,
+    };
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let store = NetworkCheckStore::new(Some(Arc::clone(&cache)))
+        .with_key(&format!("ou-admin-test:{}:network-check", Uuid::new_v4()));
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .with_network_check_store(store.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!ids(&without).iter().any(|id| id.starts_with("network-")));
+
+    store
+        .run(async {
+            NetworkCheckResult {
+                checked_at: Utc::now().to_rfc3339(),
+                resolvers: vec!["10.0.0.2".to_string()],
+                hosts: vec![NetworkCheckHostResult {
+                    target: NetworkCheckTarget {
+                        service: NetworkCheckService::Slack,
+                        host: "slack.com".to_string(),
+                        port: 443,
+                        is_tls: true,
+                        uses_proxy: false,
+                    },
+                    outcome: NetworkCheckOutcome::DnsFailed,
+                    via: None,
+                    latency_ms: None,
+                    addresses: Vec::new(),
+                    issuer: None,
+                    error: Some("ENOTFOUND".to_string()),
+                }],
+            }
+        })
+        .await;
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_network_check_store(store)
+        .evaluate_detailed()
+        .await;
+    let dns = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "network-dns-failed")
+        .ok_or_else(|| format!("the name that did not resolve: {:?}", ids(&report)))?;
+    assert_eq!(dns.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        dns.sentence,
+        "The DNS servers this server uses (10.0.0.2) gave no address for slack.com, so OneUptime cannot connect there."
     );
     Ok(())
 }

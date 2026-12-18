@@ -34,15 +34,18 @@ use crate::chat_members::{
     member_for_record, member_in_project, member_in_workspace, read_as_member, ChatMember,
     ChatRecordKind, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
+use crate::playbook_approval::{
+    approve_some_card, approve_some_modal, is_approval_action, read_press_value,
+    slack_ticked_fields, target_field, teams_ticked_fields, ApprovalAnswer, ApprovalPress,
+    ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
+};
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
-use crate::teams::build_adaptive_card_v15;
+use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
+use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
+use crate::workspace_app_outcomes;
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
-
-/// What Approve and Reject on a playbook step's message are answered with: the step is decided
-/// on its case in OneUptime, where the decision is checked and recorded.
-pub const PLAYBOOK_DECISION_NOT_AVAILABLE: &str = "Nothing was changed: approving or rejecting a playbook step from chat is not available on this server yet. Open the case in OneUptime to approve or reject it.";
 
 /// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
 /// done here.
@@ -195,12 +198,109 @@ fn record_move(action_id: &str) -> Option<RecordMove> {
     })
 }
 
-/// Whether an action id is Approve or Reject on a playbook step's message.
-fn is_playbook_decision(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        "ApproveSecurityPlaybookStep" | "RejectSecurityPlaybookStep"
+/// What a press on a playbook step's approval came to, for the chat to show.
+enum PlaybookPressed {
+    /// Decided: the answer says so.
+    Decided(String),
+    /// Nothing was done: the answer says why.
+    Refused(String),
+    /// Approve Some…: its form, to open.
+    Form(ApproveSomeForm),
+}
+
+/// A press of Approve, Approve Some… (its button, or its form's submission, `ticked` its boxes
+/// left ticked) or Reject on a playbook step's message, by the chat account `chat_user_id`
+/// (`SlackSecurityPlaybookApprovalActions`, `MicrosoftTeamsSecurityPlaybookApprovalActions`): a
+/// value this installation did not sign is refused before anything is read; the press is then
+/// read as the member the account is connected to in the value's project, which must be
+/// connected to this workspace, and decided by the Security product's own decision.
+#[allow(clippy::too_many_arguments)]
+async fn press_playbook_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    action_id: &str,
+    value: &str,
+    ticked: &[String],
+    pressed_in: PressedIn,
+) -> PlaybookPressed {
+    let Some(round) = read_press_value(value, state.token_signing_key.as_deref()) else {
+        return PlaybookPressed::Refused(ApprovalAnswer::NotReadable.text());
+    };
+    let member = match member_in_project(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        round.project_id,
+        chat_user_id,
     )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => return PlaybookPressed::Refused(refusal.text(workspace)),
+    };
+    let Some(presses) = state.playbook_approvals.as_deref() else {
+        return PlaybookPressed::Refused(ApprovalAnswer::CouldNotCheck.text());
+    };
+    match presses
+        .press(ApprovalPress {
+            member: &member,
+            action_id,
+            round: &round,
+            ticked,
+            pressed_in,
+        })
+        .await
+    {
+        PressOutcome::Decided(answer) => PlaybookPressed::Decided(answer),
+        PressOutcome::Refused(answer) => PlaybookPressed::Refused(answer),
+        PressOutcome::ShowForm(form) => PlaybookPressed::Form(form),
+    }
+}
+
+/// A submitted Approve Some form in Slack: the targets left ticked approved, the form closed -
+/// or kept open with why not on its first box.
+async fn approve_some_submitted(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    slack_user_id: &str,
+    payload: &Value,
+) -> Response {
+    let value = payload
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ticked = slack_ticked_fields(
+        payload
+            .pointer("/view/state/values")
+            .and_then(Value::as_object),
+    );
+    let pressed = press_playbook_approval(
+        state,
+        pool,
+        workspace,
+        slack_user_id,
+        SUBMIT_APPROVE_SOME,
+        value,
+        &ticked,
+        PressedIn::Slack,
+    )
+    .await;
+    match pressed {
+        PlaybookPressed::Refused(answer) => (
+            StatusCode::OK,
+            Json(json!({
+                "response_action": "errors",
+                "errors": { target_field(0): answer }
+            })),
+        )
+            .into_response(),
+        PlaybookPressed::Decided(_) | PlaybookPressed::Form(_) => {
+            (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
+        }
+    }
 }
 
 /// Moves the record `record_id` as `mv` asks, as `member`: the state timeline row the
@@ -873,6 +973,10 @@ pub(crate) async fn handle_slack_actions(
     let slack = slack_client_for_state(&state);
 
     if payload_type == "view_submission" {
+        if payload.pointer("/view/callback_id").and_then(Value::as_str) == Some(SUBMIT_APPROVE_SOME)
+        {
+            return approve_some_submitted(&state, pool, workspace, slack_user_id, &payload).await;
+        }
         return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
             .await;
     }
@@ -914,8 +1018,34 @@ pub(crate) async fn handle_slack_actions(
                 message = Some(answer);
                 continue;
             }
-            if is_playbook_decision(action_id) {
-                message = Some(PLAYBOOK_DECISION_NOT_AVAILABLE.to_owned());
+            if is_approval_action(action_id) {
+                let pressed = press_playbook_approval(
+                    &state,
+                    pool,
+                    workspace,
+                    slack_user_id,
+                    action_id,
+                    action_val,
+                    &[],
+                    PressedIn::Slack,
+                )
+                .await;
+                match pressed {
+                    PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => {
+                        message = Some(answer);
+                    }
+                    PlaybookPressed::Form(form) => {
+                        // Slack gives three seconds to open a form from a press.
+                        if let (Some(trigger), Some(key), Some(bot_token)) = (
+                            trigger_id,
+                            state.token_signing_key.as_deref(),
+                            bot_token_of(&state, form.round.project_id, "Slack").await,
+                        ) {
+                            let view = approve_some_modal(&form, key);
+                            let _ = slack.views_open(&bot_token, trigger, &view).await;
+                        }
+                    }
+                }
                 continue;
             }
             match action_id {
@@ -1339,6 +1469,345 @@ pub(crate) async fn handle_slack_options_load(
     (StatusCode::OK, Json(json!({ "options": options }))).into_response()
 }
 
+/// What a press of a Microsoft Teams card's button sent: its action, its value, and what the
+/// card's inputs held (Node's `extractActionFromValue`). An `invoke` carries it in
+/// `value.action.data` or in `value`; an Adaptive Card's `Action.Submit` arrives as a `message`
+/// whose `value` names the action (Node's `isCardSubmit`), with the inputs beside it.
+fn teams_press_of(activity: &Value) -> Option<&Map<String, Value>> {
+    let value = activity.get("value")?.as_object()?;
+    [
+        Some(value),
+        value.get("data").and_then(Value::as_object),
+        activity
+            .pointer("/value/action/data")
+            .and_then(Value::as_object),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|data| teams_action_of(data).is_some())
+}
+
+/// The action a press names: the `actionId` OneUptime's cards send, or Node's `action`.
+fn teams_action_of(data: &Map<String, Value>) -> Option<&str> {
+    data.get("actionId")
+        .or_else(|| data.get("action"))
+        .and_then(Value::as_str)
+        .filter(|action| !action.is_empty())
+}
+
+/// What a note button asks in Microsoft Teams (Node's `ViewAddIncidentNote` and
+/// `SubmitIncidentNote`, and the alert's): the Add Note card of a record, or its note saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TeamsNoteStep {
+    /// Show the card that asks for the note.
+    Open,
+    /// Save the note the card was sent with.
+    Submit,
+}
+
+/// The note step a Teams press of `action_id` asks, with the record's kind and the private note
+/// table it is saved in, as Slack's Add Note form saves it.
+fn teams_note_step(action_id: &str) -> Option<(TeamsNoteStep, ChatRecordKind, &'static str)> {
+    match action_id {
+        "AddIncidentNote" | "ViewAddIncidentNote" => Some((
+            TeamsNoteStep::Open,
+            ChatRecordKind::Incident,
+            "IncidentInternalNote",
+        )),
+        "SubmitIncidentNote" => Some((
+            TeamsNoteStep::Submit,
+            ChatRecordKind::Incident,
+            "IncidentInternalNote",
+        )),
+        "AddAlertNote" | "ViewAddAlertNote" => Some((
+            TeamsNoteStep::Open,
+            ChatRecordKind::Alert,
+            "AlertInternalNote",
+        )),
+        "SubmitAlertNote" => Some((
+            TeamsNoteStep::Submit,
+            ChatRecordKind::Alert,
+            "AlertInternalNote",
+        )),
+        _ => None,
+    }
+}
+
+/// What a Teams note card's Submit sends back for a record of `kind`.
+fn teams_note_submit_action(kind: ChatRecordKind) -> &'static str {
+    if kind == ChatRecordKind::Alert {
+        "SubmitAlertNote"
+    } else {
+        "SubmitIncidentNote"
+    }
+}
+
+/// The Add Note card a Teams press opens (Node's `buildAddIncidentNoteCard`): the note, saved
+/// as a private note, as Slack's Add Note form saves it.
+fn teams_note_card(kind: ChatRecordKind, record_id: Uuid) -> Value {
+    json!({
+        "type": "AdaptiveCard",
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "version": "1.5",
+        "body": [
+            {
+                "type": "TextBlock",
+                "text": "Add Private Note",
+                "size": "Large",
+                "weight": "Bolder"
+            },
+            {
+                "type": "Input.Text",
+                "id": "note",
+                "label": "Note",
+                "isMultiline": true,
+                "isRequired": true,
+                "errorMessage": "Type the note first.",
+                "placeholder": "Please type in plain text or markdown."
+            }
+        ],
+        "actions": [
+            {
+                "type": "Action.Submit",
+                "title": "Submit",
+                "data": {
+                    "actionId": teams_note_submit_action(kind),
+                    "actionValue": record_id.to_string()
+                }
+            }
+        ]
+    })
+}
+
+/// The card a Teams note press is answered with: the Add Note card, opened only for somebody
+/// who could save what they type; or the note saved on the record as the member who pressed
+/// Submit, and what came of it.
+#[allow(clippy::too_many_arguments)]
+async fn answer_teams_note(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    teams_user_id: &str,
+    (step, kind, note_table): (TeamsNoteStep, ChatRecordKind, &'static str),
+    action_val: &str,
+    press: &Map<String, Value>,
+) -> Result<Value, ChatRefusal> {
+    let record_id = Uuid::try_parse(action_val.trim()).map_err(|_| {
+        ChatRefusal::Said(format!("Unable to add note: missing {} id.", kind.noun()))
+    })?;
+    let action = format!("add a private note to this {}", kind.noun());
+    let note = match step {
+        TeamsNoteStep::Open => "-".to_owned(),
+        TeamsNoteStep::Submit => press
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|note| !note.is_empty())
+            .ok_or_else(|| ChatRefusal::Said("Unable to add note: missing note data.".to_owned()))?
+            .to_owned(),
+    };
+    // As Slack's Add Note form checks them: a member of the record's project who may read it.
+    let member = member_for_record(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        teams_user_id,
+        kind,
+        record_id,
+        &action,
+    )
+    .await?;
+    read_as_member(service, pool, &member, kind, record_id, &[], &action).await?;
+    let mut data = Map::new();
+    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert("note".to_owned(), json!(note));
+    match step {
+        TeamsNoteStep::Open => {
+            assert_may_create(service, &member, note_table, data, &action).await?;
+            Ok(teams_note_card(kind, record_id))
+        }
+        TeamsNoteStep::Submit => {
+            create_as_member(service, &member, note_table, data, Map::new(), &action).await?;
+            Ok(teams_text_card("✅ Note added successfully."))
+        }
+    }
+}
+
+/// A card that says `text`, as Teams shows an answer to a press.
+fn teams_text_card(text: &str) -> Value {
+    build_adaptive_card_v15("OneUptime", text, &[], 28_000, true)
+}
+
+/// The card a press of a Microsoft Teams card's button is answered with, done as the member
+/// `teams_user_id` is in the record's project.
+async fn answer_teams_press(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    teams_user_id: &str,
+    press: &Map<String, Value>,
+) -> Value {
+    let action_id = teams_action_of(press).unwrap_or("");
+    let action_val = press
+        .get("actionValue")
+        .or_else(|| press.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if is_approval_action(action_id) {
+        let pressed = press_playbook_approval(
+            state,
+            pool,
+            workspace,
+            teams_user_id,
+            action_id,
+            action_val,
+            &teams_ticked_fields(&Value::Object(press.clone())),
+            PressedIn::MicrosoftTeams,
+        )
+        .await;
+        return match pressed {
+            PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => {
+                teams_text_card(&answer)
+            }
+            // Approve Some's card, in place of the one pressed, for whoever pressed.
+            PlaybookPressed::Form(form) => approve_some_card(
+                &form,
+                state.token_signing_key.as_deref().unwrap_or_default(),
+            ),
+        };
+    }
+    if let Some(answer) = press_record_move(
+        state,
+        pool,
+        service,
+        workspace,
+        teams_user_id,
+        action_id,
+        action_val,
+    )
+    .await
+    {
+        return teams_text_card(&answer);
+    }
+    if let Some(note) = teams_note_step(action_id) {
+        return answer_teams_note(
+            state,
+            pool,
+            service,
+            workspace,
+            teams_user_id,
+            note,
+            action_val,
+            press,
+        )
+        .await
+        .unwrap_or_else(|refusal| teams_text_card(&refusal.text(workspace)));
+    }
+    teams_text_card(&format!("Unsupported action `{action_id}`."))
+}
+
+/// The token the bot posts with: the one the Bot Framework gives the server's Teams app, signed
+/// in at the app's own tenant as Node's single-tenant bot was (`getBotAuthenticationOptions`),
+/// else the server's.
+async fn teams_reply_token(
+    state: &NotificationRouterState,
+    teams: &MicrosoftTeamsClient,
+) -> Option<String> {
+    if let Some((client_id, client_secret)) = state.teams_app.client() {
+        match teams
+            .get_bot_access_token(state.teams_app.bot_tenant(), client_id, client_secret)
+            .await
+        {
+            Ok(token) => return Some(token),
+            Err(error) => tracing::warn!(
+                error = %error,
+                "The Microsoft Teams bot could not sign in to answer a press of a card's button."
+            ),
+        }
+    }
+    state
+        .teams_bot_token
+        .clone()
+        .filter(|token| !token.trim().is_empty())
+}
+
+/// Posts `card` in the conversation a Teams card's button was pressed in, as the bot: a press
+/// sent as a message is answered only by the bot's reply there (Node's `sendActivity`).
+async fn reply_in_teams(
+    state: &NotificationRouterState,
+    service_url: Option<&str>,
+    conversation_id: &str,
+    card: &Value,
+) {
+    let Some(teams) = state.teams_client.as_deref() else {
+        return;
+    };
+    if conversation_id.is_empty() {
+        return;
+    }
+    let Some(token) = teams_reply_token(state, teams).await else {
+        tracing::warn!("No Microsoft Teams bot token to answer a press of a card's button with.");
+        return;
+    };
+    let sent = match teams.service_url_of(service_url) {
+        Ok(service_url) => {
+            teams
+                .send_card(&service_url, conversation_id, &token, card, None)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = sent {
+        tracing::warn!(
+            error = %error,
+            "The answer to a press of a Microsoft Teams card's button was not posted."
+        );
+    }
+}
+
+/// The tenant an activity names: Teams writes it in its channel data, and on
+/// its conversation (`BotFrameworkIncomingTokens.getTenantId`).
+fn activity_tenant_id(activity: &Value) -> Option<String> {
+    [
+        activity.pointer("/channelData/tenant/id"),
+        activity.pointer("/conversation/tenantId"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|id| !id.is_empty())
+    .map(str::to_string)
+}
+
+/// Reads again a token the bot refused, once Teams has its answer - never
+/// holding Teams up - and tells it when the Bot Framework signed it and it
+/// says the bot's settings do not match the Azure Bot (#13057,
+/// `BotFrameworkIncomingTokens.tellRefusal`), with the tenant its activity
+/// names. Read only while something would write it down.
+fn tell_refused_token(
+    verifier: &Arc<crate::teams::BotFrameworkTokenVerifier>,
+    auth: &str,
+    channel_id: &str,
+    activity: &Value,
+    now: i64,
+) {
+    if !workspace_app_outcomes::is_registered() {
+        return;
+    }
+    let verifier = Arc::clone(verifier);
+    let auth = auth.to_owned();
+    let channel_id = channel_id.to_owned();
+    let tenant_id = activity_tenant_id(activity);
+    tokio::spawn(async move {
+        if let Some(outcome) = verifier.read_refusal(&auth, &channel_id, now).await {
+            let _ = workspace_app_outcomes::microsoft_teams_incoming(outcome, tenant_id);
+        }
+    });
+}
+
 /// `POST /api/microsoft-bot/messages`
 pub(crate) async fn handle_microsoft_bot_messages(
     State(state): State<Arc<NotificationRouterState>>,
@@ -1361,12 +1830,20 @@ pub(crate) async fn handle_microsoft_bot_messages(
         .get("channelId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let claims = match verifier
-        .verify_request(auth, channel_id, Utc::now().timestamp())
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => return json_error(StatusCode::UNAUTHORIZED, e.to_string()),
+    let now = Utc::now().timestamp();
+    let claims = match verifier.verify_request(auth, channel_id, now).await {
+        Ok(c) => {
+            // The bot takes what Teams sends it (#13057).
+            let _ = workspace_app_outcomes::microsoft_teams_incoming(
+                MicrosoftTeamsIncomingOutcome::Accepted,
+                None,
+            );
+            c
+        }
+        Err(e) => {
+            tell_refused_token(verifier, auth, channel_id, &activity, now);
+            return json_error(StatusCode::UNAUTHORIZED, e.to_string());
+        }
     };
 
     let Some((pool, service)) = database_of(&state) else {
@@ -1454,42 +1931,10 @@ pub(crate) async fn handle_microsoft_bot_messages(
             }
         }
         "invoke" => {
-            let action_data = activity
-                .pointer("/value/action/data")
-                .or_else(|| activity.get("value"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let action_id = action_data
-                .get("actionId")
-                .or_else(|| action_data.get("action"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let action_val = action_data
-                .get("actionValue")
-                .or_else(|| action_data.get("value"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-
-            let status_msg = if is_playbook_decision(action_id) {
-                PLAYBOOK_DECISION_NOT_AVAILABLE.to_owned()
-            } else {
-                match press_record_move(
-                    &state,
-                    pool,
-                    service,
-                    workspace,
-                    teams_user_id,
-                    action_id,
-                    action_val,
-                )
-                .await
-                {
-                    Some(answer) => answer,
-                    None => format!("Unsupported action `{action_id}`."),
-                }
-            };
-
-            let card = build_adaptive_card_v15("OneUptime", &status_msg, &[], 28_000, true);
+            let no_press = Map::new();
+            let press = teams_press_of(&activity).unwrap_or(&no_press);
+            let card =
+                answer_teams_press(&state, pool, service, workspace, teams_user_id, press).await;
             return (
                 StatusCode::OK,
                 Json(json!({
@@ -1501,6 +1946,16 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 })),
             )
                 .into_response();
+        }
+        "message" if teams_press_of(&activity).is_some() => {
+            // An Adaptive Card's Action.Submit: a press of the card's button, answered in the
+            // conversation, as Node routed it to the invoke handler.
+            if let Some(press) = teams_press_of(&activity) {
+                let card =
+                    answer_teams_press(&state, pool, service, workspace, teams_user_id, press)
+                        .await;
+                reply_in_teams(&state, service_url, conversation_id, &card).await;
+            }
         }
         "message" => {
             if let (Some(_), Some(teams), Some(bot_token)) = (

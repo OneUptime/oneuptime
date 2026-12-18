@@ -50,6 +50,153 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - infrastructure: an environmental condition (network timeout, connection reset, resource exhaustion, dependency outage) rather than a logic defect.
 - unknown: the evidence does not support a confident verdict.";
 
+/// What the triage of a service whose exceptions carry no stack trace is told it is
+/// (`EXCEPTION_STACK_TRACE_TRIAGE_FRAMING`).
+const EXCEPTION_STACK_TRACE_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's exceptions and found that it records them without a stack trace, so nobody can tell which of its code raised them. Your job:
+- Establish how the service raises and records its exceptions: read its code with the code tools when a repository holds it, and its exceptions with the exception tools.
+- Say why they carry no stack trace: errors raised as strings or plain objects, errors created without a stack (as Go's are unless wrapped), or exceptions recorded by message rather than with the error itself.
+- Recommend exactly ONE change that makes the next exception carry its stack trace, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code raises or records its exceptions in a way a code change should fix.
+- infrastructure: the stack traces are lost outside this code (an agent, a collector, a log shipper or the SDK's configuration) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to this finding: do not use them.";
+
+/// What the triage of slow code in a service's profiles is told it is
+/// (`PROFILE_TRIAGE_FRAMING`).
+const PROFILE_FRAMING: &str = "IMPORTANT — this is PERFORMANCE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's continuous profiles and found the function described below - part of the application's own code - taking a large or growing share of the service's time, with the numbers it computed. Your job:
+- Establish why that function costs that much: read its code with the code tools when a repository holds it, and its callers and callees with the profile tools.
+- Say whether the cost is avoidable (repeated or unnecessary work, an expensive call inside a loop, a missing cache, a slow algorithm, contention) or inherent to what the service does.
+- Recommend exactly ONE change most likely to win the time back, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code does avoidable work that a code change should remove.
+- infrastructure: the cost comes from the environment (CPU limits or throttling, garbage collector or runtime settings, a slow dependency) rather than the code.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to performance findings: do not use them.";
+
+/// What the triage of a slow operation in a service's traces is told it is
+/// (`TRACE_SLOW_TRIAGE_FRAMING`).
+const TRACE_SLOW_FRAMING: &str = "IMPORTANT — this is PERFORMANCE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's traces and found the operation described below slow, with the pattern its slowest request repeats and the numbers it computed. Your job:
+- Establish why the operation does this work this way: read its code with the code tools when a repository holds it, and its traces with the trace tools.
+- Say whether the cost is avoidable (a query or call made once per item instead of once, calls made one after another that could run together, a slow query missing an index, a missing cache) or inherent to what the operation does.
+- Recommend exactly ONE change most likely to win the time back, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code does avoidable work that a code change should remove.
+- infrastructure: the time is spent in the environment (a slow dependency, the network, CPU limits) rather than in the code.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to performance findings: do not use them.";
+
+/// What the triage of a failing operation in a service's traces is told it is
+/// (`TRACE_FAILING_TRIAGE_FRAMING`): its verdict decides whether the fix may open on its own.
+const TRACE_FAILING_FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE of a failing operation, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's traces and found the operation described below failing, with the error its most recent failures recorded and the numbers it computed. Your job:
+- Establish why it fails: read the code that raised the error with the code tools when a repository holds it, and the failed requests with the trace tools.
+- Say whether the failures are a defect in the code, a failure the code means (input it refuses correctly, an intentional denial), or the environment (a dependency down, a timeout, a limit).
+- Recommend exactly ONE next action, naming the file it is in when it is a code change.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a defect in the operation's code that a code change should fix.
+- user-error: the callers send input the operation refuses, correctly.
+- expected-denial: an intentional check doing its job — authentication or authorization failures, plan or paywall rejections, rate limits.
+- infrastructure: an environmental condition (a dependency outage, a network timeout, resource exhaustion) rather than a logic defect.
+- unknown: the evidence does not support a confident verdict.
+This verdict gates automation: ONLY code-fault findings may get an automatic fix pull request, so classify conservatively — when torn between code-fault and anything else, pick the other one.";
+
+/// What the triage of tracing that cannot say why is told it is
+/// (`TRACE_TRACING_TRIAGE_FRAMING`).
+const TRACE_TRACING_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's traces and found that they cannot say why the service or operation described below is slow or fails: its requests record nothing inside them, or most of a slow request's time has no span under it, or its failures record neither an error message nor an exception. Your job:
+- Establish what the code does where the tracing is missing: read it with the code tools when a repository holds it.
+- Say which spans, attributes or recorded errors would let the next slow or failing request say why.
+- Recommend exactly ONE instrumentation change, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code lacks instrumentation that a code change should add.
+- infrastructure: the tracing is set up outside this code (an agent, a collector, a proxy, a sampling rule) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to tracing findings: do not use them.";
+
+/// What the triage of an error a service logs again and again is told it is
+/// (`LOG_ERROR_TRIAGE_FRAMING`): its verdict decides whether the fix may open on its own.
+const LOG_ERROR_FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE of an error log, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's logs and found the error message described below logged again and again over the last hour, with the numbers it computed. The message is its pattern: every value that changes from line to line is masked (<num>, <uuid>, <url>...). Your job:
+- Establish why the code logs it: find the log statement with the code tools when a repository holds it (search for the message's own words), and read the requests it was logged in with the trace and log tools.
+- Say whether it is a defect in the code, a condition the code means to report (input it refuses correctly, an intentional denial - logged at the wrong level when it is not an error), or the environment (a dependency down, a timeout, a misconfiguration).
+- Recommend exactly ONE next action, naming the file it is in when it is a code change.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none. Never repeat personal data or secrets you read in a log line.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a defect in the service's code makes it fail and log this, and a code change should fix it.
+- user-error: the callers send input the code refuses, correctly.
+- expected-denial: an intentional check doing its job — authentication or authorization failures, plan or paywall rejections, rate limits.
+- infrastructure: an environmental condition (a dependency outage, a network timeout, resource exhaustion, configuration) rather than a logic defect.
+- unknown: the evidence does not support a confident verdict.
+This verdict gates automation: ONLY code-fault findings may get an automatic fix pull request, so classify conservatively — when torn between code-fault and anything else, pick the other one.";
+
+/// What the triage of logging a service lacks is told it is (`LOG_MISSING_TRIAGE_FRAMING`).
+const LOG_MISSING_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's logs and traces and found that its logs cannot tell what happened: requests of the operation described below fail without writing a single log line, or its logs carry no trace context, so a request's logs cannot be read beside its trace. Your job:
+- Establish what the code does where the logging is missing: read it with the code tools when a repository holds it, and its failed requests with the trace tools.
+- Say which log record, or which wiring of its logger to OpenTelemetry, would let the next failure or request be read in its logs.
+- Recommend exactly ONE logging change, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code lacks logging that a code change should add.
+- infrastructure: the logging is set up outside this code (an agent, a collector, a log shipper, a proxy) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to logging findings: do not use them.";
+
+/// What the triage of a line that floods a service's logs is told it is
+/// (`LOG_NOISY_TRIAGE_FRAMING`).
+const LOG_NOISY_FRAMING: &str = "IMPORTANT — this is LOG HYGIENE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read a sample of this service's logs and found the message described below - below Error severity - making up a large share of its lines, with the numbers it computed. The message is its pattern: every value that changes from line to line is masked. Your job:
+- Establish why the code logs it so often: find the log statement with the code tools when a repository holds it (search for the message's own words).
+- Say what someone reading the logs needs of it, and whether it can be logged less - at Debug, once per batch or at an interval, or not at all - without losing that.
+- Recommend exactly ONE change, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none. Never repeat personal data or secrets you read in a log line.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the service's own code logs this line more than anyone needs, and a code change should turn it down.
+- infrastructure: the line is written by a library, a framework, an agent or the platform, and the change belongs in its configuration.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to log hygiene findings: do not use them.";
+
+/// What a triage is told it is, by the kind of finding (`TRIAGE_FRAMING_BY_TYPE`): the
+/// findings of the detectors that run here that have a framing of their own.
+fn framing_of(insight_type: Option<&str>) -> &'static str {
+    match insight_type {
+        Some(crate::insight_scan::EXCEPTION_MISSING_STACK_TRACE) => EXCEPTION_STACK_TRACE_FRAMING,
+        Some(crate::insight_scan::PROFILE_HOTSPOT) => PROFILE_FRAMING,
+        Some(crate::insight_scan::TRACE_SLOW_OPERATION) => TRACE_SLOW_FRAMING,
+        Some(crate::insight_scan::TRACE_FAILING_OPERATION) => TRACE_FAILING_FRAMING,
+        Some(crate::insight_scan::TRACE_MISSING_TRACING) => TRACE_TRACING_FRAMING,
+        Some(crate::insight_scan::LOG_ERROR_PATTERN) => LOG_ERROR_FRAMING,
+        Some(crate::insight_scan::LOG_MISSING_LOGGING) => LOG_MISSING_FRAMING,
+        Some(crate::insight_scan::LOG_NOISY_PATTERN) => LOG_NOISY_FRAMING,
+        _ => FRAMING,
+    }
+}
+
 /// How much of the stored evidence a triage reads (`MAX_RENDERED_EVIDENCE_CHARS`).
 const MAX_RENDERED_EVIDENCE_CHARS: usize = 4_000;
 
@@ -479,7 +626,7 @@ pub(crate) async fn insight_summary(
     };
     let text = |name: &str| insight.try_get::<Option<String>, _>(name);
     let mut lines = vec![
-        FRAMING.to_string(),
+        framing_of(text("insightType")?.as_deref()).to_string(),
         String::new(),
         "# Insight finding".to_string(),
     ];
@@ -610,6 +757,42 @@ pub(crate) async fn keep_triage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_stack_trace_is_triaged_as_what_it_is() {
+        let framing = framing_of(Some("ExceptionMissingStackTrace"));
+        assert!(framing.starts_with("IMPORTANT — this is OBSERVABILITY TRIAGE"));
+        assert!(framing.ends_with(
+            "user-error and expected-denial do not apply to this finding: do not use them."
+        ));
+        for other in [Some("NewException"), Some("ErrorLogSpike"), None] {
+            assert_eq!(framing_of(other), FRAMING);
+        }
+        assert!(framing_of(Some("ProfileHotspot"))
+            .starts_with("IMPORTANT — this is PERFORMANCE TRIAGE"));
+        assert!(framing_of(Some("TraceSlowOperation"))
+            .contains("read this service's traces and found the operation described below slow"));
+        // A failing operation's verdict decides whether its fix may open on its own.
+        assert!(framing_of(Some("TraceFailingOperation"))
+            .ends_with("when torn between code-fault and anything else, pick the other one."));
+        assert!(framing_of(Some("TraceMissingTracing")).ends_with(
+            "user-error and expected-denial do not apply to tracing findings: do not use them."
+        ));
+        // An error log's verdict decides whether its fix may open on its own; a log line's
+        // words are never repeated.
+        let error = framing_of(Some("LogErrorPattern"));
+        assert!(error.starts_with("IMPORTANT — this is PREVENTIVE TRIAGE of an error log"));
+        assert!(error.contains("Never repeat personal data or secrets you read in a log line."));
+        assert!(
+            error.ends_with("when torn between code-fault and anything else, pick the other one.")
+        );
+        assert!(framing_of(Some("LogMissingLogging")).ends_with(
+            "user-error and expected-denial do not apply to logging findings: do not use them."
+        ));
+        assert!(framing_of(Some("LogNoisyPattern")).ends_with(
+            "user-error and expected-denial do not apply to log hygiene findings: do not use them."
+        ));
+    }
 
     #[test]
     fn the_last_verdict_of_a_report_counts() {

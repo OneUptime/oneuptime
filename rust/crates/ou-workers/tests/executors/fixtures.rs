@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use ou_cache::LocalCacheBackend;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
     DbError, InteractionProps, PgHooks, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -213,4 +214,18 @@ pub async fn server_email(pool: &PgPool) -> TestResult {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// A server whose license covers every Enterprise feature.
+#[derive(Debug)]
+pub struct EveryFeature;
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        true
+    }
 }

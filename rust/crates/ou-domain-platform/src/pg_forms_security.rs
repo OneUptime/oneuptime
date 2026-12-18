@@ -40,7 +40,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 // Form Follow-Ups
 // ============================================================================
 
-fn canonical_follow_up_type(raw: &str) -> String {
+pub(crate) fn canonical_follow_up_type(raw: &str) -> String {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
     match lower.as_str() {
@@ -54,7 +54,9 @@ fn canonical_follow_up_type(raw: &str) -> String {
     }
 }
 
-fn follow_up_target_table_and_column(canonical_type: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn follow_up_target_table_and_column(
+    canonical_type: &str,
+) -> Option<(&'static str, &'static str)> {
     match canonical_type {
         "Incident" => Some(("Incident", "incidentId")),
         "ScheduledMaintenance" => Some(("ScheduledMaintenance", "scheduledMaintenanceId")),
@@ -2032,20 +2034,6 @@ impl PgPlatformStore {
             });
         }
 
-        let protected_values: Vec<String> = sqlx::query_scalar(
-            r#"SELECT "value" FROM "SecurityProtectedEntity"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_uuid)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let protected_addresses: HashSet<String> = protected_values
-            .into_iter()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .collect();
-
         let fetch_count_i64: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "SecurityBlocklistFeedFetch"
                WHERE "securityBlocklistFeedId" = $1 AND "deletedAt" IS NULL"#,
@@ -2064,11 +2052,39 @@ impl PgPlatformStore {
             previous_secret_expires_at,
             source_ip_allowlist,
             entries,
-            protected_addresses,
+            protected_addresses: HashSet::new(),
             protection_check_unavailable: false,
             fetch_count: u64::try_from(fetch_count_i64).unwrap_or(0),
             last_fetched_at: row.try_get("lastFetchedAt").map_err(failed)?,
         }))
+    }
+
+    /// Holds every entry of `feed` to everything its project protects as it is served
+    /// (`SecurityBlocklistFeedProtection.check`): an address can become a protected one after it
+    /// was blocked. When what would protect an entry cannot be read, nothing new is served; a
+    /// feed with nothing to serve has nothing to hold back.
+    pub(crate) async fn pg_hold_blocklist_feed_to_protections(
+        &self,
+        mut feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        if !feed.entries.iter().any(|entry| entry.active) {
+            return Ok(feed);
+        }
+        let Some(project_uuid) = id_of(&feed.project_id) else {
+            feed.protection_check_unavailable = true;
+            return Ok(feed);
+        };
+        let protection = self
+            .protected_addresses()
+            .feed_protection(project_uuid)
+            .await;
+        feed.protected_addresses = protection
+            .protections
+            .iter()
+            .map(|protection| protection.protected_value.clone())
+            .collect();
+        feed.protection_check_unavailable = !protection.is_readable;
+        Ok(feed)
     }
 
     pub(crate) async fn pg_upsert_blocklist_feed(

@@ -366,6 +366,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         service_name: Some("checkout-api".to_string()),
         service_language: Some("TypeScript".to_string()),
         service_repository_url: Some("https://github.com/acme/checkout".to_string()),
+        ..CodeFixExceptionDetails::default()
     });
     store.seed_code_repository(CodeFixRepositoryRecord {
         id: repo_id.clone(),
@@ -697,6 +698,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["content"], json!("Applied fix in handler.rs"));
+    // The default provider's model, gpt-4o-mini: its window.
+    assert_eq!(body["contextWindowTokens"], json!(128_000));
     assert_eq!(body["toolCalls"][0]["name"], json!("read_file"));
     assert_eq!(body["message"]["role"], json!("assistant"));
     assert_eq!(llm.seen_tools.lock()[0], vec!["read_file".to_string()]);
@@ -963,6 +966,189 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }))
     );
     assert!(event_types.contains(&"RunCompleted"), "{event_types:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_a_minified_exception_reaches_the_runner_as_its_source_maps_name_its_lines() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let enc_secret = "unit-test-encryption-secret-source-maps";
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'Source maps', $2, true, 10000)"#,
+    )
+    .bind(project_id)
+    .bind(format!("source-maps-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceLanguage")
+           VALUES ($1, 1, $2, 'storefront', $3, 'TypeScript')"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("svc-{service_id}"))
+    .execute(&pool)
+    .await?;
+    // Node's fixture map (`SourceMapResolver.test.ts`) for the release the exception was last
+    // seen in.
+    let source = [
+        "export function greet(user) {",
+        "  const name = user.name;",
+        "  return `Hello, ${name}!`;",
+        "}",
+        "",
+        "export function onSelect(item) {",
+        "  return greet(item.owner);",
+        "}",
+    ]
+    .join("\n");
+    let map = json!({
+        "version": 3,
+        "names": ["greet", "name", "onSelect"],
+        "sources": ["webpack://my-app/./src/greet.ts"],
+        "sourcesContent": [source],
+        "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+    })
+    .to_string();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES ($1, 1, $2, $3, '2.0.0', 'assets/main.abc123.js', $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(service_id)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(&pool)
+    .await?;
+    let exc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "stackTrace", "exceptionType", "lastSeenInRelease")
+           VALUES ($1, 1, $2, $3, 'owner is undefined', $4, 'TypeError', '2.0.0')"#,
+    )
+    .bind(exc_id)
+    .bind(project_id)
+    .bind(service_id)
+    .bind("TypeError: owner is undefined\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)")
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "source-maps-runner-key-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, enc_secret))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'storefront', $3, 'GitHub', 'acme', 'storefront', 'main', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(format!("repo-{runner_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+
+    let store =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(enc_secret, None));
+    let task_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        task_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Queued",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.triggered_by_telemetry_exception_id = Some(exc_id.to_string());
+    store.create_run(run).await?;
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        Arc::new(RecordingLlm::default()),
+        store.clone(),
+    ));
+    let app = build_app_pipelines_router(state);
+    let agent = json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key });
+    let (st, _) = post_json(&app, "/api/ai-agent/alive", agent.clone()).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = post_json(&app, "/api/ai-agent-task/get-pending-task", agent).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["id"], json!(task_id.to_string()));
+
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": task_id }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let exception = &body["exception"];
+    // The trace as the release's source map names its line.
+    assert_eq!(
+        exception["stackTrace"],
+        json!("TypeError: owner is undefined\n    at onSelect (src/greet.ts:6:17)")
+    );
+    let frame = &exception["resolvedFrames"][0];
+    assert_eq!(frame["resolved"], json!(true));
+    assert_eq!(
+        frame["fileName"],
+        json!("https://app.example.com/assets/main.abc123.js")
+    );
+    assert_eq!(frame["originalFileName"], json!("src/greet.ts"));
+    assert_eq!(frame["originalLineNumber"], json!(6));
+    assert_eq!(frame["originalColumnNumber"], json!(17));
+    assert_eq!(frame["originalFunctionName"], json!("onSelect"));
+    assert_eq!(frame["sourceCodeSnippet"]["highlightLine"], json!(6));
+    assert_eq!(
+        exception["resolvedFrames"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let source = exception["sourceCodeContext"].as_str().unwrap_or_default();
+    assert!(
+        source.starts_with("src/greet.ts:6 (onSelect)\n"),
+        "{source}"
+    );
+    assert!(
+        source.contains("> 6 | export function onSelect(item) {"),
+        "{source}"
+    );
+    assert_eq!(exception["service"]["name"], json!("storefront"));
+
+    // A release with no maps: as it was reported, with nothing beside it.
+    sqlx::query(
+        r#"UPDATE "TelemetryException" SET "lastSeenInRelease" = '2.0.1' WHERE "_id" = $1"#,
+    )
+    .bind(exc_id)
+    .execute(&pool)
+    .await?;
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": task_id }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["exception"]["stackTrace"],
+        json!("TypeError: owner is undefined\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)")
+    );
+    assert!(body["exception"].get("resolvedFrames").is_none(), "{body}");
+    assert!(
+        body["exception"].get("sourceCodeContext").is_none(),
+        "{body}"
+    );
     Ok(())
 }
 
@@ -2257,6 +2443,8 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
     .await?;
     assert_eq!(st, StatusCode::OK, "{reply}");
     assert_eq!(reply["toolCalls"][0]["name"], json!("read_file"));
+    // The model's window, for the worker to size its conversation to: gpt-4o-mini's.
+    assert_eq!(reply["contextWindowTokens"], json!(128_000));
     let limits = &reply["limits"];
     assert_eq!(limits["maxModelCalls"], json!(2));
     assert_eq!(limits["maxToolCalls"], Value::Null);
@@ -2288,7 +2476,6 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
             "maxToolCalls": 12,
         })
     );
-    assert_eq!(reply["contextWindowTokens"], Value::Null);
     let logged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog" WHERE "aiRunId" = $1"#)
         .bind(run_id)
         .fetch_one(&pool)
@@ -2533,5 +2720,257 @@ async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_r
             .fetch_all(&pool)
             .await?;
     assert_eq!(used, vec![Some(own), Some(own)]);
+    Ok(())
+}
+
+/// A model whose every call fails, with the next of these.
+#[derive(Debug)]
+struct FailingLlm {
+    failures: Mutex<std::collections::VecDeque<LlmError>>,
+}
+
+#[async_trait]
+impl LlmCompletionBackend for FailingLlm {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(self
+            .failures
+            .lock()
+            .pop_front()
+            .unwrap_or_else(|| LlmError::Transport("no failure left".to_string())))
+    }
+}
+
+/// A coding agent's model call that fails is refused in the failure's words, which also name the
+/// kind of failure they tell: the Runner waits out an overloaded provider, cuts a conversation
+/// too long for the model's window, and gives up at once on a key the provider refuses, by it
+/// (Node's Runner read the words itself, with `AIRunRetryPolicy`).
+#[tokio::test]
+async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestResult {
+    let provider_failure = |status: u16, message: &str| LlmError::ProviderHttp {
+        status,
+        message: message.to_string(),
+        provider_message: String::new(),
+        hint: None,
+    };
+    let llm = Arc::new(FailingLlm {
+        failures: Mutex::new(
+            [
+                provider_failure(
+                    400,
+                    "OpenAI API error: This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.",
+                ),
+                provider_failure(529, "Anthropic API error: Overloaded"),
+                provider_failure(401, "OpenAI API error: Incorrect API key provided: sk-...abcd"),
+                LlmError::Transport(
+                    "The LLM provider could not be reached: connection refused".to_string(),
+                ),
+            ]
+            .into(),
+        ),
+    });
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let project_id = Uuid::new_v4().to_string();
+    billing.upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
+    let runner_id = Uuid::new_v4().to_string();
+    let runner_key = "failing-model-runner-key-dddddddddddd";
+    store.register_runner(AiAgentRecord {
+        id: runner_id.clone(),
+        project_id: None,
+        is_global_ai_agent: true,
+        source: CodeFixAgentSource::Runner,
+        key: runner_key.to_string(),
+    });
+    let task_id = Uuid::new_v4().to_string();
+    store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: task_id.clone(),
+            project_id: project_id.clone(),
+            task_type: "FixException".to_string(),
+            status: "Queued".to_string(),
+            source_id: None,
+            pull_request_url: None,
+        })
+        .await?;
+    let app = build_app_pipelines_router(Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        llm,
+        store,
+    )));
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-task/get-pending-task",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "supportedTaskTypes": ["FixException"] }),
+    )
+    .await?;
+    assert_eq!(
+        (st, body["task"]["id"].clone()),
+        (StatusCode::OK, json!(task_id))
+    );
+
+    let call = |task: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": task,
+            "messages": [{ "role": "user", "content": "Fix it." }],
+        })
+    };
+    for (status, words, kind) in [
+        (
+            StatusCode::BAD_REQUEST,
+            "maximum context length is 128000 tokens",
+            "ContextWindow",
+        ),
+        (StatusCode::BAD_REQUEST, "Overloaded", "ProviderUnavailable"),
+        (
+            StatusCode::BAD_REQUEST,
+            "Incorrect API key provided",
+            "ProviderRejected",
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not be reached",
+            "ProviderUnavailable",
+        ),
+    ] {
+        let (st, body) =
+            post_json(&app, "/api/ai-agent-data/llm-completion", call(&task_id)).await?;
+        assert_eq!(st, status, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(words)),
+            "{body}"
+        );
+        assert_eq!(body["failureKind"], json!(kind), "{body}");
+    }
+    // A refusal whose words tell no kind says so: the Runner reads its status.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        call(&Uuid::new_v4().to_string()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["failureKind"], json!("Other"), "{body}");
+    Ok(())
+}
+
+/// A request of the code-fix protocol to `uri`, from the client at `address` (the address the
+/// one trusted proxy wrote): its status, `Retry-After` and body.
+async fn post_from(
+    app: &axum::Router,
+    address: &str,
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, Option<u64>, Value), Box<dyn std::error::Error>> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", address)
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, retry_after, parsed))
+}
+
+/// Node's `WrongComponentKeyLimit` on the code-fix protocol (`CodeFixAgentAuth.authenticate`,
+/// and `AIAgentAPI`'s heartbeat): one address may present ten different wrong keys for one AI
+/// agent or Runner in a quarter of an hour; the eleventh is refused 429 with `Retry-After`, and
+/// so is every request that address sends for it until the window ends, on every route, its
+/// right key too. The same wrong key sent again is one key, and an id nothing has is never
+/// counted.
+#[tokio::test]
+async fn too_many_different_wrong_keys_for_an_agent_are_refused_on_the_code_fix_routes(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, None);
+    let agent_id = Uuid::new_v4().to_string();
+    let agent_key = "project-ai-agent-key-0123456789abcdef";
+    store.register_ai_agent(AiAgentRecord {
+        id: agent_id.clone(),
+        project_id: Some(project_id.clone()),
+        is_global_ai_agent: false,
+        source: CodeFixAgentSource::AIAgent,
+        key: agent_key.to_string(),
+    });
+    let alive = "/api/ai-agent/alive";
+    let wrong = (
+        StatusCode::UNAUTHORIZED,
+        json!("Invalid aiAgentId or aiAgentKey."),
+    );
+    let pair = |id: &str, key: &str| json!({ "aiAgentId": id, "aiAgentKey": key });
+
+    // An id nothing has can let nothing in, so nothing is counted for it.
+    let nobody = Uuid::new_v4().to_string();
+    for n in 0..15 {
+        let (status, _, body) = post_from(
+            &app,
+            "203.0.113.80",
+            alive,
+            pair(&nobody, &format!("guess-{n}")),
+        )
+        .await?;
+        assert_eq!((status, body["message"].clone()), wrong);
+    }
+
+    for (id, key) in [
+        (runner_id.as_str(), runner_key),
+        (agent_id.as_str(), agent_key),
+    ] {
+        // A worker that still holds its old key sends that one key: a wrong key, never more.
+        for _ in 0..12 {
+            let (status, _, body) =
+                post_from(&app, "203.0.113.80", alive, pair(id, "an-old-key")).await?;
+            assert_eq!((status, body["message"].clone()), wrong);
+        }
+        // Nine more different wrong keys make ten, still answered as wrong keys.
+        for n in 0..9 {
+            let (status, _, body) =
+                post_from(&app, "203.0.113.80", alive, pair(id, &format!("guess-{n}"))).await?;
+            assert_eq!((status, body["message"].clone()), wrong, "{id}: guess {n}");
+        }
+        // The eleventh is refused, and so is the right key, on every route, until the window
+        // ends.
+        for (uri, presented) in [
+            (alive, "guess-9"),
+            (alive, key),
+            ("/api/ai-agent-task/get-pending-task-count", key),
+        ] {
+            let (status, retry_after, body) =
+                post_from(&app, "203.0.113.80", uri, pair(id, presented)).await?;
+            assert_eq!(
+                (status, body["message"].clone()),
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!(ou_security::WRONG_AGENT_KEYS_MESSAGE)
+                ),
+                "{id}: {uri}"
+            );
+            assert!(retry_after.is_some_and(|seconds| (1..=15 * 60).contains(&seconds)));
+        }
+        // Another address with the right key goes on.
+        let (status, _, _) = post_from(&app, "198.51.100.80", alive, pair(id, key)).await?;
+        assert_eq!(status, StatusCode::OK, "{id}");
+    }
     Ok(())
 }

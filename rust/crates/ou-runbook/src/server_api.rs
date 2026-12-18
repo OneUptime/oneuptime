@@ -3,6 +3,7 @@
 //! Kubernetes AI Agent Ingress (`/kubernetes-ai-agent-ingest/*`), and
 //! Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`).
 
+use crate::ai_output::{redact_ai_job_result, AiJobTextRedactor, ResourceCommand};
 use crate::engine::{
     EngineError, ManualStepAction, QueuedRunbookJob, ResolvedJobSecrets, Runbook, RunbookExecution,
     RunbookExecutionEngine, RunbookExecutionStatus, RunnerConnectionStatus, StartRunbookRequest,
@@ -16,10 +17,13 @@ use crate::governance::{
 };
 use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
-use crate::linked_records::{Linked, LinkedRecords};
+use crate::linked_records::{
+    Linked, LinkedRecords, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+};
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key, sha256_hex,
-    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
+    AiAgentTable, CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
+    DATABASE_SERVER_RESOURCE_TYPE,
 };
 use crate::variables::{
     get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
@@ -42,7 +46,8 @@ use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
-    seconds_until_window_end, window_index_for, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+    seconds_until_window_end, window_index_for, ComponentKeyKind, RateLimitStore,
+    WrongComponentKeyLimit, WrongKeyRefusal, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -65,10 +70,6 @@ pub const RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE: usize = 120;
 pub const RUNBOOK_WEBHOOK_RUNS_PER_MINUTE: usize = 30;
 /// Default concurrent active webhook-started executions per runbook.
 pub const RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS: usize = 10;
-/// Default consecutive wrong-key attempts before `WrongComponentKeyLimit` lockout.
-pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
-/// Default `WrongComponentKeyLimit` lockout duration in seconds.
-pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
 /// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
 pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
 /// Maximum decompressed JSON body size accepted on Runner and AI agent ingest routes (50 MiB,
@@ -89,6 +90,31 @@ pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 /// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
 pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
+/// When a Kubernetes AI agent refused because its cluster's previous in-cluster Runner is online
+/// tries again (`KUBERNETES_AI_AGENT_REGISTRATION_RETRY_AFTER_SECONDS`): it clears within seconds
+/// on a helm upgrade.
+pub const LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS: u64 = 20;
+/// How long a Runner's last heartbeat keeps it online (`RunnerLiveStatus`'s alive window,
+/// `RUNNER_ALIVE_WINDOW_IN_MINUTES`).
+const RUNNER_ALIVE_WINDOW_SECONDS: i64 = 5 * 60;
+/// The requests a minute a server key makes to a registration route when its owner set none
+/// (`DEFAULT_IDENTITY_REGISTRATION_REQUESTS_PER_MINUTE`): a registration is a handful of calls in
+/// an agent's life, so a key hammering it is abuse, not traffic. A limit set on the key wins.
+pub const DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE: u64 = 30;
+/// What a key past its requests a minute is told (`TelemetryIngest`'s `TooManyRequestsException`).
+const INGESTION_KEY_LIMIT_MESSAGE: &str =
+    "Too many telemetry requests for this ingestion key. Please retry later.";
+/// The most AI agents of one kind a project holds, and the most of them made in an hour
+/// (`MAX_KUBERNETES_AI_AGENTS_PER_PROJECT`, `MAX_RESOURCE_AI_AGENTS_PER_PROJECT`,
+/// `MAX_NEW_*_AI_AGENTS_PER_PROJECT_PER_HOUR`): a registration takes only an ingestion key, which
+/// every collector and CI job holds, so the rows it makes are bounded like anything else a key
+/// can create.
+pub const MAX_AI_AGENTS_PER_PROJECT: i64 = 250;
+/// See [`MAX_AI_AGENTS_PER_PROJECT`].
+pub const MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR: i64 = 30;
+/// After how many days without a word a resource AI agent makes room for a new one once the
+/// project is at its cap (`RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS`).
+pub const RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS: i64 = 7;
 
 /// What an operator route answers a caller with no credentials (Node's
 /// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
@@ -459,10 +485,6 @@ pub struct ServerSecurityConfig {
     pub webhook_runbook_per_minute: usize,
     /// Max concurrent active webhook-started runs per runbook.
     pub webhook_max_active_runs: usize,
-    /// Max consecutive wrong component key attempts before lockout.
-    pub wrong_key_max_attempts: usize,
-    /// Lockout duration in seconds.
-    pub wrong_key_lockout_secs: i64,
     /// Reverse proxies in front of the server that append to `X-Forwarded-For`
     /// (Node's `TRUSTED_PROXY_HOPS`); `0` reads only the connection's peer.
     pub trusted_proxy_hops: usize,
@@ -474,56 +496,8 @@ impl Default for ServerSecurityConfig {
             webhook_ip_per_minute: RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE,
             webhook_runbook_per_minute: RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
             webhook_max_active_runs: RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
-            wrong_key_max_attempts: DEFAULT_WRONG_KEY_MAX_ATTEMPTS,
-            wrong_key_lockout_secs: DEFAULT_WRONG_KEY_LOCKOUT_SECS,
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         }
-    }
-}
-
-type LockoutBucketMap = HashMap<String, (usize, Option<DateTime<Utc>>)>;
-
-/// Brute-force lockout tracker (`WrongComponentKeyLimit`).
-#[derive(Debug, Default)]
-pub struct WrongComponentKeyLimit {
-    failures: RwLock<LockoutBucketMap>,
-}
-
-impl WrongComponentKeyLimit {
-    /// Checks whether `bucket` is currently locked out; returns remaining seconds if locked.
-    pub fn check_locked(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
-        let mut guard = self.failures.write();
-        if let Some((_, Some(until))) = guard.get(bucket).copied() {
-            if now < until {
-                return Some((until - now).num_seconds().max(1) as u64);
-            }
-            guard.remove(bucket);
-        }
-        None
-    }
-
-    /// Records a failed key attempt and locks out once `max_attempts` is reached.
-    pub fn record_failure(
-        &self,
-        bucket: &str,
-        max_attempts: usize,
-        lockout_secs: i64,
-        now: DateTime<Utc>,
-    ) -> Option<u64> {
-        let mut guard = self.failures.write();
-        let entry = guard.entry(bucket.to_string()).or_insert((0, None));
-        entry.0 += 1;
-        if entry.0 >= max_attempts {
-            let until = now + ChronoDuration::seconds(lockout_secs);
-            entry.1 = Some(until);
-            return Some(lockout_secs.max(1) as u64);
-        }
-        None
-    }
-
-    /// Clears failure counter on successful authentication.
-    pub fn record_success(&self, bucket: &str) {
-        self.failures.write().remove(bucket);
     }
 }
 
@@ -590,8 +564,9 @@ pub struct RunbookServerState {
     legacy_agents_seen: RwLock<HashSet<String>>,
     /// Webhook IP & per-runbook rate limiter.
     pub webhook_limiter: SlidingMinuteLimiter,
-    /// Brute-force lockout tracker for component keys.
-    pub key_lockout: WrongComponentKeyLimit,
+    /// The different wrong Runner keys each client sent (`WrongComponentKeyLimit`): in the
+    /// counter every server shares, once the server hands it over.
+    wrong_keys: RwLock<Arc<WrongComponentKeyLimit>>,
     /// Optional PostgreSQL persistence store for production durability.
     pg_store: Option<Arc<PgRunbookStore>>,
     /// With `pg_store`: who may start and move along a run about an incident or an alert.
@@ -605,6 +580,9 @@ pub struct RunbookServerState {
     /// What a Database Agent's Data Observability conversation is answered with (#11148):
     /// none answers that this server serves none.
     data_observability: RwLock<Option<Arc<dyn DatabaseAgentDataObservability>>>,
+    /// The redaction a model is shown text with (`ToolResultSerializer.redact`), the last pass
+    /// over an AI job's stored text (`crate::ai_output`): the server hands it over at start-up.
+    ai_job_text_redactor: RwLock<Option<AiJobTextRedactor>>,
 }
 
 /// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
@@ -661,14 +639,27 @@ impl RunbookServerState {
             raised_log_levels: None,
             legacy_agents_seen: RwLock::new(HashSet::new()),
             webhook_limiter: SlidingMinuteLimiter::default(),
-            key_lockout: WrongComponentKeyLimit::default(),
+            wrong_keys: RwLock::new(Arc::new(WrongComponentKeyLimit::in_memory())),
             pg_store: None,
             linked_records: None,
             auth_resolver: None,
             rate_limit_store: None,
             rate_limit_prefix: "runbook:".to_string(),
             data_observability: RwLock::new(None),
+            ai_job_text_redactor: RwLock::new(None),
         }
+    }
+
+    /// Counts the different wrong Runner keys each client sends in `limit` (the counter every
+    /// server shares, in production), as every other route that takes a Runner's or an AI
+    /// agent's key counts them.
+    pub fn set_wrong_component_keys(&self, limit: Arc<WrongComponentKeyLimit>) {
+        *self.wrong_keys.write() = limit;
+    }
+
+    /// Where the different wrong Runner keys each client sent are counted.
+    pub fn wrong_component_keys(&self) -> Arc<WrongComponentKeyLimit> {
+        Arc::clone(&self.wrong_keys.read())
     }
 
     /// Serves a Database Agent's Data Observability conversation with `desk`.
@@ -684,6 +675,28 @@ impl RunbookServerState {
     /// What serves a Database Agent's Data Observability conversation, if anything does.
     fn data_observability_desk(&self) -> Option<Arc<dyn DatabaseAgentDataObservability>> {
         self.data_observability.read().clone()
+    }
+
+    /// Has every AI job's stored text also go through `redactor`, the redaction a model is shown
+    /// text with (Node's `ToolResultSerializer.redact`, in the AI crate).
+    pub fn set_ai_job_text_redactor(&self, redactor: AiJobTextRedactor) {
+        *self.ai_job_text_redactor.write() = Some(redactor);
+    }
+
+    /// Whether an AI job's stored text also goes through the redaction a model is shown text with.
+    pub fn redacts_ai_job_text_for_models(&self) -> bool {
+        self.ai_job_text_redactor.read().is_some()
+    }
+
+    /// `result` as an AI job's result is stored: its credentials masked (`crate::ai_output`).
+    fn redact_ai_job_result(
+        &self,
+        job: &RunnerJob,
+        resource_command: Option<&ResourceCommand>,
+        result: &mut RunnerJobResult,
+    ) {
+        let for_models = *self.ai_job_text_redactor.read();
+        redact_ai_job_result(job, resource_command, for_models, result);
     }
 
     /// Attaches a PostgreSQL [`PgRunbookStore`] for durable read-through / write-through persistence.
@@ -953,6 +966,25 @@ impl RunbookServerState {
                 {
                     return Err(json_error(StatusCode::UNPROCESSABLE_ENTITY, &refusal));
                 }
+                // The key's requests a minute (`getEffectiveRequestsPerMinuteLimit`): its own
+                // limit, else a registration route's default.
+                let limit = key
+                    .requests_per_minute_limit
+                    .and_then(|limit| u64::try_from(limit).ok())
+                    .filter(|limit| *limit > 0)
+                    .unwrap_or(DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE);
+                if let Some(key_id) = key.id {
+                    if let Err(retry_after) = self
+                        .consume_registration_budget(key_id, limit, Utc::now())
+                        .await
+                    {
+                        return Err(json_error_with_retry_after(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            json!({ "message": INGESTION_KEY_LIMIT_MESSAGE }),
+                            retry_after,
+                        ));
+                    }
+                }
                 return Ok((key.project_id, None));
             }
         }
@@ -1114,14 +1146,17 @@ impl RunbookServerState {
         self.resource_ai_agents.read().get(&agent_id).cloned()
     }
 
-    /// Consumes 1 webhook budget slot from the shared `RateLimitStore` when configured,
-    /// falling back to the local `SlidingMinuteLimiter`.
+    /// Consumes 1 webhook budget slot from the shared `RateLimitStore` when configured, else
+    /// from this process's `SlidingMinuteLimiter`. While the shared counter is configured but
+    /// cannot be reached, the call is refused rather than counted by this process alone, which
+    /// would let a caller past the limit once per replica (Node's
+    /// `RunbookWebhookRateLimitOutcome.CounterUnavailable`).
     async fn consume_webhook_budget(
         &self,
         bucket: &str,
         limit: usize,
         now: DateTime<Utc>,
-    ) -> Result<(), u64> {
+    ) -> Result<(), WebhookBudgetRefusal> {
         if let Some(ref store) = self.rate_limit_store {
             let now_ms = store.now_ms();
             let window = window_index_for(now_ms, 60);
@@ -1130,72 +1165,52 @@ impl RunbookServerState {
             match store.increment_by(&key, 1, ttl).await {
                 Ok(count) => {
                     if count > u64::try_from(limit).unwrap_or(u64::MAX) {
-                        return Err(seconds_until_window_end(now_ms, 60).max(1));
+                        let retry_after = seconds_until_window_end(now_ms, 60).max(1);
+                        return Err(WebhookBudgetRefusal::RateLimited(retry_after));
                     }
                     return Ok(());
                 }
                 Err(err) => {
-                    tracing::warn!("Runbook webhook rate-limit store unavailable, falling back to local limiter: {err}");
+                    tracing::warn!("The runbook webhook rate-limit store is unavailable: the call is refused: {err}");
+                    return Err(WebhookBudgetRefusal::CounterUnavailable);
                 }
             }
         }
-        self.webhook_limiter.try_consume(bucket, limit, now)
+        self.webhook_limiter
+            .try_consume(bucket, limit, now)
+            .map_err(WebhookBudgetRefusal::RateLimited)
     }
 
-    /// Checks whether a component-key bucket is currently locked out (checking shared
-    /// `RateLimitStore` when configured, falling back to local `WrongComponentKeyLimit`).
-    async fn check_key_locked(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
+    /// Counts one request of the ingestion key `key_id` to a registration route this minute
+    /// against `limit` (`TelemetryIngestionKeyRateLimiter.consume`): past it, the seconds left
+    /// in the minute. Counted in the shared `RateLimitStore` when there is one, so every replica
+    /// counts together; in this process otherwise.
+    async fn consume_registration_budget(
+        &self,
+        key_id: Uuid,
+        limit: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), u64> {
+        let bucket = format!("ingestion-key-registration:{key_id}");
         if let Some(ref store) = self.rate_limit_store {
-            let lock_key = format!("{}wrong-key-lock:{bucket}", self.rate_limit_prefix);
-            match store.get_count(&lock_key).await {
-                Ok(count) if count > 0 => {
-                    return Some(self.security.wrong_key_lockout_secs.max(1) as u64);
+            let now_ms = store.now_ms();
+            let window = window_index_for(now_ms, 60);
+            let key = format!("{}{bucket}:{window}", self.rate_limit_prefix);
+            match store
+                .increment_by(&key, 1, 60 * RATE_LIMIT_TTL_MULTIPLIER)
+                .await
+            {
+                Ok(count) if count > limit => {
+                    return Err(seconds_until_window_end(now_ms, 60).max(1));
                 }
-                Ok(_) => return None,
+                Ok(_) => return Ok(()),
                 Err(err) => {
-                    tracing::warn!("Runbook wrong-key lockout store check failed: {err}");
+                    tracing::warn!("Registration rate-limit store unavailable, falling back to this process's count: {err}");
                 }
             }
         }
-        self.key_lockout.check_locked(bucket, now)
-    }
-
-    /// Records a failed component-key attempt in the shared `RateLimitStore` (if configured)
-    /// and local tracker; returns lockout seconds if threshold reached.
-    async fn record_key_failure(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
-        if let Some(ref store) = self.rate_limit_store {
-            let ttl = self.security.wrong_key_lockout_secs.max(1) as u64;
-            let tries_key = format!("{}wrong-key-tries:{bucket}", self.rate_limit_prefix);
-            match store.increment_by(&tries_key, 1, ttl).await {
-                Ok(count) => {
-                    if count >= u64::try_from(self.security.wrong_key_max_attempts).unwrap_or(5) {
-                        let lock_key = format!("{}wrong-key-lock:{bucket}", self.rate_limit_prefix);
-                        let _ = store.increment_by(&lock_key, 1, ttl).await;
-                        return Some(ttl);
-                    }
-                    return None;
-                }
-                Err(err) => {
-                    tracing::warn!("Runbook wrong-key failure store update failed: {err}");
-                }
-            }
-        }
-        self.key_lockout.record_failure(
-            bucket,
-            self.security.wrong_key_max_attempts,
-            self.security.wrong_key_lockout_secs,
-            now,
-        )
-    }
-
-    /// Clears local failure state on successful authentication.
-    async fn record_key_success(&self, bucket: &str) {
-        self.key_lockout.record_success(bucket);
-        if let Some(ref store) = self.rate_limit_store {
-            let ttl = self.security.wrong_key_lockout_secs.max(1) as u64;
-            let tries_key = format!("{}wrong-key-tries:{bucket}", self.rate_limit_prefix);
-            let _ = store.decrement_by(&tries_key, u64::MAX / 2, ttl).await;
-        }
+        self.webhook_limiter
+            .try_consume(&bucket, usize::try_from(limit).unwrap_or(usize::MAX), now)
     }
 }
 
@@ -1363,6 +1378,9 @@ const RUNBOOK_EDIT_PERMISSIONS: &[&str] = &[
 
 struct OperatorPrincipal {
     user_id: Uuid,
+    /// The person who asks: none for an API key, whose runs and actions name no one, as Node's
+    /// (`props.userId`).
+    person_id: Option<Uuid>,
     project_id: Uuid,
     can_execute: bool,
     can_advance: bool,
@@ -1400,6 +1418,7 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
 
     Ok(OperatorPrincipal {
         user_id,
+        person_id: Some(user_id),
         project_id,
         can_execute,
         can_advance: can_execute,
@@ -1435,6 +1454,13 @@ fn principal_from_interaction_props(
         })
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED_MESSAGE))?;
 
+    // An API key's requests name no person (`props.userId`).
+    let person_id = props
+        .user_id
+        .as_deref()
+        .filter(|_| props.user_type != UserType::Api && props.api_key_id.is_none())
+        .and_then(|s| Uuid::parse_str(s).ok());
+
     let project_id = props
         .tenant_id
         .as_deref()
@@ -1452,6 +1478,7 @@ fn principal_from_interaction_props(
         let can_write = !props.is_read_only_credential;
         return Ok(OperatorPrincipal {
             user_id,
+            person_id,
             project_id,
             can_execute: can_write,
             can_advance: can_write,
@@ -1490,6 +1517,7 @@ fn principal_from_interaction_props(
 
     Ok(OperatorPrincipal {
         user_id,
+        person_id,
         project_id,
         can_execute,
         can_advance,
@@ -1639,6 +1667,38 @@ fn normalize_ip_candidate(candidate: &str) -> Option<String> {
         value = mapped;
     }
     value.parse::<IpAddr>().ok().map(|_| value.to_string())
+}
+
+/// What a runbook webhook call is told while the shared counter cannot be reached (Node's
+/// `RunbookWebhookMessages.counterUnavailable`).
+pub const RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE: &str =
+    "Runbook webhooks cannot start runs right now. Try again in a minute.";
+
+/// Why a runbook webhook call was not counted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebhookBudgetRefusal {
+    /// Past the limit: the seconds left in the minute.
+    RateLimited(u64),
+    /// The shared counter is configured but could not be reached.
+    CounterUnavailable,
+}
+
+impl WebhookBudgetRefusal {
+    /// `429` with `rate_limited` and `Retry-After`, or `503` while the counter is away (Node's
+    /// `throwRateLimited`).
+    fn into_response(self, rate_limited: &str) -> Response {
+        match self {
+            Self::RateLimited(retry_after) => json_error_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "message": rate_limited }),
+                retry_after,
+            ),
+            Self::CounterUnavailable => json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
+            ),
+        }
+    }
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -1810,7 +1870,24 @@ async fn check_may_advance(
     records
         .check_may_advance(run.id, linked, props)
         .await
-        .map_err(|refused| refusal_of(&refused))
+        .map_err(|refused| refusal_of(&refused))?;
+    // Whoever may run its runbook moves a run along (`RunbookRunAccess.assertMayAdvance`).
+    match records
+        .reaches_runbook(
+            principal.project_id,
+            run.runbook_id,
+            props,
+            &RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
+        )
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_ADVANCE_REFUSED_MESSAGE,
+        )),
+        Err(refused) => Err(refusal_of(&refused)),
+    }
 }
 
 async fn handle_operator_run_runbook(
@@ -1861,8 +1938,36 @@ async fn handle_operator_run_runbook(
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok());
 
-    if let Err(err) = state.load_runbook(runbook_id).await {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    let runbook = match state.load_runbook(runbook_id).await {
+        Ok(runbook) => runbook,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    // The runbooks the grant that lets them run reaches, by its labels and owned scope
+    // (`RunbookRunAccess.assertMayStart`). One that is not there, or another project's, is the
+    // engine's to refuse.
+    if let (Some(_), Some(records), Some(props)) = (
+        runbook.filter(|runbook| runbook.project_id == principal.project_id),
+        &state.linked_records,
+        &principal.props,
+    ) {
+        match records
+            .reaches_runbook(
+                principal.project_id,
+                runbook_id,
+                props,
+                &RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    RUNBOOK_RUN_REFUSED_MESSAGE,
+                )
+            }
+            Err(refused) => return refusal_of(&refused),
+        }
     }
     if let Some(ref store) = state.pg_store {
         if incident_id.is_some() || alert_id.is_some() || scheduled_maintenance_id.is_some() {
@@ -1924,7 +2029,7 @@ async fn handle_operator_run_runbook(
                 incident_id,
                 alert_id,
                 scheduled_maintenance_id,
-                triggered_by_user_id: Some(principal.user_id),
+                triggered_by_user_id: principal.person_id,
             },
             Utc::now(),
         )
@@ -2037,7 +2142,7 @@ async fn handle_manual_step_action(
             &step_id,
             action,
             None,
-            Some(principal.user_id),
+            principal.person_id,
             note,
             Utc::now(),
         )
@@ -2080,7 +2185,7 @@ async fn handle_cancel_execution(
     match state.engine.cancel_execution(
         execution_id,
         principal.project_id,
-        Some(principal.user_id),
+        principal.person_id,
         now,
     ) {
         Ok(exec) => {
@@ -2171,7 +2276,7 @@ async fn handle_webhook_post(
     let now = Utc::now();
 
     // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
-    if let Err(retry_after) = state
+    if let Err(refusal) = state
         .consume_webhook_budget(
             &format!("ip:{}", client.key()),
             state.security.webhook_ip_per_minute,
@@ -2179,10 +2284,8 @@ async fn handle_webhook_post(
         )
         .await
     {
-        return json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "message": "Too many calls to runbook webhooks from your network. Try again in a minute." }),
-            retry_after,
+        return refusal.into_response(
+            "Too many calls to runbook webhooks from your network. Try again in a minute.",
         );
     }
 
@@ -2240,7 +2343,7 @@ async fn handle_webhook_post(
     }
 
     // Step 6: Per-runbook rate-limit.
-    if let Err(retry_after) = state
+    if let Err(refusal) = state
         .consume_webhook_budget(
             &format!("rb:{}", runbook.id),
             state.security.webhook_runbook_per_minute,
@@ -2248,10 +2351,8 @@ async fn handle_webhook_post(
         )
         .await
     {
-        return json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "message": "This runbook's webhook rate limit was exceeded. Try again in a minute." }),
-            retry_after,
+        return refusal.into_response(
+            "This runbook's webhook rate limit was exceeded. Try again in a minute.",
         );
     }
 
@@ -2470,23 +2571,22 @@ fn record_legacy_agent_if_needed(
     }
 }
 
-/// What a caller locked out for its wrong keys is told (Node's
-/// `WRONG_AGENT_KEYS_MESSAGE`, WrongComponentKeyLimit.ts).
-const WRONG_AGENT_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this Runner, so its requests for this Runner are refused for now. Wait for the time in the Retry-After header, then send the key the Runner has in OneUptime.";
-
-fn wrong_agent_keys_refusal(retry_after_secs: u64) -> Response {
+/// A caller refused for the different wrong keys it sent for one Runner: 429, when it may try
+/// again in `Retry-After`, and what to do (`WrongComponentKeyLimit.answerRefusal`).
+fn wrong_agent_keys_refusal(refusal: &WrongKeyRefusal) -> Response {
     json_error_with_retry_after(
         StatusCode::TOO_MANY_REQUESTS,
-        json!({ "message": WRONG_AGENT_KEYS_MESSAGE }),
-        retry_after_secs,
+        json!({ "message": ComponentKeyKind::Agent.refusal_message() }),
+        refusal.retry_after_seconds,
     )
 }
 
-/// Node's `RunnerAuthorization.isAuthorizedAgent`: the Runner's id and key,
-/// each refused with a 400 that says what was wrong, and a caller that sent
-/// too many wrong keys for one Runner refused before its key is looked at
-/// (`WrongComponentKeyLimit`). An id no Runner has lets nothing in, so it is
-/// never counted.
+/// Node's `RunnerAuthorization.isAuthorizedAgent`: the Runner's id and key, each refused with
+/// a 400 that says what was wrong. A caller may present only so many different wrong keys for
+/// one Runner (`WrongComponentKeyLimit`): after that, its requests for that Runner are refused
+/// until its window ends, whichever key they carry, before the key is looked up. A Runner that
+/// still holds the key it had before a reset sends that one key, so it is never refused for
+/// it, and an id no Runner has lets nothing in, so nothing is counted for it.
 async fn authenticate_runner(
     state: &RunbookServerState,
     client: &ClientAddress,
@@ -2510,23 +2610,26 @@ async fn authenticate_runner(
         ));
     };
 
-    let now = Utc::now();
-    let bucket = format!("runner:{}:{id}", client.key());
-    if let Some(retry_after) = state.check_key_locked(&bucket, now).await {
-        return Err(wrong_agent_keys_refusal(retry_after));
-    }
+    let wrong_keys = state.wrong_component_keys();
+    let check = wrong_keys
+        .check_before_lookup(ComponentKeyKind::Agent, &client.key(), &id.to_string())
+        .await
+        .map_err(|refusal| wrong_agent_keys_refusal(&refusal))?;
     let found = state.load_runner(id).await;
-    match found {
-        Some(runner) if timing_safe_equal(&key, &runner.key) => {
-            state.record_key_success(&bucket).await;
-            Ok(runner)
-        }
-        Some(_) => match state.record_key_failure(&bucket, now).await {
-            Some(retry_after) => Err(wrong_agent_keys_refusal(retry_after)),
-            None => Err(invalid_runner_credentials()),
-        },
-        None => Err(invalid_runner_credentials()),
+    let exists = found.is_some();
+    let runner = found.filter(|runner| timing_safe_equal(&key, &runner.key));
+    if let Some(refusal) = wrong_keys
+        .check_component_key(
+            &check,
+            Some(&key),
+            runner.is_some(),
+            || async move { exists },
+        )
+        .await
+    {
+        return Err(wrong_agent_keys_refusal(&refusal));
     }
+    runner.ok_or_else(invalid_runner_credentials)
 }
 
 fn invalid_runner_credentials() -> Response {
@@ -2730,12 +2833,16 @@ async fn job_heartbeat_response(
 }
 
 /// Takes the caller's result for a job it holds. Node answers every result
-/// `{ accepted }`: one for a job the caller does not hold is not taken.
+/// `{ accepted }`: one for a job the caller does not hold is not taken. The text is stored as
+/// Node's `RunnerJobService.submitResult` stores it: made storable, the secrets the job was handed
+/// and the key the result came with hidden, and an AI job's credentials masked - with the rules
+/// of the program a resource AI agent ran too, when `resource_agent_type` names the agent's type.
 async fn job_result_response(
     state: &RunbookServerState,
     job_id_str: &str,
     owner_id: Uuid,
     owner_key: &str,
+    resource_agent_type: Option<&str>,
     body: &Value,
 ) -> Response {
     let job_id = match parse_job_id(job_id_str) {
@@ -2749,7 +2856,8 @@ async fn job_result_response(
         match store.get_job(job_id).await {
             Ok(Some((job, assigned))) => {
                 if state.engine.get_job(job_id).is_none() {
-                    state.engine.upsert_job(job, assigned);
+                    // The row's origin and payload still say how its text is stored, below.
+                    state.engine.upsert_job(job.clone(), assigned);
                 }
                 let mut hidden: Vec<String> = state
                     .engine
@@ -2763,6 +2871,9 @@ async fn job_result_response(
                     .error_message
                     .as_deref()
                     .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+                let resource_command = resource_agent_type
+                    .and_then(|resource_type| ResourceCommand::of(resource_type, &job));
+                state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);
 
                 match store
                     .submit_job_result(job_id, owner_id, &result, now)
@@ -2829,6 +2940,24 @@ async fn job_result_response(
         }
     }
 
+    if let Some(job) = state.engine.get_job(job_id) {
+        // In Node's order: the secrets hidden first (the engine hides them again as it takes the
+        // result), then an AI job's credentials masked.
+        let hidden: Vec<String> = job
+            .resolved_secret_values
+            .iter()
+            .cloned()
+            .chain(std::iter::once(owner_key.to_string()))
+            .collect();
+        result.output = redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
+        result.error_message = result
+            .error_message
+            .as_deref()
+            .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+        let resource_command =
+            resource_agent_type.and_then(|resource_type| ResourceCommand::of(resource_type, &job));
+        state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);
+    }
     let accepted = state
         .engine
         .submit_job_result(job_id, owner_id, Some(owner_key), result, now)
@@ -3107,12 +3236,14 @@ async fn fail_claimed_job(
     message: String,
     now: DateTime<Utc>,
 ) {
-    let result = RunnerJobResult {
+    let mut result = RunnerJobResult {
         success: false,
         output: String::new(),
         exit_code: None,
         error_message: Some(message),
     };
+    // Stored as every AI job's text is, though the server wrote it (Node's submitResult).
+    state.redact_ai_job_result(job, None, &mut result);
     if let Some(ref store) = state.pg_store {
         match store
             .submit_job_result(job.job_id, owner_id, &result, now)
@@ -3603,7 +3734,7 @@ async fn handle_runner_job_result(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    job_result_response(&state, &job_id_str, runner.id, &runner.key, &body).await
+    job_result_response(&state, &job_id_str, runner.id, &runner.key, None, &body).await
 }
 
 async fn handle_runner_disconnect(
@@ -3925,6 +4056,154 @@ fn valid_k8s_ai_agent_cluster_name(body: &Value) -> Result<&str, Response> {
     Ok(cluster_name)
 }
 
+/// Whether a Runner is online now (`KubernetesClusterAiAccessService.isRunnerOnline`): it
+/// heartbeated within the alive window and has not signed off since.
+fn is_runner_online(
+    last_alive: Option<DateTime<Utc>>,
+    status: RunnerConnectionStatus,
+    now: DateTime<Utc>,
+) -> bool {
+    let heard_lately = last_alive.is_some_and(|at| {
+        now.signed_duration_since(at) < ChronoDuration::seconds(RUNNER_ALIVE_WINDOW_SECONDS)
+    });
+    heard_lately && status != RunnerConnectionStatus::Disconnected
+}
+
+/// Refuses a Kubernetes AI agent's registration while its cluster's previous in-cluster Runner -
+/// the kubernetes-agent chart's ai-runner, which this agent replaces - is online
+/// (`KubernetesAiAgentService.assertLegacyRunnerIsNotOnline`): during a helm upgrade the old pod
+/// stops within seconds of the new one starting, so the agent is only asked to wait, and an
+/// ingestion key alone never takes a cluster away from a Runner that is still working. A lookup
+/// that fails refuses too: the agent retries.
+async fn assert_legacy_runner_is_not_online(
+    store: &PgRunbookStore,
+    project_id: Uuid,
+    cluster_name: &str,
+) -> Result<(), Response> {
+    let runner = store
+        .find_kubernetes_agent_runner(project_id, cluster_name)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                project_id = %project_id,
+                cluster = %cluster_name,
+                error = %err,
+                "failed to look up the previous in-cluster Runner of a Kubernetes AI agent's cluster"
+            );
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to load Kubernetes AI agent registration.",
+            )
+        })?;
+    let Some(runner) = runner else {
+        return Ok(());
+    };
+    if !is_runner_online(runner.last_alive, runner.connection_status, Utc::now()) {
+        return Ok(());
+    }
+    tracing::info!(
+        project_id = %project_id,
+        cluster = %cluster_name,
+        runner_id = %runner.id,
+        "asked a Kubernetes AI agent to wait: its cluster's previous in-cluster Runner is still online"
+    );
+    Err(json_error_with_retry_after(
+        StatusCode::FORBIDDEN,
+        json!({
+            "message": format!(
+                "The previous in-cluster Runner of cluster \"{cluster_name}\" is still online. This is normal for a few seconds during a helm upgrade, and the agent retries on its own. If it lasts, remove the old ai-runner pod."
+            ),
+            "reason": "legacy_runner_online",
+            "retryAfterSeconds": LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS,
+        }),
+        LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS,
+    ))
+}
+
+/// Refuses a new agent row of `table` once the project holds [`MAX_AI_AGENTS_PER_PROJECT`] of
+/// them, or [`MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR`] were made in the last hour
+/// (`assertAgentMayBeCreated`): a 403 that says which, `agent_cap_reached`. At its cap, a
+/// project's resource AI agents not heard from in [`RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS`] make
+/// room first; removing them is best-effort.
+async fn assert_agent_may_be_created(
+    store: &PgRunbookStore,
+    table: AiAgentTable,
+    project_id: Uuid,
+    named: &str,
+) -> Result<(), Response> {
+    let failed = |err: PgRunbookStoreError| {
+        tracing::error!(
+            project_id = %project_id,
+            agent = %named,
+            error = %err,
+            "failed to count a project's AI agents before registering a new one"
+        );
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to save AI agent registration.",
+        )
+    };
+    let hour_ago = Utc::now() - ChronoDuration::hours(1);
+    let (mut total, mut last_hour) = store
+        .count_ai_agents(table, project_id, hour_ago)
+        .await
+        .map_err(failed)?;
+    if table == AiAgentTable::Resource && total >= MAX_AI_AGENTS_PER_PROJECT {
+        let silent_since = Utc::now() - ChronoDuration::days(RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS);
+        match store
+            .reclaim_resource_ai_agents_silent_since(project_id, silent_since)
+            .await
+        {
+            Ok(0) => {}
+            Ok(removed) => {
+                tracing::info!(
+                    project_id = %project_id,
+                    removed,
+                    "removed resource AI agents not heard from in {RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS} days, to make room for a new one"
+                );
+                (total, last_hour) = store
+                    .count_ai_agents(table, project_id, hour_ago)
+                    .await
+                    .map_err(failed)?;
+            }
+            Err(err) => tracing::error!(
+                project_id = %project_id,
+                error = %err,
+                "could not remove the long-offline resource AI agents of a project"
+            ),
+        }
+    }
+    let (kind, room) = match table {
+        AiAgentTable::Kubernetes => (
+            "Kubernetes AI agents",
+            "Delete the clusters you no longer use under Kubernetes; the agent then connects on its next retry.".to_string(),
+        ),
+        AiAgentTable::Resource => (
+            "resource AI agents",
+            format!("An agent not heard from in {RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS} days makes room for a new one; to make room now, delete the resources you no longer use in OneUptime. The agent connects on its next retry."),
+        ),
+    };
+    let refused = |message: String| {
+        tracing::warn!(project_id = %project_id, agent = %named, "refused to create an AI agent: {message}");
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "message": message, "reason": "agent_cap_reached" })),
+        )
+            .into_response()
+    };
+    if total >= MAX_AI_AGENTS_PER_PROJECT {
+        return Err(refused(format!(
+            "This project already has {total} {kind}, which is its limit ({MAX_AI_AGENTS_PER_PROJECT}). {room}"
+        )));
+    }
+    if last_hour >= MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR {
+        return Err(refused(format!(
+            "{last_hour} {kind} connected to this project in the last hour, which is its limit ({MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR}). The agent connects on a later retry."
+        )));
+    }
+    Ok(())
+}
+
 async fn handle_k8s_ai_register(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
@@ -3956,6 +4235,14 @@ async fn handle_k8s_ai_register(
         .filter(|version| !version.is_empty())
         .map(ToOwned::to_owned);
     let now = Utc::now();
+
+    if let Some(ref store) = state.pg_store {
+        if let Err(refusal) =
+            assert_legacy_runner_is_not_online(store, project_id, cluster_name).await
+        {
+            return refusal;
+        }
+    }
 
     // PostgreSQL-first read so restarts/other replicas always observe authoritative liveness (#14471).
     let mut existing = if let Some(ref store) = state.pg_store {
@@ -4043,6 +4330,14 @@ async fn handle_k8s_ai_register(
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_id);
     }
 
+    if let Some(ref store) = state.pg_store {
+        let named = format!("cluster \"{cluster_name}\"");
+        if let Err(refusal) =
+            assert_agent_may_be_created(store, AiAgentTable::Kubernetes, project_id, &named).await
+        {
+            return refusal;
+        }
+    }
     let agent_id = Uuid::new_v4();
     let agent_key = generate_webhook_secret_key();
     let created = RegisteredKubernetesAiAgent {
@@ -4266,7 +4561,7 @@ async fn handle_k8s_ai_job_result(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_result_response(&state, &job_id_str, agent.id, &agent_key, &body).await
+    job_result_response(&state, &job_id_str, agent.id, &agent_key, None, &body).await
 }
 
 async fn handle_k8s_ai_disconnect(
@@ -4613,6 +4908,14 @@ async fn register_resource_ai_agent_inner(
         return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
     }
 
+    if let Some(ref store) = state.pg_store {
+        let named = format!("{resource_type} \"{resource_identifier}\"");
+        if let Err(refusal) =
+            assert_agent_may_be_created(store, AiAgentTable::Resource, project_id, &named).await
+        {
+            return refusal;
+        }
+    }
     let agent_id = Uuid::new_v4();
     let agent_key = generate_webhook_secret_key();
     let created = RegisteredResourceAiAgent {
@@ -4878,7 +5181,17 @@ async fn handle_resource_ai_job_result(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_result_response(&state, &job_id_str, agent.id, &agent_key, &body).await
+    // The program it ran is read with its own rules too, whatever the agent did (Node's
+    // getResourceCommandOf).
+    job_result_response(
+        &state,
+        &job_id_str,
+        agent.id,
+        &agent_key,
+        Some(&agent.resource_type),
+        &body,
+    )
+    .await
 }
 
 async fn handle_resource_ai_disconnect(

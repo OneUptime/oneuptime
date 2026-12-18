@@ -150,10 +150,8 @@ describe("the Profiler's AI section", () => {
 
     expect(find!.title).toBe("Find slow code");
     expect(find!.description).toContain("Changes no code.");
-    // The server's scan does not look for slow code yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look through profiles for slow code yet.",
-    );
+    // The server's scan looks for slow code once an hour.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.title).toBe("Fix slow code with pull requests");
     expect(fix!.description).toContain("pull request");
@@ -496,10 +494,8 @@ describe("Traces' AI section", () => {
     expect(find!.title).toBe("Find slow and failing operations");
     expect(find!.description).toContain("missing tracing");
     expect(find!.description).toContain("Changes no code.");
-    // The server's scan does not look through traces yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look through traces for slow and failing operations or missing tracing yet.",
-    );
+    // The server's scan looks through traces once an hour.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticTraceRemediation");
     expect(fix!.title).toBe(
@@ -689,10 +685,8 @@ describe("Exceptions' AI section", () => {
     expect(find!.title).toBe("Find new and rising exceptions");
     expect(find!.description).toContain("no stack trace");
     expect(find!.description).toContain("Changes no code.");
-    // New and rising exceptions are looked for; missing stack traces not yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not look for exceptions with no stack trace yet.",
-    );
+    // New and rising exceptions and missing stack traces are all looked for.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticExceptionRemediation");
     expect(fix!.title).toBe("Fix new and rising exceptions with pull requests");
@@ -977,10 +971,8 @@ describe("Logs' AI section", () => {
     expect(find!.description).toContain("unlogged failures");
     expect(find!.description).toContain("noisy lines");
     expect(find!.description).toContain("Changes no code.");
-    // The server's scan does not look through logs yet (#14466).
-    expect(find!.note).toBe(
-      "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
-    );
+    // The server's scan checks the logs once an hour.
+    expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticLogRemediation");
     expect(fix!.title).toBe(

@@ -2179,6 +2179,12 @@ async fn flush_wal_dead_letters_4xx_poison_batches_compacts_per_segment_and_send
     let report = client.flush_wal_detailed(&wal).await?;
     assert_eq!(report.flushed_records, 3);
     assert_eq!(report.dead_lettered_records, 1);
+    // The record dead-lettered was received about when its segment was begun: before now.
+    let since = report
+        .dead_lettered_since
+        .ok_or("the dead-lettered record's segment time")?;
+    assert!(since <= std::time::SystemTime::now());
+    assert!(since.elapsed()? < std::time::Duration::from_secs(60));
     assert!(report.compacted_segments >= 2);
     assert_eq!(wal.total_bytes(), 0);
     assert_eq!(wal.dead_letter_count(), 1);
@@ -2349,5 +2355,110 @@ async fn live_mutable_metric_insert_version_dedup_tombstone_and_router_aggregate
         (sum_val - 40.0).abs() < 1e-6,
         "expected argMax v2 value 40.0 with inc_2 tombstoned, got {sum_val}"
     );
+    Ok(())
+}
+
+/// What the write-ahead log hands on, and what ClickHouse takes, is counted in the telemetry
+/// ingestion metrics as Node's fan-in writer and `AnalyticsDatabaseService` counted it: each
+/// batch's rows and bytes, its flush by outcome (one that failed for a while is retried at the
+/// next flush), the rows ClickHouse refused for too many partitions and took again one by one,
+/// and the rows and bytes it took, by table. The counters are this process's, and nextest runs
+/// each test in a process of its own.
+#[tokio::test]
+async fn the_write_ahead_log_counts_its_batches_and_clickhouse_counts_the_rows_it_took(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_runtime::app_metrics::telemetry_ingest::{
+        FANIN_BATCH_BYTES, FANIN_BATCH_ROWS, FANIN_FLUSH_COUNT, FANIN_RETRY_COUNT,
+        FANIN_TOO_MANY_PARTITIONS_ROWS, PERSISTED_BYTES, PERSISTED_ROWS,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let away = Arc::new(AtomicBool::new(true));
+    let still_away = Arc::clone(&away);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let Ok(Some(req)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let (status, body) = if req.body_text.contains("BACKFILL_PARTITIONS")
+                && req.request_line.contains("async_insert=1")
+            {
+                (
+                    "500 Internal Server Error",
+                    "Code: 252. DB::Exception: Too many partitions for single insert block (more than 100) (TOO_MANY_PARTS)",
+                )
+            } else if req.body_text.contains("AWAY") && still_away.load(Ordering::SeqCst) {
+                (
+                    "503 Service Unavailable",
+                    "ClickHouse temporarily overloaded",
+                )
+            } else {
+                ("200 OK", "")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = tempdir()?;
+    let mut wal_cfg = WalConfig::new(dir.path().join("wal"));
+    wal_cfg.max_segment_bytes = 64;
+    let wal = LocalDiskWal::open(wal_cfg)?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+    let logs = b"{\"line\":1}\n{\"line\":2}\n".to_vec();
+    let backfill = b"{\"kind\":\"BACKFILL_PARTITIONS\"}\n".to_vec();
+    let spans = b"{\"span\":\"AWAY\"}\n".to_vec();
+    for (table, payload) in [
+        ("LogItemV3", logs.clone()),
+        ("MetricItemV3", backfill.clone()),
+        ("SpanItemV3", spans.clone()),
+    ] {
+        wal.append_sync(&WalRecord {
+            table: table.into(),
+            payload,
+        })?;
+    }
+    // ClickHouse is away for the spans: written again at the next flush.
+    let _ = client.flush_wal_detailed(&wal).await;
+    away.store(false, Ordering::SeqCst);
+    client.flush_wal_detailed(&wal).await?;
+    server.abort();
+
+    let table = |name: &'static str| [("db.collection.name", name)];
+    let flushed = |name: &'static str, outcome: &'static str| {
+        FANIN_FLUSH_COUNT.sum_of(&[("db.collection.name", name), ("outcome", outcome)])
+    };
+    assert_eq!(flushed("LogItemV3", "success"), 1.0);
+    assert_eq!(flushed("MetricItemV3", "success"), 1.0);
+    assert_eq!(flushed("SpanItemV3", "failure"), 1.0);
+    assert_eq!(flushed("SpanItemV3", "success"), 1.0);
+    assert_eq!(FANIN_RETRY_COUNT.sum_of(&table("SpanItemV3")), 1.0);
+    assert_eq!(FANIN_RETRY_COUNT.sum_of(&table("LogItemV3")), 0.0);
+    assert_eq!(FANIN_BATCH_ROWS.sum_of(&table("LogItemV3")), 2.0);
+    assert_eq!(
+        FANIN_BATCH_BYTES.sum_of(&table("LogItemV3")),
+        logs.len() as f64
+    );
+    // The spans' batch, handed on twice.
+    assert_eq!(FANIN_BATCH_ROWS.count_of(&table("SpanItemV3")), 2);
+    // Refused for too many partitions, and taken again one by one.
+    assert_eq!(
+        FANIN_TOO_MANY_PARTITIONS_ROWS.sum_of(&table("MetricItemV3")),
+        1.0
+    );
+    // What ClickHouse took: each table once.
+    assert_eq!(PERSISTED_ROWS.sum_of(&table("LogItemV3")), 2.0);
+    assert_eq!(
+        PERSISTED_BYTES.sum_of(&table("LogItemV3")),
+        logs.len() as f64
+    );
+    assert_eq!(PERSISTED_ROWS.sum_of(&table("MetricItemV3")), 1.0);
+    assert_eq!(PERSISTED_ROWS.sum_of(&table("SpanItemV3")), 1.0);
     Ok(())
 }

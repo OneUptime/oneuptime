@@ -19,6 +19,9 @@ use ou_ingest::source_maps::{
     resolve_frames, symbolicate_stack_trace, validate_source_map_content, MinifiedStackFrame,
     SourceMapBundle, SourceMapIndex, SourceMapState, StoredSourceMapMeta,
 };
+use ou_telemetry::pipelines::{
+    InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
@@ -1914,5 +1917,255 @@ async fn source_map_uploads_are_held_to_the_source_map_settings() -> TestResult 
     let (status, _, body) = send(&app, upload(&[("c.js.map", map)])?).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(refusal(&body)?.contains("past the limit of 2 per release"));
+    Ok(())
+}
+
+/// A source map upload is read only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication.readUpload`): with no key, a key nobody holds or a key
+/// switched off, the upload - larger than the route takes - is refused in the guard's words
+/// unread; with the project's key the route reads it, and refuses it as too large.
+#[tokio::test]
+async fn a_source_map_upload_is_read_only_once_its_key_is_accepted() -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-open", "proj-1", "open-key"));
+    let mut off = TelemetryKeyPolicy::server("k-off", "proj-1", "off-key");
+    off.enabled = false;
+    keys.upsert_key(off);
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let app = source_maps::router(SourceMapState::new(keys, blob));
+    let oversized = bytes::Bytes::from(vec![b'x'; 65 * 1024 * 1024]);
+    for path in ["/source-maps/v1/upload", "/telemetry/source-maps/v1/upload"] {
+        for (key, status, message) in [
+            (
+                None,
+                StatusCode::UNAUTHORIZED,
+                Some(ou_telemetry::auth::MISSING_INGESTION_TOKEN_MESSAGE),
+            ),
+            (
+                Some("nobody-holds-this-key"),
+                StatusCode::UNAUTHORIZED,
+                Some(ou_telemetry::auth::INVALID_INGESTION_TOKEN_MESSAGE),
+            ),
+            (
+                Some("off-key"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE),
+            ),
+            (Some("open-key"), StatusCode::PAYLOAD_TOO_LARGE, None),
+        ] {
+            let mut req = Request::builder().method(Method::POST).uri(path);
+            if let Some(key) = key {
+                req = req.header("authorization", format!("Bearer {key}"));
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(oversized.clone()))?)
+                .await?;
+            let got = resp.status();
+            let body = resp.into_body().collect().await?.to_bytes();
+            assert_eq!(
+                got,
+                status,
+                "{path} {key:?}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            if let Some(message) = message {
+                let answer: Value = serde_json::from_slice(&body)?;
+                assert_eq!(answer["message"], message, "{path} {key:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule of the project's log scrub rules, as a person saves it.
+fn log_scrub_rule(
+    id: &str,
+    pattern_type: ScrubPatternType,
+    service_id: Option<&str>,
+    attribute_keys: &[&str],
+) -> ScrubRule {
+    ScrubRule {
+        id: id.to_string(),
+        name: id.to_string(),
+        pattern_type,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: service_id.map(str::to_string),
+        attribute_keys: attribute_keys.iter().map(|key| key.to_string()).collect(),
+        sort_order: 0,
+    }
+}
+
+/// A recording is kept only as the project's log scrub rules leave it (Node's
+/// `SessionReplayScrubService`): a text node's email address, a password field's value and what
+/// is typed into it - whose key names a secret - and a session tag under a key the rules hide are
+/// hidden before anything is written, in the chunk row, in the copy offloaded to the blob store and
+/// in the session's header; the tree's plumbing (a class list, a `data:` URI) is never read, and a
+/// rule for another service reads nothing of it. A chunk the rules cannot read whole - past the
+/// walk's node ceiling, or no event array at all - is dropped, and rules that cannot be read keep
+/// every chunk unwritten with a 503 the recorder sends again on.
+#[tokio::test]
+async fn a_recording_is_kept_only_as_the_projects_scrub_rules_leave_it() -> TestResult {
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob.clone(), buffer.clone(), true);
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-s", "proj-s", "replay-s"));
+    let rules = Arc::new(InMemoryScrubRuleStore::new());
+    rules.set_log_rules(
+        "proj-s",
+        vec![
+            log_scrub_rule("email", ScrubPatternType::Email, None, &[]),
+            log_scrub_rule("secret-keys", ScrubPatternType::SensitiveKeys, None, &[]),
+            log_scrub_rule("named", ScrubPatternType::NamedKeys, None, &["plan"]),
+            // Another service's, hiding every word: a replay is none of it.
+            ScrubRule {
+                custom_regex: Some(r"\w+".to_string()),
+                ..log_scrub_rule("other", ScrubPatternType::Custom, Some("svc-other"), &[])
+            },
+        ],
+    );
+    let (state, policies, _) = SessionReplayState::in_memory(keys, storage);
+    policies.put_project("proj-s", true);
+    let mut view = new_application_view();
+    view.insert("isSessionReplayEnabled".to_string(), json!(true));
+    policies.put_application(
+        "proj-s",
+        "app-s",
+        RumApplicationRow {
+            id: "app-s-id".to_string(),
+            updated_at_ms: Some(7),
+            view,
+        },
+    );
+    let state = SessionReplayState {
+        settings: Arc::new(SessionReplaySettings {
+            enabled_by_default: true,
+            ..SessionReplaySettings::default()
+        }),
+        ..state
+    }
+    .with_scrub_rules(rules.clone());
+    let app = session_replay::router(state);
+
+    let chunk = |index: u32, payload: &[u8], tags: Value| {
+        make_replay_frame(
+            json!({
+                "v": 1, "appIdentifier": "app-s", "sessionId": "sess-scrub", "tabId": "tab-1",
+                "chunkIndex": index, "payloadEncoding": "identity", "payloadBytes": payload.len(),
+                "consentState": "Granted", "hasFullSnapshot": index == 0,
+                "sessionStartUnixMs": 1777629600000i64, "eventCount": 1,
+                "meta": { "tags": tags }
+            }),
+            payload,
+        )
+    };
+    let post = |frame: Vec<u8>| -> Result<Request<Body>, axum::http::Error> {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/session-replay/v1/chunk")
+            .header("x-oneuptime-token", "replay-s")
+            .header("x-oneuptime-app-identifier", "app-s")
+            .body(Body::from(frame))
+    };
+
+    let recording = serde_json::to_vec(&json!([
+        {
+            "type": 2,
+            "timestamp": 1777629600000i64,
+            "data": { "node": { "id": 1, "type": 0, "childNodes": [
+                { "id": 2, "type": 3, "textContent": "Write to jane.doe@example.com today" },
+                { "id": 3, "type": 2, "tagName": "input",
+                  "attributes": { "name": "password", "value": "hunter2-correct-horse" } },
+                { "id": 4, "type": 2, "tagName": "span",
+                  "attributes": { "class": "owner-jane.doe@example.com", "title": "ask jane.doe@example.com" } },
+                { "id": 5, "type": 2, "tagName": "img",
+                  "attributes": { "src": "data:image/png;base64,amFuZS5kb2VAZXhhbXBsZS5jb20=" } }
+            ] } }
+        },
+        { "type": 3, "timestamp": 1777629601000i64,
+          "data": { "source": 5, "id": 3, "text": "typed-the-new-passphrase" } },
+        { "type": 5, "timestamp": 1777629602000i64,
+          "data": { "tag": "custom", "payload": { "plan": "Enterprise annual", "note": "from bob@example.org" } } }
+    ]))?;
+    let (status, _, body) = send(
+        &app,
+        post(chunk(
+            0,
+            &recording,
+            json!({ "auth_token": "tok-123", "team": "billing" }),
+        ))?,
+    )
+    .await?;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let rows = buffer.rows_for_table("RumSessionChunkV1");
+    assert_eq!(rows.len(), 1);
+    let kept = rows[0]["payload"].as_str().ok_or("payload")?.to_string();
+    for hidden in [
+        "jane.doe@example.com today",
+        "ask jane.doe@example.com",
+        "hunter2-correct-horse",
+        "typed-the-new-passphrase",
+        "bob@example.org",
+    ] {
+        assert!(!kept.contains(hidden), "{hidden} was kept: {kept}");
+    }
+    let events: Value = serde_json::from_str(&kept)?;
+    let nodes = &events[0]["data"]["node"]["childNodes"];
+    assert_eq!(nodes[0]["textContent"], "Write to [REDACTED] today");
+    assert_eq!(nodes[1]["attributes"]["value"], "[REDACTED]");
+    assert_eq!(nodes[2]["attributes"]["title"], "ask [REDACTED]");
+    // The tree's plumbing is never read: a class list and a data: URI stay as they were.
+    assert_eq!(
+        nodes[2]["attributes"]["class"],
+        "owner-jane.doe@example.com"
+    );
+    assert_eq!(
+        nodes[3]["attributes"]["src"],
+        "data:image/png;base64,amFuZS5kb2VAZXhhbXBsZS5jb20="
+    );
+    assert_eq!(events[1]["data"]["text"], "[REDACTED]");
+    // A Named Attributes rule reads no value of a recording.
+    assert_eq!(events[2]["data"]["payload"]["plan"], "Enterprise annual");
+    assert_eq!(events[2]["data"]["payload"]["note"], "from [REDACTED]");
+
+    // The copy offloaded to the blob store is the one kept, never the payload as it came.
+    let offloaded = blob
+        .get(&session_replay_blob_key("proj-s", "sess-scrub", "tab-1", 0))
+        .await?;
+    assert_eq!(String::from_utf8(offloaded.to_vec())?, kept);
+
+    // The session's tags as the rules leave them.
+    let headers = buffer.rows_for_table("RumSessionV1");
+    let tags = &headers.last().ok_or("header")?["tags"];
+    assert_eq!(tags["auth_token"], "[REDACTED]");
+    assert_eq!(tags["team"], "billing");
+
+    // Past the walk's node ceiling: dropped, never stored partly read.
+    let huge = serde_json::to_vec(&vec![json!(0); 250_001])?;
+    let (status, _, _) = send(&app, post(chunk(1, &huge, json!({})))?).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    // No event array: nothing the rules can read, so nothing kept.
+    let (status, _, _) = send(&app, post(chunk(2, b"jane.doe@example.com", json!({})))?).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(buffer.rows_for_table("RumSessionChunkV1").len(), 1);
+
+    // Rules that cannot be read keep the chunk unwritten, and the recorder sends it again.
+    rules.set_unreadable("proj-s", true);
+    let (status, headers, _) = send(&app, post(chunk(3, &recording, json!({})))?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("30")
+    );
+    assert_eq!(buffer.rows_for_table("RumSessionChunkV1").len(), 1);
     Ok(())
 }

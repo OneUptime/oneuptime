@@ -22,7 +22,12 @@
  *                  the versions that fix it, the lines that pin it, and how to
  *                  check the fix. It rewrites an open issue while the release
  *                  still ships what it names, and closes it once a release no
- *                  longer does.
+ *                  longer does. Each issue gets a priority label (p0 for a
+ *                  critical or known exploited vulnerability, p1 for a high
+ *                  one) and, with --assignee, an owner: Vanta reads p0-p3 as
+ *                  a security issue's priority, and its tests fail while an
+ *                  open one has no priority or no owner. A priority or owner
+ *                  someone already gave an issue is left alone.
  *
  *   release-sboms  Which of a release's assets are the SBOMs those are.
  *
@@ -59,7 +64,7 @@
  *
  *   node Scripts/Security/ImageVulnerabilities.js gate --reports vulnerabilities --require-product-images
  *   node Scripts/Security/ImageVulnerabilities.js issues --reports vulnerabilities \
- *     --release 16.0.0 --published-at 2026-11-19T00:34:11Z [--dry-run]
+ *     --release 16.0.0 --published-at 2026-11-19T00:34:11Z [--assignee login] [--dry-run]
  *   node Scripts/Security/ImageVulnerabilities.js release-sboms --version 16.0.0 --assets assets.txt
  *
  * Plain CommonJS with no dependencies, and `gh` handed in, so
@@ -108,6 +113,40 @@ const GATE_LABEL = "vulnerability-gate";
 
 // Ties an issue to the thing to upgrade it is about, across nightly runs.
 const MARKER = "oneuptime-vulnerability-group";
+
+/*
+ * The priority labels Vanta reads as a security issue's priority, each with
+ * the colour and description it is created with when the repository lacks
+ * it. Its "Security issues assigned priorities" test fails while an open
+ * `security` issue has none of them, and each "Px security issues resolved"
+ * test holds the issues with that label to its deadline.
+ */
+const PRIORITY_LABELS = Object.freeze({
+  p0: {
+    color: "b60205",
+    description:
+      "Priority 0 (critical or known exploited). Vanta reads p0-p3 as a security issue's priority.",
+  },
+  p1: {
+    color: "d93f0b",
+    description:
+      "Priority 1 (high). Vanta reads p0-p3 as a security issue's priority.",
+  },
+  p2: {
+    color: "fbca04",
+    description:
+      "Priority 2 (medium). Vanta reads p0-p3 as a security issue's priority.",
+  },
+  p3: {
+    color: "0e8a16",
+    description:
+      "Priority 3 (low). Vanta reads p0-p3 as a security issue's priority.",
+  },
+});
+
+// A GitHub login: letters, digits and single hyphens, at most 39 characters.
+const GITHUB_LOGIN_PATTERN =
+  /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 
 /*
  * The images OneUptime ships to the people who run it, by the name
@@ -1739,37 +1778,96 @@ function listIssues(gh) {
       "--limit",
       "1000",
       "--json",
-      "number,title,body,state,stateReason,closedAt,url",
+      "number,title,body,state,stateReason,closedAt,url,labels,assignees",
     ]) || "[]",
   );
 }
 
-function ensureLabel(gh) {
-  const labels = JSON.parse(
-    gh(["label", "list", "--limit", "500", "--json", "name"]) || "[]",
-  );
-  const present = labels.some((label) => {
-    return String(label.name).toLowerCase() === ISSUE_LABEL;
+/*
+ * The priority label an issue about the group gets: p0 when a vulnerability
+ * in it is critical or known to be exploited, p1 when the worst is high, and
+ * p2 and p3 below that (only a known exploited one opens an issue there).
+ */
+function priorityOf(group) {
+  const counts = group.severityCounts || {};
+  if ((group.knownExploited || []).length > 0 || (counts.critical || 0) > 0) {
+    return "p0";
+  }
+  if ((counts.high || 0) > 0) {
+    return "p1";
+  }
+  if ((counts.medium || 0) > 0) {
+    return "p2";
+  }
+  return "p3";
+}
+
+function namesOf(entries) {
+  return (entries || []).map((entry) => {
+    return String(
+      (entry && (entry.name || entry.login)) || entry,
+    ).toLowerCase();
   });
-  if (!present) {
+}
+
+/*
+ * What an open issue still needs: its priority label when it has none of
+ * p0-p3, and the assignee when nobody is assigned. A priority or an owner
+ * someone gave it is theirs to change, so neither is replaced.
+ */
+function missingTriage(issue, group, assignee) {
+  const labels = namesOf(issue.labels);
+  const hasPriority = Object.keys(PRIORITY_LABELS).some((name) => {
+    return labels.includes(name);
+  });
+  return {
+    label: hasPriority ? null : priorityOf(group),
+    assignee:
+      assignee && namesOf(issue.assignees).length === 0 ? assignee : null,
+  };
+}
+
+/*
+ * Creates each of the labels named that the repository lacks: `security`,
+ * and the priority labels the issues are about to get. Returns the names it
+ * created.
+ */
+function ensureLabels(gh, names) {
+  const present = namesOf(
+    JSON.parse(
+      gh(["label", "list", "--limit", "500", "--json", "name"]) || "[]",
+    ),
+  );
+  const created = [];
+  for (const name of unique(names)) {
+    if (present.includes(name.toLowerCase())) {
+      continue;
+    }
+    const spec =
+      name === ISSUE_LABEL
+        ? { color: ISSUE_LABEL_COLOR, description: ISSUE_LABEL_DESCRIPTION }
+        : PRIORITY_LABELS[name];
     gh([
       "label",
       "create",
-      ISSUE_LABEL,
+      name,
       "--color",
-      ISSUE_LABEL_COLOR,
+      spec.color,
       "--description",
-      ISSUE_LABEL_DESCRIPTION,
+      spec.description,
     ]);
+    created.push(name);
   }
-  return !present;
+  return created;
 }
 
 /*
  * Opens, rewrites and closes the issues as planIssues says, for the given
  * groups, or for the groups of the failing and accepted findings that no
  * other issue tracks (issueFindings). `gh` is (args: string[]) => string,
- * its standard output. With dryRun it only reads.
+ * its standard output. With dryRun it only reads. Every issue it opens gets
+ * its priority label and the assignee, and an open one it finds without
+ * them gets them (missingTriage).
  */
 function syncIssues({
   groups,
@@ -1785,6 +1883,7 @@ function syncIssues({
   dryRun = false,
   maxNew = MAX_NEW_ISSUES,
   runUrl = "",
+  assignee = "",
 }) {
   const issues = listIssues(gh);
   const actions = planIssues({
@@ -1796,18 +1895,29 @@ function syncIssues({
       return closingCommitShipped(gh, { repository, release, issue });
     },
   });
+  for (const action of actions) {
+    if (action.type === "create") {
+      action.triage = {
+        label: priorityOf(action.group),
+        assignee: assignee || null,
+      };
+    } else if (action.type === "update") {
+      action.triage = missingTriage(action.issue, action.group, assignee);
+    }
+  }
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "vulnerability-issues-"),
   );
 
   try {
-    if (
-      !dryRun &&
-      actions.some((action) => {
-        return action.type === "create";
-      })
-    ) {
-      ensureLabel(gh);
+    const labelsNeeded = actions.flatMap((action) => {
+      if (action.type === "create") {
+        return [ISSUE_LABEL, action.triage.label];
+      }
+      return action.triage && action.triage.label ? [action.triage.label] : [];
+    });
+    if (!dryRun && labelsNeeded.length > 0) {
+      ensureLabels(gh, labelsNeeded);
     }
 
     actions.forEach((action, index) => {
@@ -1829,16 +1939,35 @@ function syncIssues({
             ? `${rendered.body}\n\nOpened again: #${action.previous.number} was closed, and OneUptime ${release} still ships these.`
             : rendered.body;
         action.title = rendered.title;
-
-        if (
+        const triage = action.triage || { label: null, assignee: null };
+        const triageArgs =
+          action.type === "create"
+            ? [
+                "--label",
+                triage.label,
+                ...(triage.assignee ? ["--assignee", triage.assignee] : []),
+              ]
+            : [
+                ...(triage.label ? ["--add-label", triage.label] : []),
+                ...(triage.assignee ? ["--add-assignee", triage.assignee] : []),
+              ];
+        const textUnchanged =
           action.type === "update" &&
           action.issue.title === rendered.title &&
-          String(action.issue.body || "").trim() === body.trim()
-        ) {
+          String(action.issue.body || "").trim() === body.trim();
+
+        if (textUnchanged && triageArgs.length === 0) {
           action.type = "unchanged";
           return;
         }
         if (dryRun) {
+          return;
+        }
+
+        if (textUnchanged) {
+          // Only its priority or owner is missing: leave the text be.
+          action.type = "triage";
+          gh(["issue", "edit", String(action.issue.number), ...triageArgs]);
           return;
         }
 
@@ -1856,6 +1985,7 @@ function syncIssues({
               ...ISSUE_LABELS.flatMap((label) => {
                 return ["--label", label];
               }),
+              ...triageArgs,
             ]) || "",
           ).trim();
         } else {
@@ -1867,6 +1997,7 @@ function syncIssues({
             rendered.title,
             "--body-file",
             bodyFile,
+            ...triageArgs,
           ]);
         }
       } else if (action.type === "close" && !dryRun) {
@@ -1920,6 +2051,8 @@ function renderSync(actions, { release, dryRun }) {
       issue = `not opened: ${action.reason}`;
     } else if (action.type === "unchanged") {
       issue = `#${action.issue.number}: unchanged`;
+    } else if (action.type === "triage") {
+      issue = `#${action.issue.number}: given its priority or owner`;
     } else {
       issue = `#${action.issue.number}: ${would("rewritten", "would be rewritten")}`;
     }
@@ -1949,6 +2082,7 @@ const VALUE_FLAGS = {
   "--assets": "assets",
   "--today": "today",
   "--max-new-issues": "maxNew",
+  "--assignee": "assignee",
 };
 
 const BOOLEAN_FLAGS = {
@@ -2002,6 +2136,12 @@ function parseArgs(argv) {
     if (!Number.isInteger(options.maxNew) || options.maxNew < 0) {
       throw new Error("--max-new-issues must be a whole number");
     }
+  }
+  if (
+    options.assignee !== undefined &&
+    !GITHUB_LOGIN_PATTERN.test(options.assignee)
+  ) {
+    throw new Error("--assignee must be a GitHub login");
   }
   return options;
 }
@@ -2102,6 +2242,7 @@ function main(
     dryRun: Boolean(options.dryRun),
     maxNew: options.maxNew === undefined ? MAX_NEW_ISSUES : options.maxNew,
     runUrl: options.runUrl || "",
+    assignee: options.assignee || "",
   });
   const summary = renderSync(actions, {
     release: options.release,
@@ -2121,6 +2262,7 @@ module.exports = {
   MARKER,
   MAX_EXCEPTION_DAYS,
   MAX_NEW_ISSUES,
+  PRIORITY_LABELS,
   PRODUCT_IMAGES,
   SOURCES,
   TEST_IMAGES,
@@ -2138,8 +2280,10 @@ module.exports = {
   issueFindings,
   main,
   markerOf,
+  missingTriage,
   parseArgs,
   planIssues,
+  priorityOf,
   readExceptions,
   readReports,
   releaseSboms,

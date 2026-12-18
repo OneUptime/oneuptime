@@ -529,6 +529,28 @@ pub const WORKER_JOB_DURATION_BUCKETS_IN_MS: &[f64] = &[
     300000.0, 600000.0,
 ];
 
+/// Bucket bounds of an ingestion request's, a flush's or a write's time, in ms
+/// (`INGEST_DURATION_BUCKETS_IN_MS`).
+pub const INGEST_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0,
+    60000.0,
+];
+/// Bucket bounds of an ingestion payload, in bytes, from a 256-byte ping to a 64 MiB batch
+/// (`INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES`).
+pub const INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES: &[f64] = &[
+    256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 1048576.0, 4194304.0, 16777216.0, 67108864.0,
+];
+/// Bucket bounds of the rows in a batch written to ClickHouse (`FANIN_BATCH_ROWS_BUCKETS`).
+pub const FANIN_BATCH_ROWS_BUCKETS: &[f64] = &[
+    1.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0, 100000.0,
+];
+
+/// Bucket bounds of a call to an AI model, in ms (`GEN_AI_DURATION_BUCKETS_IN_MS`).
+pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0,
+    120000.0, 300000.0,
+];
+
 const fn counter(
     name: &'static str,
     unit: &'static str,
@@ -796,8 +818,53 @@ pub mod worker {
         &QUEUE_SIZE,
     ];
 
-    /// Those this release does not record: the jobs queued.
-    pub static NOT_RECORDED: [&Metric; 1] = [&ENQUEUE_COUNT];
+    /// Those this release does not record: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
+
+    /// How adding a job to a queue went (`outcome` of `queue.enqueue.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Enqueued {
+        /// The job was added.
+        Enqueued,
+        /// A job of the same key was already waiting or running: none was added.
+        Deduplicated,
+        /// It could not be added.
+        Error,
+    }
+
+    impl Enqueued {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Enqueued => "enqueued",
+                Self::Deduplicated => "deduplicated",
+                Self::Error => "error",
+            }
+        }
+
+        /// How an insert that skips a job whose key is already active went: one row inserted
+        /// is a job added, none one deduplicated, and a failed insert an error.
+        pub fn of_insert<E>(inserted: &Result<u64, E>) -> Self {
+            match inserted {
+                Ok(0) => Self::Deduplicated,
+                Ok(_) => Self::Enqueued,
+                Err(_) => Self::Error,
+            }
+        }
+    }
+
+    /// Counts a job added to `queue`, by how that went (`recordQueueEnqueueMetric` in Node's
+    /// Queue.ts). A scheduled job's next run is not counted: Node's queue added those itself.
+    pub fn count_enqueue(queue: &str, outcome: Enqueued) {
+        ENQUEUE_COUNT.add(
+            1.0,
+            &[
+                ("messaging.system", SYSTEM),
+                ("messaging.destination.name", queue),
+                ("outcome", outcome.as_str()),
+            ],
+        );
+    }
 
     /// How many jobs a queue holds now, by the `state` of `queue.size`, as Node's
     /// `readQueueStats` counted a BullMQ queue's.
@@ -1164,6 +1231,604 @@ pub mod health {
             _ => "trace",
         };
         LOG_COUNT.add(1.0, &[("severity", severity)]);
+    }
+}
+
+/// The telemetry OneUptime takes in for its projects, as AppMetrics.ts defines it.
+/// `telemetry.signal` is the kind, such as `logs` or `traces`, and `telemetry.surface` how it
+/// came: an OTLP route, a compatible endpoint, an upload, gRPC or MQTT.
+pub mod telemetry_ingest {
+    use super::{
+        counter, gauge, histogram, up_down_counter, Metric, FANIN_BATCH_ROWS_BUCKETS,
+        INGEST_DURATION_BUCKETS_IN_MS, INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+    };
+
+    const SIGNAL_SURFACE: &[&str] = &["telemetry.signal", "telemetry.surface"];
+    const SIGNAL: &[&str] = &["telemetry.signal"];
+    const TABLE: &[&str] = &["db.collection.name"];
+    const TABLE_OUTCOME: &[&str] = &["db.collection.name", "outcome"];
+
+    pub static REQUEST_COUNT: Metric = counter(
+        "telemetry.ingest.request.count",
+        "1",
+        &[
+            "telemetry.signal",
+            "telemetry.surface",
+            "outcome",
+            "drop.reason",
+        ],
+        "Number of telemetry ingestion requests received, partitioned by signal, surface and outcome.",
+    );
+    pub static REQUEST_DURATION: Metric = histogram(
+        "telemetry.ingest.request.duration",
+        "ms",
+        &["telemetry.signal", "telemetry.surface", "outcome"],
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of telemetry ingestion request handling.",
+    );
+    pub static REQUEST_PAYLOAD_SIZE: Metric = histogram(
+        "telemetry.ingest.request.payload.size",
+        "By",
+        SIGNAL_SURFACE,
+        INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        "Size of telemetry ingestion request payloads as received, before decompression.",
+    );
+    pub static BYTES: Metric = counter(
+        "telemetry.ingest.bytes",
+        "By",
+        SIGNAL_SURFACE,
+        "Total bytes of telemetry payloads received at ingestion endpoints, before decompression, partitioned by signal and surface.",
+    );
+    pub static DECODED_BYTES: Metric = counter(
+        "telemetry.ingest.decoded.bytes",
+        "By",
+        SIGNAL,
+        "Total decompressed/decoded telemetry payload bytes processed by ingestion workers, partitioned by signal.",
+    );
+    pub static DECODED_SIZE: Metric = histogram(
+        "telemetry.ingest.decoded.size",
+        "By",
+        SIGNAL,
+        INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        "Distribution of decompressed/decoded telemetry payload sizes processed by ingestion workers, partitioned by signal.",
+    );
+    pub static RECORDS: Metric = counter(
+        "telemetry.ingest.records",
+        "1",
+        SIGNAL,
+        "Total number of telemetry records (logs, spans, metrics, profiles, exceptions, events, replay chunks) processed during ingestion, partitioned by signal.",
+    );
+    pub static PERSISTED_ROWS: Metric = counter(
+        "telemetry.ingest.persisted.rows",
+        "1",
+        TABLE,
+        "Total rows persisted to ClickHouse during telemetry ingestion, partitioned by table.",
+    );
+    pub static PERSISTED_BYTES: Metric = counter(
+        "telemetry.ingest.persisted.bytes",
+        "By",
+        TABLE,
+        "Total encoded bytes persisted to ClickHouse during telemetry ingestion, partitioned by table.",
+    );
+    pub static REJECTED_COUNT: Metric = counter(
+        "telemetry.ingest.rejected.count",
+        "1",
+        &["telemetry.signal", "telemetry.surface", "reason"],
+        "Number of telemetry ingestion requests or batches rejected, shed, or dropped before persistence, partitioned by signal, surface and reason.",
+    );
+    pub static DROPPED_COUNT: Metric = counter(
+        "oneuptime.telemetry.ingest.dropped.count",
+        "1",
+        &[
+            "telemetry.signal",
+            "oneuptime.drop_filter.action",
+            "oneuptime.project.id",
+            "oneuptime.drop_filter.id",
+        ],
+        "Number of telemetry records discarded by a project's drop filters, partitioned by signal, action, project and filter.",
+    );
+    pub static MQTT_ACTIVE_CONNECTIONS: Metric = up_down_counter(
+        "oneuptime.telemetry.mqtt.active_connections",
+        "1",
+        &[],
+        "Number of active MQTT telemetry client connections on this pod.",
+    );
+    pub static FANIN_FLUSH_COUNT: Metric = counter(
+        "oneuptime.telemetry.fanin.flush.count",
+        "1",
+        TABLE_OUTCOME,
+        "Number of ClickHouse batch flushes executed by TelemetryFanInWriter, partitioned by table and outcome.",
+    );
+    pub static FANIN_FLUSH_DURATION: Metric = histogram(
+        "oneuptime.telemetry.fanin.flush.duration",
+        "ms",
+        TABLE_OUTCOME,
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of TelemetryFanInWriter batch flushes to ClickHouse or telemetry-writer, partitioned by table and outcome.",
+    );
+    pub static FANIN_BATCH_ROWS: Metric = histogram(
+        "oneuptime.telemetry.fanin.batch.rows",
+        "1",
+        TABLE,
+        FANIN_BATCH_ROWS_BUCKETS,
+        "Number of rows per TelemetryFanInWriter batch flush, partitioned by table.",
+    );
+    pub static FANIN_BATCH_BYTES: Metric = histogram(
+        "oneuptime.telemetry.fanin.batch.bytes",
+        "By",
+        TABLE,
+        INGEST_PAYLOAD_SIZE_BUCKETS_IN_BYTES,
+        "Estimated JSON byte size per TelemetryFanInWriter batch flush, partitioned by table.",
+    );
+    pub static FANIN_RETRY_COUNT: Metric = counter(
+        "oneuptime.telemetry.fanin.retry.count",
+        "1",
+        &["db.collection.name", "oneuptime.fanin.held"],
+        "Number of transient insert retries in TelemetryFanInWriter, partitioned by table.",
+    );
+    pub static FANIN_TOO_MANY_PARTITIONS_ROWS: Metric = counter(
+        "oneuptime.telemetry.fanin.too_many_partitions.rows",
+        "1",
+        TABLE,
+        "Rows of inserts ClickHouse refused for falling in too many partitions, inserted again synchronously by TelemetryFanInWriter, partitioned by table.",
+    );
+    pub static FANIN_BUFFERED_ROWS: Metric = gauge(
+        "oneuptime.telemetry.fanin.buffered_rows",
+        "1",
+        TABLE,
+        "Rows currently buffered in TelemetryFanInWriter waiting for batch flush, partitioned by table.",
+    );
+    pub static FANIN_PENDING_BYTES: Metric = gauge(
+        "oneuptime.telemetry.fanin.pending_bytes",
+        "By",
+        &[],
+        "Total estimated bytes currently buffered or in flight in TelemetryFanInWriter.",
+    );
+    pub static FANIN_ACTIVE_INSERTS: Metric = gauge(
+        "oneuptime.telemetry.fanin.active_inserts",
+        "1",
+        &[],
+        "Number of ClickHouse batch inserts currently in flight in TelemetryFanInWriter.",
+    );
+    pub static FANIN_CAPACITY_WAITERS: Metric = gauge(
+        "oneuptime.telemetry.fanin.capacity_waiters",
+        "1",
+        &[],
+        "Number of TelemetryFanInWriter submissions currently blocked waiting for buffer capacity.",
+    );
+    pub static WRITER_REQUEST_COUNT: Metric = counter(
+        "oneuptime.telemetry.writer.request.count",
+        "1",
+        TABLE_OUTCOME,
+        "Number of internal telemetry-writer insert requests handled, partitioned by table and outcome.",
+    );
+    pub static WRITER_REQUEST_DURATION: Metric = histogram(
+        "oneuptime.telemetry.writer.request.duration",
+        "ms",
+        TABLE_OUTCOME,
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of internal telemetry-writer insert request handling, partitioned by table and outcome.",
+    );
+    pub static WRITER_SHED_COUNT: Metric = counter(
+        "oneuptime.telemetry.writer.shed.count",
+        "1",
+        &[],
+        "Number of insert requests shed with 429 by the telemetry-writer admission gate.",
+    );
+    pub static WRITER_FORWARD_BYTES: Metric = counter(
+        "oneuptime.telemetry.writer.forward.bytes",
+        "By",
+        &["db.collection.name", "encoding"],
+        "Total bytes forwarded from worker pods to the telemetry-writer tier, partitioned by table and encoding (raw or gzip).",
+    );
+    pub static WRITER_FORWARD_SPLITS_COUNT: Metric = counter(
+        "oneuptime.telemetry.writer.forward.splits.count",
+        "1",
+        TABLE,
+        "Number of oversized telemetry-writer batches split in half before forwarding, partitioned by table.",
+    );
+    pub static WRITER_INFLIGHT: Metric = gauge(
+        "oneuptime.telemetry.writer.inflight",
+        "1",
+        &[],
+        "Number of insert requests currently in flight on this telemetry-writer pod.",
+    );
+    pub static WRITER_INFLIGHT_BYTES: Metric = gauge(
+        "oneuptime.telemetry.writer.inflight_bytes",
+        "By",
+        &[],
+        "Estimated bytes currently in flight on this telemetry-writer pod.",
+    );
+    pub static BODY_STORE_OPERATION_COUNT: Metric = counter(
+        "oneuptime.telemetry.body_store.operation.count",
+        "1",
+        &["operation", "outcome"],
+        "Number of TelemetryBodyStore operations (store, read, delete), partitioned by operation and outcome.",
+    );
+    pub static BODY_STORE_OPERATION_DURATION: Metric = histogram(
+        "oneuptime.telemetry.body_store.operation.duration",
+        "ms",
+        &["operation"],
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Duration of TelemetryBodyStore operations (store, read, delete).",
+    );
+    pub static BODY_STORE_BYTES: Metric = counter(
+        "oneuptime.telemetry.body_store.bytes",
+        "By",
+        &["operation"],
+        "Total payload bytes stored in or read from TelemetryBodyStore, partitioned by operation (store, read). compress_in and compress_out are an uncompressed body's bytes before and after the queue zstd-codes it for the store.",
+    );
+    pub static DECODE_BUDGET_WAIT_DURATION: Metric = histogram(
+        "oneuptime.telemetry.decode_budget.wait.duration",
+        "ms",
+        &[],
+        INGEST_DURATION_BUCKETS_IN_MS,
+        "Time worker jobs waited for memory admission in TelemetryDecodeByteBudget.",
+    );
+    pub static DECODE_BUDGET_INFLIGHT_BYTES: Metric = gauge(
+        "oneuptime.telemetry.decode_budget.inflight_bytes",
+        "By",
+        &[],
+        "Bytes currently leased by active telemetry payload decodes on this worker.",
+    );
+    pub static DECODE_BUDGET_WAITING: Metric = gauge(
+        "oneuptime.telemetry.decode_budget.waiting",
+        "1",
+        &[],
+        "Number of telemetry decode jobs currently waiting for decode byte budget.",
+    );
+    pub static ADDRESS_VAULT_WRITE_COUNT: Metric = counter(
+        "oneuptime.security.address_vault.write.count",
+        "1",
+        &[
+            "oneuptime.telemetry.signal",
+            "oneuptime.security.address_vault.outcome",
+        ],
+        "Addresses an IP Address Hash scrub rule hid that ingest wrote to Security Events' address vault, partitioned by signal and outcome (written, failed, skipped).",
+    );
+    pub static USER_VAULT_WRITE_COUNT: Metric = counter(
+        "oneuptime.security.user_vault.write.count",
+        "1",
+        &[
+            "oneuptime.telemetry.signal",
+            "oneuptime.security.user_vault.outcome",
+        ],
+        "Users a Hash scrub rule hid that ingest wrote to Security Events' user vault, partitioned by signal and outcome (written, failed, skipped, refused).",
+    );
+
+    /// Every metric of the page's telemetry ingestion table, in its order.
+    pub static ALL: [&Metric; 37] = [
+        &REQUEST_COUNT,
+        &REQUEST_DURATION,
+        &REQUEST_PAYLOAD_SIZE,
+        &BYTES,
+        &DECODED_BYTES,
+        &DECODED_SIZE,
+        &RECORDS,
+        &PERSISTED_ROWS,
+        &PERSISTED_BYTES,
+        &REJECTED_COUNT,
+        &DROPPED_COUNT,
+        &MQTT_ACTIVE_CONNECTIONS,
+        &FANIN_FLUSH_COUNT,
+        &FANIN_FLUSH_DURATION,
+        &FANIN_BATCH_ROWS,
+        &FANIN_BATCH_BYTES,
+        &FANIN_RETRY_COUNT,
+        &FANIN_TOO_MANY_PARTITIONS_ROWS,
+        &FANIN_BUFFERED_ROWS,
+        &FANIN_PENDING_BYTES,
+        &FANIN_ACTIVE_INSERTS,
+        &FANIN_CAPACITY_WAITERS,
+        &WRITER_REQUEST_COUNT,
+        &WRITER_REQUEST_DURATION,
+        &WRITER_SHED_COUNT,
+        &WRITER_FORWARD_BYTES,
+        &WRITER_FORWARD_SPLITS_COUNT,
+        &WRITER_INFLIGHT,
+        &WRITER_INFLIGHT_BYTES,
+        &BODY_STORE_OPERATION_COUNT,
+        &BODY_STORE_OPERATION_DURATION,
+        &BODY_STORE_BYTES,
+        &DECODE_BUDGET_WAIT_DURATION,
+        &DECODE_BUDGET_INFLIGHT_BYTES,
+        &DECODE_BUDGET_WAITING,
+        &ADDRESS_VAULT_WRITE_COUNT,
+        &USER_VAULT_WRITE_COUNT,
+    ];
+
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
+
+    /// Those of what a Rust server does not have: Node's queue (it decodes each payload while it
+    /// answers its request, and keeps none waiting, Node's `TelemetryBodyStore` and
+    /// `TelemetryDecodeByteBudget`); a write held for room in the buffer (it refuses one when the
+    /// buffer is full); and Security Events' vaults (it keeps no address or user a scrub rule hid).
+    pub static NO_COUNTERPART: [&Metric; 9] = [
+        &BODY_STORE_OPERATION_COUNT,
+        &BODY_STORE_OPERATION_DURATION,
+        &BODY_STORE_BYTES,
+        &DECODE_BUDGET_WAIT_DURATION,
+        &DECODE_BUDGET_INFLIGHT_BYTES,
+        &DECODE_BUDGET_WAITING,
+        &FANIN_CAPACITY_WAITERS,
+        &ADDRESS_VAULT_WRITE_COUNT,
+        &USER_VAULT_WRITE_COUNT,
+    ];
+
+    /// The signal and surface a route's requests are counted under (Node's
+    /// `ingestMetricsMiddleware(signal, surface)`): `telemetry.signal`, such as `logs`, and
+    /// `telemetry.surface`, such as `fluent` or `otel-logs`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct IngestRoute {
+        /// `telemetry.signal`.
+        pub signal: &'static str,
+        /// `telemetry.surface`.
+        pub surface: &'static str,
+    }
+
+    impl IngestRoute {
+        /// The route of `signal`, arriving by `surface`.
+        pub const fn new(signal: &'static str, surface: &'static str) -> Self {
+            Self { signal, surface }
+        }
+    }
+
+    /// What an answer says of the request (`outcome`): `accepted` for 2xx, `rejected` for 4xx,
+    /// and `error` for anything else, a client that left before any answer among them: its
+    /// sender saw no success, and will send it again.
+    pub fn outcome_of(status_code: u16) -> &'static str {
+        match status_code {
+            200..=299 => "accepted",
+            400..=499 => "rejected",
+            _ => "error",
+        }
+    }
+
+    /// Records a payload as it was received, before its coding is undone (`emitPayloadBytes`):
+    /// its size, and the bytes taken in. An empty one records nothing.
+    pub fn record_payload(route: IngestRoute, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let attributes = [
+            ("telemetry.signal", route.signal),
+            ("telemetry.surface", route.surface),
+        ];
+        REQUEST_PAYLOAD_SIZE.record(bytes as f64, &attributes);
+        BYTES.add(bytes as f64, &attributes);
+    }
+
+    /// Records one request a route or a protocol took in
+    /// (`IngestRequestMetrics.recordProtocolIngest`): counted, and timed, by `outcome`, with
+    /// its payload as it was received.
+    pub fn record_request(route: IngestRoute, outcome: &str, duration_ms: f64, payload_bytes: u64) {
+        record_payload(route, payload_bytes);
+        record_answer(route, outcome, duration_ms, &[]);
+    }
+
+    /// Counts one request or batch refused, shed or dropped before it was stored
+    /// (`telemetry.ingest.rejected.count`), by its `signal` (`all` for a refusal of its key,
+    /// which every signal shares), the `surface` it came by and Node's `reason`.
+    pub fn count_rejected(signal: &str, surface: &str, reason: &str) {
+        REJECTED_COUNT.add(
+            1.0,
+            &[
+                ("telemetry.signal", signal),
+                ("telemetry.surface", surface),
+                ("reason", reason),
+            ],
+        );
+    }
+
+    /// Counts and times one request by `outcome`, with any `more` attributes it is counted
+    /// under (session replay's gate reason).
+    pub fn record_answer(
+        route: IngestRoute,
+        outcome: &str,
+        duration_ms: f64,
+        more: &[(&str, &str)],
+    ) {
+        let mut attributes = vec![
+            ("telemetry.signal", route.signal),
+            ("telemetry.surface", route.surface),
+            ("outcome", outcome),
+        ];
+        attributes.extend_from_slice(more);
+        REQUEST_COUNT.add(1.0, &attributes);
+        REQUEST_DURATION.record(duration_ms.max(0.0), &attributes);
+    }
+}
+
+/// Workflows, runbooks, the runner and AI, as AppMetrics.ts defines them: each run and step,
+/// each call to an AI model and the tokens it used, and each tool OneUptime AI and its MCP
+/// server ran.
+pub mod automation {
+    use super::{
+        counter, histogram, up_down_counter, Metric, GEN_AI_DURATION_BUCKETS_IN_MS,
+        HTTP_DURATION_BUCKETS_IN_MS, WORKER_JOB_DURATION_BUCKETS_IN_MS,
+    };
+
+    const RUN: &[&str] = &["outcome", "mode"];
+    const COMPONENT: &[&str] = &["workflow.component.id", "outcome"];
+    const STEP: &[&str] = &["runbook.step.type", "outcome"];
+    const RUNNER_JOB: &[&str] = &["job.kind", "job.subtype", "outcome"];
+    const GEN_AI: &[&str] = &[
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.operation.name",
+        "outcome",
+    ];
+    const AI_TOOL: &[&str] = &["ai.tool.name", "outcome"];
+    const MCP_TOOL: &[&str] = &["mcp.tool.name", "outcome"];
+
+    pub static WORKFLOW_RUN_COUNT: Metric = counter(
+        "oneuptime.workflow.run.count",
+        "1",
+        RUN,
+        "Number of workflow executions completed, partitioned by outcome and execution mode.",
+    );
+    pub static WORKFLOW_RUN_DURATION: Metric = histogram(
+        "oneuptime.workflow.run.duration",
+        "ms",
+        RUN,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of workflow executions.",
+    );
+    pub static WORKFLOW_COMPONENT_COUNT: Metric = counter(
+        "oneuptime.workflow.component.count",
+        "1",
+        COMPONENT,
+        "Number of workflow components executed, partitioned by component id and outcome.",
+    );
+    pub static WORKFLOW_COMPONENT_DURATION: Metric = histogram(
+        "oneuptime.workflow.component.duration",
+        "ms",
+        COMPONENT,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of individual workflow component executions.",
+    );
+    pub static RUNBOOK_EXECUTION_COUNT: Metric = counter(
+        "oneuptime.runbook.execution.count",
+        "1",
+        &["outcome"],
+        "Number of runbook executions processed, partitioned by outcome.",
+    );
+    pub static RUNBOOK_EXECUTION_DURATION: Metric = histogram(
+        "oneuptime.runbook.execution.duration",
+        "ms",
+        &["outcome"],
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of runbook execution passes.",
+    );
+    pub static RUNBOOK_STEP_COUNT: Metric = counter(
+        "oneuptime.runbook.step.count",
+        "1",
+        STEP,
+        "Number of runbook steps executed, partitioned by step type and outcome.",
+    );
+    pub static RUNBOOK_STEP_DURATION: Metric = histogram(
+        "oneuptime.runbook.step.duration",
+        "ms",
+        STEP,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of individual runbook step executions.",
+    );
+    pub static RUNNER_JOB_COUNT: Metric = counter(
+        "oneuptime.runner.job.count",
+        "1",
+        RUNNER_JOB,
+        "Number of jobs executed by the OneUptime Runner, partitioned by kind (runbook or code_fix), subtype, and outcome.",
+    );
+    pub static RUNNER_JOB_DURATION: Metric = histogram(
+        "oneuptime.runner.job.duration",
+        "ms",
+        RUNNER_JOB,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of jobs executed by the OneUptime Runner.",
+    );
+    pub static RUNNER_JOB_ACTIVE: Metric = up_down_counter(
+        "oneuptime.runner.job.active",
+        "1",
+        &["job.kind"],
+        "Number of jobs currently executing on this OneUptime Runner, partitioned by kind.",
+    );
+    pub static GEN_AI_OPERATION_COUNT: Metric = counter(
+        "gen_ai.client.operation.count",
+        "1",
+        GEN_AI,
+        "Number of LLM / GenAI client calls made by OneUptime, partitioned by provider, model, operation, and outcome.",
+    );
+    pub static GEN_AI_OPERATION_DURATION: Metric = histogram(
+        "gen_ai.client.operation.duration",
+        "ms",
+        GEN_AI,
+        GEN_AI_DURATION_BUCKETS_IN_MS,
+        "Duration of LLM / GenAI client calls made by OneUptime.",
+    );
+    pub static GEN_AI_TOKEN_USAGE: Metric = counter(
+        "gen_ai.client.token.usage",
+        "1",
+        &[
+            "gen_ai.provider.name",
+            "gen_ai.request.model",
+            "gen_ai.token.type",
+        ],
+        "Number of tokens consumed by OneUptime LLM calls, partitioned by provider, model, and token type (input, output, cache_read, cache_creation).",
+    );
+    pub static AI_TOOL_CALL_COUNT: Metric = counter(
+        "oneuptime.ai.tool.call.count",
+        "1",
+        AI_TOOL,
+        "Number of AI chat agent tool executions, partitioned by tool name and outcome.",
+    );
+    pub static AI_TOOL_CALL_DURATION: Metric = histogram(
+        "oneuptime.ai.tool.call.duration",
+        "ms",
+        AI_TOOL,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of AI chat agent tool executions.",
+    );
+    pub static MCP_TOOL_CALL_COUNT: Metric = counter(
+        "oneuptime.mcp.tool.call.count",
+        "1",
+        MCP_TOOL,
+        "Number of MCP tool calls handled, partitioned by tool name and outcome.",
+    );
+    pub static MCP_TOOL_CALL_DURATION: Metric = histogram(
+        "oneuptime.mcp.tool.call.duration",
+        "ms",
+        MCP_TOOL,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of MCP tool call executions.",
+    );
+
+    /// Every metric of the page's workflows, runbooks, runner and AI table, in its order.
+    pub static ALL: [&Metric; 18] = [
+        &WORKFLOW_RUN_COUNT,
+        &WORKFLOW_RUN_DURATION,
+        &WORKFLOW_COMPONENT_COUNT,
+        &WORKFLOW_COMPONENT_DURATION,
+        &RUNBOOK_EXECUTION_COUNT,
+        &RUNBOOK_EXECUTION_DURATION,
+        &RUNBOOK_STEP_COUNT,
+        &RUNBOOK_STEP_DURATION,
+        &RUNNER_JOB_COUNT,
+        &RUNNER_JOB_DURATION,
+        &RUNNER_JOB_ACTIVE,
+        &GEN_AI_OPERATION_COUNT,
+        &GEN_AI_OPERATION_DURATION,
+        &GEN_AI_TOKEN_USAGE,
+        &AI_TOOL_CALL_COUNT,
+        &AI_TOOL_CALL_DURATION,
+        &MCP_TOOL_CALL_COUNT,
+        &MCP_TOOL_CALL_DURATION,
+    ];
+
+    /// Those this release does not record: the jobs a runner ran, which a runner records itself.
+    pub static NOT_RECORDED: [&Metric; 3] =
+        [&RUNNER_JOB_COUNT, &RUNNER_JOB_DURATION, &RUNNER_JOB_ACTIVE];
+
+    /// The name a value is counted under, as Node cut it: at most 64 characters, `unknown` for
+    /// none.
+    pub fn bounded_name(name: &str) -> String {
+        let name = name.trim();
+        if name.is_empty() {
+            return "unknown".to_string();
+        }
+        name.chars().take(64).collect()
+    }
+
+    /// Counts and times a run or a call: `count` once and `duration` by `duration_ms`, under
+    /// `attributes`.
+    pub fn record(
+        count: &'static Metric,
+        duration: &'static Metric,
+        duration_ms: f64,
+        attributes: &[(&str, &str)],
+    ) {
+        count.add(1.0, attributes);
+        duration.record(duration_ms.max(0.0), attributes);
     }
 }
 
@@ -1770,6 +2435,8 @@ mod tests {
             .chain(worker::ALL.iter())
             .chain(cron::ALL.iter())
             .chain(health::ALL.iter())
+            .chain(telemetry_ingest::ALL.iter())
+            .chain(automation::ALL.iter())
             .chain(probe::ALL.iter())
             .map(|metric| metric.name)
             .collect();
@@ -1815,6 +2482,119 @@ mod tests {
                 "{language}"
             );
         }
+    }
+
+    #[test]
+    fn each_telemetry_ingestion_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Telemetry ingestion"),
+            defined_rows(&telemetry_ingest::ALL)
+        );
+        for metric in telemetry_ingest::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_telemetry_ingestion() {
+        for (language, note) in notes_before_each_table("| `telemetry.ingest.request.count`") {
+            for metric in telemetry_ingest::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = telemetry_ingest::NOT_RECORDED
+                    .iter()
+                    .chain(telemetry_ingest::NO_COUNTERPART.iter())
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_taken_in_is_counted_by_its_route_and_outcome_with_its_payload() {
+        let route = telemetry_ingest::IngestRoute::new("profiles", "pyroscope");
+        telemetry_ingest::record_request(route, "accepted", 12.0, 2048);
+        telemetry_ingest::record_request(route, "rejected", -3.0, 0);
+        let surface = [
+            ("telemetry.signal", "profiles"),
+            ("telemetry.surface", "pyroscope"),
+        ];
+        let outcome = |outcome: &'static str| {
+            [
+                ("telemetry.signal", "profiles"),
+                ("telemetry.surface", "pyroscope"),
+                ("outcome", outcome),
+            ]
+        };
+        assert_eq!(
+            telemetry_ingest::REQUEST_COUNT.sum_of(&outcome("accepted")),
+            1.0
+        );
+        assert_eq!(
+            telemetry_ingest::REQUEST_COUNT.sum_of(&outcome("rejected")),
+            1.0
+        );
+        assert_eq!(
+            telemetry_ingest::REQUEST_DURATION.count_of(&outcome("rejected")),
+            1
+        );
+        // A refusal with no payload measures none.
+        assert_eq!(telemetry_ingest::REQUEST_PAYLOAD_SIZE.count_of(&surface), 1);
+        assert_eq!(telemetry_ingest::BYTES.sum_of(&surface), 2048.0);
+        telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
+        telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
+        assert_eq!(telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.sum_of(&[]), 1.0);
+    }
+
+    #[test]
+    fn each_workflow_runbook_and_ai_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Workflows, runbooks, the runner and AI"),
+            defined_rows(&automation::ALL)
+        );
+        for metric in automation::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_workflows_and_ai() {
+        for (language, note) in notes_before_each_table("| `oneuptime.workflow.run.count`") {
+            for metric in automation::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = automation::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_a_call_and_a_name_are_counted_as_node_counted_them() {
+        automation::record(
+            &automation::MCP_TOOL_CALL_COUNT,
+            &automation::MCP_TOOL_CALL_DURATION,
+            -5.0,
+            &[("mcp.tool.name", "list_incidents"), ("outcome", "refused")],
+        );
+        let attributes = [("mcp.tool.name", "list_incidents"), ("outcome", "refused")];
+        assert_eq!(automation::MCP_TOOL_CALL_COUNT.sum_of(&attributes), 1.0);
+        assert_eq!(automation::MCP_TOOL_CALL_DURATION.count_of(&attributes), 1);
+        assert_eq!(automation::MCP_TOOL_CALL_DURATION.sum_of(&attributes), 0.0);
+        assert_eq!(automation::bounded_name("  "), "unknown");
+        assert_eq!(automation::bounded_name(&"x".repeat(80)).len(), 64);
+        assert_eq!(automation::bounded_name("http"), "http");
     }
 
     #[test]
@@ -1871,6 +2651,35 @@ mod tests {
                 "{severity}"
             );
         }
+    }
+
+    #[test]
+    fn a_job_queued_is_counted_by_how_its_insert_went() {
+        assert_eq!(
+            worker::Enqueued::of_insert::<()>(&Ok(1)),
+            worker::Enqueued::Enqueued
+        );
+        assert_eq!(
+            worker::Enqueued::of_insert::<()>(&Ok(0)),
+            worker::Enqueued::Deduplicated
+        );
+        assert_eq!(
+            worker::Enqueued::of_insert(&Err("away")),
+            worker::Enqueued::Error
+        );
+        worker::count_enqueue("Workflow", worker::Enqueued::Enqueued);
+        worker::count_enqueue("Workflow", worker::Enqueued::Deduplicated);
+        worker::count_enqueue("Workflow", worker::Enqueued::Enqueued);
+        let counted = |outcome: &str| {
+            worker::ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", "Workflow"),
+                ("outcome", outcome),
+            ])
+        };
+        assert_eq!(counted("enqueued"), 2.0);
+        assert_eq!(counted("deduplicated"), 1.0);
+        assert_eq!(counted("error"), 0.0);
     }
 
     #[test]

@@ -2,6 +2,11 @@
 //! Writer, Telemetry Ingestion Pipelines, Fail-Closed Scrubbing, LLM Pricing,
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
+pub mod apple_crash_match;
+pub mod apple_crash_register;
+pub mod apple_crash_report;
+pub mod apple_symbolication;
+pub mod apple_symbols;
 pub mod auth;
 pub mod auto_create_budget;
 pub mod batch_meter;
@@ -9,21 +14,31 @@ pub mod billable;
 pub mod billing_admission;
 pub mod budget_gate;
 pub mod cache_generations;
+pub mod cloud_connection_service;
+pub mod cloud_stream_summary;
 pub mod container_stats_percent_unit;
 pub mod correlation;
+pub mod database_servers;
 pub mod decompress;
 pub mod discovery;
 pub mod entity_registry;
 pub mod exception;
+pub mod exception_held;
+pub mod exception_merge;
+pub mod exception_split_heal;
 pub mod exception_store;
 pub mod host_readings;
 pub mod ingest_attribution;
+pub mod ingest_refusals;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
+pub mod key_refusals;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
+pub mod mobile_app_telemetry;
+pub mod oldest_key_map;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
@@ -32,12 +47,14 @@ pub mod pipelines;
 pub mod production;
 pub mod profile_frames;
 pub mod scrub_built_in_patterns;
+pub mod scrub_json_keys;
 pub mod scrub_rules;
 pub mod service_resolution;
 pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
+pub mod swift_demangle;
 pub mod team_label_budget;
 pub mod telemetry_config;
 pub mod ttl_cache;
@@ -46,6 +63,11 @@ pub mod valkey_gates;
 pub mod wal_writer;
 pub mod wall_clock;
 
+pub use apple_crash_report::{
+    find_apple_image, get_attributed_apple_thread, is_apple_app_frame, is_apple_system_binary,
+    parse_apple_crash_report, AppleBinaryImage, AppleCrashFrame, AppleCrashReport,
+    AppleCrashThread,
+};
 pub use auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,
     encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
@@ -74,8 +96,9 @@ pub use budget_gate::{
 pub use cache_generations::CacheGenerations;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
-    key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
+    key_for_database_endpoint, key_for_database_server_row, key_for_message_queue,
+    key_for_openstack_resource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
+    OpenStackTraceEntityKeys,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
@@ -85,15 +108,16 @@ pub use decompress::{
     SUPPORTED_CONTENT_ENCODINGS,
 };
 pub use exception::{
-    collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
-    extract_exception_from_log, extract_exception_from_log_with_stored,
-    extract_exceptions_from_span, extract_exceptions_with_fingerprints_from_span,
-    fold_separated_numbers_v3, fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3,
-    grouping_key_v4, grouping_text, grouping_text_v1, is_changed_only_where_folded,
-    keyed_fingerprint_of_text, keyed_fingerprint_v1, normalize_exception_text,
-    normalize_frame_function, normalize_frame_module, parse_stack_trace, resolve_group_fingerprint,
-    sha256_hex, AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis,
-    ExceptionGroupingKey, OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame,
+    collapse_long_digit_runs, compute_log_occurrence_fingerprints, compute_occurrence_fingerprints,
+    derive_project_fingerprint_key, extract_exception_from_log,
+    extract_exception_from_log_with_stored, extract_exceptions_from_span,
+    extract_exceptions_with_fingerprints_from_span, fold_separated_numbers_v3,
+    fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3, grouping_key_v4, grouping_text,
+    grouping_text_v1, is_changed_only_where_folded, keyed_fingerprint_of_text,
+    keyed_fingerprint_v1, normalize_exception_text, normalize_frame_function,
+    normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
+    AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis, ExceptionGroupingKey,
+    OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame,
 };
 pub use exception_store::{
     resolve_exception_items_in_pg, resolve_group_fingerprints_in_pg,
@@ -186,11 +210,9 @@ pub use special_logs::{
     ProxmoxBackupGuestResult, OPENSTACK_SCRUBBED_VALUE,
 };
 pub use stack_trace_parser::{
-    apple_grouping_parts, detect_mobile_app_fault, is_app_code, is_apple_app_frame,
-    looks_like_stack_trace, parse_apple_crash_report, parse_log_error_header,
+    detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
-    AppleBinaryImage, AppleCrashReport, AppleFrame, AppleThread, DetectedMobileFault,
-    MobileAppFaultKind,
+    DetectedMobileFault, MobileAppFaultKind,
 };
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use validation::{

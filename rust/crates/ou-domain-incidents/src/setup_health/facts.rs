@@ -1,10 +1,6 @@
 //! What Setup Health reads of a project to work its findings out
 //! (`SetupHealthService.readFacts`): each read as Node makes it, the reads Node lets fail
 //! (`attempt`) logged and left at what Node leaves them at, the others failing the answer.
-//!
-//! It also reads what would make an answer leave something out ([`Blockers`]): the monitors
-//! whose incidents and alerts Node would follow to whoever they page. The service refuses the
-//! answers they would change.
 
 use super::model::{
     parse_moment, BalanceFact, CertificateEndingReason, CollectorResourceFact, ConnectionFact,
@@ -21,6 +17,8 @@ use super::SetupHealthSettings;
 use crate::readiness::{self, PersonReadiness, ReadinessSummary, Status as ReadinessStatus};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{DomainError, IncidentsDomainState};
+use crate::who_is_told::context::ServerSettings;
+use crate::who_is_told::resolve::{read_chain_monitors, resolve_project, ProjectChains};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use ou_config::EnvSource;
@@ -102,22 +100,6 @@ const OBJECT_STORE_KINDS: [&str; 3] = [
 
 /// The cache key a failed certificate order is kept under (`CertificateOrderFailures`).
 const ORDER_FAILURE_KEY_PREFIX: &str = "CustomDomainCertificateOrderFailure-";
-
-/// What makes an answer leave something out, read beside the facts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Blockers {
-    /// The monitors Node works out whom their incidents and alerts page for.
-    pub chain_monitor_ids: HashSet<String>,
-}
-
-/// The facts, and what they leave out.
-#[derive(Debug, Clone)]
-pub struct ReadFacts {
-    /// The facts.
-    pub facts: Facts,
-    /// What they leave out.
-    pub blockers: Blockers,
-}
 
 fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
     move |error| DomainError::Internal(format!("Setup Health could not read {what}: {error}"))
@@ -207,7 +189,6 @@ fn js_slice(text: &str, max: usize) -> String {
 #[derive(Debug, Clone)]
 struct MonitorRow {
     fact: MonitorFact,
-    is_chain_monitor: bool,
 }
 
 /// The steps a Host, Kubernetes or Docker monitor watches (`getMonitorWatches`).
@@ -268,7 +249,6 @@ async fn read_monitors(pool: &PgPool, project: Uuid) -> Result<Vec<MonitorRow>, 
             let is_turned_off = flag(row, "disableActiveMonitoring").unwrap_or(false);
             let steps = json(row, "monitorSteps");
             MonitorRow {
-                is_chain_monitor: !is_turned_off && monitor_type.as_deref() != Some("Manual"),
                 fact: MonitorFact {
                     id: id(row, "id"),
                     name: text(row, "name").unwrap_or_default(),
@@ -356,6 +336,32 @@ async fn read_readiness(
     now: DateTime<Utc>,
 ) -> Result<ReadinessSummary, DomainError> {
     readiness::summary(state.oncall_store.as_ref(), &project.to_string(), None, now).await
+}
+
+/// The chains of the project's monitors that check something and are on
+/// (`WhoIsToldService.resolveProject`), with every responder's methods as Readiness read them.
+async fn read_chains(
+    pool: &PgPool,
+    state: &IncidentsDomainState,
+    settings: &SetupHealthSettings,
+    project: Uuid,
+    readiness: Option<&ReadinessSummary>,
+) -> Result<ProjectChains, DomainError> {
+    let monitors = read_chain_monitors(pool, project).await?;
+    let server = ServerSettings {
+        is_billing_enabled: settings.is_billing_enabled,
+        env: settings.env.clone(),
+        custom_channels_are_active: settings.custom_channels_are_active(),
+    };
+    resolve_project(
+        pool,
+        state,
+        &server,
+        project,
+        &monitors,
+        readiness.map(|summary| summary.people.as_slice()),
+    )
+    .await
 }
 
 /// The policies an enabled rule runs (`readPolicyIdsRunByRules`).
@@ -1068,12 +1074,13 @@ async fn read_server_email_row(
 /// Whether the server can send email (`readServerCanSendEmail`: `canServerSendBy` of
 /// `ServerSendingStatus.getStatuses()`): not while it is not set up or is failing. `None` on
 /// OneUptime Cloud, or when what the server remembers could not be read.
-async fn read_server_can_send_email(
+pub(crate) async fn read_server_can_send_email(
     pool: &PgPool,
-    settings: &SetupHealthSettings,
+    is_billing_enabled: bool,
+    env: &EnvSource,
     secret: &str,
 ) -> Option<bool> {
-    if settings.is_billing_enabled {
+    if is_billing_enabled {
         return None;
     }
     let row = match read_server_email_row(pool, secret).await {
@@ -1116,7 +1123,7 @@ async fn read_server_can_send_email(
             server_sending_health: health.clone(),
         }
     });
-    if ou_auth::server_sending::email_setup_problem(config.as_ref(), &settings.env).is_some() {
+    if ou_auth::server_sending::email_setup_problem(config.as_ref(), env).is_some() {
         return Some(false);
     }
     let entry = row
@@ -1155,7 +1162,7 @@ async fn read_server_can_send_email(
         // the saved settings', a failure the variables' settings met would say email works.
         return Some(false);
     };
-    let environment = read_email_environment(&settings.env);
+    let environment = read_email_environment(env);
     let current = current_email_fingerprint(
         row.as_ref().map(|(columns, _)| columns),
         &environment,
@@ -2034,13 +2041,13 @@ pub async fn read_dismissals(pool: &PgPool, project: Uuid) -> Result<Vec<Dismiss
 // Every fact
 // ============================================================================
 
-/// Every fact of the project (`readFacts`), and what they leave out.
+/// Every fact of the project (`readFacts`).
 pub async fn read_facts(
     pool: &PgPool,
     state: &IncidentsDomainState,
     settings: &SetupHealthSettings,
     project: Uuid,
-) -> Result<ReadFacts, DomainError> {
+) -> Result<Facts, DomainError> {
     let now = state.clock.now();
     let monitors = read_monitors(pool, project).await?;
     let policies = read_policies(pool, project).await?;
@@ -2050,11 +2057,12 @@ pub async fn read_facts(
         None,
     )
     .await;
-    let chain_monitor_ids: HashSet<String> = monitors
-        .iter()
-        .filter(|monitor| monitor.is_chain_monitor)
-        .map(|monitor| monitor.fact.id.clone())
-        .collect();
+    let chains = attempt(
+        "the monitors' chains",
+        read_chains(pool, state, settings, project, readiness.as_ref()),
+        ProjectChains::default(),
+    )
+    .await;
     let project_row = attempt("the project", read_project(pool, project), None).await;
     let active = read_active_products(pool, state, project, project_row.as_ref()).await;
     let is_active = |product: ProductKey| active.as_ref().is_some_and(|set| set.contains(&product));
@@ -2108,8 +2116,13 @@ pub async fn read_facts(
     )
     .await;
     let balance = balance_fact(settings, project_row.as_ref());
-    let server_can_send_email =
-        read_server_can_send_email(pool, settings, &state.encryption_secret).await;
+    let server_can_send_email = read_server_can_send_email(
+        pool,
+        settings.is_billing_enabled,
+        &settings.env,
+        &state.encryption_secret,
+    )
+    .await;
     let project_senders = attempt(
         "the project's own Twilio configs and mail servers",
         read_project_senders(pool, project),
@@ -2153,35 +2166,32 @@ pub async fn read_facts(
     )
     .await;
     let fleet = read_fleet(pool, project, settings, active.as_ref()).await;
-    Ok(ReadFacts {
-        facts: Facts {
-            project_id: project.to_string(),
-            now,
-            policies,
-            policy_ids_run_by_rules,
-            policy_ids_named_by_criteria: HashSet::new(),
-            uses_paid_messages: false,
-            responders: readiness
-                .as_ref()
-                .map(|summary| summary.people.iter().map(responder_fact).collect())
-                .unwrap_or_default(),
-            schedules,
-            balance,
-            server_can_send_email,
-            project_senders,
-            monitors: monitors.into_iter().map(|monitor| monitor.fact).collect(),
-            status_pages,
-            status_page_domains,
-            dashboard_domains,
-            form_domains,
-            owners,
-            workspaces,
-            broken_workspace_rules,
-            receives_telemetry,
-            ingestion_keys,
-            fleet: Some(fleet),
-        },
-        blockers: Blockers { chain_monitor_ids },
+    Ok(Facts {
+        project_id: project.to_string(),
+        now,
+        policies,
+        policy_ids_run_by_rules,
+        channels: chains.chains.first().map(|chain| chain.channels.clone()),
+        chains: chains.chains,
+        responders: readiness
+            .as_ref()
+            .map(|summary| summary.people.iter().map(responder_fact).collect())
+            .unwrap_or_default(),
+        schedules,
+        balance,
+        server_can_send_email,
+        project_senders,
+        monitors: monitors.into_iter().map(|monitor| monitor.fact).collect(),
+        status_pages,
+        status_page_domains,
+        dashboard_domains,
+        form_domains,
+        owners,
+        workspaces,
+        broken_workspace_rules,
+        receives_telemetry,
+        ingestion_keys,
+        fleet: Some(fleet),
     })
 }
 

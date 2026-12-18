@@ -4,6 +4,10 @@ import { SettingNoLongerReadDefinition } from "../../../packages/Common/Types/Co
 const QUEUES_ARE_IN_POSTGRES: string =
   "OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.";
 
+// Why each of OneUptime's services' Node.js heaps does nothing.
+const SERVICES_RUN_NO_NODE: string =
+  "OneUptime's services run no Node.js any more, so there is no heap to size.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -114,13 +118,8 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE",
-      why: "OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "DATABASE_QUERY_TIMEOUT_MS",
-      why: "OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).",
+      why: "OneUptime does not cut off a long query on its side: PostgreSQL's statement_timeout ends it (DATABASE_STATEMENT_TIMEOUT_MS, 30 s by default), or the one set on the database role behind a pooler (#15434).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -167,16 +166,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
       why: "OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MESSAGE_QUEUE_MIN_SPANS",
-      why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -232,16 +221,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP",
       why: "OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT",
-      why: "OneUptime does not limit the invitation emails one address receives yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT",
-      why: "OneUptime does not limit the invitation emails one address receives yet (#14689).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -678,5 +657,52 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       name: "REDIS_QUEUE_SENTINEL_PASSWORD",
       why: QUEUES_ARE_IN_POSTGRES,
       lastShippedIn: "18.7.0",
+    },
+    {
+      name: "APP_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["app.nodeMaxHeapMb", "ingest.nodeMaxHeapMb", "home.nodeMaxHeapMb"],
+    },
+    {
+      name: "WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["worker.nodeMaxHeapMb"],
+    },
+    {
+      name: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["criticalWorker.nodeMaxHeapMb"],
+    },
+    {
+      name: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["telemetryWriter.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["probes.*.nodeMaxHeapMb"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["globalRunner.nodeMaxHeapMb"],
+    },
+    {
+      name: "INGRESS_NODE_MAX_HEAP_MB",
+      why: SERVICES_RUN_NO_NODE,
+      lastShippedIn: "18.7.0",
+      helm: ["nginx.nodeMaxHeapMb"],
     },
   ];

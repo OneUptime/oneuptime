@@ -59,8 +59,8 @@ use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
 use crate::records::{
     criteria_of_steps, email_message_fingerprint, extract_email_thread_fingerprints,
-    is_auto_reply_email, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
-    RecordEvidence, RecordKind, RecordsError, Resolution, Resolving,
+    is_auto_reply_email, AutoResolveTemplates, DependencySuppression, MonitorRecordResources,
+    MonitorRecords, Opening, RecordEvidence, RecordKind, RecordsError, Resolution, Resolving,
     MAX_OPENED_FROM_EMAILS_PER_HOUR,
 };
 use crate::retry_hints::has_recovery_condition;
@@ -635,6 +635,8 @@ struct Judged<'a> {
     step_count: usize,
     /// Reporting probe name, when known.
     probe_name: Option<String>,
+    /// What the records the evaluation opens are about beyond their series, read once for all.
+    resources: MonitorRecordResources<'a>,
 }
 
 /// Applies checks from probes, webhooks, servers, emails, network devices,
@@ -2069,6 +2071,7 @@ impl PgMonitorEvaluator {
             step_number,
             step_count,
             probe_name,
+            resources: MonitorRecordResources::for_evaluation(Some(&monitor.steps)),
         };
         let mut record_fingerprints: HashMap<Uuid, String> = HashMap::new();
 
@@ -2360,6 +2363,7 @@ impl PgMonitorEvaluator {
                 criteria,
                 root_cause: &m.root_cause,
                 check: judged.check,
+                resources: &judged.resources,
             };
             let fp_opt =
                 (m.fingerprint != WHOLE_MONITOR_FINGERPRINT).then_some(m.fingerprint.as_str());
@@ -2624,6 +2628,7 @@ impl PgMonitorEvaluator {
                         criteria,
                         root_cause: &combined_cause,
                         check: judged.check,
+                        resources: &judged.resources,
                     };
                     let opened_inc = self
                         .records
@@ -2667,6 +2672,7 @@ impl PgMonitorEvaluator {
                     criteria,
                     root_cause: &combined_cause,
                     check: judged.check,
+                    resources: &judged.resources,
                 };
                 evaluation.incidents_opened = self
                     .records
@@ -2704,6 +2710,7 @@ impl PgMonitorEvaluator {
                     criteria,
                     root_cause: &met.root_cause,
                     check: judged.check,
+                    resources: &judged.resources,
                 };
                 evaluation.incidents_opened = self
                     .records
@@ -2786,6 +2793,7 @@ impl PgMonitorEvaluator {
             criteria,
             root_cause,
             check: judged.check,
+            resources: &judged.resources,
         };
 
         for kind in [RecordKind::Incident, RecordKind::Alert] {

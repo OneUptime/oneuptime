@@ -36,6 +36,18 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "support/scim.rs"]
+mod scim_service;
+
+/// The SCIM store over `pool`, writing teams and memberships through the hooks the app registers.
+fn scim_store(
+    pool: &PgPool,
+    is_billing_enabled: bool,
+) -> Result<PgScimStore, Box<dyn std::error::Error>> {
+    let service = scim_service::service(pool, is_billing_enabled, Arc::default())?;
+    Ok(PgScimStore::new(pool.clone(), service, is_billing_enabled))
+}
+
 fn make_license_provider(valid: bool) -> Result<Arc<LicenseProvider>, Box<dyn std::error::Error>> {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
         .map_err(|_| "pkcs8 failed")?;
@@ -214,7 +226,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         license: license.clone(),
         token_signing_key: signing_key.clone(),
         public_url: "https://oneuptime.test".to_string(),
-        store: Arc::new(PgScimStore::new(pool.clone(), false)),
+        store: Arc::new(scim_store(&pool, false)?),
     });
     assert!(format!("{state:?}").contains("PgScimApiState"));
 
@@ -957,6 +969,17 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::NOT_FOUND
     );
+    // A link already mailed to the reader's old address works no more once the identity provider
+    // gives them another (`StatusPagePrivateUserService`).
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUser"
+           SET "resetPasswordToken" = 'a-link-mailed-to-the-old-address',
+               "resetPasswordExpires" = now() + interval '1 hour'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_uid)?)
+    .execute(&pool)
+    .await?;
     assert_eq!(
         send(
             &id_app,
@@ -969,6 +992,13 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::OK
     );
+    let (address, reset_link): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT email, "resetPasswordToken" FROM "StatusPagePrivateUser" WHERE _id = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_uid)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((address.as_str(), reset_link), ("viewer2@sp.test", None));
     // PUT without userName and PATCH keeping active=true.
     assert_eq!(
         send(
@@ -1388,7 +1418,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         license: license.clone(),
         token_signing_key: signing_key.clone(),
         public_url: "https://oneuptime.test".to_string(),
-        store: Arc::new(PgScimStore::new(pool.clone(), true)),
+        store: Arc::new(scim_store(&pool, true)?),
     }));
     // Below-plan POST Users -> 402.
     assert_eq!(
@@ -1428,7 +1458,8 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::OK
     );
-    // Below-plan POST Group -> 402; PUT Group -> 402; PATCH Group rename -> 402; PATCH Group replace members [] -> 200!
+    // Below-plan POST Group -> 402; a PUT Group that leaves its member out takes them out and
+    // keeps the group's name (200); PATCH Group rename -> 402; PATCH Group replace members [] -> 200!
     assert_eq!(
         send(
             &billing_id_app,
@@ -1441,18 +1472,17 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::PAYMENT_REQUIRED
     );
-    assert_eq!(
-        send(
-            &billing_id_app,
-            "PUT",
-            &format!("/scim/v2/{free_scim_id}/Groups/{free_gid}"),
-            &[free_auth],
-            Some(json!({"displayName":"Nope","members":[]}))
-        )
-        .await?
-        .0,
-        StatusCode::PAYMENT_REQUIRED
-    );
+    let (status, emptied) = send(
+        &billing_id_app,
+        "PUT",
+        &format!("/scim/v2/{free_scim_id}/Groups/{free_gid}"),
+        &[free_auth],
+        Some(json!({"displayName":"Nope","members":[]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{emptied}");
+    assert_eq!(emptied["displayName"], json!("FreeGrp"));
+    assert_eq!(emptied["members"].as_array().map(Vec::len).unwrap_or(0), 0);
     assert_eq!(
         send(
             &billing_id_app,
@@ -1498,7 +1528,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         license: make_license_provider(false)?,
         token_signing_key: signing_key.clone(),
         public_url: "https://oneuptime.test".to_string(),
-        store: Arc::new(PgScimStore::new(pool.clone(), false)),
+        store: Arc::new(scim_store(&pool, false)?),
     }));
     assert_eq!(
         send(
@@ -1529,7 +1559,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         license,
         token_signing_key: signing_key,
         public_url: "https://oneuptime.test".to_string(),
-        store: Arc::new(PgScimStore::new(closed_pool().await, false)),
+        store: Arc::new(scim_store(&closed_pool().await, false)?),
     });
     let closed_id = build_pg_scim_identity_router(closed_state.clone());
     let closed_api = build_pg_scim_api_router(closed_state, ids.auth());
@@ -1603,7 +1633,7 @@ async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members()
         license: make_license_provider(true)?,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("cloud-scim-key")),
         public_url: "https://oneuptime.test".to_string(),
-        store: Arc::new(PgScimStore::new(pool.clone(), true)),
+        store: Arc::new(scim_store(&pool, true)?),
     });
     let id_app = build_pg_scim_identity_router(state);
     let auth: Header = (

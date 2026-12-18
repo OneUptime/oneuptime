@@ -20,6 +20,7 @@ use ou_domain_core::{
     GlobalConfigState, InMemoryDomainVerifier, ServerAlertDestination, StoredFileRecord,
     UserRecord, UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
+use ou_notifications::workspace_app_health::{MicrosoftTeamsAppSettings, SlackAppSettings};
 use ou_workers::executors::finding_alerts::ServerAlertChannel;
 use ou_workers::executors::server_alert_card::problems;
 use ou_workers::executors::server_alert_destinations::{
@@ -1294,6 +1295,69 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     Ok(())
 }
 
+/// What the sending status says of OneUptime Health's latest check.
+async fn sending_health(fx: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(reply.json["health"].clone())
+}
+
+/// A master admin's pages count what OneUptime Health found in the Workers'
+/// latest check (#12790, Node's `readInstallationHealthCounts`): how many
+/// things to fix and to watch, the first to fix, and when it was checked,
+/// from the answer the Workers keep - never a check of its own; nothing once
+/// that answer is older than 15 minutes.
+#[tokio::test]
+async fn the_sending_status_counts_what_the_workers_latest_check_found() -> TestResult {
+    let fx = Fixture::new()?;
+    // None kept.
+    assert_eq!(sending_health(&fx).await?, Value::Null);
+
+    let checked_at = |ago: chrono::Duration| {
+        let now = chrono::DateTime::from_timestamp_millis(fx.now_ms()).unwrap_or_default();
+        (now - ago).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let keep = |checked_at: String| {
+        let cache = fx.state.cache.clone();
+        async move {
+            let answer = json!({
+                "checkedAt": checked_at,
+                "checked": ["postgres", "queues"],
+                "unchecked": [],
+                "findings": [
+                    { "id": "postgres-connections", "level": "warn", "title": "PostgreSQL is near its connection limit" },
+                    { "id": "queue-stuck", "level": "fix", "title": "Background jobs are stuck" },
+                    { "id": "disk-low", "level": "fix", "title": "The disk is almost full" },
+                    { "id": "update-available", "level": "info", "title": "A newer release is out" },
+                ],
+            });
+            if let Some(cache) = cache {
+                ou_admin::stored_answer::store_answer(cache.as_ref(), &answer).await;
+            }
+        }
+    };
+    let ten_minutes_ago = checked_at(chrono::Duration::minutes(10));
+    keep(ten_minutes_ago.clone()).await;
+    assert_eq!(
+        sending_health(&fx).await?,
+        json!({
+            "fixCount": 2,
+            "warnCount": 1,
+            "worstTitle": "Background jobs are stuck",
+            "checkedAt": ten_minutes_ago,
+        })
+    );
+
+    // Three checks missed - the Workers stopped: nothing to say.
+    keep(checked_at(chrono::Duration::minutes(16))).await;
+    assert_eq!(sending_health(&fx).await?, Value::Null);
+    Ok(())
+}
+
 /// Whether the server's email and Twilio are set up, as the sending
 /// status, the channel status and the environment pages tell a master
 /// admin, and the email log in Node's `ServerEmailLogAnswer` shape.
@@ -1351,7 +1415,9 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     let log_id = "e1000000-0000-4000-8000-000000000001";
     let failed_id = "e1000000-0000-4000-8000-000000000002";
     configure(&fx, |cfg| {
+        // Nothing set up for email: no set-up of its own, so it cannot send either.
         cfg.email_configured = false;
+        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
         cfg.twilio_configured = false;
         cfg.email_logs = vec![
             json!({
@@ -3867,5 +3933,563 @@ async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
             .assert_error(StatusCode::BAD_REQUEST, invalid);
         assert!(unset.store.github_webhooks().is_empty());
     }
+    Ok(())
+}
+
+/// Email, SMS and calls set up, as the fixture seeds them. A read on
+/// PostgreSQL says whether the server can send, which a channel refused
+/// before it ever sent cannot: written back as it was read, it would clear
+/// the channel's settings.
+fn set_up(cfg: &mut GlobalConfigState) {
+    cfg.email_configured = true;
+    cfg.email_set_up_problem = None;
+    cfg.twilio_configured = true;
+    cfg.sms_set_up_problem = None;
+    cfg.call_set_up_problem = None;
+}
+
+/// The setup checklist's row of a check, by its id.
+fn setup_check(checklist: &Value, id: &str) -> Result<Value, String> {
+    checklist["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("no {id} check in {checklist}"))
+}
+
+/// The setup checklist's row of `id`, as a master admin reads it.
+async fn checklist_row(fx: &Fixture, id: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(setup_check(&reply.json, id)?)
+}
+
+/// `ago` before the fixture's clock, as the server dates a backup run.
+fn before_now(fx: &Fixture, ago: chrono::Duration) -> String {
+    let now = chrono::DateTime::from_timestamp_millis(fx.now_ms()).unwrap_or_default();
+    (now - ago).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The server setup checklist's Backups step says where the server's backups
+/// stand (#12788, Node's `evaluateBackups`): not set up until something backs
+/// it up or an admin says so; done, out of date or failing by the last run
+/// `npm run backup` told the server of, in OneUptime's words; with how the
+/// server was installed and whether scheduled backups can be set up here,
+/// so "How to back up" opens steps it can run.
+#[tokio::test]
+async fn the_setup_checklist_says_how_the_servers_backups_stand() -> TestResult {
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            install_kind: ou_config::setup::InstallKind::DockerCompose,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["tier"], "recommended");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], "confirmed");
+    assert_eq!(row["choice"], Value::Null);
+    assert_eq!(row["hasScheduledBackups"], false);
+    assert_eq!(row["installKind"], "docker-compose");
+    assert!(row.get("backupMadeBy").is_none());
+
+    // npm run backup told the server it ran an hour ago, and copied it off the server.
+    let an_hour_ago = before_now(&fx, chrono::Duration::hours(1));
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "offsite": "ok",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["time"], json!(an_hour_ago));
+    assert_eq!(row["reason"], Value::Null);
+    assert_eq!(row["backupMadeBy"], "script");
+    assert_eq!(row["backupOffsite"], "ok");
+    assert_eq!(row["canChoose"], Value::Null);
+
+    // The last run was refused for lack of room: failing, in OneUptime's words.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": false,
+            "refused": "no-room",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["backupRefused"], "no-room");
+    assert!(row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.starts_with("There was not enough free disk space")));
+    assert_eq!(row["canChoose"], "confirmed");
+
+    // A Kubernetes install's own backups reported a failure: where to look is the cluster.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({
+            "at": an_hour_ago,
+            "succeeded": false,
+            "source": "kubernetes",
+        }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["backupMadeBy"], "kubernetes");
+    assert!(row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("kubectl get backups.postgresql.cnpg.io")));
+
+    // Ten days old: out of date.
+    let ten_days_ago = before_now(&fx, chrono::Duration::days(10));
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": ten_days_ago, "succeeded": true }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "stale", "{row}");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], "confirmed");
+    Ok(())
+}
+
+/// What restoring the backups proved is said over the step (#12907, Node's
+/// `withRestoreChecks`): when a check last passed and how long its restore
+/// took, and a backup done on time is out of date once weekly checks have
+/// passed none in 30 days, with no "This server is backed up" offered for
+/// it. A master admin's word, given after a run, says more than the run;
+/// the next run says more than the word.
+#[tokio::test]
+async fn the_backups_step_says_what_restoring_them_proved_and_what_an_admin_said() -> TestResult {
+    let fx = Fixture::new()?;
+    let an_hour_ago = before_now(&fx, chrono::Duration::hours(1));
+    let checked = |passed_days_ago: i64| {
+        json!({
+            "at": an_hour_ago,
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "restoreChecks": {
+                "isScheduled": true,
+                "firstAt": before_now(&fx, chrono::Duration::days(60)),
+                "passed": {
+                    "at": before_now(&fx, chrono::Duration::days(passed_days_ago)),
+                    "restoreSeconds": 95,
+                },
+                "notPassed": null,
+            },
+        })
+    };
+    let proved = checked(3);
+    configure(&fx, |cfg| cfg.backup_script_last_run = Some(proved)).await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(
+        row["restoreChecks"],
+        json!({
+            "passedAt": before_now(&fx, chrono::Duration::days(3)),
+            "restoreSeconds": 95,
+        })
+    );
+    assert!(row.get("isRestoreUnproven").is_none());
+
+    let unproven = checked(35);
+    configure(&fx, |cfg| cfg.backup_script_last_run = Some(unproven)).await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "stale", "{row}");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["isRestoreUnproven"], true);
+    assert_eq!(row["canChoose"], Value::Null);
+
+    // The last run failed; a master admin says the server is backed up some other way.
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": an_hour_ago, "succeeded": false }));
+    })
+    .await?;
+    let reply = fx
+        .post("/api/global-config/setup-checklist/choice")
+        .by_master()
+        .json(json!({ "check": "backups", "choice": "confirmed" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let row = setup_check(&reply.json, "backups")?;
+    assert_eq!(row["status"], "confirmed", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["choice"]["kind"], "confirmed");
+    // Offered still, to undo it.
+    assert_eq!(row["canChoose"], "confirmed");
+    assert!(row.get("backupMadeBy").is_none());
+    assert_eq!(row["hasScheduledBackups"], false);
+
+    // The next run says more than the word.
+    fx.advance_ms(60_000);
+    let now = before_now(&fx, chrono::Duration::zero());
+    configure(&fx, |cfg| {
+        cfg.backup_script_last_run = Some(json!({ "at": now, "succeeded": true }));
+    })
+    .await?;
+    let row = checklist_row(&fx, "backups").await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["choice"], Value::Null);
+    assert_eq!(row["backupMadeBy"], "script");
+    Ok(())
+}
+
+/// The setup checklist's Slack and Microsoft Teams row, as a master admin reads it.
+async fn apps_row(fx: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    Ok(setup_check(&reply.json, "slack-and-microsoft-teams")?)
+}
+
+/// The server setup checklist's Slack and Microsoft Teams row says where
+/// each app the server runs with stands (#14707, Node's
+/// `evaluateWorkspaceApps` over `WorkspaceAppHealthStatus.getStatusesFrom`):
+/// not set up while neither is; not checked yet while one set up has not
+/// worked with its settings; failing since its first failure while one is
+/// refused; done, when one last worked, once each that is set up has. Each
+/// app is said under it, as `WorkspaceAppHealthUtil.parseStatuses` reads it.
+#[tokio::test]
+async fn the_setup_checklist_says_how_the_slack_and_microsoft_teams_apps_fare() -> TestResult {
+    let set = |value: &str| Some(value.to_string());
+    let slack = SlackAppSettings {
+        client_id: set("1234.5678"),
+        client_secret: set("slack-client-secret"),
+        signing_secret: set("slack-signing-secret"),
+        encryption_secret: set("checklist-test-key"),
+    };
+    let teams = MicrosoftTeamsAppSettings {
+        client_id: set("0e5480fd-a9c5-4ad3-9c0b-9f6045318daf"),
+        client_secret: set("teams-client-secret"),
+        tenant_id: set("11111111-2222-3333-4444-555555555555"),
+        cloud: None,
+        encryption_secret: set("checklist-test-key"),
+    };
+    // Neither set up.
+    let none = Fixture::new()?;
+    let row = apps_row(&none).await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["tier"], "optional");
+    assert_eq!(row["isFinished"], false);
+    assert_eq!(row["canChoose"], Value::Null);
+    assert_eq!(row["workspaceApps"][0]["app"], "slack");
+    assert_eq!(row["workspaceApps"][0]["state"], "not-set-up");
+    assert_eq!(row["workspaceApps"][1]["app"], "microsoft-teams");
+    assert_eq!(row["workspaceApps"][1]["state"], "not-set-up");
+
+    // Slack set up in part: failing, naming what is not set.
+    let part = Fixture::build(
+        CoreDomainConfig {
+            slack_app: SlackAppSettings {
+                signing_secret: None,
+                ..slack.clone()
+            },
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = apps_row(&part).await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["time"], Value::Null);
+    let failure = &row["workspaceApps"][0]["failures"][0];
+    assert_eq!(failure["problem"], "setting-missing");
+    assert_eq!(failure["setting"], "SLACK_APP_SIGNING_SECRET");
+
+    // Both set up, nothing learned yet: not checked yet.
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            slack_app: slack.clone(),
+            microsoft_teams_app: teams.clone(),
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "untested", "{row}");
+    assert_eq!(row["workspaceApps"][0]["state"], "untested");
+
+    // Slack's requests accepted; Entra refuses Teams' expired secret: failing
+    // since the refusal, with Entra's code.
+    configure(&fx, |cfg| {
+        cfg.slack_app_health = Some(json!({
+            "signingSecretFingerprint": slack.signing_secret_fingerprint(),
+            "lastAcceptedAt": "2026-12-16T10:00:00.000Z",
+        }));
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": teams.fingerprint(),
+            "lastSignedInAt": "2026-12-14T10:00:00.000Z",
+            "failingSince": "2026-12-16T11:00:00.000Z",
+            "lastFailedAt": "2026-12-16T12:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+        }));
+    })
+    .await?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "failing", "{row}");
+    assert_eq!(row["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(row["workspaceApps"][0]["state"], "working");
+    assert_eq!(
+        row["workspaceApps"][0]["lastWorkedAt"],
+        "2026-12-16T10:00:00.000Z"
+    );
+    let teams_row = &row["workspaceApps"][1];
+    assert_eq!(teams_row["state"], "failing");
+    assert_eq!(teams_row["failures"][0]["problem"], "secret-expired");
+    assert_eq!(teams_row["failures"][0]["code"], "AADSTS7000222");
+    assert_eq!(
+        teams_row["failures"][0]["since"],
+        "2026-12-16T11:00:00.000Z"
+    );
+    assert!(!row.to_string().contains("secret\""), "{row}");
+
+    // Signed in again: done, when one last worked.
+    configure(&fx, |cfg| {
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": teams.fingerprint(),
+            "lastSignedInAt": "2026-12-16T13:00:00.000Z",
+        }));
+    })
+    .await?;
+    let row = apps_row(&fx).await?;
+    assert_eq!(row["status"], "done", "{row}");
+    assert_eq!(row["isFinished"], true);
+    assert_eq!(row["time"], "2026-12-16T13:00:00.000Z");
+
+    // Learned with another client secret: not checked yet again.
+    configure(&fx, |cfg| {
+        cfg.microsoft_teams_app_health = Some(json!({
+            "fingerprint": "learned-with-another-secret",
+            "lastSignedInAt": "2026-12-16T13:00:00.000Z",
+        }));
+    })
+    .await?;
+    assert_eq!(apps_row(&fx).await?["status"], "untested");
+    Ok(())
+}
+
+/// The server setup checklist's email, and SMS and calls, say where those
+/// channels stand, as Settings > Emails says it (#15235; Node's
+/// `evaluateEmail` and `evaluateSmsAndCalls` over the channels' statuses):
+/// set up and untested, working since it last worked, failing with its
+/// failure and since when - also when it failed before it ever worked - and
+/// what takes each.
+#[tokio::test]
+async fn the_setup_checklist_says_where_email_sms_and_calls_stand() -> TestResult {
+    let fx = Fixture::new()?;
+    let read = || async {
+        let reply = fx
+            .get("/api/global-config/setup-checklist")
+            .by_master()
+            .send()
+            .await?;
+        reply.assert_ok();
+        Ok::<Value, Box<dyn std::error::Error>>(reply.json)
+    };
+
+    // Set up, and nothing sent yet: untested, with what takes it.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.email_sent_through = Some("smtp.oneuptime.test".to_string());
+        cfg.server_sending_health = None;
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "untested", "{email}");
+    assert_eq!(email["isFinished"], false);
+    assert_eq!(email["time"], Value::Null);
+    assert_eq!(email["sentThrough"], "smtp.oneuptime.test");
+    assert_eq!(email["reason"], Value::Null);
+    assert_eq!(email["tests"], json!(["email"]));
+    assert_eq!(email["channels"][0]["channel"], "email");
+    assert_eq!(email["channels"][0]["state"], "untested");
+    assert_eq!(email["channels"][0]["sentThrough"], "smtp.oneuptime.test");
+    assert!(checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "untested", "{sms}");
+    assert_eq!(sms["tests"], json!(["sms", "call"]));
+    assert_eq!(sms["canChoose"], Value::Null);
+    assert_eq!(sms["channels"][0]["sentThrough"], "Twilio");
+    assert_eq!(sms["channels"][1]["channel"], "call");
+
+    // Email worked; SMS worked and calls fail: email is done since it last
+    // worked, and SMS and calls fail with the call's failure.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.email_sent_through = Some("smtp.oneuptime.test".to_string());
+        cfg.server_sending_health = Some(json!({
+            "email": { "lastWorkedAt": "2026-12-16T10:00:00.000Z" },
+            "sms": { "lastWorkedAt": "2026-12-16T10:00:00.000Z" },
+            "call": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "Twilio error 21215: Account not authorized to call this number",
+            },
+        }));
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "done", "{email}");
+    assert_eq!(email["isFinished"], true);
+    assert_eq!(email["time"], "2026-12-16T10:00:00.000Z");
+    assert_eq!(email["channels"][0]["state"], "working");
+    assert!(!checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "failing", "{sms}");
+    assert_eq!(sms["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(sms["sentThrough"], "Twilio");
+    assert_eq!(
+        sms["reason"],
+        "Twilio error 21215: Account not authorized to call this number"
+    );
+    assert_eq!(sms["channels"][0]["state"], "working");
+    assert_eq!(sms["channels"][1]["state"], "failing");
+    assert_eq!(sms["canChoose"], Value::Null);
+
+    // Email fails: since when, and why.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "535 5.7.8 Authentication credentials invalid",
+            },
+        }));
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(
+        email["reason"],
+        "535 5.7.8 Authentication credentials invalid"
+    );
+    assert_eq!(email["tests"], json!(["email"]));
+    assert!(email.get("isCredentialsRefused").is_none());
+    assert!(checklist["openRequired"]
+        .as_array()
+        .is_some_and(|open| open.iter().any(|id| id == "email")));
+
+    // Refused before it ever sent: failing still, never "not set up".
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "connect ECONNREFUSED 10.0.0.5:587",
+            },
+        }));
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["reason"], "connect ECONNREFUSED 10.0.0.5:587");
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(sending.json["channels"][0]["state"], "failing");
+
+    // SMS and calls refused before either ever sent: failing, never "not set up".
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "sms": {
+                "failingSince": "2026-12-16T11:00:00.000Z",
+                "lastFailure": "Twilio error 20003: Authentication Error",
+            },
+            "call": {
+                "failingSince": "2026-12-16T11:05:00.000Z",
+                "lastFailure": "Twilio error 20003: Authentication Error",
+            },
+        }));
+    })
+    .await?;
+    let sms = setup_check(&read().await?, "sms-and-calls")?;
+    assert_eq!(sms["status"], "failing", "{sms}");
+    assert_eq!(sms["time"], "2026-12-16T11:00:00.000Z");
+    assert_eq!(sms["reason"], "Twilio error 20003: Authentication Error");
+    assert_eq!(sms["tests"], json!(["sms", "call"]));
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(sending.json["channels"][1]["state"], "failing");
+    assert_eq!(sending.json["channels"][2]["state"], "failing");
+
+    // Its credentials refused at their last check: failing since then, and said so.
+    configure(&fx, |cfg| {
+        set_up(cfg);
+        cfg.server_sending_health = Some(json!({
+            "email": {
+                "lastWorkedAt": "2026-12-15T10:00:00.000Z",
+                "credentialsCheckedAt": "2026-12-16T12:00:00.000Z",
+                "credentialsFailingSince": "2026-12-16T09:00:00.000Z",
+                "credentialsProblem": "The mail server refused the username and password.",
+            },
+        }));
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["status"], "failing", "{email}");
+    assert_eq!(email["isCredentialsRefused"], true);
+    assert_eq!(email["time"], "2026-12-16T12:00:00.000Z");
+    assert_eq!(
+        email["reason"],
+        "The mail server refused the username and password."
+    );
+
+    // Nothing set up: not set up, with why, and nothing to test. (In memory,
+    // as PostgreSQL says it: a set-up problem, and nothing that can send.)
+    configure(&fx, |cfg| {
+        cfg.email_configured = false;
+        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
+        cfg.twilio_configured = false;
+        cfg.sms_set_up_problem = Some("Nothing is set up for SMS.".to_string());
+        cfg.call_set_up_problem = Some("Nothing is set up for phone calls.".to_string());
+        cfg.email_sent_through = None;
+        cfg.server_sending_health = None;
+    })
+    .await?;
+    let checklist = read().await?;
+    let email = setup_check(&checklist, "email")?;
+    assert_eq!(email["status"], "not-set-up", "{email}");
+    assert_eq!(email["reason"], "Nothing is set up for email.");
+    assert_eq!(email["sentThrough"], Value::Null);
+    assert_eq!(email["tests"], json!([]));
+    let sms = setup_check(&checklist, "sms-and-calls")?;
+    assert_eq!(sms["status"], "not-set-up", "{sms}");
+    assert_eq!(sms["tests"], json!([]));
+    assert_eq!(sms["canChoose"], "skipped");
+    assert_eq!(
+        sms["channels"][0]["setUpProblem"],
+        "Nothing is set up for SMS."
+    );
     Ok(())
 }

@@ -954,7 +954,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         format!("/api/dashboard/metadata/{pub_dash_id}"),
         format!("/api/dashboard/view-config/{pub_dash_id}"),
         format!("/api/dashboard/metric-types/{pub_dash_id}"),
-        format!("/api/dashboard/resource-list/{pub_dash_id}/monitor"),
     ] {
         assert_eq!(
             send(&router, Method::POST, &uri, &[], None).await?.status,
@@ -1062,20 +1061,8 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             &json!({ "password": "dash-pass" })
         )
         .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/dashboard/master-password/{pub_dash_id}"),
-            &[],
-            &json!({ "password": "nope" })
-        )
-        .await?
-        .status,
-        StatusCode::UNAUTHORIZED
+        .json()?["message"],
+        "Master password has not been configured for this dashboard."
     );
     assert_eq!(
         send(
@@ -1356,7 +1343,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
 
     // Playbook run error branches: Running status, readout for Running/missing, undo while Running, missing fields, empty block addresses
@@ -1771,7 +1758,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         send(
@@ -1782,8 +1769,8 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
             None
         )
         .await?
-        .status,
-        StatusCode::NOT_FOUND
+        .json()?["message"],
+        "This dashboard is not available."
     );
     assert_eq!(
         send_json(
@@ -1815,36 +1802,38 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
             Method::POST,
             &format!("/api/dashboard/promql-query/{dash_priv_id}"),
             &auth,
-            &json!({})
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/dashboard/promql-query/{dash_priv_id}"),
-            &auth,
             &json!({ "widgetId": "missing" })
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        send_json(
+    let shared = dashboard(&project_id, "");
+    let shared_id = shared.id.clone();
+    store.seed_dashboard(shared);
+    for (body, status) in [
+        (json!({}), StatusCode::BAD_REQUEST),
+        (json!({ "widgetId": "missing" }), StatusCode::NOT_FOUND),
+    ] {
+        let uri = format!("/api/dashboard/promql-query/{shared_id}");
+        let answer = send_json(&router, Method::POST, &uri, &[], &body).await?;
+        assert_eq!(answer.status, status, "{body}");
+    }
+    for (id, status) in [
+        (&dash_priv_id, StatusCode::NOT_FOUND),
+        (&shared_id, StatusCode::BAD_REQUEST),
+    ] {
+        let uri = format!("/api/dashboard/master-password/{id}");
+        let answer = send_json(
             &router,
             Method::POST,
-            &format!("/api/dashboard/master-password/{dash_priv_id}"),
+            &uri,
             &auth,
-            &json!({ "password": "x" })
+            &json!({ "password": "x" }),
         )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+        .await?;
+        assert_eq!(answer.status, status, "{id}");
+    }
     assert_eq!(
         send(&router, Method::GET, "/llms.txt", &[], None)
             .await?
@@ -2690,6 +2679,23 @@ async fn a_blocklist_feed_answers_through_a_store_that_fails() -> TestResult {
     let served = send(&router, Method::GET, &uri, &[], None).await?;
     assert_eq!(served.status, StatusCode::OK);
     assert!(served.text()?.contains("203.0.113.7"));
+    // What the project protects is read only once a fetch is let in: a wrong secret is turned
+    // away without it, and the right one waits on it.
+    store.heal();
+    store.fail("hold_blocklist_feed_to_protections");
+    let wrong_secret = format!("{}{}", "feed-", Uuid::new_v4().simple());
+    let turned_away = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{wrong_secret}/blocklist.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(turned_away.status, StatusCode::NOT_FOUND);
+    let unchecked = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(unchecked.status, StatusCode::SERVICE_UNAVAILABLE);
+    store.heal();
     store.fail("get_blocklist_feed");
     let unavailable = send(&router, Method::GET, &uri, &[], None).await?;
     assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -2761,20 +2767,25 @@ async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
         "Unsupported dashboard resource type: not_a_resource"
     );
 
-    // Supported resource type returns `{ data, count, items }`.
-    let good_type = send(
-        &router,
-        Method::POST,
-        &format!("/api/dashboard/resource-list/{dash_id}/monitor"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(good_type.status, StatusCode::OK);
-    let good_json = good_type.json()?;
-    assert!(good_json["data"].is_array());
-    assert!(good_json["items"].is_array());
-    assert!(good_json["count"].is_number());
+    // A list the dashboard draws no widget for is not part of it, and says nothing of the
+    // project.
+    for resource_type in ["monitor", "incident", "host"] {
+        let answer = send(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/resource-list/{dash_id}/{resource_type}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{resource_type}");
+        let answer = answer.json()?;
+        assert_eq!(
+            answer["message"],
+            "This resource is not part of this dashboard."
+        );
+        assert!(answer.get("data").is_none() && answer.get("count").is_none());
+    }
 
     // home-overview returns ONLY requested keys across parts, totals, and signals.
     let overview = send_json(

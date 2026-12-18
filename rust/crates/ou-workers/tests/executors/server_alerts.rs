@@ -13,7 +13,7 @@
 //! - the Send Test texts through the server's SMS gateway and emails the
 //!   Admin Notification Email and the admin who pressed it.
 
-use crate::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
+use crate::fixtures::{deps, mail_to, server_email, EveryFeature, Mailbox, TestResult};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -26,6 +26,10 @@ use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_notifications::workspace_app_health::{
+    MicrosoftTeamsAppSettings, SlackAppSettings, WorkspaceAppProblem, WorkspaceAppState,
+};
 use ou_workers::cron::HandlerError;
 use ou_workers::executors::finding_alerts::{
     self, ServerAlertChannel, ServerAlertSenders, ServerSenders, NO_MASTER_ADMIN_DEVICE,
@@ -854,6 +858,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         None,
         None,
         &EnvSource::new(),
+        &CommunityEditionFeatures,
         ServerSendingStates::default(),
         now,
     )
@@ -893,6 +898,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         None,
         None,
         &EnvSource::new(),
+        &CommunityEditionFeatures,
         ServerSendingStates::default(),
         now,
     )
@@ -939,6 +945,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
         None,
         None,
         &EnvSource::new(),
+        &CommunityEditionFeatures,
         ServerSendingStates::default(),
         now,
     )
@@ -1214,7 +1221,11 @@ async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> 
     assert_eq!(row("email")["told"], "failing");
     assert_eq!(row("email")["toldAt"], "2026-12-01T10:00:00.000Z");
     assert_eq!(row("backups")["told"], "failing");
-    assert_eq!(row("backups")["channels"], json!([]));
+    // Told here, through what carries any subject not about a channel.
+    assert_eq!(
+        row("backups")["channels"],
+        row("clickhouseDisk")["channels"]
+    );
     assert_eq!(row("sms")["told"], Value::Null);
     assert_eq!(row("healthFindings")["toldAt"], Value::Null);
     Ok(())
@@ -1342,6 +1353,48 @@ async fn whatsapp_and_a_custom_channel_that_stop_are_told_to_each_destination() 
     Ok(())
 }
 
+/// The custom channels the Outage Notifications read from the server: nothing while custom
+/// channels are not active - no page goes to them then - and the failing channel once they are.
+#[tokio::test]
+async fn a_failing_custom_channel_is_read_only_while_custom_channels_are_active() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+             ("_id", "version", "name", "webhookUrl", "secret", "isEnabled", "pageEveryoneByDefault",
+              "deliveryHealth")
+           VALUES ($1, 1, 'Company app', 'https://hooks.example.com/page', 's', TRUE, TRUE, $2)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(json!({"failingSince": "2026-12-16T09:30:00.000Z", "failure": "http-status", "statusCode": 503}))
+    .execute(&pool)
+    .await?;
+    let read = |features: &'static dyn EnterpriseFeatures| {
+        let pool = pool.clone();
+        async move {
+            read_subject_signals(
+                &pool,
+                None,
+                None,
+                &EnvSource::new(),
+                features,
+                ServerSendingStates::default(),
+                Utc::now(),
+            )
+            .await
+            .custom_channels
+        }
+    };
+
+    // Not active: nothing is said of them, and an alert told before stays as it was.
+    assert!(read(&CommunityEditionFeatures).await.is_none());
+
+    let channels = read(&EveryFeature).await.unwrap_or_default();
+    assert_eq!(channels.len(), 1, "{channels:?}");
+    assert_eq!(channels[0].name, "Company app");
+    assert!(channels[0].is_failing());
+    Ok(())
+}
+
 /// A global Runner that heartbeated `silent_minutes` ago, marked offline or not.
 async fn global_runner(
     pool: &PgPool,
@@ -1370,9 +1423,17 @@ async fn global_runners_are_read_from_their_offline_marks() -> TestResult {
         let pool = pool.clone();
         async move {
             let env = EnvSource::from_pairs([("SERVER_PRODUCTS", products)]);
-            read_subject_signals(&pool, None, None, &env, ServerSendingStates::default(), now)
-                .await
-                .global_runners
+            read_subject_signals(
+                &pool,
+                None,
+                None,
+                &env,
+                &CommunityEditionFeatures,
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .global_runners
         }
     };
     // None ever heartbeated: nothing to say.
@@ -1835,6 +1896,436 @@ async fn the_global_probes_behind_are_read_and_told_to_each_destination() -> Tes
             1,
             vec!["Global probes of status.example.com keep up again".to_string()]
         )
+    );
+    Ok(())
+}
+
+/// The server's environment, with a Microsoft Teams app.
+fn with_teams_app() -> EnvSource {
+    EnvSource::from_pairs([
+        ("HOST", "status.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+        (
+            "MICROSOFT_TEAMS_APP_CLIENT_ID",
+            "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf",
+        ),
+        ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "a client secret"),
+        ("MICROSOFT_TEAMS_APP_TENANT_ID", "a tenant"),
+    ])
+}
+
+/// Writes the Teams app's entry, as `MicrosoftTeams:CheckApp` keeps it,
+/// learned with the settings of `env`.
+async fn teams_app_entry(pool: &PgPool, env: &EnvSource, entry: Value) -> TestResult {
+    let settings = MicrosoftTeamsAppSettings::from_lookup(|name| env.get(name).map(str::to_string));
+    let mut entry = entry;
+    entry["fingerprint"] = json!(settings.fingerprint());
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "microsoftTeamsAppHealth")
+           VALUES ($1, NOW(), NOW(), 1, $2)
+           ON CONFLICT ("_id") DO UPDATE SET "microsoftTeamsAppHealth" = $2"#,
+    )
+    .bind(Uuid::nil())
+    .bind(entry)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_apps_are_read_whole_from_the_entries_their_code_writes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let read = |env: EnvSource| {
+        let pool = pool.clone();
+        async move {
+            read_subject_signals(
+                &pool,
+                None,
+                None,
+                &env,
+                &CommunityEditionFeatures,
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .microsoft_teams_app
+        }
+    };
+    // No Teams app: not set up, nothing to tell.
+    let none = read(EnvSource::new()).await.ok_or("read")?;
+    assert_eq!(none.state, WorkspaceAppState::NotSetUp);
+
+    // Entra refuses its expired secret, and the Bot Framework its bot.
+    let env = with_teams_app();
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({
+            "lastSignedInAt": "2026-12-14T12:00:00.000Z",
+            "failingSince": "2026-12-16T10:00:00.000Z",
+            "lastFailedAt": "2026-12-16T11:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+            "lastCheckedAt": "2026-12-16T11:00:00.000Z",
+            "botRefusedSince": "2026-12-15T10:00:00.000Z",
+            "botRefusal": "403 BotNotRegistered",
+        }),
+    )
+    .await?;
+    let failing = read(env.clone()).await.ok_or("read")?;
+    assert_eq!(failing.state, WorkspaceAppState::Failing);
+    assert_eq!(
+        failing
+            .failures
+            .iter()
+            .map(|failure| failure.problem)
+            .collect::<Vec<_>>(),
+        vec![
+            WorkspaceAppProblem::SecretExpired,
+            WorkspaceAppProblem::BotRefused
+        ]
+    );
+
+    // The Slack app, from the entry its requests and exchanges write.
+    let slack_env = EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        ("SLACK_APP_CLIENT_ID", "1234.5678"),
+        ("SLACK_APP_CLIENT_SECRET", "a client secret"),
+        ("SLACK_APP_SIGNING_SECRET", "a signing secret"),
+    ]);
+    let slack_settings =
+        SlackAppSettings::from_lookup(|name| slack_env.get(name).map(str::to_string));
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "slackAppHealth" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(json!({
+            "signingSecretFingerprint": slack_settings.signing_secret_fingerprint(),
+            "lastAcceptedAt": "2026-12-14T12:00:00.000Z",
+            "refusedSince": "2026-12-16T10:00:00.000Z",
+            "lastRefusedAt": "2026-12-16T10:30:00.000Z",
+            "refusedCount": 12,
+            "refusalsOfConnectedWorkspaces": true,
+        }))
+        .execute(&pool)
+        .await?;
+    let slack = read_subject_signals(
+        &pool,
+        None,
+        None,
+        &slack_env,
+        &CommunityEditionFeatures,
+        ServerSendingStates::default(),
+        now,
+    )
+    .await
+    .slack_app
+    .ok_or("read")?;
+    assert_eq!(slack.state, WorkspaceAppState::Failing);
+    assert_eq!(
+        slack.failures[0].problem,
+        WorkspaceAppProblem::SigningSecretRefused
+    );
+    assert_eq!(
+        slack.last_worked_at.as_deref(),
+        Some("2026-12-14T12:00:00.000Z")
+    );
+    assert_eq!(
+        failing.last_worked_at.as_deref(),
+        Some("2026-12-14T12:00:00.000Z")
+    );
+
+    // Learned with another client secret: nothing known yet.
+    let rotated = EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        (
+            "MICROSOFT_TEAMS_APP_CLIENT_ID",
+            "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf",
+        ),
+        ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "a new client secret"),
+        ("MICROSOFT_TEAMS_APP_TENANT_ID", "a tenant"),
+    ]);
+    assert_eq!(
+        read(rotated).await.map(|status| status.state),
+        Some(WorkspaceAppState::Untested)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_teams_app_entra_refuses_is_told_to_each_destination_and_back() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let env = with_teams_app();
+    let deps = server(&pool, &Arc::new(Mailbox::default())).with_env(env.clone());
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    // One look of the job, the Teams app read from the server.
+    let tell = |now: chrono::DateTime<Utc>| {
+        let deps = &deps;
+        let sender = &sender;
+        async move {
+            let teams = read_subject_signals(
+                &deps.pool,
+                None,
+                None,
+                &deps.env,
+                deps.enterprise_features.as_ref(),
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .microsoft_teams_app;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.microsoft_teams_app = teams.clone();
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+
+    // Entra signed it in at its last check: noted working, nothing told.
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({"lastSignedInAt": "2026-12-14T12:00:00.000Z", "lastCheckedAt": "2026-12-14T12:00:00.000Z"}),
+    )
+    .await?;
+    assert_eq!(tell(now).await?, (0, Vec::new()));
+    assert!(receiver.take().is_empty());
+    assert_eq!(
+        server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
+        "working"
+    );
+
+    // The check finds its client secret expired: told by push and to the destination.
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({
+            "lastSignedInAt": "2026-12-14T12:00:00.000Z",
+            "failingSince": "2026-12-16T10:00:00.000Z",
+            "lastFailedAt": "2026-12-16T10:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+            "errorDescription": "AADSTS7000222: The provided client secret keys for app 'abc' are expired.",
+            "lastCheckedAt": "2026-12-16T10:00:00.000Z",
+        }),
+    )
+    .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["The Microsoft Teams app of status.example.com stopped working".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:microsoftTeamsApp");
+    let words = received[0].body["words"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("The Microsoft Teams app of status.example.com stopped working: its client secret expired. See OneUptime Health"),
+        "{words}"
+    );
+    // Never Entra's own answer, which names the app.
+    assert!(!words.contains("AADSTS"), "{words}");
+    assert_eq!(
+        server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
+        "failing"
+    );
+
+    // A new secret, and Entra signs it in at the next check: told on the next look.
+    teams_app_entry(
+        &pool,
+        &env,
+        json!({"lastSignedInAt": "2026-12-16T10:30:00.000Z", "lastCheckedAt": "2026-12-16T10:30:00.000Z"}),
+    )
+    .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["The Microsoft Teams app of status.example.com works again".to_string()]
+        )
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["microsoftTeamsApp"]["told"],
+        "working"
+    );
+    Ok(())
+}
+
+/// The last run `npm run backup` told the server of, as the job reads it.
+async fn backup_script_ran(pool: &PgPool, run: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "backupScriptLastRun" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(run)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Backups are read as the server setup checklist's Backups step reads them
+/// (`BackupsAlertReader`): a run of `npm run backup` that failed is told to
+/// each destination in the step's words, and backups that work again once
+/// more; scheduled backups a master admin turned off are told why.
+#[tokio::test]
+async fn backups_that_fail_are_told_to_each_destination_and_back() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    // One look of the job, the backups read from the server.
+    let tell = |deps: &ExecutorDeps, now: chrono::DateTime<Utc>| {
+        let sender = &sender;
+        let deps = deps.clone();
+        async move {
+            let backups = read_subject_signals(
+                &deps.pool,
+                None,
+                None,
+                &deps.env,
+                deps.enterprise_features.as_ref(),
+                ServerSendingStates::default(),
+                now,
+            )
+            .await
+            .backups;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.backups = backups.clone();
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(&deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+    let iso = |at: chrono::DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    // Never set up: nothing said, nothing kept.
+    assert_eq!(tell(&deps, now).await?, (0, Vec::new()));
+    let kept: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "serverAlertState" FROM "GlobalConfig" WHERE _id = $1"#)
+            .bind(Uuid::nil())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept.as_ref().and_then(|kept| kept.get("backups")), None);
+
+    // The nightly run did not finish: told at the first look, by push and to the destination.
+    backup_script_ran(
+        &pool,
+        json!({"at": iso(now - Duration::hours(3)), "succeeded": false, "sizeInBytes": null}),
+    )
+    .await?;
+    assert_eq!(
+        tell(&deps, now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["Backups of status.example.com are failing".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(received[0].body["findingKey"], "outage:backups");
+    let words = received[0].body["words"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("On status.example.com: npm run backup did not finish a backup. Run it on the server to see why. See Server Setup in the Admin Dashboard."),
+        "{words}"
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["backups"]["told"],
+        "failing"
+    );
+
+    // The next night's run worked: told on the next look.
+    backup_script_ran(
+        &pool,
+        json!({"at": iso(now + Duration::minutes(8)), "succeeded": true, "sizeInBytes": 4096}),
+    )
+    .await?;
+    assert_eq!(
+        tell(&deps, now + Duration::minutes(10)).await?,
+        (
+            1,
+            vec!["Backups of status.example.com work again".to_string()]
+        )
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["backups"]["told"],
+        "working"
+    );
+    receiver.take();
+
+    // On the Enterprise Edition, scheduled backups a master admin turned off
+    // after their last backup: stopped, and why.
+    let enterprise = deps
+        .clone()
+        .with_enterprise_features(Arc::new(EveryFeature));
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "backupScriptLastRun" = NULL WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" ("version", "kind", "trigger", "status", "createdAt", "finishedAt")
+           VALUES (1, 'backup', 'schedule', 'succeeded', $1, $1)"#,
+    )
+    .bind(now - Duration::hours(3))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "BackupSetting" ("version", "destinationType", "isEnabled")
+           VALUES (1, 'local', false)"#,
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        tell(&enterprise, now + Duration::hours(2)).await?,
+        (1, vec!["Backups of status.example.com stopped".to_string()])
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    let words = received[0].body["words"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("Scheduled backups of status.example.com were turned off. The last one finished 5 hours ago. See Server Setup in the Admin Dashboard."),
+        "{words}"
+    );
+    // A master admin chose it: not told again a day on.
+    assert_eq!(
+        tell(&enterprise, now + Duration::hours(27)).await?,
+        (0, Vec::new())
     );
     Ok(())
 }

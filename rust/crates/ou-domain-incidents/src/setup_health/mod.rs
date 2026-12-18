@@ -6,17 +6,16 @@
 //! - `GET /setup-health/summary`: their counts.
 //! - `GET /setup-health/record?kind=&id=[&refresh=true]`: the open findings about a record.
 //!
-//! A project's findings are worked out from its records ([`facts`]) by Node's rules
-//! ([`model`]), kept a minute and shared by whoever asks meanwhile ([`service`]). The checks of
-//! whom a monitor's incidents and alerts page are not worked out here yet: an answer they would
-//! change is refused ([`NOT_SERVED_CHAINS`]) rather than given without them, which would say
-//! that nothing is wrong where something may be.
+//! A project's findings are worked out from its records ([`facts`]) and its monitors' chains
+//! ([`crate::who_is_told`]) by Node's rules ([`model`]), kept a minute and shared by whoever
+//! asks meanwhile ([`service`]).
 
 mod facts;
 pub mod model;
 pub mod schedule;
 mod service;
 
+pub(crate) use facts::read_server_can_send_email;
 pub use service::{ProjectFindings, SetupHealthHub};
 
 use crate::incidents_api::is_uuid_text;
@@ -32,14 +31,11 @@ use axum::Router;
 use model::{RecordKind, RECORD_KINDS_WITH_A_PAGE};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{custom_channels_are_active, EnterpriseFeatures};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// What an answer is refused with while a monitor's incidents or alerts would page somebody:
-/// whom they page, and why it fails, is not worked out here yet.
-pub const NOT_SERVED_CHAINS: &str = "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
 
 /// What Setup Health reads of the server it runs on, set when the server starts
 /// ([`SetupHealthHub::configure`]).
@@ -57,6 +53,18 @@ pub struct SetupHealthSettings {
     pub env: EnvSource,
     /// The cache failed certificate orders are kept in.
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Which Enterprise features work now, asked each time a check runs, as the license may
+    /// change: none (the Community Edition's answer) when unset.
+    pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+}
+
+impl SetupHealthSettings {
+    /// Whether a page reaches a custom channel now (`CustomChannelEdition.isActive`).
+    pub fn custom_channels_are_active(&self) -> bool {
+        self.enterprise_features
+            .as_deref()
+            .is_some_and(custom_channels_are_active)
+    }
 }
 
 impl fmt::Debug for SetupHealthSettings {

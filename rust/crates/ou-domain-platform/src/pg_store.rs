@@ -7,6 +7,7 @@
 //! read and write, so either release reads what the other wrote.
 
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::security_protected_addresses::ProtectedAddresses;
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
     CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
@@ -29,10 +30,12 @@ use chrono::{DateTime, Utc};
 use ou_base_api::SubscriptionPlan;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PlanType;
+use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Who Node records as having written a row no user wrote.
@@ -51,6 +54,8 @@ pub struct PgPlatformStore {
     ch_client: Option<ClickHouseClient>,
     is_billing_enabled: bool,
     subscription_plans: Vec<SubscriptionPlan>,
+    /// What a project protects, which its blocklist feeds hold their entries to.
+    protected_addresses: Arc<ProtectedAddresses>,
 }
 
 impl PgPlatformStore {
@@ -62,6 +67,11 @@ impl PgPlatformStore {
             .as_ref()
             .and_then(|cfg| ClickHouseClient::new(cfg.clone()).ok());
         Self {
+            protected_addresses: Arc::new(ProtectedAddresses::new(
+                pool.clone(),
+                String::new(),
+                SsrfPolicy::default(),
+            )),
             pool,
             encryption_secret: config.encryption_secret.clone(),
             previous_encryption_secret: config.previous_encryption_secret.clone(),
@@ -69,6 +79,22 @@ impl PgPlatformStore {
             is_billing_enabled: config.is_billing_enabled,
             subscription_plans: config.subscription_plans.clone(),
         }
+    }
+
+    /// The same, holding feeds to what `protected_addresses` reads: the server's, which knows
+    /// OneUptime Cloud's probe addresses and how it may reach an edge's published ranges.
+    #[must_use]
+    pub fn with_protected_addresses(
+        mut self,
+        protected_addresses: Arc<ProtectedAddresses>,
+    ) -> Self {
+        self.protected_addresses = protected_addresses;
+        self
+    }
+
+    /// What a project protects.
+    pub(crate) fn protected_addresses(&self) -> &ProtectedAddresses {
+        &self.protected_addresses
     }
 
     /// Evaluates whether a project row satisfies `required` when billing is enabled.
@@ -187,7 +213,8 @@ const STATUS_PAGE_COLUMNS: &str = r#"
     sp."_id", sp."projectId", sp."name", sp."pageTitle", sp."description", sp."pageDescription",
     sp."defaultLanguage", sp."theme", sp."visualTheme", sp."isPublicStatusPage",
     sp."isArchived", sp."enableSearchEngineIndexing", sp."enableMasterPassword",
-    sp."masterPassword", sp."masterPasswordSalt", sp."showAnnouncementsOnStatusPage",
+    sp."masterPassword", sp."masterPasswordSalt", sp."ipWhitelist", sp."requireSsoForLogin",
+    sp."showAnnouncementsOnStatusPage",
     sp."showScheduledMaintenanceEventsOnStatusPage", sp."faviconFileId", sp."logoFileId",
     sp."darkThemeLogoFileId", sp."coverImageFileId",
     COALESCE((SELECT p."isBlocked" FROM "Project" p WHERE p."_id" = sp."projectId" AND p."deletedAt" IS NULL LIMIT 1), FALSE) AS "isProjectBlocked",
@@ -273,20 +300,24 @@ const FORM_DOMAIN_JOIN: &str = r#"
     ) fd ON true
 "#;
 
-fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
-    let fields = match row.try_get::<Option<Value>, _>("fields")? {
-        Some(Value::Array(fields)) => fields,
-        _ => Vec::new(),
-    };
-    // `getFormIpAllowlistEntries`: one entry a line, trimmed, blanks dropped.
-    let ip_allowlist = row
-        .try_get::<Option<String>, _>("ipWhitelist")?
+/// The entries of an `ipWhitelist` column (`getFormIpAllowlistEntries`): one a line,
+/// trimmed, blanks dropped.
+pub(crate) fn ip_allowlist_of(stored: Option<String>) -> Vec<String> {
+    stored
         .unwrap_or_default()
         .lines()
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .map(ToString::to_string)
-        .collect();
+        .collect()
+}
+
+fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
+    let fields = match row.try_get::<Option<Value>, _>("fields")? {
+        Some(Value::Array(fields)) => fields,
+        _ => Vec::new(),
+    };
+    let ip_allowlist = ip_allowlist_of(row.try_get("ipWhitelist")?);
     Ok(FormRecord {
         id: id_text(row, "_id")?,
         project_id: id_text(row, "projectId")?,
@@ -404,6 +435,8 @@ impl PgPlatformStore {
             is_public: row.try_get("isPublicStatusPage")?,
             is_archived: row.try_get("isArchived")?,
             is_project_blocked: row.try_get("isProjectBlocked")?,
+            ip_allowlist: ip_allowlist_of(row.try_get("ipWhitelist")?),
+            require_sso_for_login: row.try_get("requireSsoForLogin")?,
             is_search_engine_indexing_enabled: row.try_get("enableSearchEngineIndexing")?,
             master_password,
             sso_enabled: row.try_get("ssoEnabled")?,
@@ -791,7 +824,9 @@ impl PlatformStore for PgPlatformStore {
         let row = sqlx::query(
             r#"SELECT "projectId", "embeddedOverallStatusToken" FROM "StatusPage"
                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                 AND "enableEmbeddedOverallStatus" = true AND "isArchived" = false"#,
+                 AND "enableEmbeddedOverallStatus" = true AND "isArchived" = false
+                 AND NOT EXISTS (SELECT 1 FROM "Project" p
+                                 WHERE p."_id" = "StatusPage"."projectId" AND p."isBlocked")"#,
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -883,22 +918,13 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn is_status_page_private_user_email(
-        &self,
-        status_page_id: &str,
-        email: &str,
-    ) -> StoreResult<bool> {
-        self.pg_is_status_page_private_user_email(status_page_id, email)
-            .await
-    }
-
-    async fn has_active_status_page_private_session(
+    async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
-    ) -> StoreResult<bool> {
-        self.pg_has_active_status_page_private_session(status_page_id, session_id, private_user_id)
+    ) -> StoreResult<Option<String>> {
+        self.pg_signed_in_status_page_reader(status_page_id, session_id, private_user_id)
             .await
     }
 
@@ -1135,6 +1161,13 @@ impl PlatformStore for PgPlatformStore {
         feed_id: &str,
     ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
         self.pg_get_blocklist_feed(feed_id).await
+    }
+
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        self.pg_hold_blocklist_feed_to_protections(feed).await
     }
 
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {

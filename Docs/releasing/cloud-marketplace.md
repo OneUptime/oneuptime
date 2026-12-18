@@ -308,9 +308,6 @@ available here" and nothing else changes.
 | `MICROSOFT_SIGN_IN_CLIENT_ID`                           | `microsoftSignInApp.clientId`                            | Multi-tenant Sign in with Microsoft app (public)                                              |
 | `MICROSOFT_SIGN_IN_CLIENT_SECRET`                       | `microsoftSignInApp.clientSecret`                        | Its client secret (or `existingSecret`)                                                       |
 
-Google Cloud's linked service account reports usage and reads entitlements back.
-The Rust server does not approve accounts or entitlements with it yet (#14755).
-
 The URLs each marketplace asks for (production):
 
 | Marketplace  | Field                       | URL                                                         |
@@ -638,7 +635,7 @@ rules do.
     ```
 
 What OneUptime does with Google's events:
-[GoogleCloudMarketplaceInbound.ts](../../../../../ee/Server/CloudMarketplace/GoogleCloud/GoogleCloudMarketplaceInbound.ts).
+[cloud_marketplace_inbound.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_inbound.rs).
 New orders and plan changes are approved automatically (every plan bills the
 same units); an order made before the buyer signed up is approved when they
 finish the purchase page. Orders of the provider's other products, on the
@@ -712,7 +709,7 @@ alone.
 7. **Request public visibility** - a maintainer's decision.
 
 What OneUptime does with AWS's events:
-[AwsMarketplaceInbound.ts](../../../../../ee/Server/CloudMarketplace/AWS/AwsMarketplaceInbound.ts). A purchase becomes
+[cloud_marketplace_inbound.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_inbound.rs). A purchase becomes
 billable only once its agreement is `ACTIVE` (checked with DescribeAgreement,
 never on the event's word); "License Deprovisioned" sends the last usage within
 AWS's one-hour window, then cancels.
@@ -785,7 +782,7 @@ the account and its gotchas. Use the same account.
    and the webhook. Certification notes template below.
 
 What OneUptime does with Microsoft's webhook calls:
-[AzureMarketplaceInbound.ts](../../../../../ee/Server/CloudMarketplace/Azure/AzureMarketplaceInbound.ts). Each call's
+[cloud_marketplace_inbound.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_inbound.rs). Each call's
 bearer token is verified (issued by the offer's tenant, for the fulfillment
 app, to the marketplace API's app), and the operation and subscription are read
 back from the fulfillment API before anything changes, as Microsoft requires.

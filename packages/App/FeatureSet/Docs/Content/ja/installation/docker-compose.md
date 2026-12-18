@@ -1317,17 +1317,13 @@ MQTT_INGEST_ENABLED=false
 
 ## メモリ上限
 
-Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サービスに専用のメモリ上限を与え、`config.env` に書き込みます。これにより、負荷が高まったときも、あるサービスがサーバー全体のメモリを使い果たすのではなく、自分の上限の中で動きます。PostgreSQL の共有バッファと合わせて、上限の合計はメモリの約五分の四 になり、設定した内容は `npm start` が表示します。
+Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が ClickHouse、Valkey、`probe-1` に専用のメモリ上限を与え、`config.env` に書き込みます。OneUptime 自身のサービスはもう Node.js を実行せず、設定する上限もないため、`npm start` は代わりに各サービスのためにメモリの一部を確保します。その量は、そのサービスの Node.js ヒープが持っていた分です。これにより、負荷が高まったときも、あるサービスがサーバー全体のメモリを使い果たすのではなく、自分の上限の中で動きます。PostgreSQL の共有バッファと確保した分と合わせて、上限の合計はメモリの約五分の四 になり、設定した内容は `npm start` が表示します。
 
 | 設定 | 制限するもの | メモリに占める割合 | 最小 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` の Node.js ヒープ（MB） | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse（バイト） | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` の Node.js ヒープ（MB） | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 全体（Node.js プロセスと合成監視の実行で使うブラウザー） | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` の Node.js ヒープ（MB） | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` の Node.js ヒープ（MB） | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 全体（プローブ本体と合成監視の実行で使うブラウザー） | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` は、設定されるどのサーバーでも 2048 MB です。プローブと 1.5 GiB までの合成監視の実行一回分が収まる大きさなので、`probe-1` は合成監視の実行を 一つずつ行い、起動時にそのことをログに出力します。実行のブラウザーは通常 600 から 900 MiB で、実行している間だけメモリを使うため、この上限は 五分の四には含まれません。`config.env` で `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` または `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` が設定されている間は、`npm start` は `probe-1` に上限を与えず、起動のたびにそのことを表示します。リリース 18.3.0 以前の `config.env` ではこれらが `4` と `1610612736`、つまり 一回あたり最大 1.5 GiB の実行を同時に四つ行う設定で、2048 MB には収まりません。上限を設定させるには、両方を空にしてください。
 
@@ -1335,21 +1331,14 @@ Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サ
 
 `npm start` は、上限のサイズを決めたときのメモリも `ONEUPTIME_MEMORY_SIZED_FOR` として `config.env` に書き込みます。サーバーのサイズを変えたときのように Docker のメモリが 5% を超えて変わると、自分が書き込んだ値のままの各上限のサイズを決め直します。16 GB 以上で スケールオーバーレイがない場合はそれらを空にするため、各サービスは再び自身の既定値を使います。変更した各上限を表示します。自分で変えた上限はそのまま残ります。それが `npm start` の決める値の半分未満の場合、`npm start` は起動のたびにそう伝えます。
 
-上限を超えるメモリを必要とした Node.js サービスは、ログに `JavaScript heap out of memory` を残して停止し、再起動します。再起動を繰り返す場合は、引き上げるべき設定を `npm run doctor` が示します。ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。`probe-2` は `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` を使い、`npm start` はこれを設定しません。
+ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。18.8.0 より前の `config.env` には、`APP_NODE_MAX_HEAP_MB` など、`npm start` が書き込んだ Node.js ヒープが残っていることがあります。もう何も読まないため、`npm start` は自分が書き込んだ値のままのものを空にし、自分で設定した値はサーバーが名前を挙げて知らせます。
 
-スケールオーバーレイでは、`npm start` は 16 GB 以上のサーバーも含めてすべてのサーバーで上限のサイズを決め、オーバーレイの `worker`、`critical-worker`、`telemetry-writer` サービスのヒープもあわせて決めます。その Valkey は `VALKEY_MAX_MEMORY` の代わりに `SCALE_VALKEY_MAX_MEMORY` (空なら 4 GB) を使い、PostgreSQL は 1 GB の共有バッファーを使います。そのため、ほかのサービスの割合は小さくなり (ヒープはレプリカごとに一つ)、ClickHouse はメモリの 85% の残りを使います。どのヒープも、イメージ自身の既定値である 8096 MB を超えることはありません。
+スケールオーバーレイでは、`npm start` は 16 GB 以上のサーバーも含めてすべてのサーバーで上限のサイズを決め、オーバーレイの `worker`、`critical-worker`、`telemetry-writer` サービスのレプリカごとにメモリの一部を確保します。その Valkey は `VALKEY_MAX_MEMORY` の代わりに `SCALE_VALKEY_MAX_MEMORY` (空なら 4 GB) を使い、PostgreSQL は 1 GB の共有バッファーを使います。そのため、各サービスに確保する分は小さくなり、ClickHouse はメモリの 85% の残りを使います。どのサービスにも 8096 MB を超えて確保することはありません。
 
 | 設定 | 制限するもの | メモリに占める割合 | 最小 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` の Node.js ヒープ（MB） | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | 各 `worker` の Node.js ヒープ（MB） | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | 各 `critical-worker` の Node.js ヒープ（MB） | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | 各 `telemetry-writer` の Node.js ヒープ（MB） | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse（バイト） | 85% の残り | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` の Node.js ヒープ（MB） | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 全体（Node.js プロセスと合成監視の実行で使うブラウザー） | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` の Node.js ヒープ（MB） | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | 各 `global-runner` の Node.js ヒープ（MB） | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 全体（プローブ本体と合成監視の実行で使うブラウザー） | 1/8 | 2048 MB |
 
 各層が二つのレプリカで動く 16 GB のサーバーでは、上限の合計はメモリの 85% になります。`probe-1` は、16 GB のサーバーでは合成監視の実行を一度に一つ、32 GB では一度に二つ、64 GB では四つ行います。`WORKER_REPLICAS`、`CRITICAL_WORKER_REPLICAS`、`TELEMETRY_WRITER_REPLICAS` がより多くのレプリカを動かし、上限がメモリの十分の九を超える場合、`npm start` は下げるべき設定を示します。16 GB 以上のサーバーでオーバーレイを外すと、`npm start` は自分が書き込んだ上限を空にします。
 
@@ -1403,7 +1392,7 @@ DATABASE_PORT=6432
 
 `worker` コンテナーはキューワーカーだけを起動し（`APP_ROLE=worker`）、`telemetry-writer` コンテナーはテレメトリのエンドポイントだけを起動します（`APP_ROLE=telemetry-writer`）。どちらも API、UI、ドキュメントを提供せず、gRPC 経由の OTLP や MQTT も待ち受けません。どちらかで API、UI、ドキュメントも起動するには、`config.env` で `WORKER_APP_ROLE=all` または `TELEMETRY_WRITER_APP_ROLE=all` を設定します。`critical-worker` コンテナーは、`config.env` の `WORKER_QUEUES` がほかのワーカーに何を与えていても、クリティカルなキューのワーカーだけを起動します（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`）。
 
-このオーバーレイでは、上のメモリ上限のセクションにあるとおり、`npm start` が `worker` と `telemetry-writer` のヒープを含め、各サービスのメモリ上限をサーバーに合わせて決めます。
+このオーバーレイでは、上のメモリ上限のセクションにあるとおり、`npm start` がメモリ上限をサーバーに合わせて決め、`worker`、`critical-worker`、`telemetry-writer` のそれぞれのためにメモリの一部を確保します。
 
 `config.env` では、`POSTGRES_SHARED_BUFFERS`、`POSTGRES_EFFECTIVE_CACHE_SIZE`、`POSTGRES_MAX_CONNECTIONS`、`POSTGRES_WORK_MEM`、`POSTGRES_MAINTENANCE_WORK_MEM`、`POSTGRES_AUTOVACUUM_WORK_MEM`、`POSTGRES_AUTOVACUUM_MAX_WORKERS`、`CLICKHOUSE_MAX_CONCURRENT_QUERIES`、`CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`、`CLICKHOUSE_MARK_CACHE_SIZE`、`CLICKHOUSE_INDEX_MARK_CACHE_SIZE`、そして Valkey のメモリで、データストアの上限を直接細かく調整することもできます: このオーバーレイでの Valkey のメモリは、`VALKEY_MAX_MEMORY` ではなく `SCALE_VALKEY_MAX_MEMORY` (空なら `4gb`) です。
 

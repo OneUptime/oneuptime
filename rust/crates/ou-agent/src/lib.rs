@@ -4,13 +4,17 @@
 //! Proxmox, Kubernetes Log Tailer, Kubernetes Cost, Kubernetes AI, Host AI,
 //! and Resource AI agents into a single zero-unsafe modular crate.
 
+pub mod cloud_ai;
 pub mod config;
 pub mod containers;
 pub mod data_observability;
 pub mod database_identity;
+pub mod docker_ai;
 pub mod framework;
+pub mod govc_ai;
 pub mod health;
 pub mod host;
+pub mod host_ai;
 pub mod k8s_ai;
 pub mod k8s_cost;
 pub mod k8s_logs;
@@ -21,6 +25,8 @@ pub mod proxmox;
 pub mod redact;
 pub mod resource_ai;
 pub mod severity;
+pub mod spawn_sandbox;
+pub mod xcp_ng_ai;
 
 use crate::config::CollectorKind;
 use crate::containers::{ContainerCollector, DockerSwarmCollector};

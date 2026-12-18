@@ -20,6 +20,10 @@
 //! A fix OneUptime started (from an exception, a trace, an investigation...) is asked again
 //! with the context it started with ([`super::fix_retry`]). A reply to such a task is a
 //! request.
+//!
+//! A path outside Code may start a task as the fix of a problem - the Profiler's "Fix with AI"
+//! on a slow function ([`start_task`]): it is written only while no fix of that problem is on
+//! its way.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,7 +44,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::Repository;
-use super::context::{carried_records, read_list, ContextBuilder};
+use super::context::{carried_records, read_list, ContextBuilder, ContextInput};
 use super::fix_retry;
 use super::present::{
     is_js_space, is_valid_branch_name, js_trim, read_request, state_of, utf16_len, utf16_prefix,
@@ -51,7 +55,12 @@ use super::{
     answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
     wire, CodeTaskApiState,
 };
+use crate::code_fix::on_its_way::{FixesOnTheirWay, Problem, RunFacts};
 use crate::code_fix::task_number::next_task_number;
+use crate::production_review::ask::{
+    pull_request_number_refused_message, read_pull_request_number,
+    PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE, PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE,
+};
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -62,6 +71,16 @@ pub const CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE: &str = "A production review
 
 /// What a task asked in no repository is told when it is continued.
 pub const CODE_TASK_NOT_LINKED_MESSAGE: &str = "This task is not linked to a repository, so AI cannot continue it. Start a new task from a repository in Code.";
+
+/// `CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE`.
+pub const CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE: &str = "Reviewing a pull request again takes permission to edit its repository - ask a Project Admin for it.";
+
+/// `CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE`.
+pub const CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE: &str = "Asking for a production review takes permission to edit the repository - ask a Project Admin for it.";
+
+/// `CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE`.
+pub const CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE: &str =
+    "Only a pull request's production review can be reviewed again.";
 
 /// `CODE_TASK_STOP_REFUSED_MESSAGE`.
 pub const CODE_TASK_STOP_REFUSED_MESSAGE: &str =
@@ -289,6 +308,43 @@ struct NewTurn<'a> {
     task_id: Option<Uuid>,
     request: Value,
     title: Option<&'a str>,
+    /// The AI insight the person asked from, when they did.
+    ai_insight_id: Option<Uuid>,
+    /// What else it is about and carries.
+    links: TurnLinks,
+}
+
+/// What a task OneUptime starts for one of its merged fixes carries beside its request
+/// (`CodeTaskRuns.start`'s subject links, `carries`, `regressionFollowUp` and `gitRevert`): the
+/// records it is about, the incidents and alerts it carries beside those its context names, and
+/// what its task context keeps for whoever reads the run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TurnLinks {
+    /// The exception it is about.
+    pub(crate) telemetry_exception_id: Option<Uuid>,
+    /// The incident it is about.
+    pub(crate) incident_id: Option<Uuid>,
+    /// The alert it is about.
+    pub(crate) alert_id: Option<Uuid>,
+    /// The Data Security issue it is about.
+    pub(crate) data_security_issue_id: Option<Uuid>,
+    /// The incidents it carries, as the lists keep them: UUIDs in lower case.
+    pub(crate) carried_incident_ids: Vec<String>,
+    /// The alerts it carries, as the lists keep them.
+    pub(crate) carried_alert_ids: Vec<String>,
+    /// Kept in its task context beside the request.
+    pub(crate) task_context: Map<String, Value>,
+}
+
+/// `ids` and then each of `more` it does not hold, each once.
+fn joined_ids(ids: &[String], more: Vec<String>) -> Vec<String> {
+    let mut joined: Vec<String> = Vec::with_capacity(ids.len() + more.len());
+    for id in ids.iter().cloned().chain(more) {
+        if !joined.contains(&id) {
+            joined.push(id);
+        }
+    }
+    joined
 }
 
 /// What makes a task's turns (`CodeTaskRuns`): the project's runs, written as the server.
@@ -404,7 +460,9 @@ impl TaskRuns<'_> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let (incidents, alerts) = carried_records(&context);
+        let (named_incidents, named_alerts) = carried_records(&context);
+        let incidents = joined_ids(&turn.links.carried_incident_ids, named_incidents);
+        let alerts = joined_ids(&turn.links.carried_alert_ids, named_alerts);
         let task_number = match turn.task_id {
             Some(task_id) => {
                 self.carry_on_task(task_id, &incidents, &alerts).await?;
@@ -414,23 +472,32 @@ impl TaskRuns<'_> {
         };
         let id = Uuid::new_v4();
         let list = |ids: &[String]| (!ids.is_empty()).then(|| SqlJson(json!(ids)));
+        let mut task_context = turn.links.task_context;
+        task_context.insert("request".to_string(), turn.request);
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"AIRun\" (\"_id\", \"version\", \"projectId\", \"runType\", \
              \"codeFixTaskType\", \"status\", \"userId\", \"codeRepositoryId\", \"codeTaskId\", \
              \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
-             \"carriedAlertIds\", \"createdAt\", \"updatedAt\") VALUES ($1, 1, $2, '{CODE_FIX}', \
-             'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, now(), now())"
+             \"carriedAlertIds\", \"triggeredByAiInsightId\", \"triggeredByTelemetryExceptionId\", \
+             \"triggeredByIncidentId\", \"triggeredByAlertId\", \"triggeredByDataSecurityIssueId\", \
+             \"createdAt\", \"updatedAt\") VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', \
+             $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), now())"
         )))
         .bind(id)
         .bind(self.project_id)
         .bind(turn.user_id)
         .bind(turn.repository_id)
         .bind(turn.task_id)
-        .bind(SqlJson(json!({ "request": turn.request })))
+        .bind(SqlJson(Value::Object(task_context)))
         .bind(turn.title.map(|title| utf16_prefix(title, 500).to_string()))
         .bind(task_number)
         .bind(list(&incidents))
         .bind(list(&alerts))
+        .bind(turn.ai_insight_id)
+        .bind(turn.links.telemetry_exception_id)
+        .bind(turn.links.incident_id)
+        .bind(turn.links.alert_id)
+        .bind(turn.links.data_security_issue_id)
         .execute(&self.state.pool)
         .await
         .map_err(failed)?;
@@ -465,6 +532,8 @@ impl TaskRuns<'_> {
                 task_id: Some(task.id),
                 request,
                 title: None,
+                ai_insight_id: None,
+                links: TurnLinks::default(),
             })
             .await
         }
@@ -628,6 +697,77 @@ impl TaskRuns<'_> {
     }
 }
 
+/// A task a path outside Code starts as the fix of a problem (`CodeTaskRuns.start`'s data).
+pub(crate) struct StartedTask<'a> {
+    /// Who asked.
+    pub(crate) user_id: Option<Uuid>,
+    /// The repository it works in.
+    pub(crate) repository_id: Uuid,
+    /// What AI is asked, as [`read_message`] reads it.
+    pub(crate) message: &'a str,
+    /// The context it carries, built as the person may read it.
+    pub(crate) context: Vec<Value>,
+    /// The AI insight the person asked from, when they did.
+    pub(crate) ai_insight_id: Option<Uuid>,
+    /// The problems it is a fix of that no column of it names (`holdsTo`).
+    pub(crate) holds_to: &'a [Problem],
+    /// The branch it starts from, when it is not the repository's main branch.
+    pub(crate) base_branch: Option<&'a str>,
+    /// What else it is about and carries, when OneUptime starts it for a merged fix.
+    pub(crate) links: TurnLinks,
+}
+
+/// `CodeTaskRuns.start`: a new task - its first turn - written only while no fix of a problem it
+/// is a fix of is on its way (`CodeFixOnItsWay.createHeldTo`): those it holds to, and the insight
+/// it was asked from. Decided under the project's lock of fixes, kept until the run is written,
+/// so of two asked at the same moment one starts. Its id.
+pub(crate) async fn start_task(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    started: StartedTask<'_>,
+) -> Result<Uuid, DbError> {
+    let mut problems = started.holds_to.to_vec();
+    problems.extend(
+        RunFacts {
+            code_fix_task_type: Some(CodeFixTaskType::CodeRequest.as_str()),
+            ai_insight_id: started.ai_insight_id,
+            telemetry_exception_id: started.links.telemetry_exception_id,
+            incident_id: started.links.incident_id,
+            alert_id: started.links.alert_id,
+            ..RunFacts::default()
+        }
+        .problems(),
+    );
+    let held = match problems.is_empty() {
+        true => None,
+        false => Some(FixesOnTheirWay::hold(&state.pool, project_id).await?),
+    };
+    if let Some(held) = &held {
+        for problem in &problems {
+            held.refuse_second_of(problem, false).await?;
+        }
+    }
+    let title = title_from_message(started.message);
+    let mut request = json!({ "message": started.message, "context": started.context });
+    if let (Some(branch), Some(object)) = (started.base_branch, request.as_object_mut()) {
+        object.insert("baseBranch".to_string(), json!(branch));
+    }
+    let created = TaskRuns { state, project_id }
+        .create(NewTurn {
+            user_id: started.user_id,
+            repository_id: started.repository_id,
+            task_id: None,
+            request,
+            title: Some(&title),
+            ai_insight_id: started.ai_insight_id,
+            links: started.links,
+        })
+        .await;
+    // Written, or refused: the next fix asked in the project is decided now.
+    drop(held);
+    created
+}
+
 /// The caller's id, as turns name who asked.
 fn user_of(props: &InteractionProps) -> Option<Uuid> {
     props
@@ -637,7 +777,7 @@ fn user_of(props: &InteractionProps) -> Option<Uuid> {
 }
 
 /// Refused unless AI can work in `repository` for the caller now (`CodeTaskGate.assertCanStart`).
-async fn assert_can_start(
+pub(crate) async fn assert_can_start(
     state: &CodeTaskApiState,
     props: &InteractionProps,
     project_id: Uuid,
@@ -686,6 +826,7 @@ async fn read_context(
         props,
         project_id,
         telemetry: state.telemetry.as_deref(),
+        source_maps: Some(state.pool()),
     }
     .build(&inputs)
     .await
@@ -717,6 +858,8 @@ pub(crate) async fn start_for(
             task_id: None,
             request: json!({ "message": message, "context": [] }),
             title: Some(&title),
+            ai_insight_id: None,
+            links: TurnLinks::default(),
         })
         .await?;
     let full_name = ou_code_host::declared_code::repository_full_name(
@@ -725,6 +868,132 @@ pub(crate) async fn start_for(
         repository.repository_name.as_deref().unwrap_or_default(),
     );
     Ok((task_id, full_name))
+}
+
+/// A task an agent asks to start over MCP (`start_code_task`), its repository read as the
+/// agent may read it and held to what asking in Code is held to, and the incident and alert it
+/// names read as the agent may read them: ready to start once the agent's own checks pass
+/// (Node's `handleStartCodeTask`, before `CodeTaskRuns.start`).
+#[derive(Debug, Clone)]
+pub struct PreparedTask {
+    repository: Repository,
+    context: Vec<Value>,
+}
+
+impl PreparedTask {
+    /// The repository the task is asked in.
+    pub fn repository_id(&self) -> Uuid {
+        self.repository.id
+    }
+
+    /// The repository's name in OneUptime, when it has one.
+    pub fn repository_name(&self) -> Option<&str> {
+        self.repository.name.as_deref()
+    }
+}
+
+/// An agent's task started: its id, its title, and its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTaskStarted {
+    pub task_id: Uuid,
+    pub title: String,
+    /// `Queued`: a Runner takes it next.
+    pub status: &'static str,
+    /// The branch it starts from, when it is not the repository's main branch.
+    pub base_branch: Option<String>,
+}
+
+/// `CodeTaskRuns.readMessage`: what an agent asks AI to do, trimmed, not empty, not over the
+/// limit.
+pub fn read_task_message(raw: Option<&Value>) -> Result<String, DbError> {
+    read_message(raw)
+}
+
+/// `CodeTaskBranchName.read`: the branch an agent asks the task to start from - none when it
+/// names none.
+pub fn read_task_branch(raw: Option<&Value>) -> Result<Option<String>, DbError> {
+    read_branch(raw)
+}
+
+/// The task `props` asks for in the repository `repository_id`, about the records `records`
+/// names: the repository as they may read it, refused unless AI can work in it for them now
+/// (`CodeTaskAccess.getReadableRepository`, `canAskInRepository`, `CodeTaskGate.assertCanStart`),
+/// and each record read into the task's context as they may read it
+/// (`CodeTaskContextBuilder.build`).
+pub(crate) async fn prepare_for_agent(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    records: &[(&'static str, Uuid)],
+) -> Result<PreparedTask, DbError> {
+    let repository = state
+        .access(props, project_id)
+        .get_readable_repository(repository_id)
+        .await?;
+    assert_can_start(state, props, project_id, &repository).await?;
+    let inputs: Vec<ContextInput> = records
+        .iter()
+        .map(|(kind, id)| ContextInput::Record { kind, id: *id })
+        .collect();
+    let context = if inputs.is_empty() {
+        Vec::new()
+    } else {
+        ContextBuilder {
+            db: &state.db,
+            props,
+            project_id,
+            telemetry: state.telemetry.as_deref(),
+            source_maps: Some(state.pool()),
+        }
+        .build(&inputs)
+        .await?
+    };
+    Ok(PreparedTask {
+        repository,
+        context,
+    })
+}
+
+/// Starts `prepared`, asking `message`, from `picked_branch` when it is not the repository's
+/// main branch, on behalf of the insight `insight` when the agent named one it may read
+/// (`CodeTaskRuns.start`, [`start_task`]): a queued turn, with the records its context names
+/// carried - refused while a fix of that insight is on its way.
+pub(crate) async fn start_prepared(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    prepared: PreparedTask,
+    message: &str,
+    picked_branch: Option<String>,
+    insight: Option<Uuid>,
+) -> Result<AgentTaskStarted, DbError> {
+    // Node's agent names a branch without asking the Git server for it: the Runner says when it
+    // is not there.
+    let base_branch = picked_branch
+        .filter(|branch| Some(branch) != prepared.repository.main_branch_name.as_ref());
+    let task_id = start_task(
+        state,
+        project_id,
+        StartedTask {
+            user_id: user_of(props),
+            repository_id: prepared.repository.id,
+            message,
+            context: prepared.context,
+            ai_insight_id: insight,
+            holds_to: &[],
+            base_branch: base_branch.as_deref(),
+            links: TurnLinks::default(),
+        },
+    )
+    .await?;
+    let title = title_from_message(message);
+    Ok(AgentTaskStarted {
+        task_id,
+        title: utf16_prefix(&title, 500).to_string(),
+        status: "Queued",
+        base_branch,
+    })
 }
 
 /// `POST /code-task/create` (`createTask`): ask AI something in a repository - a new task.
@@ -772,6 +1041,8 @@ pub(crate) async fn create(
                 task_id: None,
                 request,
                 title: Some(&title),
+                ai_insight_id: None,
+                links: TurnLinks::default(),
             })
             .await?;
         Ok(json!({ "taskId": task_id.to_string() }))
@@ -943,6 +1214,92 @@ pub(crate) async fn stop(
         .stop(&task, &stopped_by)
         .await?;
         Ok(json!({ "stopped": stopped }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/review-again/:taskId` (`reviewAgain`): a pull request's production review
+/// asked for again, by whoever may ask AI in its repository. This server reviews no pull
+/// request yet: past Node's checks, it says so (#14464).
+pub(crate) async fn review_again(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("taskId", &task_id);
+    let (props, project_id, _) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result: Result<Value, DbError> = async {
+        let (task, repository) = readable_task(&state, &props, project_id, &task_id).await?;
+        if !CodeFixTaskType::is_production_review(task.code_fix_task_type.as_deref()) {
+            return Err(DbError::BadData(
+                CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE.to_string(),
+            ));
+        }
+        let may_ask = match &repository {
+            Some(repository) => {
+                state
+                    .access(&props, project_id)
+                    .can_ask(repository.id)
+                    .await?
+            }
+            None => false,
+        };
+        if !may_ask {
+            return Err(DbError::NotAuthorized(
+                CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        Err(DbError::BadData(
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
+        ))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/review-pull-request/:repositoryId` (`reviewPullRequest`): one of a
+/// repository's pull requests reviewed against production now, by its number, asked by whoever
+/// may ask AI in the repository. This server reviews no pull request yet: past Node's checks,
+/// it says so (#14464).
+pub(crate) async fn review_pull_request(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(repository_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("repositoryId", &repository_id);
+    let (props, project_id, body) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result: Result<Value, DbError> = async {
+        let repository_id = read_id(Some(&json!(repository_id)), "repository")?;
+        let access = state.access(&props, project_id);
+        let repository = access.get_readable_repository(repository_id).await?;
+        if !access.can_ask(repository_id).await? {
+            return Err(DbError::NotAuthorized(
+                CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        let provider = repository.provider();
+        if read_pull_request_number(body.get("number")).is_none() {
+            return Err(DbError::BadData(pull_request_number_refused_message(
+                provider,
+            )));
+        }
+        if !provider.has_production_review() {
+            return Err(DbError::BadData(
+                PRODUCTION_REVIEW_NO_PULL_REQUESTS_MESSAGE.to_string(),
+            ));
+        }
+        Err(DbError::BadData(
+            PRODUCTION_REVIEWS_NOT_SERVED_MESSAGE.to_string(),
+        ))
     }
     .await;
     answer(result, &props)

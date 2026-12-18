@@ -22,12 +22,17 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::InteractionProps;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
+use ou_domain_incidents::incidents_api::{
+    read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest,
+};
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
@@ -43,9 +48,11 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_mcp::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
+use serde_json::Value;
 
 use crate::features::{Context, WiredParts};
 use crate::keys;
@@ -76,7 +83,7 @@ pub fn router(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     ai_service: Arc<AiService>,
-) -> Result<(Router, WiredParts), DomainError> {
+) -> Result<(Router, WiredParts, Arc<dyn McpAiOutcomes>), DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.previous_encryption_secret();
@@ -87,6 +94,14 @@ pub fn router(
         context.database,
         Some(context.datastores.cache_backend()),
     ));
+    // Which Enterprise features work now: a page or a notification reaches a custom channel only
+    // while custom channels are active.
+    let enterprise_features = crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    );
+    let setup_health_features = Arc::clone(&enterprise_features);
     // How a save of a schedule's layers and a write of a user override tell the people they
     // put on call at once, through their notification settings, as the workers' hand-off does,
     // and put them in the Slack user groups and Microsoft Teams tags that follow the schedule.
@@ -101,7 +116,8 @@ pub fn router(
                     crate::billing_enabled(context.env),
                     context.config.base_url(),
                 )
-                .with_cache(context.datastores.cache_backend()),
+                .with_cache(context.datastores.cache_backend())
+                .with_enterprise_features(Arc::clone(&enterprise_features)),
             ),
             Semaphore::from_backend(context.datastores.cache.as_deref()),
             PolicyChannels {
@@ -125,7 +141,8 @@ pub fn router(
     .with_billing_enabled(crate::billing_enabled(context.env))
     .with_public_base_url(context.config.base_url())
     .with_signing_key(context.signing_key.active_key())
-    .with_env(context.env.clone());
+    .with_env(context.env.clone())
+    .with_enterprise_features(Arc::clone(&enterprise_features));
     if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -153,10 +170,17 @@ pub fn router(
         DashboardUrl::from_env(context.env),
     )
     .with_run_messages(run_messages.clone());
-    let dispatcher = Arc::new(dispatcher.with_paging_feed(paging_feed.clone()));
+    // The person a page reaches joins the channels of the record it pages for.
+    let dispatcher = Arc::new(
+        dispatcher
+            .with_paging_feed(paging_feed.clone())
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+    );
+    // Readiness counts a custom channel only while custom channels are active.
     let oncall_store = Arc::new(
         PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
-            .with_paging_feed(paging_feed),
+            .with_paging_feed(paging_feed)
+            .with_enterprise_features(enterprise_features),
     );
     // A provider's report of a page it could not deliver may leave an on-call level nobody
     // can be reached at: its run moves on at once.
@@ -218,10 +242,60 @@ pub fn router(
         app_version: Some(context.env.app_version()),
         env: context.env.clone(),
         cache: Some(context.datastores.cache_backend()),
+        // Who is told names a custom channel only while a page would reach it.
+        enterprise_features: Some(setup_health_features),
     });
     let wiring = state.wiring();
+    // The MCP server's get_ai_outcomes reads AI Results through the readers of its routes.
+    let ai_outcomes: Arc<dyn McpAiOutcomes> = Arc::new(DomainAiOutcomes(Arc::clone(&state)));
     Ok((
         Router::new().nest("/api", ou_domain_incidents::build_router(state)),
         wiring,
+        ai_outcomes,
     ))
+}
+
+/// AI Results as the MCP server's `get_ai_outcomes` reads them: through the readers of the
+/// incidents domain's own AI Results routes (`read_ai_outcomes`, `read_ai_outcome_records`), as
+/// the tool's caller - an API key too, as Node's tool read them.
+#[derive(Debug, Clone)]
+pub struct DomainAiOutcomes(pub Arc<IncidentsDomainState>);
+
+/// What a refused or failed read of AI Results tells the tool: the route's status and words.
+fn ai_outcomes_read_error(error: DomainError) -> AiOutcomesReadError {
+    AiOutcomesReadError {
+        status: error.status_code().as_u16(),
+        message: error.to_string(),
+    }
+}
+
+#[async_trait]
+impl McpAiOutcomes for DomainAiOutcomes {
+    async fn outcomes(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+    ) -> Result<Value, AiOutcomesReadError> {
+        read_ai_outcomes(&self.0, props, project_id)
+            .await
+            .map_err(ai_outcomes_read_error)
+    }
+
+    async fn records(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+        ask: &AiOutcomeRecordsAsk,
+    ) -> Result<Value, AiOutcomesReadError> {
+        let request = AiOutcomeRecordsRequest {
+            part: ask.part.clone(),
+            outcome: ask.outcome.clone(),
+            window_end: None,
+            skip: ask.skip,
+            page_size: ask.page_size,
+        };
+        read_ai_outcome_records(&self.0, props, project_id, &request)
+            .await
+            .map_err(ai_outcomes_read_error)
+    }
 }

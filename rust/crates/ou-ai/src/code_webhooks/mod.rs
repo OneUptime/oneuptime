@@ -137,6 +137,16 @@ impl CodeWebhooks {
         }
     }
 
+    /// Keeps what a merged or closed pull request teaches its repository, with `capture`.
+    #[must_use]
+    pub fn with_lessons(
+        mut self,
+        capture: crate::code_fix::lessons::capture::LessonCapture,
+    ) -> Self {
+        self.reads = self.reads.with_lessons(capture);
+        self
+    }
+
     /// Answers GitHub as `github_app`, whose display name is `name`. Without an App, a
     /// mention on GitHub cannot be answered, and its events do nothing.
     #[must_use]

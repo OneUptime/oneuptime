@@ -9,6 +9,9 @@ use axum::{
 };
 use http_body_util::BodyExt as _;
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use ou_security::{
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+};
 use ou_workflow::WorkflowStore as _;
 use ou_workflow::{
     build_router, AuthenticatedMember, HuntressDeliveryStore, InMemoryBaseModelStore,
@@ -749,6 +752,7 @@ fn state_with_deliveries(
         huntress_deliveries,
         member_tokens: parking_lot::Mutex::new(Default::default()),
         auth_resolver: None,
+        cluster_key_authorization: None,
     })
 }
 
@@ -1184,6 +1188,93 @@ async fn the_cluster_key_is_checked_as_node_checks_it() -> TestResult {
     .await?;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.message()?, invalid);
+    Ok(())
+}
+
+// Server/Utils/RateLimit/WrongClusterKeyLimit.ts, which ClusterKeyAuthorization keeps on every
+// route that takes the cluster key, the workflow routes among them: one address may present ten
+// different wrong keys in a quarter of an hour; the eleventh is refused 429 with Retry-After,
+// and so is every request that address sends until the window ends, its right key too. The
+// same wrong key sent again is one key, and a private network address is never counted.
+#[tokio::test]
+async fn too_many_different_wrong_cluster_keys_are_refused_on_the_workflow_routes() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(make_wf("wf", "webhook"));
+    let mut state = WorkflowState::in_memory(
+        TEST_CLUSTER_KEY,
+        store,
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    );
+    state.cluster_key_authorization = Some(Arc::new(ClusterKeyAuthorization::new(
+        Some(TEST_CLUSTER_KEY.to_string()),
+        "workflow-test-signing-key",
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(
+            InMemoryRateLimitStore::new(),
+        ))),
+        ClientIpResolver::default(),
+    )));
+    let app = build_router(Arc::new(state));
+    let key = cluster_key()?;
+    let invalid = "Invalid cluster key provided";
+    // Each of the three routes that take the cluster key, from `client` with `presented`.
+    let routes = [
+        "/workflow/update/wf",
+        "/workflow/incoming-email/deliver",
+        "/workflow/model/proj-1/incident/on-create",
+    ];
+    let from = |client: &str, presented: &str, n: usize| {
+        post(routes[n % routes.len()])
+            .header("x-forwarded-for", client)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(CLUSTER_KEY_HEADER, presented)
+            .body(Body::from("{}"))
+    };
+
+    // A private network address is compared as it always was, however many keys it tries.
+    for n in 0..15 {
+        let answer = send(&app, from("10.0.0.9", &format!("wrong-{n}"), n)?).await?;
+        assert_eq!(
+            (answer.status, answer.message()?),
+            (StatusCode::BAD_REQUEST, invalid.to_string())
+        );
+    }
+    // A service that still holds an old key sends that one key: refused as a wrong key, never
+    // more.
+    for n in 0..12 {
+        let answer = send(&app, from("203.0.113.70", "an-old-key", n)?).await?;
+        assert_eq!(
+            (answer.status, answer.message()?),
+            (StatusCode::BAD_REQUEST, invalid.to_string())
+        );
+    }
+    // Nine more different wrong keys make ten: still answered as wrong keys.
+    for n in 0..9 {
+        let answer = send(&app, from("203.0.113.70", &format!("guess-{n}"), n)?).await?;
+        assert_eq!(
+            (answer.status, answer.message()?),
+            (StatusCode::BAD_REQUEST, invalid.to_string()),
+            "guess {n}"
+        );
+    }
+    // The eleventh is refused, and so is the right key on every route, until the window ends.
+    let refused = |answer: &Answer| -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(answer.message()?, WrongClusterKeyLimit::REFUSAL_MESSAGE);
+        let retry_after: u64 = answer
+            .header("retry-after")
+            .ok_or("no Retry-After")?
+            .parse()?;
+        assert!((1..=15 * 60).contains(&retry_after));
+        Ok(())
+    };
+    refused(&send(&app, from("203.0.113.70", "guess-9", 0)?).await?)?;
+    for n in 0..routes.len() {
+        refused(&send(&app, from("203.0.113.70", &key, n)?).await?)?;
+    }
+    // Another address with the right key goes on.
+    let answer = send(&app, from("198.51.100.70", &key, 0)?).await?;
+    assert_eq!(answer.status, StatusCode::OK);
     Ok(())
 }
 
@@ -1624,6 +1715,69 @@ async fn member_runs_are_queued_as_node_queues_them() -> TestResult {
 
 fn f_job(queue: &InMemoryWorkflowQueue) -> Result<ou_workflow::QueuedWorkflowJob, &'static str> {
     queue.pop_front().ok_or("no run was queued")
+}
+
+// Manual.ts and RunStep.ts: `req.body?.failOnUnresolvedReferences === true` goes on the run's
+// job, so the run fails on a reference that resolves to nothing; run again takes none.
+#[tokio::test]
+async fn a_run_by_hand_fails_on_unresolved_references_only_when_asked_with_true() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    store.upsert_workflow(make_wf(WF_1, "manual"));
+    store
+        .save_log(run_log(
+            "kept",
+            "proj-1",
+            WF_1,
+            serde_json::json!({ "a": 1 }),
+        ))
+        .await?;
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+    let queued = |body: &str, uri: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        member_post(uri, Some("tok-editor"), Some("proj-1"), body)
+    };
+    let run = format!("/workflow/manual/run/{WF_1}");
+    let step = format!("/workflow/run-step/{WF_1}");
+    let expected = vec![
+        (queued("", &run)?, false),
+        (
+            queued(r#"{"failOnUnresolvedReferences":true}"#, &run)?,
+            true,
+        ),
+        (
+            queued(r#"{"failOnUnresolvedReferences":"true"}"#, &run)?,
+            false,
+        ),
+        (queued(r#"{"failOnUnresolvedReferences":1}"#, &run)?, false),
+        (
+            queued(
+                r#"{"componentId":"t1","failOnUnresolvedReferences":true}"#,
+                &step,
+            )?,
+            true,
+        ),
+        (queued(r#"{"componentId":"t1"}"#, &step)?, false),
+        (
+            queued(
+                r#"{"failOnUnresolvedReferences":true}"#,
+                "/workflow/manual/run-again/kept",
+            )?,
+            false,
+        ),
+    ];
+    for (request, fails) in expected {
+        let uri = request.uri().to_string();
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{uri} {:?}", answer.json());
+        let job = f_job(&queue)?;
+        assert_eq!(job.request.fail_on_unresolved_references, fails, "{uri}");
+        // The worker reads it back off the job as it was queued.
+        let payload = ou_workflow::PgWorkflowQueue::build_enqueue_job(&job).payload;
+        let read = ou_workflow::WorkflowJobExecutor::parse_job_payload(&payload)?;
+        assert_eq!(read.fail_on_unresolved_references, fails, "{uri}");
+    }
+    Ok(())
 }
 
 // App/FeatureSet/Workflow/API/RunStep.ts parsePinnedStepOutputs.

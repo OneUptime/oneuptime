@@ -70250,17 +70250,11 @@
   "Sent Once Key": "Clé d'envoi unique",
   "Sent To": "Envoyé à",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Les e-mails envoyés au client d'une licence Enterprise et ce qu'il a fait sur sa page de licence.",
-  "Not counted on this server yet": "Pas encore compté sur ce serveur",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Ce serveur ne lit pas encore les outils d'IA de l'entreprise, donc aucune conversation n'arrive de ces outils.",
-  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "Ce serveur ne lit pas encore les comptes fournisseurs, donc aucune utilisation ni aucun coût n'arrive de ces comptes.",
-  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "Ce que chaque compte a consommé et coûté, par jour, modèle, projet, clé et personne. Ce serveur ne lit pas encore les comptes fournisseurs, donc rien n'arrive d'un compte connecté ici.",
-  "What your connected accounts were billed. Not counted on this server yet.": "Ce qui a été facturé à vos comptes connectés. Pas encore compté sur ce serveur.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Ce serveur lit pour l'instant les comptes OpenAI, Anthropic, Azure OpenAI, Google Vertex AI et Amazon Bedrock ; aucune utilisation ni aucun coût n'arrive encore des autres.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Ce que vos équipes demandent aux outils d'IA que paie votre entreprise, sous forme de conversations par personne. Seuls les Propriétaires du projet et Administrateurs du projet peuvent les lire, sauf si vous en décidez autrement. Ce serveur ne lit encore aucun outil d'IA.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Pour l'instant, ce serveur recherche uniquement les exceptions nouvelles ou en hausse et les pics d'erreurs dans les journaux, pas encore les ralentissements, les régressions, les dérives ni les autres problèmes.",
-  "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Ce serveur ne vérifie pas encore les journaux à la recherche d'erreurs répétées, d'échecs non journalisés ou de lignes bruyantes.",
-  "This server does not look for exceptions with no stack trace yet.": "Ce serveur ne recherche pas encore les exceptions sans stack trace.",
   "This server does not look for metrics to improve or missing metrics yet.": "Ce serveur ne recherche pas encore les métriques à améliorer ni les métriques manquantes.",
-  "This server does not look through profiles for slow code yet.": "Ce serveur ne parcourt pas encore les profils à la recherche de code lent.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Ce serveur ne parcourt pas encore les traces à la recherche d'opérations lentes ou en échec ni de traçage manquant.",
-  "Blocked Email Domains": "Domaines de messagerie bloqués"
+  "Blocked Email Domains": "Domaines de messagerie bloqués",
+  "What each account used and what it cost, by day, model, project, key and person.": "Ce que chaque compte a consommé et coûté, par jour, modèle, projet, clé et personne."
 }

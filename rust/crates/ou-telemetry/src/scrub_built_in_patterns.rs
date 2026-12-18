@@ -24,6 +24,9 @@
 //! - SSN: its own pattern's `123-45-6789` in every reading of a number, and every Social Security
 //!   number the detectors find: its groups set apart by dots or spaces too, by the SSA's rules, and
 //!   nine digits in a row beside a word that says SSN, `SSN 536221234` (#11114);
+//! - IP Address: what the detectors call an IP address and nothing else (`ScrubIpAddress`, #10393):
+//!   a public or documentation address, right after a key's colon too (#10936), and in a
+//!   percent-encoded URL (#10467); never a private, loopback or link-local one;
 //! - Postal Code and Coordinates: what the detectors find and nothing else (#11502): a UK postcode
 //!   and a Canadian postal code on their own, a US ZIP code beside a word that names it, a latitude
 //!   and longitude pair, and one coordinate beside a word that names it.
@@ -179,6 +182,8 @@ pub const US_SSN: &str = "us-ssn";
 pub const POSTAL_CODE: &str = "postal-code";
 /// The data type of a Coordinates rule.
 pub const GEOLOCATION: &str = "geolocation";
+/// The data type of an IP Address rule.
+pub const IP_ADDRESS: &str = "ip-address";
 
 /// Whether a text holds at least `min_digits` ASCII digits, or a character that can read as digits
 /// (a `%` escape, or a character of another script, U+0660 on): a cheap single pass that skips a
@@ -213,6 +218,11 @@ fn str_has_enough_digits_or_special(text: &str, min_digits: usize) -> bool {
         }
     }
     false
+}
+
+/// Whether a text holds any of these ASCII bytes, each looked for in one fast pass.
+fn holds_any_byte(text: &str, bytes: &[u8]) -> bool {
+    bytes.iter().any(|byte| text.as_bytes().contains(byte))
 }
 
 /// The hinted set a type's detectors are handed: the type, when the field's name names it.
@@ -355,9 +365,71 @@ pub fn find_coordinate_ranges(text: JsStr<'_>, hinted: bool) -> Vec<TextRange> {
     find_by_detectors(text, GEOLOCATION, hinted)
 }
 
+/// Whether a text may hold an IP address, read in one cheap pass (`ScrubIpAddress.findRanges`): a
+/// colon, an escape or a character of another script, or three dots and four digits.
+fn str_may_hold_an_ip_address(text: &str) -> bool {
+    let mut dots = 0usize;
+    let mut digits = 0usize;
+    for character in text.chars() {
+        if character == ':' || character == '%' || u32::from(character) >= 0x0660 {
+            return true;
+        }
+        if character == '.' {
+            dots += 1;
+        } else if character.is_ascii_digit() {
+            digits += 1;
+        }
+        if dots >= 3 && digits >= 4 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The runs of digits and dots of an ASCII text that may hold an IPv4 address - three dots and four
+/// digits at least - as byte ranges, left to right: each found from a dot, which a text is searched
+/// for in one fast pass.
+fn ipv4_runs(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let is_of_a_run = |byte: &u8| *byte == b'.' || byte.is_ascii_digit();
+    let mut runs = Vec::new();
+    let mut from = 0usize;
+    while let Some(dot) = text.get(from..).and_then(|rest| rest.find('.')) {
+        let dot = from + dot;
+        let mut start = dot;
+        while start > from && bytes.get(start - 1).is_some_and(is_of_a_run) {
+            start -= 1;
+        }
+        let mut end = dot;
+        while bytes.get(end).is_some_and(is_of_a_run) {
+            end += 1;
+        }
+        let dots = bytes
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .filter(|byte| **byte == b'.')
+            .count();
+        if dots >= 3 && end - start - dots >= 4 {
+            runs.push((start, end));
+        }
+        from = end;
+    }
+    runs
+}
+
+/// Where an IP Address rule's matches are (`ScrubIpAddress.findRanges`, #10393): exactly what
+/// Data Security calls an IP address - a public or a documentation IPv4 or IPv6 address, found by
+/// the type's own detectors as written and with its percent-escapes read (#10467), right after a
+/// key's colon too (#10936) - and nothing else: a private, loopback or link-local address, a time,
+/// a MAC address and a version stay as they are.
+pub fn find_ip_address_ranges(text: JsStr<'_>) -> Vec<TextRange> {
+    find_by_detectors(text, IP_ADDRESS, false)
+}
+
 /// A built-in pattern type whose matches this module finds (`compileBuiltInScrubPattern`), by the
-/// data type each finds (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`). The IP Address pattern finds its own
-/// (`pipelines`), and a custom pattern or a rule of keys is compiled where its rule is.
+/// data type each finds (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`). A custom pattern or a rule of keys is
+/// compiled where its rule is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltInFinder {
     /// An Email Address rule's.
@@ -372,6 +444,8 @@ pub enum BuiltInFinder {
     PostalCode,
     /// A Coordinates rule's.
     Coordinates,
+    /// An IP Address rule's.
+    IpAddress,
 }
 
 impl BuiltInFinder {
@@ -384,6 +458,7 @@ impl BuiltInFinder {
             Self::Ssn => US_SSN,
             Self::PostalCode => POSTAL_CODE,
             Self::Coordinates => GEOLOCATION,
+            Self::IpAddress => IP_ADDRESS,
         }
     }
 
@@ -391,7 +466,7 @@ impl BuiltInFinder {
     /// #11502): every type Data Security also finds by a field's name or a word beside it - all but
     /// an email address, which is one on its own.
     pub fn reads_under_key(self) -> bool {
-        self != Self::Email
+        !matches!(self, Self::Email | Self::IpAddress)
     }
 
     /// Where the rule finds its matches in `text`, in UTF-16 code units of it.
@@ -403,6 +478,7 @@ impl BuiltInFinder {
             Self::Ssn => find_ssn_ranges(text, hinted),
             Self::PostalCode => find_postal_code_ranges(text, hinted),
             Self::Coordinates => find_coordinate_ranges(text, hinted),
+            Self::IpAddress => find_ip_address_ranges(text),
         }
     }
 
@@ -412,19 +488,37 @@ impl BuiltInFinder {
         match self {
             // An "@", an escape it may be written as, a "+" a URL writes a space as, or a
             // fullwidth "@".
-            Self::Email => text.contains(['@', '%', '+', '\u{ff20}']),
+            Self::Email => holds_any_byte(text, b"@%+") || text.contains('\u{ff20}'),
             Self::CreditCard => str_has_enough_digits_or_special(text, 12),
             Self::PhoneNumber => str_has_enough_digits_or_special(text, if hinted { 2 } else { 8 }),
             Self::Ssn => str_has_enough_digits_or_special(text, 9),
             // Every postal code and coordinate holds a digit, in some reading.
             Self::PostalCode | Self::Coordinates => str_has_enough_digits_or_special(text, 1),
+            Self::IpAddress => str_may_hold_an_ip_address(text),
         }
     }
 
     /// Where the rule finds its matches in `text`, as byte ranges of it, left to right, none
     /// overlapping. `hinted`: whether the key holding the text names the rule's type.
     pub fn find(self, text: &str, hinted: bool) -> Vec<(usize, usize)> {
-        if text.is_empty() || !self.may_find_in(text, hinted) {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        // On ASCII with no colon, no "%" and no "+", the text has one reading and holds no IPv6
+        // address, and an IPv4 address lies within a run of digits and dots, which is all the
+        // IPv4 detector reads around one: read run by run, a 16 MiB log line among them.
+        if self == Self::IpAddress && text.is_ascii() && !holds_any_byte(text, b":%+") {
+            return ipv4_runs(text)
+                .into_iter()
+                .flat_map(|(start, end)| {
+                    let units = JsString::from(&text[start..end]);
+                    find_ip_address_ranges(units.as_js())
+                        .into_iter()
+                        .map(move |(from, to)| (start + from, start + to))
+                })
+                .collect();
+        }
+        if !self.may_find_in(text, hinted) {
             return Vec::new();
         }
         // On ASCII with no "%", no "+" and no "--", an address has one reading, as written, which
@@ -432,7 +526,7 @@ impl BuiltInFinder {
         // 16 MiB log line among them.
         if self == Self::Email
             && text.is_ascii()
-            && !text.contains(['%', '+'])
+            && !holds_any_byte(text, b"%+")
             && !text.contains("--")
         {
             return EMAIL_PATTERN
@@ -448,6 +542,26 @@ impl BuiltInFinder {
         }
         let units = JsString::from(text);
         utf16_ranges_to_bytes(text, &self.find_in_units(units.as_js(), hinted))
+    }
+
+    /// Where the rule's own pattern alone matches in `text`, as byte ranges of it, as
+    /// `String.prototype.replace` finds them: a Phone Number or SSN rule as it read before
+    /// #11030, which hid its own pattern's matches alone (Node's `withOwnPhoneAndSsnPatterns`,
+    /// `scrubRegExpFromBuiltIn`). `None` for a type whose rule never read so.
+    pub fn find_own_pattern(self, text: &str) -> Option<Vec<(usize, usize)>> {
+        let pattern: &BuiltInPattern = match self {
+            Self::PhoneNumber => &PHONE_NUMBER_PATTERN,
+            Self::Ssn => &SSN_PATTERN,
+            _ => return None,
+        };
+        if text.is_empty() {
+            return Some(Vec::new());
+        }
+        let units = JsString::from(text);
+        Some(utf16_ranges_to_bytes(
+            text,
+            &own_matches(pattern, units.as_js()),
+        ))
     }
 
     /// Where the type's detectors alone find a value in `text`, as byte ranges of it
@@ -694,6 +808,27 @@ mod tests {
             ["536221234"]
         );
         assert!(hidden(BuiltInFinder::Ssn, "ref 536221234 ok", false).is_empty());
+    }
+
+    /// Read run by run, an ASCII text's IPv4 addresses are what the detectors find in the whole.
+    #[test]
+    fn an_ascii_texts_ipv4_addresses_are_found_run_by_run() {
+        assert_eq!(
+            ipv4_runs("a 1.2.3.4 b 10.0.0.1. c 1.2.3 d 198.51.100.42"),
+            [(2, 9), (12, 21), (32, 45)]
+        );
+        for text in [
+            "client 8.8.8.8 sent, peer 10.0.0.1 and 203.0.113.7.",
+            "release 1.2.3.4.5 and v1.22.333.4444, at 198.51.100.23",
+            "x8.8.8.8y 1.1.1.1.1 255.255.255.255 0.0.0.0 93.184.216.34",
+        ] {
+            let units = JsString::from(text);
+            assert_eq!(
+                BuiltInFinder::IpAddress.find(text, false),
+                find_ip_address_ranges(units.as_js()),
+                "{text}"
+            );
+        }
     }
 
     #[test]

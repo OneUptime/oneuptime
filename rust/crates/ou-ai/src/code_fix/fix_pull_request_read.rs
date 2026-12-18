@@ -8,15 +8,20 @@
 //!
 //! And from a new state: the exception a merged fix was for is resolved, and one whose fix
 //! was closed unmerged gets no more automatic fixes (`aiFixDeclinedAt`); the open postmortem
-//! action items a merged pull request was opened for are done, as the incident's feed says.
+//! action items a merged pull request was opened for are done, as the incident's feed says;
+//! and what the pull request teaches is kept as its repository's lessons
+//! ([`super::lessons::capture`], Node's `captureFromPullRequestTransition`).
 //!
 //! Two readers write through here, so both write the same thing the same way: the sweep
 //! ([`super::pull_request_sync`]), which asks each open pull request's host, and the hosts'
 //! webhooks ([`crate::code_webhooks`]), which say the moment one is merged, closed or its CI
 //! finishes.
 //!
-//! Not ported: the production check a merged fix is watched with (`fieldsWhenMerged`), which
-//! nothing here watches yet (`AIAgent:VerifyFixesInProduction`).
+//! A merged fix whose effect production shows is watched in production from then on
+//! (`fieldsWhenMerged`, [`super::fix_production::verifier`]), with the check its recipe calls
+//! for ([`super::fix_production::picker`]) - only where this server runs that check
+//! ([`FixProductionCheck::is_checked_here`]): a fix it would never check is not said to be
+//! watched.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,6 +39,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::fix_production::check::FixProductionCheck;
+use super::fix_production::picker::FixProductionCheckPicker;
+use super::fix_production::verdict::fields_when_merged;
+use crate::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use crate::store::{AiPipelineStore, AppendRunEventInput, PgAiPipelinesStore};
 use crate::AiError;
 
@@ -49,6 +58,10 @@ SET "pullRequestState" = COALESCE($2, "pullRequestState"),
     "ciStatus" = COALESCE($5, "ciStatus"),
     "ciStatusAt" = CASE WHEN $5::text IS NULL THEN "ciStatusAt" ELSE $6 END,
     "nextSyncAt" = COALESCE($7, "nextSyncAt"),
+    "productionCheck" = COALESCE($8, "productionCheck"),
+    "productionStatus" = COALESCE($9, "productionStatus"),
+    "productionStatusAt" = COALESCE($10, "productionStatusAt"),
+    "productionSummary" = COALESCE($11, "productionSummary"),
     "version" = "version" + 1,
     "updatedAt" = now()
 WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
@@ -93,6 +106,9 @@ pub struct FixPullRequestReads {
     pool: PgPool,
     db: Arc<PgService>,
     store: PgAiPipelinesStore,
+    picker: FixProductionCheckPicker,
+    /// What keeps a merged or closed pull request's lessons; none keeps none.
+    lessons: Option<LessonCapture>,
 }
 
 impl std::fmt::Debug for FixPullRequestReads {
@@ -107,9 +123,18 @@ impl FixPullRequestReads {
     pub fn new(pool: PgPool, db: Arc<PgService>) -> Self {
         Self {
             store: PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&db)),
+            picker: FixProductionCheckPicker::new(pool.clone()),
             pool,
             db,
+            lessons: None,
         }
+    }
+
+    /// Keeps what a pull request teaches once it is merged or closed, with `capture`.
+    #[must_use]
+    pub fn with_lessons(mut self, capture: LessonCapture) -> Self {
+        self.lessons = Some(capture);
+        self
     }
 
     /// The recipe of run `ai_run_id`, read once (`getTaskTypeForRun`): a run that
@@ -134,6 +159,67 @@ impl FixPullRequestReads {
         Ok(task_type)
     }
 
+    /// The check a merged pull request is watched with in production
+    /// (`getProductionCheckForRun`): its run's, by its recipe and what its task names - or,
+    /// for one no run opened, the one it was registered with.
+    async fn production_check_of(
+        &self,
+        pull_request: &FixPullRequestRow,
+        task_types: &mut RunTaskTypes,
+    ) -> Result<Option<FixProductionCheck>, AiError> {
+        if let Some(ai_run_id) = pull_request.ai_run_id {
+            let task_type = self.task_type_of(ai_run_id, task_types).await?;
+            return Ok(self.picker.for_run(ai_run_id, task_type).await);
+        }
+        let row = sqlx::query(
+            r#"SELECT "productionCheck", "productionBaseline" FROM "AIAgentTaskPullRequest"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pull_request.id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database_error)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let baseline: Option<Value> = row.try_get("productionBaseline").map_err(database_error)?;
+        let registered = baseline
+            .as_ref()
+            .and_then(|baseline| baseline.pointer("/externalWatch/productionCheck"))
+            .and_then(Value::as_str)
+            .filter(|check| !check.is_empty())
+            .map(str::to_string);
+        let stored: Option<String> = row.try_get("productionCheck").map_err(database_error)?;
+        Ok(registered
+            .or(stored.filter(|check| !check.is_empty()))
+            .and_then(|check| FixProductionCheck::parse(&check)))
+    }
+
+    /// Whether a merged pull request is watched with `check` here: a check this server runs,
+    /// or a pull request registered for its deploy's health alone, which it watches whatever
+    /// check it names.
+    async fn is_watched_here(
+        &self,
+        pull_request: &FixPullRequestRow,
+        check: FixProductionCheck,
+    ) -> bool {
+        if check.is_checked_here() {
+            return true;
+        }
+        if pull_request.ai_run_id.is_some() {
+            return false;
+        }
+        let mode: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "productionBaseline" #>> '{externalWatch,mode}' FROM "AIAgentTaskPullRequest"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pull_request.id)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap_or_default();
+        mode.flatten().as_deref() == Some("DeployGuardrail")
+    }
+
     /// Writes what was read (`record`), then what follows from a new state or CI, best
     /// effort. `next_read_at`: when the sweep reads it again, left as it is when not given.
     /// Fails when the row cannot be written.
@@ -147,8 +233,26 @@ impl FixPullRequestReads {
         let now = Utc::now();
         let new_state = (read.state != PullRequestState::Open).then_some(read.state);
         let is_merged = read.state == PullRequestState::Merged;
-        let merge_commit_sha = read.merge_commit_sha.filter(|_| is_merged);
-        let merged_at = is_merged.then(|| read.merged_at.unwrap_or(now));
+        // Merged is not fixed: a fix whose effect production shows is watched there from now on.
+        let merged = if is_merged {
+            let check = match self.production_check_of(pull_request, task_types).await? {
+                Some(check) if self.is_watched_here(pull_request, check).await => Some(check),
+                _ => None,
+            };
+            Some(fields_when_merged(
+                read.merge_commit_sha.as_deref(),
+                read.merged_at,
+                check,
+                now,
+            ))
+        } else {
+            None
+        };
+        let merge_commit_sha = merged
+            .as_ref()
+            .and_then(|merged| merged.merge_commit_sha.clone());
+        let merged_at = merged.as_ref().map(|merged| merged.merged_at);
+        let production = merged.and_then(|merged| merged.production);
         let mut ci_change: Option<(FixPullRequestCiStatus, String)> = None;
         if let Some(ci) = read.ci {
             let mut ci_status = ci.conclusion;
@@ -179,6 +283,10 @@ impl FixPullRequestReads {
             .bind(ci_change.as_ref().map(|(ci_status, _)| ci_status.as_str()))
             .bind(now)
             .bind(next_read_at)
+            .bind(production.as_ref().map(|start| start.check.as_str()))
+            .bind(production.as_ref().map(|start| start.status.as_str()))
+            .bind(production.as_ref().map(|start| start.status_at))
+            .bind(production.as_ref().map(|start| start.summary))
             .execute(&self.pool)
             .await
             .map_err(database_error)?;
@@ -194,6 +302,21 @@ impl FixPullRequestReads {
                 if state == PullRequestState::Merged {
                     self.close_action_items_of(ai_run_id, pull_request.number)
                         .await;
+                }
+            }
+            // What it teaches its repository, best effort.
+            if let Some(capture) = &self.lessons {
+                match capture.capture(pull_request.id, state, now).await {
+                    CaptureOutcome::Recorded(recorded) => tracing::info!(
+                        "AI agent pull request {}: kept {} new and {} reinforced lesson(s) of its repository",
+                        read.label,
+                        recorded.added_count,
+                        recorded.reinforced_count
+                    ),
+                    CaptureOutcome::Skipped(reason) => tracing::debug!(
+                        "AI agent pull request {}: no lessons kept ({reason})",
+                        read.label
+                    ),
                 }
             }
         }

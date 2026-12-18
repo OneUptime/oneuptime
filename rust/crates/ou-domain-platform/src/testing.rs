@@ -190,9 +190,10 @@ impl TwinStore {
                    "isPublicStatusPage", "isArchived", "enableSearchEngineIndexing",
                    "enableMasterPassword", "masterPassword", "masterPasswordSalt",
                    "showAnnouncementsOnStatusPage", "showScheduledMaintenanceEventsOnStatusPage",
+                   "ipWhitelist", "requireSsoForLogin",
                    "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, now(),
-                   now())"#,
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15, $16, 1, $14,
+                   now(), now())"#,
         )
         .bind(id)
         .bind(project)
@@ -208,8 +209,16 @@ impl TwinStore {
         .bind(page.show_announcements)
         .bind(page.show_scheduled_maintenance_events)
         .bind(SYSTEM_ACTOR)
+        .bind((!page.ip_allowlist.is_empty()).then(|| page.ip_allowlist.join("\n")))
+        .bind(page.require_sso_for_login)
         .execute(pool)
         .await?;
+        if page.is_project_blocked {
+            sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+                .bind(project)
+                .execute(pool)
+                .await?;
+        }
         for domain in &page.domains {
             seed_status_page_domain(pool, project, id, domain).await?;
         }
@@ -1740,48 +1749,21 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn is_status_page_private_user_email(
-        &self,
-        status_page_id: &str,
-        email: &str,
-    ) -> StoreResult<bool> {
-        match &self.postgres {
-            Some(store) => {
-                store
-                    .is_status_page_private_user_email(status_page_id, email)
-                    .await
-            }
-            None => {
-                self.memory
-                    .is_status_page_private_user_email(status_page_id, email)
-                    .await
-            }
-        }
-    }
-
-    async fn has_active_status_page_private_session(
+    async fn signed_in_status_page_reader(
         &self,
         status_page_id: &str,
         session_id: &str,
         private_user_id: &str,
-    ) -> StoreResult<bool> {
+    ) -> StoreResult<Option<String>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .has_active_status_page_private_session(
-                        status_page_id,
-                        session_id,
-                        private_user_id,
-                    )
+                    .signed_in_status_page_reader(status_page_id, session_id, private_user_id)
                     .await
             }
             None => {
                 self.memory
-                    .has_active_status_page_private_session(
-                        status_page_id,
-                        session_id,
-                        private_user_id,
-                    )
+                    .signed_in_status_page_reader(status_page_id, session_id, private_user_id)
                     .await
             }
         }
@@ -2078,6 +2060,16 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.get_blocklist_feed(feed_id).await,
             None => self.memory.get_blocklist_feed(feed_id).await,
+        }
+    }
+
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        match &self.postgres {
+            Some(store) => store.hold_blocklist_feed_to_protections(feed).await,
+            None => self.memory.hold_blocklist_feed_to_protections(feed).await,
         }
     }
 

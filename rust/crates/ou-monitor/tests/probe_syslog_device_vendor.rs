@@ -345,3 +345,128 @@ async fn a_line_a_parser_knows_by_its_own_mark_is_not_read_again() -> TestResult
     );
     Ok(())
 }
+
+/// A line a probe forwards is stored under Node's keys (`SyslogAttribute`): its process and
+/// message ids as `syslog.processId` and `syslog.messageId`, its severity and facility named as
+/// Node named them, and stored with the log severity Node gave a notice: Information, 10.
+#[tokio::test]
+async fn a_forwarded_line_is_stored_under_node_keys() -> TestResult {
+    let Some((_guard, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let env = project_with_a_probe(&pool).await?;
+    device(&pool, &env, "10.15.85.1", None, None, None).await?;
+    let message = json!({
+        "sourceIpAddress": "10.15.85.1",
+        "facility": 20,
+        "severity": 5,
+        "hostname": "edge-1",
+        "appName": "evntslog",
+        "procId": "1234",
+        "msgId": "ID47",
+        "message": "An application event",
+        "raw": "<165>1 2026-12-11T22:14:15.003Z edge-1 evntslog 1234 ID47 - An application event",
+        "receivedAt": Utc::now().to_rfc3339(),
+    });
+    let rows = build_probe_syslog_log_item_v3_rows(
+        &pool,
+        env.probe_id,
+        Some(env.project_id),
+        &[message],
+        Utc::now(),
+        15,
+    )
+    .await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    let attributes = row["attributes"]
+        .as_object()
+        .ok_or("the row has attributes")?;
+    for (key, value) in [
+        ("syslog.processId", "1234"),
+        ("syslog.messageId", "ID47"),
+        ("syslog.hostname", "edge-1"),
+        ("syslog.appName", "evntslog"),
+        ("syslog.sourceIp", "10.15.85.1"),
+        ("syslog.facility.code", "20"),
+        ("syslog.facility.name", "local4"),
+        ("syslog.severity.code", "5"),
+        ("syslog.severity.name", "notice"),
+    ] {
+        assert_eq!(
+            attributes.get(key),
+            Some(&json!(value)),
+            "{key}\n{attributes:#?}"
+        );
+    }
+    for key in ["syslog.procId", "syslog.msgId"] {
+        assert_eq!(attributes.get(key), None, "{key}");
+    }
+    assert_eq!(row["severityText"], "Information");
+    assert_eq!(row["severityNumber"], 10);
+    Ok(())
+}
+
+/// A line from an address two devices of the probe share is stored once for each of them, as
+/// Node stored it; one from an address no device has is kept, unmatched, for the probe's project.
+#[tokio::test]
+async fn a_line_is_stored_for_each_device_at_its_address_and_kept_when_none_is() -> TestResult {
+    let Some((_guard, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let env = project_with_a_probe(&pool).await?;
+    let first = device(&pool, &env, "10.15.84.1", None, None, None).await?;
+    let second = device(&pool, &env, "10.15.84.1", None, None, None).await?;
+    let line = |address: &str| {
+        json!({
+            "sourceIpAddress": address,
+            "facility": 1,
+            "severity": 6,
+            "hostname": "shared-host",
+            "message": "link up",
+            "raw": "<14>Dec 11 22:00:01 shared-host link up",
+            "receivedAt": Utc::now().to_rfc3339(),
+        })
+    };
+    let rows = build_probe_syslog_log_item_v3_rows(
+        &pool,
+        env.probe_id,
+        Some(env.project_id),
+        &[line("10.15.84.1"), line("10.15.84.99")],
+        Utc::now(),
+        15,
+    )
+    .await;
+    let mut entities: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["primaryEntityType"].as_str().unwrap_or("").to_string(),
+                row["primaryEntityId"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    entities.sort();
+    let mut expected = vec![
+        ("NetworkDevice".to_string(), first.to_string()),
+        ("NetworkDevice".to_string(), second.to_string()),
+        ("Project".to_string(), env.project_id.to_string()),
+    ];
+    expected.sort();
+    assert_eq!(entities, expected);
+    for row in &rows {
+        let attributes = row["attributes"]
+            .as_object()
+            .ok_or("the row has attributes")?;
+        let unmatched = row["primaryEntityType"] == "Project";
+        assert_eq!(
+            attributes.get("syslog.unmatched").is_some(),
+            unmatched,
+            "{attributes:#?}"
+        );
+        // Found by the address it came from: no syslog.matchedBy, no relay.
+        assert_eq!(attributes.get("syslog.matchedBy"), None);
+        assert_eq!(attributes.get("syslog.relay.id"), None);
+    }
+    Ok(())
+}

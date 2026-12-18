@@ -486,6 +486,18 @@ pub struct SinglePushDispatchResult {
     pub error_code: Option<String>,
 }
 
+/// Why a push was not sent, as OneUptime Health > Delivery counts it: Expo's code for a
+/// ticket it refused (`PushSendFailure`'s `expoCode`). `None` for a push that went, and for a
+/// browser's or a UnifiedPush distributor's refusal, which carry no code of Expo's.
+pub fn push_failure_reason(result: &SinglePushDispatchResult) -> Option<String> {
+    if result.accepted || matches!(result.provider_label, "Web Push" | "UnifiedPush") {
+        return None;
+    }
+    result.error_code.as_deref().and_then(|code| {
+        ou_delivery_ledger::reason::of(ou_delivery_ledger::reason::ReasonSource::Expo, code)
+    })
+}
+
 /// Input for sending one push notification to any `UserPush` device type.
 #[derive(Debug, Clone)]
 pub struct DevicePushMessage<'a> {
@@ -1105,6 +1117,14 @@ async fn poll_and_settle_receipt_group(
             continue;
         };
         summary.checked += 1;
+        // What Apple or Google did with it, for OneUptime Health > Delivery: each receipt is
+        // read once, as its entry leaves the queue.
+        crate::delivery_reports::count_push_receipt(
+            receipt.status.eq_ignore_ascii_case("ok"),
+            receipt.error_code.as_deref(),
+            entry.user_on_call_log_timeline_id.is_some(),
+            entry.project_id.as_deref(),
+        );
         if receipt.status.eq_ignore_ascii_case("ok") {
             summary.delivered += 1;
             let _ = record_server_sending_outcome(

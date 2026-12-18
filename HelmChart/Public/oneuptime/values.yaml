@@ -777,8 +777,6 @@ nginx:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
   preStopSleepSeconds:
-  # Override the automatic Node.js heap ceiling (MB) for the cert sidecar.
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -2137,7 +2135,7 @@ pgbouncer:
   # pgbouncer ACCEPTS and IGNORES these — it does NOT forward them to the
   # backend, so those server-side GUCs are not applied through the pooler.
   #
-  # The app does not cut off a statement on its side yet (#14725): a statement
+  # The app does not cut off a statement on its side (#15434): a statement
   # runs until it ends or the backend's own timeouts end it, even one whose
   # request went away - and it keeps its place in the lock queue meanwhile,
   # which is how killed and scaled-down workers left orphaned statements
@@ -2147,7 +2145,8 @@ pgbouncer:
   # postgresOperator.cnpg.parameters. For an externalPostgres, set it yourself
   # (e.g. `ALTER DATABASE oneuptimedb SET lock_timeout='3s'`).
   # statement_timeout is not shipped (it would reach admin sessions too): set
-  # it on the app's database role, to DATABASE_STATEMENT_TIMEOUT_MS, e.g.
+  # it on the app's database role, to DATABASE_STATEMENT_TIMEOUT_MS (30 s by
+  # default), e.g.
   # `ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s'`.
   # See HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
@@ -3365,8 +3364,6 @@ probes:
     # finish before SIGKILL.
     terminationGracePeriodSeconds: 90
     preStopSleepSeconds: 0
-    # Override the automatic Node.js heap ceiling (MB).
-    nodeMaxHeapMb:
     nodeSelector: {}
     podSecurityContext: {}
     # The service account the probe's pods run as; empty, the namespace's
@@ -4090,9 +4087,6 @@ home:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
   preStopSleepSeconds:
-  # Retained for backward compatibility with older values files (unused by the
-  # Rust `oneuptime-home` server).
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -4224,12 +4218,6 @@ app:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
   preStopSleepSeconds:
-  # Override the automatic Node.js heap ceiling (MB). When unset on pods whose
-  # memory limit exceeds ~10.5 GiB, the chart automatically derives 75% of the
-  # container memory limit as NODE_MAX_HEAP_MB so pods with 16-64 GiB RAM are
-  # not capped at 8096 MB. The Rust services, this one among them, have no
-  # heap and do not read it.
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -4367,8 +4355,6 @@ worker:
   # SIGKILL. Workers take no external ingress traffic so preStop defaults to 0.
   terminationGracePeriodSeconds: 90
   preStopSleepSeconds: 0
-  # Override the automatic Node.js heap ceiling (MB).
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -4482,8 +4468,6 @@ criticalWorker:
   # SIGKILL.
   terminationGracePeriodSeconds: 90
   preStopSleepSeconds: 0
-  # Override the automatic Node.js heap ceiling (MB).
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -4645,8 +4629,6 @@ telemetryWriter:
   # so workers stop routing new HTTP inserts to terminating writer pods first.
   terminationGracePeriodSeconds: 90
   preStopSleepSeconds:
-  # Override the automatic Node.js heap ceiling (MB).
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -4709,8 +4691,6 @@ ingest:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
   preStopSleepSeconds:
-  # Override the automatic Node.js heap ceiling (MB).
-  nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
   hostAliases: []
@@ -4792,8 +4772,6 @@ globalRunner:
   # Graceful shutdown window (seconds) so in-flight runbook/code-fix steps
   # finish cleanly before SIGKILL.
   terminationGracePeriodSeconds: 90
-  # Override the automatic Node.js heap ceiling (MB).
-  nodeMaxHeapMb:
   # Per-service PodDisruptionBudget override; falls back to global/scale PDB.
   podDisruptionBudget: {}
   nodeSelector: {}

@@ -9,6 +9,7 @@ pub mod blocked_projects;
 pub mod chat_members;
 pub mod credentials_checks;
 pub mod custom_channel;
+pub mod delivery_reports;
 pub mod email;
 pub mod email_address;
 pub mod email_color;
@@ -31,13 +32,16 @@ pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
 pub mod on_call_answers;
+pub mod playbook_approval;
 pub mod push_support;
 pub(crate) mod record_channels;
+pub use record_channels::rule_test::{test_rule, RuleTestError};
 pub mod router;
 pub mod rules;
 pub mod sending_health;
 pub mod server_aws_identity;
 pub mod slack;
+pub mod smpp_session;
 pub mod smpp_snpp;
 pub mod smtp_egress;
 pub mod teams;
@@ -56,8 +60,12 @@ pub mod whatsapp_setup;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub mod workspace_app_health;
+pub mod workspace_app_outcomes;
+pub mod workspace_app_recorder;
 pub mod workspace_ask_to_connect;
 pub mod workspace_bot_posts;
+pub mod workspace_channel_links;
+pub mod workspace_channel_members;
 pub mod workspace_channel_posts;
 pub mod workspace_connection;
 pub mod workspace_message_time;
@@ -150,6 +158,6 @@ pub use voice_sms::{
 };
 pub use whatsapp_store::{
     build_whatsapp_status_message, parse_whatsapp_db_status, whatsapp_status_db_value,
-    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusStore,
-    WhatsAppStatusStoreError, WhatsAppStatusTransition,
+    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved,
+    WhatsAppStatusStore, WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };

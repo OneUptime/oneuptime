@@ -912,10 +912,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every hour OneUptime looks through your profiles for slow code and files it in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look through profiles for slow code yet.",
-      ),
     },
     {
       column: "enableAutomaticProfileRemediation",
@@ -932,10 +928,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       title: translationKey("Find slow and failing operations"),
       description: translationKey(
         "Every hour OneUptime looks through your traces for slow and failing operations and missing tracing, and files them in Insights. Changes no code.",
-      ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look through traces for slow and failing operations or missing tracing yet.",
       ),
     },
     {
@@ -955,10 +947,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       title: translationKey("Find new and rising exceptions"),
       description: translationKey(
         "Every 15 minutes OneUptime looks for new and rising exceptions and ones with no stack trace, and files them in Insights. Changes no code.",
-      ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look for exceptions with no stack trace yet.",
       ),
     },
     {
@@ -999,10 +987,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       title: translationKey("Find error, missing and noisy logs"),
       description: translationKey(
         "Every hour OneUptime checks your logs for repeated errors, unlogged failures and noisy lines, and files them in Insights. Changes no code.",
-      ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
       ),
     },
     {

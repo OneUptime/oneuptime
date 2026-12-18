@@ -53,6 +53,7 @@ use chrono::{
 };
 use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_i18n::dates::{write_digits, write_month, DateShape};
 use ou_i18n::figures::{write_duration, write_percent};
@@ -3384,6 +3385,8 @@ async fn deliver_event_to_subscribers(
                             status_page_id: Some(page.id),
                             status_page_announcement_id: payload.announcement_id,
                             project_call_sms_config_id: page.call_sms_config_id,
+                            // The page's own SMS config or the server's, never the project's default.
+                            is_to_status_page_subscriber: true,
                             ..NotificationAbout::default()
                         };
 
@@ -3502,7 +3505,10 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 SsrfPolicy::default()
                             };
-                            if send_unsigned_subscriber_webhook(wh_url, &body, &ssrf).await {
+                            let delivered =
+                                send_unsigned_subscriber_webhook(wh_url, &body, &ssrf).await;
+                            count_subscriber_post(DeliveryChannel::Webhook, delivered);
+                            if delivered {
                                 sent += 1;
                             } else {
                                 failed += 1;
@@ -3534,6 +3540,7 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 false
                             };
+                            count_subscriber_post(DeliveryChannel::Slack, ok);
                             if ok {
                                 sent += 1;
                             } else {
@@ -3556,6 +3563,7 @@ async fn deliver_event_to_subscribers(
                             } else {
                                 false
                             };
+                            count_subscriber_post(DeliveryChannel::MicrosoftTeams, ok);
                             if ok {
                                 sent += 1;
                             } else {
@@ -3614,6 +3622,16 @@ async fn deliver_event_to_subscribers(
     }
 
     Ok(report)
+}
+
+/// Counts one post to a status page subscriber's own endpoint - its webhook, its Slack or
+/// Microsoft Teams incoming webhook - for OneUptime Health > Delivery, as the Node release's
+/// `StatusPageSubscriberWebhookUtil` and `measureIncomingWebhookPost` counted it: on the
+/// subscriber's own endpoint, never an on-call page, delivered only when it took the post.
+fn count_subscriber_post(channel: DeliveryChannel, delivered: bool) {
+    DeliveryDispatch::start(channel)
+        .on_settings(DeliveryConfig::Project)
+        .end_as_sent(delivered);
 }
 
 async fn send_unsigned_subscriber_webhook(

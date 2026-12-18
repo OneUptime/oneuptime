@@ -15,7 +15,10 @@
 //!   permission, the AI switch, the connection, the LLM provider, the daily limits and a
 //!   Runner online).
 //! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
-//! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
+//! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared; and
+//!   `POST /ai-agent-task-pull-request/revert-pull-request` and `/retry-regressed-fix`: a merged
+//!   fix production showed made things worse, reverted ([`revert`]) or fixed again in a second
+//!   round ([`round_two`]).
 //! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
 //!   own): whether OneUptime AI can fix code in the project at all.
 //! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
@@ -41,17 +44,23 @@ pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
+mod revert;
+mod round_two;
 mod routes;
 pub(crate) mod runner;
 mod runners;
 mod source_links;
-mod stack_repository;
+pub(crate) mod stack_repository;
+pub mod task_list;
 pub mod telemetry;
 pub mod telemetry_ai;
 mod writes;
 
-pub(crate) use present::is_valid_branch_name;
-pub(crate) use writes::{MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH};
+pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
+pub(crate) use source_links::{match_frames, normalize_path, Frame};
+pub(crate) use writes::{
+    read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -67,6 +76,7 @@ use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, R
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
 use ou_code_host::github::app::GitHubApp;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
@@ -75,6 +85,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::billing::AiBilling;
+use crate::code_fix::exception_fix::ExceptionFixes;
 use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
@@ -103,8 +114,11 @@ pub use routes::{
     CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
 };
 pub use writes::{
-    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
-    CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    read_task_branch, read_task_message, AgentTaskStarted, PreparedTask,
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
+    CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
+    CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE,
+    CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
     CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
@@ -145,8 +159,15 @@ pub struct CodeTaskApiState {
     readers: RepositoryReaders,
     /// What tells a run's open pages that it changed.
     live: Option<CodeTaskLive>,
-    /// What reads the traces and logs a person adds to a request, as they may read them.
+    /// What reads the traces, logs and profiles a person adds to a request, as they may read
+    /// them.
     telemetry: Option<Arc<dyn TelemetryReads>>,
+    /// What starts an exception's own AI task, as its page starts it: Fix with AI on an
+    /// exception finding starts one too.
+    exception_fixes: Option<ExceptionFixes>,
+    /// Where an exception's occurrences are read: a regressed fix's second round is told those
+    /// since its deploy.
+    clickhouse: Option<ClickHouseClient>,
 }
 
 impl CodeTaskApiState {
@@ -177,6 +198,8 @@ impl CodeTaskApiState {
             keeps_connection_tokens_off_global_runners: false,
             live: None,
             telemetry: None,
+            exception_fixes: None,
+            clickhouse: None,
         }
     }
 
@@ -186,10 +209,24 @@ impl CodeTaskApiState {
         self
     }
 
-    /// Reads the traces and logs a person adds to a request with `telemetry`; without it, both
-    /// are refused, saying so.
+    /// Reads the traces, logs and profiles a person adds to a request with `telemetry`; without
+    /// it, each is refused, saying so.
     pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
         self.telemetry = Some(telemetry);
+        self
+    }
+
+    /// Starts an exception's own AI task, from an exception finding's Fix with AI, with
+    /// `fixes`; without them, such a fix is refused.
+    pub fn with_exception_fixes(mut self, fixes: ExceptionFixes) -> Self {
+        self.exception_fixes = Some(fixes);
+        self
+    }
+
+    /// Reads an exception's occurrences from `clickhouse`: a regressed fix's second round is
+    /// told those since its deploy; without it, it is told none.
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
+        self.clickhouse = Some(clickhouse);
         self
     }
 
@@ -244,9 +281,48 @@ impl CodeTaskApiState {
         &self.pool
     }
 
-    /// What reads the traces and logs a person may read.
+    /// What reads the traces, logs and profiles a person may read.
     pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
         self.telemetry.as_ref()
+    }
+
+    /// What starts an exception's own AI task, when this server starts them.
+    pub(crate) fn exception_fixes(&self) -> Option<&ExceptionFixes> {
+        self.exception_fixes.as_ref()
+    }
+
+    /// Where exceptions' occurrences are read, when this server reads them here.
+    pub(crate) fn clickhouse(&self) -> Option<&ClickHouseClient> {
+        self.clickhouse.as_ref()
+    }
+
+    /// What the repositories' branches, files and pull requests are read with.
+    pub(crate) fn readers(&self) -> &RepositoryReaders {
+        &self.readers
+    }
+
+    /// The checks of a fix on Code's own state (`CodeFixReadiness`): the repository a fix's
+    /// stack trace, code locations or service resolve to, read with Code's own readers.
+    pub(crate) fn fix_readiness(&self) -> readiness::CodeFixReadiness {
+        readiness::CodeFixReadiness::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+            Arc::clone(&self.projects),
+            Arc::clone(&self.providers),
+            self.billing.clone(),
+            self.keeps_connection_tokens_off_global_runners,
+        )
+        .with_readers(self.readers.clone())
+    }
+
+    /// Which services a repository serves, worked out as OneUptime itself, reading the
+    /// repositories' files with Code's readers.
+    pub(crate) fn telemetry_scope(&self) -> crate::code_fix::telemetry_scope::TelemetryScope {
+        crate::code_fix::telemetry_scope::TelemetryScope::new(
+            Arc::clone(&self.db),
+            self.pool.clone(),
+        )
+        .with_readers(self.readers.clone())
     }
 
     pub(crate) fn gate(&self) -> gate::Gate<'_> {
@@ -269,7 +345,12 @@ impl CodeTaskApiState {
         }
     }
 
-    fn access<'a>(&'a self, props: &'a InteractionProps, project_id: Uuid) -> access::Access<'a> {
+    /// What Code reads of the project's repositories, with `props`' permissions.
+    pub(crate) fn access<'a>(
+        &'a self,
+        props: &'a InteractionProps,
+        project_id: Uuid,
+    ) -> access::Access<'a> {
         access::Access {
             db: &self.db,
             props,
@@ -299,6 +380,42 @@ impl CodeTaskApiState {
         message: &str,
     ) -> Result<(Uuid, String), DbError> {
         writes::start_for(self, props, project_id, repository_id, message).await
+    }
+
+    /// The task an agent asks for in the repository `repository_id` (MCP's `start_code_task`),
+    /// about the incidents and alerts `records` names: refused as asking in Code is refused,
+    /// and ready to start once the agent's own checks pass ([`Self::start_prepared_task`]).
+    pub async fn prepare_agent_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        records: &[(&'static str, Uuid)],
+    ) -> Result<PreparedTask, DbError> {
+        writes::prepare_for_agent(self, props, project_id, repository_id, records).await
+    }
+
+    /// Starts the task [`Self::prepare_agent_task`] prepared, asking `message`, from
+    /// `picked_branch` unless it is the main branch, on behalf of the insight `insight`.
+    pub async fn start_prepared_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        prepared: PreparedTask,
+        message: &str,
+        picked_branch: Option<String>,
+        insight: Option<Uuid>,
+    ) -> Result<AgentTaskStarted, DbError> {
+        writes::start_prepared(
+            self,
+            props,
+            project_id,
+            prepared,
+            message,
+            picked_branch,
+            insight,
+        )
+        .await
     }
 }
 
@@ -336,11 +453,27 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
         .route("/code-task/retry/{taskId}", post(writes::retry))
         .route("/code-task/retry-many", post(writes::retry_many))
         .route("/code-task/stop/{taskId}", post(writes::stop))
+        .route(
+            "/code-task/review-again/{taskId}",
+            post(writes::review_again),
+        )
+        .route(
+            "/code-task/review-pull-request/{repositoryId}",
+            post(writes::review_pull_request),
+        )
         .route("/code-fix-run/get/{runId}", post(fix_runs::get_run))
         .route("/code-fix-run/logs/{runId}", post(fix_runs::get_logs))
         .route(
             "/ai-agent-task-pull-request/outcome-stats",
             get(pull_requests::outcome_stats),
+        )
+        .route(
+            "/ai-agent-task-pull-request/revert-pull-request",
+            post(pull_requests::revert_pull_request),
+        )
+        .route(
+            "/ai-agent-task-pull-request/retry-regressed-fix",
+            post(pull_requests::retry_regressed_fix),
         )
         .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
         .route("/telemetry-ai/logs", post(telemetry_ai::logs))

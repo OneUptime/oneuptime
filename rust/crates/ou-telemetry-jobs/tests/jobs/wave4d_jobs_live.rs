@@ -11,14 +11,16 @@
 
 use crate::common::{deps, run_job, write_unchecked, TestResult};
 use chrono::{DateTime, Duration, Utc};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::entity_jobs::{
     compute_entity_key, entity_key_for_inventory_row, COMPUTE_SERVICE_DEPENDENCIES_JOB,
     PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
-    classify_database_image, compute_receiving_silence_cutoff, prune_unseen_apps,
-    CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
-    MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
+    classify_database_image, compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources,
+    prune_unseen_apps, CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB,
+    DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED,
+    STATUS_DISCONNECTED,
 };
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -190,6 +192,90 @@ async fn apps_that_sent_nothing_for_a_month_go(pool: &PgPool, pid: Uuid) -> Test
             "live/web/r1",
         ]
     );
+    Ok(())
+}
+
+/// The resource an app is tied to.
+async fn tied_to(pool: &PgPool, app_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "platformCloudResourceId" FROM "CloudApp" WHERE "_id" = $1"#)
+        .bind(app_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// Every project's App Service apps are tied again to the site each runs as, a second sweep
+/// changes nothing, and an app whose site was archived lets it go while the other project's
+/// stays tied (`linkAppsToTheirCloudResources`).
+#[tokio::test]
+async fn every_projects_apps_are_tied_again_to_the_cloud_resources_they_run_as() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut apps: Vec<(Uuid, Uuid)> = Vec::new();
+    for _ in 0..2 {
+        let pid = seed_project(&pool).await?;
+        let site = format!(
+            "/subscriptions/{}/resourceGroups/shop/providers/Microsoft.Web/sites/checkout",
+            Uuid::new_v4()
+        );
+        let environment_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind"
+               ) VALUES (1, $1, 'shop', $2, 'shop', 'environment') RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(format!("shop-{}", pid.simple()))
+        .fetch_one(&pool)
+        .await?;
+        let site_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+                   "cloudProvider", "cloudResourceType", "providerResourceId", "lastSeenAt"
+               ) VALUES (1, $1, 'checkout', $2, $2, 'resource', 'azure', 'Microsoft.Web/sites', $3, NOW())
+               RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(format!("checkout-{}", pid.simple()))
+        .bind(&site)
+        .fetch_one(&pool)
+        .await?;
+        // Its telemetry names the site by its own ID, lowercased.
+        let app_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudApp" (
+                   "version", "projectId", "cloudResourceId", "name", "appKey", "cloudPlatform",
+                   "providerResourceId", "lastSeenAt"
+               ) VALUES (1, $1, $2, 'checkout', 'checkout', 'azure_app_service', $3, NOW())
+               RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(environment_id)
+        .bind(site.to_lowercase())
+        .fetch_one(&pool)
+        .await?;
+        apps.push((app_id, site_id));
+    }
+    let deadline = JobDeadline::none();
+    assert_eq!(
+        link_apps_to_their_cloud_resources(&deps(&pool), &deadline).await?,
+        2
+    );
+    for (app_id, site_id) in &apps {
+        assert_eq!(tied_to(&pool, *app_id).await?, Some(*site_id));
+    }
+    assert_eq!(
+        link_apps_to_their_cloud_resources(&deps(&pool), &deadline).await?,
+        0
+    );
+
+    let (gone_app, gone_site) = apps[0];
+    sqlx::query(r#"UPDATE "CloudResource" SET "isArchived" = TRUE WHERE "_id" = $1"#)
+        .bind(gone_site)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        link_apps_to_their_cloud_resources(&deps(&pool), &deadline).await?,
+        1
+    );
+    assert_eq!(tied_to(&pool, gone_app).await?, None);
+    assert_eq!(tied_to(&pool, apps[1].0).await?, Some(apps[1].1));
     Ok(())
 }
 
@@ -383,6 +469,65 @@ async fn live_sync_inventory_entities_and_prune_stale_entities() -> TestResult {
     Ok(())
 }
 
+/// A database the discovery of containers makes takes its project's label and owner rules, as
+/// `DatabaseServerService.runCreatedSideEffects` applied them (#14664).
+#[tokio::test]
+async fn a_database_container_discovery_adds_takes_its_projects_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let rules = rules_for_every_new(&pool, &pid.to_string(), "DatabaseServer").await?;
+    let d = deps(&pool);
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &d);
+    let docker_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DockerHost" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'docker-db-host', 'docker-db-host', 'docker-db-host', $3, NOW())"#,
+    )
+    .bind(docker_id)
+    .bind(pid)
+    .bind(STATUS_CONNECTED)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DockerResource" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "dockerHostId",
+               "kind", "name", "containerId", "imageName", "state", "lastSeenAt"
+           ) VALUES (
+               $1, NOW(), NOW(), 1, $2, $3,
+               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(pid)
+    .bind(docker_id)
+    .execute(&pool)
+    .await?;
+
+    run_registered(&reg, DISCOVER_CONTAINER_DATABASES_JOB).await?;
+
+    let database: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DatabaseServer" WHERE "projectId" = $1 AND "dockerHostId" = $2"#,
+    )
+    .bind(pid)
+    .bind(docker_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ruled(&pool, "DatabaseServer", &database.to_string()).await?,
+        took(&rules)
+    );
+    // Found again by the next run: not ruled again, nor made again.
+    run_registered(&reg, DISCOVER_CONTAINER_DATABASES_JOB).await?;
+    let databases: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#)
+            .bind(pid)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(databases, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -504,7 +649,8 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     a_person_s_restore_and_archive_stand(&pool, &reg, pid).await?;
     apps_that_sent_nothing_for_a_month_go(&pool, pid).await?;
 
-    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d, preserves `'manual'`!
+    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d and still named
+    //    as discovery named it, preserves `'manual'`!
     let mq_trace_id = Uuid::new_v4();
     let mq_manual_id = Uuid::new_v4();
     sqlx::query(
@@ -513,7 +659,7 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
                "name", "slug", "queueIdentifier", "messagingSystem", "destinationName",
                "discoverySource", "lastSeenAt", "isArchived"
            ) VALUES
-               ($1, NOW(), NOW(), 1, $3, 'orders-topic', 'orders-topic', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
+               ($1, NOW(), NOW(), 1, $3, 'orders', 'orders', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
                ($2, NOW(), NOW(), 1, $3, 'manual-topic', 'manual-topic', 'kafka:manual', 'kafka', 'manual', 'manual', $4, FALSE)"#,
     )
     .bind(mq_trace_id)

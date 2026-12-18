@@ -44,8 +44,9 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::oidc::{verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet, GOOGLE_ISSUERS};
 use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
-use ou_config::EnvSource;
-use ou_db_ch::WalConfig;
+use ou_config::{ConfigWarning, EnvSource};
+use ou_db_ch::{ClickHouseClient, TelemetryWriterClient, TelemetryWriterSettings, WalConfig};
+use ou_domain_platform::security_connections::SecurityConnections;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_ingest::auth::{
@@ -55,6 +56,9 @@ use ou_ingest::auth::{
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState};
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
+use ou_ingest::pushed_alerts::{
+    PushedAlertsStored, PushedConnection, PushedConnectionAlerts, PushedConnectionRefusal,
+};
 use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
@@ -69,19 +73,32 @@ use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
 use ou_ingest::source_maps::{self, SourceMapState};
+use ou_ingest::telemetry_writer::{
+    WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
+    DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
+};
+use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
+use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
+use ou_telemetry::scrub_rules::PgScrubRuleStore;
+use ou_telemetry::telemetry_config::TelemetryConfigVersions;
+use ou_telemetry::wal_writer::IngestLossSink;
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
-    QueueShedderSettings, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig,
-    DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    QueueShedderSettings, ScrubRuleStore, SystemClock, TelemetryIngestionSwitch,
+    ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT,
+    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::database::AppDatabase;
 use crate::datastores::{AppCache, Datastores};
@@ -191,7 +208,7 @@ fn telemetry_wal_dir(env: &EnvSource) -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"))
 }
 
-fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
+pub(crate) fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
     let mut warnings = Vec::new();
     let disabled = env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut warnings);
     for warning in &warnings {
@@ -251,8 +268,29 @@ fn build_otlp_runtime_parts(
     config.billing_service = billing_service(env, edition, enterprise);
     config.ingestion_disabled = telemetry_ingestion_disabled(env);
     config.shedder_settings = queue_shedder_settings(env);
-    build_production_otlp_router(config)
-        .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))
+    let runtime = build_production_otlp_router(config)
+        .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))?;
+    // What the write-ahead log took and ClickHouse refused for good is recorded as lost
+    // (`TelemetryIngestLoss`): one ledger for the process.
+    let ledger = ingest_loss::installed().unwrap_or_else(|| {
+        let ledger = IngestLossLedger::new(datastores.postgres.clone());
+        ingest_loss::install(Some(Arc::clone(&ledger)));
+        ledger
+    });
+    runtime
+        .service
+        .wal_writer
+        .set_loss_sink(Arc::new(LostToTheLedger(ledger)));
+    Ok(runtime)
+}
+
+/// The ledger of lost telemetry, as the write-ahead log hands it what ClickHouse refused.
+struct LostToTheLedger(Arc<IngestLossLedger>);
+
+impl IngestLossSink for LostToTheLedger {
+    fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize) {
+        self.0.record(received_at, STORAGE_REFUSED, batches);
+    }
 }
 
 /// Builds the production OTLP HTTP/gRPC runtime for `composition` on PostgreSQL,
@@ -823,6 +861,13 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
         clock.clone(),
     ));
     let admission = Arc::new(billing_admission.into_project_admission());
+    // Each refusal of a key this process knows is written to its row, for the key's page
+    // (`TelemetryIngestRefusalRecorder`): one recorder for the process.
+    if key_refusals::installed().is_none() {
+        key_refusals::install(Some(KeyRefusalRecorder::new(Arc::new(
+            PgKeyRefusalWriter::new(pool.clone()),
+        ))));
+    }
     let keys = Arc::new(PgIngestionKeys::new(
         pool,
         KeySecrets::new(config.encryption_secret, config.previous_encryption_secret),
@@ -873,6 +918,96 @@ impl DataPipelineFirstSeen for DataPipelineOwnerRules {
     }
 }
 
+/// The project's security connections, as the ingest hands them the alerts a product sends
+/// through its connection (`PushedConnectionAlerts`, #11158).
+#[derive(Debug)]
+pub struct ConnectionPushedAlerts {
+    connections: SecurityConnections,
+}
+
+impl ConnectionPushedAlerts {
+    /// The connections of `connections`.
+    pub fn new(connections: SecurityConnections) -> Self {
+        Self { connections }
+    }
+}
+
+#[async_trait]
+impl PushedConnectionAlerts for ConnectionPushedAlerts {
+    async fn find_connection(
+        &self,
+        project_id: Uuid,
+        connection_id: &str,
+    ) -> Result<PushedConnection, PushedConnectionRefusal> {
+        match self
+            .connections
+            .find_pushed_connection(project_id, connection_id)
+            .await
+        {
+            Ok(Ok(found)) => Ok(PushedConnection {
+                id: found.id,
+                format: found.format(),
+            }),
+            Ok(Err(refusal)) => Err(PushedConnectionRefusal::Refused(refusal.to_string())),
+            Err(error) => {
+                tracing::error!(%project_id, error = %error, "PushedConnectionAlerts: the connection a request names could not be read");
+                Err(PushedConnectionRefusal::Unavailable(
+                    "The connection this request names could not be read. Send the alerts again."
+                        .to_string(),
+                ))
+            }
+        }
+    }
+
+    async fn receive(
+        &self,
+        project_id: Uuid,
+        connection: &PushedConnection,
+        events: &[Value],
+        format: Option<SecurityEventFormat>,
+    ) -> Result<PushedAlertsStored, String> {
+        let events = events
+            .iter()
+            .filter_map(|event| normalize_connection_event(event, format))
+            .collect();
+        match self
+            .connections
+            .receive_pushed_alerts(project_id, connection.id, events)
+            .await
+        {
+            Ok(result) => Ok(PushedAlertsStored { rows: result.rows }),
+            Err(error) => {
+                tracing::error!(%project_id, connection_id = %connection.id, error = %error, "PushedConnectionAlerts: the alerts of a connection could not be stored");
+                Err("The alerts could not be stored. Send them again.".to_string())
+            }
+        }
+    }
+}
+
+/// The security connections the ingest hands a product's alerts to, with what the workers' own
+/// runs have.
+fn pushed_connection_alerts(context: &Context<'_>) -> Arc<ConnectionPushedAlerts> {
+    let cache: Arc<dyn CacheBackend> = context.datastores.app_cache();
+    let mut deps = ExecutorDeps::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        cache,
+    )
+    .with_clickhouse(context.datastores.clickhouse.clone())
+    .with_env(context.env.clone())
+    .with_billing_enabled(crate::billing_enabled(context.env))
+    .with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    ))
+    .with_trial_gate(context.database.trial_gate());
+    if let Some(valkey) = &context.datastores.cache {
+        deps = deps.with_valkey(Arc::clone(valkey));
+    }
+    Arc::new(ConnectionPushedAlerts::new(SecurityConnections::new(deps)))
+}
+
 fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     let key_store = telemetry_key_store(context);
     let shedding = Arc::new(SheddingController::new());
@@ -911,13 +1046,93 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     )
     .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
         context.database.service(),
-    )));
+    )))
+    .with_pushed_connection_alerts(pushed_connection_alerts(context));
     if let Some(runtime) = context.otlp {
         state = state
             .with_otlp_service(Arc::clone(&runtime.service))
             .with_budget_gate(Arc::clone(&runtime.service.budget_gate));
     }
     state
+}
+
+/// What a telemetry writer takes at once: the posts and the bytes of them it
+/// holds (`TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS`,
+/// `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES`), and the posts it inserts
+/// (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`).
+struct TelemetryWriterLimits {
+    max_inflight_requests: usize,
+    max_inflight_bytes: u64,
+    concurrent_inserts: usize,
+}
+
+impl TelemetryWriterLimits {
+    fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let whole = |key: &str, default: usize, warnings: &mut Vec<ConfigWarning>| {
+            let fallback = i64::try_from(default).unwrap_or(i64::MAX);
+            let value = env.parse_int(key, fallback, Some(1), None, warnings);
+            usize::try_from(value).unwrap_or(default)
+        };
+        let bytes = usize::try_from(DEFAULT_WRITER_MAX_INFLIGHT_BYTES).unwrap_or(usize::MAX);
+        Self {
+            max_inflight_requests: whole(
+                "TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS",
+                DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
+                warnings,
+            ),
+            max_inflight_bytes: u64::try_from(whole(
+                "TELEMETRY_WRITER_MAX_INFLIGHT_BYTES",
+                bytes,
+                warnings,
+            ))
+            .unwrap_or(u64::MAX),
+            // The ClickHouse client says what is wrong with this one.
+            concurrent_inserts: whole(
+                "TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS",
+                DEFAULT_WRITER_CONCURRENT_INSERTS,
+                &mut Vec::new(),
+            ),
+        }
+    }
+
+    /// Holds the telemetry writer of `state` to them.
+    fn hold(&self, state: TelemetryState) -> TelemetryState {
+        state
+            .shedding
+            .set_writer_limits(self.max_inflight_requests, self.max_inflight_bytes);
+        state.with_writer_concurrent_inserts(self.concurrent_inserts)
+    }
+}
+
+/// The ClickHouse client that drains the write-ahead log of `composition`:
+/// through the telemetry writers when `TELEMETRY_WRITER_URL` names them
+/// (#14694), else into ClickHouse itself.
+pub(crate) fn wal_delivery_client(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> Result<ClickHouseClient, String> {
+    let client = composition.datastores.clickhouse.clone();
+    let mut warnings = Vec::new();
+    let settings = TelemetryWriterSettings::from_env(&composition.env, &mut warnings);
+    log_setting_warnings(&warnings);
+    let Some(settings) = settings else {
+        return Ok(client);
+    };
+    let limits = CacheRateLimitStore::new(composition.datastores.app_cache());
+    let cluster_key = ClusterKeyAuthorization::new(
+        composition.env.get_non_empty("ONEUPTIME_SECRET"),
+        signing_key.active_key(),
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(limits))),
+        ClientIpResolver::from_env(&composition.env),
+    )
+    .installation_cluster_key();
+    let writer = TelemetryWriterClient::new(settings, &cluster_key)
+        .map_err(|error| format!("TELEMETRY_WRITER_URL: {error}"))?;
+    tracing::info!(
+        url = writer.url(),
+        "Telemetry is posted to the telemetry writers (TELEMETRY_WRITER_URL), which insert it into ClickHouse."
+    );
+    Ok(client.delivering_through(writer))
 }
 
 /// Builds the production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys,
@@ -929,10 +1144,15 @@ pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
     let ingest_buffer = Arc::new(ClickHouseInserts::new(
         context.datastores.clickhouse.clone(),
     ));
-    let mut broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
-    if let Some(runtime) = context.otlp {
-        broker = broker.with_otlp_service(Arc::clone(&runtime.service));
-    }
+    let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
+    // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
+    // the OTLP service's switch, or the setting's.
+    let broker = match context.otlp {
+        Some(runtime) => broker.with_otlp_service(Arc::clone(&runtime.service)),
+        None => broker.with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(
+            telemetry_ingestion_disabled(context.env),
+        ))),
+    };
     Arc::new(broker)
 }
 
@@ -950,13 +1170,21 @@ pub fn compatible_router(context: &Context<'_>) -> Router {
 /// the App's root queue-size route. A dSYM upload carries at most
 /// `SOURCE_MAP_MAX_FILES_PER_REQUEST` files (#14400). Product analytics
 /// batches are session replay's (`session_replay_router`), which remembers a
-/// batch id `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`.
+/// batch id `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`. The telemetry
+/// writers' own endpoint is among them (#14694).
 pub fn secondary_router(context: &Context<'_>) -> Router {
+    let mut warnings = Vec::new();
+    let writer = TelemetryWriterLimits::from_env(context.env, &mut warnings);
+    log_setting_warnings(&warnings);
     // The source map routes say what is wrong with these settings.
     let upload_limits = ou_config::SourceMapLimits::from_env(context.env, &mut Vec::new());
     let state = production_telemetry_state(context)
-        .with_upload_max_files_per_request(upload_limits.max_files_per_request);
-    secondary::router(state)
+        .with_upload_max_files_per_request(upload_limits.max_files_per_request)
+        .with_writer_sheds(WriterSheds::counted_in(context.datastores.app_cache()));
+    // A process that posts its own batches to the writers takes none.
+    let forwards = TelemetryWriterSettings::from_env(context.env, &mut Vec::new()).is_some();
+    state.shedding.set_writer_forwarding_enabled(forwards);
+    secondary::router(writer.hold(state))
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and
@@ -978,7 +1206,7 @@ pub fn source_maps_router(context: &Context<'_>) -> Router {
 }
 
 /// Says, at start, each setting that was not usable and what is used instead.
-fn log_setting_warnings(warnings: &[ou_config::ConfigWarning]) {
+fn log_setting_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -1052,6 +1280,24 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
         artifacts,
         settings,
     );
+    // The projects' log scrub rules, as the OTLP logs read them (one cache), which every
+    // recording is run through before it is kept.
+    let scrub_rules: Arc<dyn ScrubRuleStore> = match context.otlp {
+        Some(otlp) => Arc::clone(&otlp.service.scrub_store),
+        None => {
+            let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+            Arc::new(PgScrubRuleStore::new(
+                context.datastores.postgres.clone(),
+                Arc::new(TelemetryConfigVersions::new(
+                    Some(context.datastores.app_cache() as Arc<dyn CacheBackend>),
+                    None,
+                    Arc::clone(&clock),
+                )),
+                clock,
+            ))
+        }
+    };
+    let state = state.with_scrub_rules(scrub_rules);
     session_replay::router(match context.rum_metrics {
         Some(metrics) => state.with_rum_metrics(Arc::clone(metrics)),
         None => state,

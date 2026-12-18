@@ -23,8 +23,14 @@
 //! collects, [`table_health`] reads the catalog, [`check_planner`] and
 //! [`check_sql`] build the checks, [`table_health_ingest`] and
 //! [`check_ingest`] write down what was found.
+//!
+//! And what the product's pages ask of its databases, over HTTP: [`store_routes`] serves the
+//! lists of [`stores`], the settings and changes of [`store_settings`], the [`overview`] and what
+//! needs someone ([`attention`]), within what the caller may read ([`read_scope`]).
 
+pub mod alert_feedback;
 pub mod asset_facts;
+pub mod attention;
 pub mod bi_refresh;
 pub mod bi_refresh_check;
 pub mod check_alerts;
@@ -34,21 +40,40 @@ pub mod check_manifest;
 pub mod check_planner;
 pub mod check_rules;
 pub mod check_sql;
+pub mod circuit_breaker;
 pub mod collection;
 pub mod data_type_catalog;
+pub mod database_agent_state;
 pub mod database_agents;
+pub mod dataverse_tables;
+pub mod event_monitor;
+pub mod failing_rows;
 pub mod js;
 pub mod metric_rows;
+pub mod overview;
 pub mod personal_data_columns;
 pub mod pipeline_schedule;
 pub mod pipeline_schedule_check;
+pub mod product_badge;
 pub mod product_check;
 pub mod product_freshness;
+pub mod product_sync;
+pub mod read_scope;
 pub mod reconciliation;
 pub mod reconciliation_compare;
+pub mod reconciliation_sync;
+pub mod skipped_tables;
+pub mod store_routes;
 pub mod store_scanner;
+pub mod store_settings;
+pub mod stores;
+pub mod table_answer;
 pub mod table_health;
 pub mod table_health_ingest;
+pub mod table_reads;
+pub mod table_usage;
+pub mod table_usage_jobs;
+pub mod table_usage_matching;
 
 use crate::data_observability::metric_rows::MetricWriteError;
 

@@ -25,10 +25,15 @@ use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionP
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+/// Whether an Enterprise Edition feature works now (Node's
+/// `EnterpriseEdition.isFeatureActive`), and the Community Edition's answer,
+/// no: kept in `ou-db-pg`, where the workers and OneUptime Health ask it too.
+pub use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
-    InMemoryRateLimitStore, SystemClock,
+    InMemoryRateLimitStore, SystemClock, VerificationCodeRateLimit,
+    VerificationCodeRateLimitConfig,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -81,6 +86,14 @@ pub struct CoreDomainConfig {
     pub update_check_disabled: bool,
     /// The release channel the installation follows (`UPDATE_CHANNEL`).
     pub update_channel: ou_workers::update_check::ReleaseChannel,
+    /// The Slack app the server runs with (`SLACK_APP_*`), which the server
+    /// setup checklist's Slack and Microsoft Teams row says the state of.
+    pub slack_app: ou_notifications::workspace_app_health::SlackAppSettings,
+    /// The Microsoft Teams app the server runs with (`MICROSOFT_TEAMS_APP_*`).
+    pub microsoft_teams_app: ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings,
+    /// How the server was installed (`getServerInstallKind`): the setup
+    /// checklist's Backups step opens the steps it can run.
+    pub install_kind: ou_config::setup::InstallKind,
 }
 
 impl CoreDomainConfig {
@@ -133,6 +146,9 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("http_protocol", &self.http_protocol)
             .field("update_check_disabled", &self.update_check_disabled)
             .field("update_channel", &self.update_channel)
+            .field("slack_app", &self.slack_app)
+            .field("microsoft_teams_app", &self.microsoft_teams_app)
+            .field("install_kind", &self.install_kind)
             .finish()
     }
 }
@@ -157,6 +173,10 @@ impl Default for CoreDomainConfig {
             http_protocol: HttpProtocol::Http,
             update_check_disabled: false,
             update_channel: ou_workers::update_check::ReleaseChannel::Release,
+            slack_app: ou_notifications::workspace_app_health::SlackAppSettings::default(),
+            microsoft_teams_app:
+                ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::default(),
+            install_kind: ou_config::setup::InstallKind::Unknown,
         }
     }
 }
@@ -1205,7 +1225,9 @@ pub struct NotificationDeletionImpact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfigState {
-    /// Whether SMTP/email is configured.
+    /// Whether this server can send email (`ServerSendingStatus.canSendEmailPubliclyFrom`): set
+    /// up, and not refused without ever having sent. Whether it is set up at all is
+    /// `email_set_up_problem`.
     pub email_configured: bool,
     /// Whether Twilio SMS/call is configured.
     pub twilio_configured: bool,
@@ -1262,6 +1284,21 @@ pub struct GlobalConfigState {
     /// Raw `serverSendingHealth` JSONB column from `GlobalConfig`.
     #[serde(default)]
     pub server_sending_health: Option<Value>,
+    /// How the server's Slack app fares (`GlobalConfig.slackAppHealth`), as
+    /// the code that uses it wrote it (`ou_notifications::workspace_app_recorder`).
+    /// Read only: never written back with the rest of the settings.
+    #[serde(default)]
+    pub slack_app_health: Option<Value>,
+    /// How the server's Microsoft Teams app fares
+    /// (`GlobalConfig.microsoftTeamsAppHealth`), as the bot and
+    /// `MicrosoftTeams:CheckApp` wrote it. Read only.
+    #[serde(default)]
+    pub microsoft_teams_app_health: Option<Value>,
+    /// The last run of `npm run backup`, or of a Kubernetes install's own
+    /// backups, that told the server it ran (`GlobalConfig.backupScriptLastRun`).
+    /// Read only: `POST /api/admin/health/backup-run` writes it.
+    #[serde(default)]
+    pub backup_script_last_run: Option<Value>,
     /// Server max incident retention in days (`maxIncidentRetentionInDays`).
     #[serde(default)]
     pub max_incident_retention_in_days: Option<i32>,
@@ -1274,7 +1311,8 @@ pub struct GlobalConfigState {
     /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
     #[serde(default)]
     pub suggest_server_accounts_when_inviting: bool,
-    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    /// Why email is not set up, if it is not (`ServerChannelSetup.getEmailSetUpProblem`): the
+    /// email channel's status is "not set up" by this alone, as Node's was.
     #[serde(default)]
     pub email_set_up_problem: Option<String>,
     /// SMS setup problem string when known not set up.
@@ -1290,6 +1328,17 @@ pub struct GlobalConfigState {
     /// Whether the server's Telegram has its bot token.
     #[serde(default)]
     pub telegram_set_up: bool,
+    /// What takes the server's email (`getEmailSentThrough`): the mail
+    /// server's host, or the provider's name; none while nothing is set up.
+    #[serde(default)]
+    pub email_sent_through: Option<String>,
+    /// What takes the server's SMS (`getCallAndSmsSentThrough`): its
+    /// gateway's host or the provider's name; none: Twilio.
+    #[serde(default)]
+    pub sms_sent_through: Option<String>,
+    /// What takes the server's calls, as for its SMS.
+    #[serde(default)]
+    pub call_sent_through: Option<String>,
 }
 
 impl Default for GlobalConfigState {
@@ -1331,6 +1380,9 @@ impl Default for GlobalConfigState {
             server_setup_choices_raw: None,
             server_products_raw: None,
             server_sending_health: None,
+            slack_app_health: None,
+            microsoft_teams_app_health: None,
+            backup_script_last_run: None,
             max_incident_retention_in_days: None,
             max_alert_retention_in_days: None,
             max_telemetry_retention_in_days: None,
@@ -1340,6 +1392,9 @@ impl Default for GlobalConfigState {
             call_set_up_problem: None,
             whatsapp_set_up: false,
             telegram_set_up: false,
+            email_sent_through: None,
+            sms_sent_through: None,
+            call_sent_through: None,
         }
     }
 }
@@ -2732,7 +2787,13 @@ pub trait ProjectStore: Send + Sync {
 
     /// Whether an in-service on-call policy run by an enabled rule or active monitor
     /// can page at least one reachable responder (`WelcomeChecklistService.hasPolicyThatPagesSomeone`).
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError>;
+    /// A custom channel paging everyone reaches them only while `custom_channels_are_active`:
+    /// Node's check read readiness, which counts no custom channel while they are not.
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError>;
 
     /// Whether `project_id` has any `TeamMember` invitation not yet accepted.
     async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError>;
@@ -4599,7 +4660,11 @@ impl ProjectStore for InMemoryCoreStore {
         Ok(self.inner.read().finished_tool_imports.contains(&key))
     }
 
-    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+    async fn has_policy_that_pages_someone(
+        &self,
+        project_id: &str,
+        _custom_channels_are_active: bool,
+    ) -> Result<bool, DomainError> {
         let key = project_id.to_ascii_lowercase();
         Ok(self.inner.read().policies_paging_someone.contains(&key))
     }
@@ -6559,25 +6624,6 @@ impl GitHubAppConfig {
 /// `EnterpriseFeature.HelpAndSupport`, as a license names it).
 pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
 
-/// Whether an Enterprise Edition feature works now (Node's
-/// `EnterpriseEdition.isFeatureActive`): its runtime, as opposed to whether
-/// its configuration may be changed. The Community Edition's answer is no
-/// ([`CommunityEditionFeatures`]); an Enterprise server answers by its license.
-pub trait EnterpriseFeatures: Send + Sync + std::fmt::Debug {
-    /// Whether `feature` (`"help-and-support"`) works now.
-    fn is_feature_active(&self, feature: &str) -> bool;
-}
-
-/// The Community Edition's features: no Enterprise feature works.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CommunityEditionFeatures;
-
-impl EnterpriseFeatures for CommunityEditionFeatures {
-    fn is_feature_active(&self, _feature: &str) -> bool {
-        false
-    }
-}
-
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
     /// Core runtime configuration.
@@ -6611,6 +6657,10 @@ pub struct CoreDomainState {
     pub cloud_client: Arc<dyn CloudConnectionClient>,
     /// Payment provider (`ou-billing`) for plan changes, trials, invoices, and recharges.
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// What the Enterprise Edition's marketplace billing does when a project's billing changes
+    /// here (Node's `EnterpriseEdition.getProjectBillingHooks`): told of a marketplace-billed
+    /// project's plan change. None on the Community Edition, where nothing is told.
+    pub project_billing_hooks: Option<Arc<dyn crate::billing_projects::ProjectBillingHooks>>,
     /// Configured subscription plans (`SUBSCRIPTION_PLAN_*`).
     pub subscription_plans: SubscriptionPlans,
     /// Shared cache (Valkey or in-process) for auto-recharge cooldowns, certificate
@@ -6647,6 +6697,9 @@ pub struct CoreDomainState {
     pub reauthentication: Arc<dyn ReauthenticationStore>,
     /// The identity routes' attempt limits (Node's `IdentityRateLimit`).
     pub identity_rate_limit: Arc<IdentityRateLimit>,
+    /// How many codes a person may try, and ask for, for their notification methods
+    /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
+    pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6721,6 +6774,10 @@ impl CoreDomainState {
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 IdentityRateLimitConfig::default(),
             )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                VerificationCodeRateLimitConfig::default(),
+            )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
@@ -6742,6 +6799,7 @@ impl CoreDomainState {
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             billing_provider: None,
+            project_billing_hooks: None,
             subscription_plans: default_plans,
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
@@ -6865,6 +6923,7 @@ impl CoreDomainState {
             controller_prober,
             cloud_client,
             billing_provider: None,
+            project_billing_hooks: None,
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
@@ -6880,6 +6939,10 @@ impl CoreDomainState {
             identity_rate_limit: Arc::new(IdentityRateLimit::new(
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 IdentityRateLimitConfig::from_env(env),
+            )),
+            verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                VerificationCodeRateLimitConfig::from_env(env),
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
@@ -6943,6 +7006,10 @@ impl CoreDomainState {
         self.identity_rate_limit = Arc::new(IdentityRateLimit::new(
             Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
             IdentityRateLimitConfig::default(),
+        ));
+        self.verification_rate_limit = Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+            VerificationCodeRateLimitConfig::default(),
         ));
         self.clock = clock;
     }

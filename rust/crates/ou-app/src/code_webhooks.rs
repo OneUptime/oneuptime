@@ -86,18 +86,28 @@ pub fn live(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let github_app = crate::features::github_app(env).map(Arc::new);
     let mut webhooks = CodeWebhooks::new(
         datastores.postgres.clone(),
         database.service(),
-        cache,
+        Arc::clone(&cache),
         format!("{}/dashboard", app.base_url()),
     )
     .with_server_products(products)
     .with_code_hosts(CodeHosts::guarded(database.service(), block_private))
-    .with_ci_repairs(ci_repairs);
-    if let Some(github_app) = crate::features::github_app(env) {
-        webhooks =
-            webhooks.with_github_app(Arc::new(github_app), env.get_non_empty("GITHUB_APP_NAME"));
+    .with_ci_repairs(ci_repairs)
+    // What a pull request a webhook says was merged or closed teaches its repository.
+    .with_lessons(
+        ou_ai::code_fix::lessons::capture::LessonCapture::new(
+            ou_ai::code_fix::lessons::store::LessonStore::new(cache),
+            datastores.postgres.clone(),
+            database.service(),
+        )
+        .with_github_app(github_app.clone())
+        .with_code_hosts(Some(CodeHosts::guarded(database.service(), block_private))),
+    );
+    if let Some(github_app) = github_app {
+        webhooks = webhooks.with_github_app(github_app, env.get_non_empty("GITHUB_APP_NAME"));
     }
     if let Some(module) = edition.module() {
         webhooks = webhooks.with_product_name(Arc::new(EnterpriseBranding(Arc::clone(module))));

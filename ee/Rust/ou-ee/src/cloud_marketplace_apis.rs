@@ -322,6 +322,24 @@ pub struct AzureSaasSubscription {
     pub auto_renew: Option<bool>,
 }
 
+/// An operation on a SaaS subscription - a plan or quantity change, a suspension, a
+/// reinstatement, an unsubscription - as Microsoft has it (`AzureOperation`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AzureOperation {
+    /// Its ID.
+    pub id: String,
+    /// The subscription it changes.
+    pub subscription_id: String,
+    /// `ChangePlan`, `ChangeQuantity`, `Reinstate`, `Suspend`, `Unsubscribe`...
+    pub action: String,
+    /// `InProgress` while Microsoft waits for the publisher to accept it, `Succeeded`...
+    pub status: String,
+    /// The plan it changes to.
+    pub plan_id: Option<String>,
+    /// The quantity it changes to.
+    pub quantity: Option<f64>,
+}
+
 /// One usage event for `batchUsageEvent` (`AzureUsageEvent`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AzureSaasUsageEvent {
@@ -379,6 +397,15 @@ impl fmt::Debug for AzureSaasApi {
             .field("tenant_id", &self.tenant_id)
             .field("client_id", &self.client_id)
             .finish_non_exhaustive()
+    }
+}
+
+/// A count of seats as JSON writes a JavaScript number: a whole one without a fraction.
+fn seats(quantity: f64) -> Value {
+    if quantity.fract() == 0.0 && quantity.abs() < 1e15 {
+        json!(quantity as i64)
+    } else {
+        json!(quantity)
     }
 }
 
@@ -482,6 +509,88 @@ impl AzureSaasApi {
             Err(err) if err.is_not_found() => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// Activates a subscription its buyer has set up, which is when Microsoft starts
+    /// billing it (`activate`): with its plan and quantity, where it has them.
+    pub async fn activate(
+        &self,
+        subscription_id: &str,
+        plan_id: Option<&str>,
+        quantity: Option<f64>,
+    ) -> Result<(), MarketplaceApiError> {
+        let url = format!(
+            "{}/api/saas/subscriptions/{}/activate",
+            self.api_origin,
+            encode_uri_component(subscription_id)
+        );
+        let mut body = Map::new();
+        if let Some(plan_id) = plan_id {
+            body.insert("planId".to_string(), json!(plan_id));
+        }
+        if let Some(quantity) = quantity {
+            body.insert("quantity".to_string(), seats(quantity));
+        }
+        self.call(Method::POST, &url, Some(&Value::Object(body)))
+            .await
+            .map(|_| ())
+    }
+
+    /// The operation, `None` when Microsoft has no such one (`getOperation`).
+    pub async fn get_operation(
+        &self,
+        subscription_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<AzureOperation>, MarketplaceApiError> {
+        let url = self.operation_url(subscription_id, operation_id);
+        let body = match self.call(Method::GET, &url, None).await {
+            Ok(body) => body,
+            Err(err) if err.is_not_found() => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        // Microsoft's own example has the key as "id  "; read whichever is there.
+        let id = body.iter().find(|(key, _)| key.trim() == "id").map_or_else(
+            || operation_id.to_string(),
+            |(_, id)| match id {
+                Value::String(id) => id.clone(),
+                other => other.to_string(),
+            },
+        );
+        let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
+        Ok(Some(AzureOperation {
+            id,
+            subscription_id: text("subscriptionId").unwrap_or_else(|| subscription_id.to_string()),
+            action: text("action").unwrap_or_default(),
+            status: text("status").unwrap_or_default(),
+            plan_id: text("planId"),
+            quantity: body
+                .get("quantity")
+                .and_then(crate::marketplace_api::number_of)
+                .filter(|quantity| quantity.is_finite() && *quantity > 0.0),
+        }))
+    }
+
+    /// Accepts (`Success`) or refuses (`Failure`) a plan change, a quantity change or a
+    /// reinstatement Microsoft waits on (`updateOperation`).
+    pub async fn update_operation(
+        &self,
+        subscription_id: &str,
+        operation_id: &str,
+        status: &str,
+    ) -> Result<(), MarketplaceApiError> {
+        let url = self.operation_url(subscription_id, operation_id);
+        self.call(Method::PATCH, &url, Some(&json!({ "status": status })))
+            .await
+            .map(|_| ())
+    }
+
+    fn operation_url(&self, subscription_id: &str, operation_id: &str) -> String {
+        format!(
+            "{}/api/saas/subscriptions/{}/operations/{}",
+            self.api_origin,
+            encode_uri_component(subscription_id),
+            encode_uri_component(operation_id)
+        )
     }
 
     /// Usage events, each with its own status: a 200 does not mean every event

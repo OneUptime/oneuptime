@@ -6,6 +6,8 @@
 
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
 #[path = "support/identity.rs"]
 mod identity;
 
@@ -19,14 +21,20 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use fake_marketplace::FakeMarketplace;
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseModule};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_billing::SubscriptionPlan;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_ee::cloud_marketplace_adapters::{
+    AwsMarketplaceAdapter, CloudMarketplaceAdapters, MarketplacePurchaseFacts,
+};
+use ou_ee::cloud_marketplace_apis::AwsSellerApi;
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider,
@@ -34,12 +42,14 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::{
     build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
-    marketplace_kind_str, parse_marketplace_kind, CloudMarketplaceKind,
+    marketplace_kind_str, parse_marketplace_kind, CloudMarketplaceKind, CompleteClaimError,
     MarketplacePurchaseResolver, MarketplaceTokenRefusal, PgCloudMarketplaceState,
     PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageOutcome, SelfHostedUsageReport,
     SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER,
     MARKETPLACE_CLAIM_COOKIE,
 };
+use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{
@@ -213,9 +223,26 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     state.purchase_resolver = Arc::new(StaticResolver {
         result: Ok(ResolvedMarketplacePurchase {
             external_subscription_id: "sub-ext-1".to_string(),
-            external_customer_id: Some("111122223333".to_string()),
-            external_entitlement_id: Some("agmt-sub-ext-1".to_string()),
+            facts: MarketplacePurchaseFacts {
+                external_customer_id: Some("111122223333".to_string()),
+                external_entitlement_id: Some("agmt-sub-ext-1".to_string()),
+                ..MarketplacePurchaseFacts::default()
+            },
+            status: None,
         }),
+    });
+    // AWS Marketplace, which says the purchase's agreement is active when it is set up.
+    let aws = FakeMarketplace::default();
+    state.adapters = Arc::new(CloudMarketplaceAdapters {
+        aws: Some(AwsMarketplaceAdapter::new(
+            AwsSellerApi::new(
+                marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT),
+                "AKIAOUSELLER",
+                "seller-secret",
+            )
+            .with_origin(aws.serve().await?),
+        )),
+        ..CloudMarketplaceAdapters::default()
     });
     let dbg = format!("{state:?}");
     assert!(!dbg.contains("aws-secret-123"));
@@ -339,7 +366,7 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(det["externalId"], "sub-ext-1");
+    assert_eq!(det["buyerId"], "111122223333");
 
     // The purchase links the project its owner names, not the one the request is sent for.
     let (st, _, comp) = send(
@@ -358,6 +385,10 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
             json!({ "error": "Choose a project for this purchase, or name a new one." })
         )
     );
+    aws.answer_json(
+        200,
+        json!({ "agreementId": "agmt-sub-ext-1", "status": "ACTIVE" }),
+    );
     let (st, _, comp) = send(
         &api_app,
         "POST",
@@ -367,8 +398,8 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         Some("application/json"),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(comp["completed"], true);
+    assert_eq!(st, StatusCode::OK, "{comp}");
+    assert_eq!(comp["projectId"], json!(p_str));
 
     // Dismiss (foreign refused, no-cookie ok, then valid clears token).
     assert_eq!(
@@ -424,7 +455,9 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         StatusCode::FORBIDDEN
     );
 
-    // AWS events webhook (unauthorized + unsubscribe + active + pending + subscriptionId + empty payload).
+    // AWS events: refused without the secret; what is not an EventBridge event - the SNS
+    // messages of older integrations included - is refused; an event of another source is
+    // acknowledged, and AWS is asked nothing.
     assert_eq!(
         send(
             &api_app,
@@ -439,39 +472,46 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         StatusCode::UNAUTHORIZED
     );
     for payload in [
-        json!({"licenseArn": "sub-ext-1", "action": "unsubscribe-success"}),
-        json!({"subscriptionId": "sub-ext-1", "action": "subscribe-success"}),
-        json!({"licenseArn": "sub-ext-1", "action": "other-event"}),
-        json!({"other": true}),
+        b"{\"licenseArn\": \"sub-ext-1\", \"action\": \"unsubscribe-success\"}".to_vec(),
+        b"{\"other\": true}".to_vec(),
+        b"not-json".to_vec(),
     ] {
+        let (status, _, body) = send(
+            &api_app,
+            "POST",
+            "/marketplace/aws/events",
+            &[(AWS_EVENTS_SECRET_HEADER, "aws-secret-123")],
+            Some(payload),
+            Some("application/json"),
+        )
+        .await?;
         assert_eq!(
-            send(
-                &api_app,
-                "POST",
-                "/marketplace/aws/events",
-                &[(AWS_EVENTS_SECRET_HEADER, "aws-secret-123")],
-                Some(serde_json::to_vec(&payload)?),
-                Some("application/json"),
+            (status, body),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "message": "Not an EventBridge event." })
             )
-            .await?
-            .0,
-            StatusCode::OK
         );
     }
-
+    let asked = aws.seen().len();
     assert_eq!(
         send(
             &api_app,
             "POST",
             "/marketplace/aws/events",
             &[(AWS_EVENTS_SECRET_HEADER, "aws-secret-123")],
-            Some(b"not-json".to_vec()),
+            Some(serde_json::to_vec(&json!({
+                "detail-type": "License Deprovisioned",
+                "source": "aws.health",
+                "detail": { "license": { "arn": "sub-ext-1" } },
+            }))?),
             Some("application/json"),
         )
         .await?
         .0,
         StatusCode::OK
     );
+    assert_eq!(aws.seen().len(), asked);
 
     // Azure landing (missing token, unauthenticated -> Microsoft Sign-In, authenticated -> /accounts/marketplace) & webhook.
     assert_eq!(
@@ -516,51 +556,30 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         Some("/accounts/marketplace")
     );
 
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/azure/webhook",
-            &[],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/azure/webhook",
-            &[("authorization", "Bearer azure-bearer-123")],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    for action in ["Unsubscribe", "Suspend", "Reinstate"] {
+    // This server does not sell through Microsoft Marketplace or Google Cloud Marketplace
+    // (no adapter of either): their notifications are answered 404, whatever they carry.
+    for (uri, auth) in [
+        ("/marketplace/azure/webhook", "Bearer azure-bearer-123"),
+        ("/marketplace/google-cloud/events", "Bearer gcp-bearer-123"),
+    ] {
         assert_eq!(
             send(
                 &api_app,
                 "POST",
-                "/marketplace/azure/webhook",
-                &[("authorization", "Bearer azure-bearer-123")],
+                uri,
+                &[("authorization", auth)],
                 Some(serde_json::to_vec(
-                    &json!({"id": format!("op-{action}"),"subscriptionId":"sub-ext-1","action":action})
+                    &json!({"id":"op-1","subscriptionId":"sub-ext-1","action":"Unsubscribe"})
                 )?),
-                Some("application/json"),
+                Some("application/json")
             )
             .await?
             .0,
-            StatusCode::OK
+            StatusCode::NOT_FOUND
         );
     }
 
-    // GCP signup GET/POST & events webhook (unauth, 204 empty, active, cancelled).
+    // GCP signup GET/POST.
     assert_eq!(
         send(
             &api_app,
@@ -600,52 +619,6 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         .0,
         StatusCode::SEE_OTHER
     );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/google-cloud/events",
-            &[],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/google-cloud/events",
-            &[("authorization", "Bearer gcp-bearer-123")],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    for payload in [
-        json!({"eventType": "ENTITLEMENT_CANCELLED", "entitlement": {"id": "sub-ext-1"}}),
-        json!({"eventType": "ENTITLEMENT_ACTIVE", "entitlement": {"id": "sub-ext-1"}}),
-        json!({"eventType": "ENTITLEMENT_ACTIVE"}),
-    ] {
-        assert_eq!(
-            send(
-                &api_app,
-                "POST",
-                "/marketplace/google-cloud/events",
-                &[("authorization", "Bearer gcp-bearer-123")],
-                Some(serde_json::to_vec(&payload)?),
-                Some("application/json"),
-            )
-            .await?
-            .0,
-            StatusCode::OK
-        );
-    }
-
     // Resolver refusal branches (Refused, NotLive, Failed) across AWS/Azure/GCP.
     for refusal in [
         MarketplaceTokenRefusal::Refused("Plan unavailable"),
@@ -722,12 +695,30 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
             true,
         )
         .await?;
-    // Second claim of an already-linked subscription is atomically refused (#13902).
-    assert!(store
-        .complete_claim(sub_id, user_id, None, CloudMarketplaceKind::Aws)
-        .await
-        .is_err());
-    // Claiming a fresh unclaimed subscription without project_id covers optional project update branch.
+    // Linking a subscription another request already linked is atomically refused (#13902),
+    // whichever project the second link was for.
+    let other_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'MpOther', 'mp-other')"#,
+    )
+    .bind(other_project)
+    .execute(&pool)
+    .await?;
+    let no_facts = MarketplacePurchaseFacts::default();
+    let growth = SubscriptionPlan::from_env_value("Growth,plan_growth,plan_growth_y,22,220,2,0");
+    let linked_again = PurchaseLink {
+        purchase_id: sub_id,
+        marketplace: CloudMarketplaceKind::Aws,
+        user_id,
+        target: LinkTarget::Existing(other_project),
+        facts: &no_facts,
+        now,
+    };
+    assert_eq!(
+        store.link_to_project(linked_again).await,
+        Err(CompleteClaimError::AlreadyClaimed)
+    );
+    // A fresh one is linked, to a new project.
     let _ = store
         .record_claim(
             CloudMarketplaceKind::Aws,
@@ -739,9 +730,15 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     )
     .fetch_one(&pool)
     .await?;
-    store
-        .complete_claim(opt_sub_id, user_id, None, CloudMarketplaceKind::Aws)
-        .await?;
+    let fresh = PurchaseLink {
+        purchase_id: opt_sub_id,
+        target: LinkTarget::New {
+            name: "Fresh",
+            plan: &growth,
+        },
+        ..linked_again
+    };
+    store.link_to_project(fresh).await?;
     sqlx::query(r#"DELETE FROM "MarketplaceSubscription" WHERE _id = $1"#)
         .bind(opt_sub_id)
         .execute(&pool)
@@ -839,7 +836,7 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::NOT_IMPLEMENTED
     );
 
     // Billing-disabled returns 404 everywhere.

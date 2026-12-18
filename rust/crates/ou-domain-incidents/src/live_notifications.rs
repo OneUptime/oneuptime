@@ -26,6 +26,13 @@ use base64::Engine;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{
+    custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceRecord,
+};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
@@ -39,8 +46,9 @@ use ou_notifications::messaging_push::{
 };
 use ou_notifications::push_support::{
     build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
-    enqueue_pending_expo_push_receipts, load_or_create_vapid_keys_with_pool, send_push_to_device,
-    DevicePushMessage, PendingExpoPushReceipt, PushTransportKind, DEFAULT_VAPID_SUBJECT,
+    enqueue_pending_expo_push_receipts, load_or_create_vapid_keys_with_pool, push_failure_reason,
+    send_push_to_device, DevicePushMessage, PendingExpoPushReceipt, PushTransportKind,
+    DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
@@ -354,6 +362,10 @@ pub struct LiveNotificationDispatcher {
     env: Option<EnvSource>,
     cache: Option<Arc<dyn CacheBackend>>,
     paging_feed: Option<PagingFeed>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// What adds the person a page reaches to the channels of the record it pages for; none,
+    /// and nobody is added.
+    workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
 }
 
 /// Tells the feed of a run's pages of each send result a [`ChannelDispatcher`] writes.
@@ -376,6 +388,7 @@ impl fmt::Debug for LiveNotificationDispatcher {
             .field("twilio_accounts", &self.twilio_accounts)
             .field("webhook_ssrf_policy", &self.webhook_ssrf_policy)
             .field("calendar_ssrf_policy", &self.calendar_ssrf_policy)
+            .field("enterprise_features", &self.enterprise_features)
             .finish_non_exhaustive()
     }
 }
@@ -425,7 +438,24 @@ impl LiveNotificationDispatcher {
             env: None,
             cache: None,
             paging_feed: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            workspace_messaging: None,
         }
+    }
+
+    /// Asks `features` which Enterprise features work now: a page goes to a custom channel only
+    /// while custom channels are active. Without it, none is, as on the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
+    /// Adds the person each page reaches to the Slack, Microsoft Teams, Mattermost and Matrix
+    /// channels of the record it pages for whose rules add on-call responders, through
+    /// `messaging` (`runWorkspaceRulesForOnCallNotification`).
+    pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
+        self.workspace_messaging = Some(messaging);
+        self
     }
 
     /// What this dispatcher tells of the steps and notifications it writes, when it tells.
@@ -552,7 +582,8 @@ impl LiveNotificationDispatcher {
         .with_whatsapp_client(self.whatsapp_client.clone())
         .with_slack_client(self.slack_client.clone())
         .with_teams_client(self.teams_client.clone())
-        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env));
+        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env))
+        .with_enterprise_features(Arc::clone(&self.enterprise_features));
         if self.expo_push_client_overridden {
             dispatcher = dispatcher.with_expo_push_client(self.expo_push_client.clone());
         }
@@ -2198,6 +2229,13 @@ impl LiveNotificationDispatcher {
                     &webhook_ssrf_policy,
                 )
                 .await;
+                // The page's push, sent here rather than by the channel dispatcher, counted for
+                // OneUptime Health > Delivery as the Node release's push sender counted it.
+                let mut delivery = DeliveryDispatch::start(DeliveryChannel::Push)
+                    .on_call_page(true)
+                    .for_project(Some(page.project_id));
+                delivery.set_failure_reason(push_failure_reason(&dispatch));
+                delivery.end_as_sent(dispatch.accepted);
 
                 if dispatch.device_gone {
                     let _ =
@@ -2421,15 +2459,29 @@ impl LiveNotificationDispatcher {
                     "isTestPage": page.is_test_page,
                     "message": message,
                 });
-                let out = channel_dispatcher
-                    .send_webhook(
-                        &target.destination,
-                        target.secret.as_deref(),
-                        Some(event_name),
-                        &payload,
-                        &about,
-                    )
-                    .await;
+                // A custom channel is sent to only while custom channels are active; otherwise
+                // the notification says why and nothing is sent.
+                let out = if target.channel == DispatchChannel::CustomChannel {
+                    channel_dispatcher
+                        .send_custom_channel_page(
+                            &target.destination,
+                            target.secret.as_deref(),
+                            Some(event_name),
+                            &payload,
+                            &about,
+                        )
+                        .await
+                } else {
+                    channel_dispatcher
+                        .send_webhook(
+                            &target.destination,
+                            target.secret.as_deref(),
+                            Some(event_name),
+                            &payload,
+                            &about,
+                        )
+                        .await
+                };
                 if out.sent {
                     Ok(out.status_message)
                 } else {
@@ -2511,11 +2563,14 @@ impl LiveNotificationDispatcher {
             enable_telegram_notifications: tg_on,
         };
 
+        // A custom channel pages everyone only while custom channels are active (Node's
+        // `getChannelsThatAreOn`, which reads none otherwise).
+        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
         let rule_methods: Vec<UserNotificationMethod> = available_methods
             .iter()
             .filter(|m| {
                 m.channel != DispatchChannel::CustomChannel
-                    || m.extra.as_deref() == Some("everyone")
+                    || (custom_channels_active && m.extra.as_deref() == Some("everyone"))
             })
             .map(|m| UserNotificationMethod {
                 id: m.method_id.to_string(),
@@ -2789,6 +2844,81 @@ impl LiveNotificationDispatcher {
     }
 }
 
+impl LiveNotificationDispatcher {
+    /// The person `page` reaches joins the channels of the record it pages for - an incident,
+    /// an alert, or an incident or alert episode - whose rules add on-call responders, as soon
+    /// as they are paged, without the page waiting for it
+    /// (`UserNotificationRuleService.runWorkspaceRulesForOnCallNotification`). A test page is
+    /// for no record, and somebody paged as an observer is kept informed, not pulled into the
+    /// response (`isObserverRun`): neither joins anything.
+    async fn add_to_record_channels(&self, page: &LoadedPageRow) {
+        let Some(messaging) = self.workspace_messaging.clone() else {
+            return;
+        };
+        if page.is_test_page {
+            return;
+        }
+        let Some(record) = paged_record(page) else {
+            return;
+        };
+        let pool = self.pool.clone();
+        let (execution_log_id, user_id) = (page.execution_log_id, page.user_id.to_string());
+        ou_model_hooks::state_changes::in_background(async move {
+            let is_observer_run = sqlx::query_scalar::<_, bool>(
+                r#"SELECT COALESCE("isObserverPage", FALSE) FROM "OnCallDutyPolicyExecutionLog"
+                   WHERE "_id" = $1"#,
+            )
+            .bind(execution_log_id)
+            .fetch_optional(&pool)
+            .await;
+            match is_observer_run {
+                Ok(Some(true)) => return,
+                Ok(_) => {}
+                // Worded as a responder's page, as Node reads a run it cannot read.
+                Err(err) => tracing::debug!(
+                    execution_log_id = %execution_log_id,
+                    error = %err,
+                    "Could not read whether the run pages observers; adding its person as a responder."
+                ),
+            }
+            messaging
+                .invite_users(&record, &[user_id], WorkspaceInviteReason::OnCall)
+                .await;
+        })
+        .await;
+    }
+}
+
+/// The one record `page` is for, as its channels are found: none when it names none, or more
+/// than one (`ON_CALL_INVITE_RECORD_MISSING_MESSAGE`, `ON_CALL_INVITE_RECORDS_MIXED_MESSAGE`).
+fn paged_record(page: &LoadedPageRow) -> Option<WorkspaceRecord> {
+    let named = [
+        (page.incident_id, WorkspaceEventType::Incident),
+        (page.alert_id, WorkspaceEventType::Alert),
+        (
+            page.incident_episode_id,
+            WorkspaceEventType::IncidentEpisode,
+        ),
+        (page.alert_episode_id, WorkspaceEventType::AlertEpisode),
+    ];
+    let mut records = named
+        .into_iter()
+        .filter_map(|(id, event_type)| id.map(|id| (id, event_type)));
+    let (id, event_type) = records.next()?;
+    if records.next().is_some() {
+        tracing::warn!(
+            user_on_call_log_id = %page.user_on_call_log_id,
+            "A page is for one record: an incident, an alert or an episode. Its person joins no channel."
+        );
+        return None;
+    }
+    Some(WorkspaceRecord::new(
+        page.project_id.to_string(),
+        event_type,
+        id.to_string(),
+    ))
+}
+
 #[async_trait]
 impl NotificationDispatcher for LiveNotificationDispatcher {
     async fn dispatch_page(
@@ -2835,6 +2965,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             Option<Uuid>,
             Option<String>,
             Option<Uuid>,
+            Option<String>,
         );
         let row: Option<PageRowTuple> = sqlx::query_as(
             r#"SELECT u."_id", u."projectId", u."userId", u."onCallDutyPolicyExecutionLogId",
@@ -2842,7 +2973,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                       u."onCallDutyPolicyEscalationRuleId", u."userNotificationEventType",
                       u."triggeredByIncidentId", u."triggeredByAlertId",
                       u."triggeredByIncidentEpisodeId", u."triggeredByAlertEpisodeId",
-                      e."testPageRecordKind", e."testPageSeverityId"
+                      e."testPageRecordKind", e."testPageSeverityId", u."status"
                FROM "UserOnCallLog" u
                JOIN "OnCallDutyPolicyExecutionLog" e
                  ON e."_id" = u."onCallDutyPolicyExecutionLogId" AND e."deletedAt" IS NULL
@@ -2880,6 +3011,11 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             is_test_page,
             test_page_severity_id: r.13,
         };
+        // A page that starts now (`startUserNotificationRulesExecution`), not one promoted
+        // from another policy's page, whose person was added as that one paged them.
+        if r.14.as_deref() == Some(UserOnCallPageStatus::Scheduled.as_str()) {
+            self.add_to_record_channels(&page).await;
+        }
 
         // 2. Resolve rule type(s) & severity for this event.
         let (rule_types, is_incident_sev, severity_id) = self.resolve_rule_scope(&page).await?;
@@ -4658,6 +4794,51 @@ fn unescape_ics_text(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page of nobody in particular, for the records named.
+    fn page_for(records: [Option<Uuid>; 4]) -> LoadedPageRow {
+        let [incident_id, alert_id, incident_episode_id, alert_episode_id] = records;
+        LoadedPageRow {
+            user_on_call_log_id: Uuid::nil(),
+            project_id: Uuid::from_u128(7),
+            user_id: Uuid::nil(),
+            execution_log_id: Uuid::nil(),
+            policy_id: None,
+            execution_log_timeline_id: Uuid::nil(),
+            escalation_rule_id: None,
+            event_type: "Incident Created".to_string(),
+            incident_id,
+            alert_id,
+            incident_episode_id,
+            alert_episode_id,
+            is_test_page: false,
+            test_page_severity_id: None,
+        }
+    }
+
+    #[test]
+    fn a_page_adds_its_person_to_the_channels_of_the_one_record_it_is_for() {
+        let id = Some(Uuid::from_u128(42));
+        let cases = [
+            ([id, None, None, None], WorkspaceEventType::Incident),
+            ([None, id, None, None], WorkspaceEventType::Alert),
+            ([None, None, id, None], WorkspaceEventType::IncidentEpisode),
+            ([None, None, None, id], WorkspaceEventType::AlertEpisode),
+        ];
+        for (records, event_type) in cases {
+            assert_eq!(
+                paged_record(&page_for(records)),
+                Some(WorkspaceRecord::new(
+                    Uuid::from_u128(7).to_string(),
+                    event_type,
+                    Uuid::from_u128(42).to_string(),
+                ))
+            );
+        }
+        // A page for no record, or for two, adds nobody anywhere.
+        assert_eq!(paged_record(&page_for([None; 4])), None);
+        assert_eq!(paged_record(&page_for([id, id, None, None])), None);
+    }
 
     fn utc_date(y: i32, m: u32, d: u32) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
         let nd = NaiveDate::from_ymd_opt(y, m, d).ok_or("invalid test date")?;

@@ -7,7 +7,7 @@ use ou_db_pg::{
     ColumnWithholdingPlan, DatabaseRequestType, DbError, HeldPermissions, InMemoryPgExecutor,
     InteractionProps, NoopPgHooks, ParamBinder, PermissionScope, PgDriverErrorInfo, PgHooks, PgRow,
     PgService, PgServiceConfig, PlanType, PostgresErrorTranslator, PubSubRealtimeEmitter,
-    RbacEngine, ReadReplicaDecision, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch, Slug,
+    RbacEngine, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch, Slug,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 use ou_schema_ir::PgTableDescriptor;
@@ -501,11 +501,12 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
     let rr = ReadReplicaRouter::new(true);
     let writer = InteractionProps::for_user(U1, Some(P1));
     let other_reader = InteractionProps::for_user(U2, Some(P1));
-    rr.mark_write(&writer, "IncidentFeed");
-    assert_eq!(
-        rr.decide(&other_reader, "IncidentFeed", Some(0)),
-        ReadReplicaDecision::PrimaryRecentWrite
+    rr.mark_write(&writer, "IncidentFeed", &[]).await;
+    assert!(
+        !rr.may_read_from_replica(&other_reader, "IncidentFeed")
+            .await
     );
+    assert!(rr.may_read_from_replica(&other_reader, "AlertFeed").await);
 
     // 4. PubSubRealtimeEmitter Debug & global channel
     let rt = PubSubRealtimeEmitter::new(Arc::new(LocalCacheBackend::new(16)));
@@ -1964,7 +1965,8 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         Err(DbError::BadData(_))
     ));
 
-    // Hashed column on table WITHOUT passwordSalt (StatusPage.masterPassword -> legacy_hash_bare!) & empty string skipped
+    // A hashed column is hashed with its own salt column (StatusPage.masterPassword ->
+    // masterPasswordSalt, Node's hashSaltColumn), never bare; an empty string is skipped
     let sp = service
         .create(
             status_page,
@@ -1978,7 +1980,10 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         .await?;
     let sp_stored_pw = sp.record["masterPassword"].as_str().ok_or("pw")?;
     assert_ne!(sp_stored_pw, "s3cr3t-password");
-    assert!(!sp_stored_pw.starts_with("scrypt$"));
+    assert!(sp_stored_pw.starts_with("scrypt$"), "{sp_stored_pw}");
+    assert!(sp.record["masterPasswordSalt"]
+        .as_str()
+        .is_some_and(|salt| !salt.is_empty()));
 
     // Plaintext (non-U2FsdGVkX1) stored in encrypted column passes through decrypt_row unchanged
     let plain_secret_id = Uuid::new_v4();
@@ -2772,18 +2777,53 @@ fn query_operator_includes_family_on_scalar_and_m2m() -> Result<(), Box<dyn std:
         )?;
         assert!(sql.contains("EXISTS"), "{op} -> {sql}");
     }
+    // A label of each group: the groups ANDed, the labels of a group ORed (#15418).
     let mut b = ParamBinder::new();
     let sql = compile_branches_where(
         inc,
         "t0",
         &[branch(json!({
-            "labels": { "_type": "IncludesAnyOfGroups", "value": [[L1], [L2]] }
+            "labels": { "_type": "IncludesAnyOfGroups", "value": [[L1], [L2, L1]] }
         }))],
         &root,
         false,
         &mut b,
     )?;
-    assert!(sql.contains(" OR "));
+    let group = |n: usize| {
+        format!(
+            "EXISTS (SELECT 1 FROM \"IncidentLabel\" m2m{n} WHERE m2m{n}.\"incidentId\" = t0.\"_id\" AND m2m{n}.\"labelId\" = ANY(${n}::uuid[]))"
+        )
+    };
+    assert!(
+        sql.contains(&format!("({} AND {})", group(1), group(2))),
+        "{sql}"
+    );
+    assert!(!sql.contains(" OR "), "{sql}");
+    let l1 = Uuid::parse_str(L1)?;
+    let l2 = Uuid::parse_str(L2)?;
+    assert_eq!(
+        b.into_params()[..2],
+        [
+            ou_db_pg::SqlParam::UuidArray(vec![l1]),
+            ou_db_pg::SqlParam::UuidArray(vec![l2, l1]),
+        ]
+    );
+    // On a column that is no many-to-many relation, refused as Node refused it.
+    let mut b = ParamBinder::new();
+    let refused = compile_branches_where(
+        inc,
+        "t0",
+        &[branch(json!({
+            "title": { "_type": "IncludesAnyOfGroups", "value": [[L1]] }
+        }))],
+        &root,
+        false,
+        &mut b,
+    );
+    assert!(
+        matches!(&refused, Err(DbError::BadData(m)) if m == "IncludesAnyOfGroups requires a many-to-many entity relation."),
+        "{refused:?}"
+    );
     Ok(())
 }
 
@@ -3521,29 +3561,21 @@ fn service_postgres_error_translator_never_echoes_conflicting_values(
     Ok(())
 }
 
-#[test]
-fn service_read_replica_router_respects_lag_and_ryw_window(
+#[tokio::test]
+async fn service_read_replica_router_keeps_the_writers_reads_on_the_primary_for_its_window(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let router = ReadReplicaRouter::new(true);
+    let router = ReadReplicaRouter::new(true).with_window(std::time::Duration::from_millis(200));
     let mut props = InteractionProps::for_user(U1, Some(P1));
     props.use_read_replica = true;
 
-    // Healthy lag (200ms) routes to replica
-    assert_eq!(
-        router.decide(&props, "Incident", Some(200)),
-        ReadReplicaDecision::Replica
-    );
-    // Excessive lag (>1000ms) falls back to primary
-    assert_eq!(
-        router.decide(&props, "Incident", Some(1500)),
-        ReadReplicaDecision::PrimaryReplicaBehind
-    );
-    // After marking a write, 5000ms read-your-writes window pins caller to primary
-    router.mark_write(&props, "Incident");
-    assert_eq!(
-        router.decide(&props, "Incident", Some(0)),
-        ReadReplicaDecision::PrimaryRecentWrite
-    );
+    // No write in the window: the replica may serve the read.
+    assert!(router.may_read_from_replica(&props, "Incident").await);
+    // After the caller's write, its reads are the primary's for the window, in any table.
+    router.mark_write(&props, "Incident", &[]).await;
+    assert!(!router.may_read_from_replica(&props, "Incident").await);
+    assert!(!router.may_read_from_replica(&props, "Monitor").await);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(router.may_read_from_replica(&props, "Incident").await);
     Ok(())
 }
 
@@ -4092,5 +4124,65 @@ fn rbac_owner_only_column_create_names_its_user() -> Result<(), Box<dyn std::err
         .err()
         .ok_or("refused")?;
     assert_eq!(refused.http_status(), 400);
+    Ok(())
+}
+
+/// SortValidator through a relation (#15417): a column of the related record is held to the read a
+/// filter through the relation is held to - one every reader of the relation reads orders the list
+/// for them all, any other only for who may read it on the related record - and a protected one,
+/// or one of a record every read may name, is never sorted by.
+#[test]
+fn rbac_sort_permission_through_a_relation() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let props = tenant_user(U1, P1, Vec::new());
+    let incidents_only =
+        HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectIncident")], &[]);
+    // A state's place is read through the relation by whoever reads the incident.
+    let by_state =
+        object(json!({"currentIncidentState": {"order": {"direction": "DESC", "nulls": "LAST"}}}));
+    assert_eq!(
+        rbac.check_sort_permission(incident, &by_state, &props, &incidents_only),
+        Ok(())
+    );
+    // The rule that declared an incident describes itself only to who may read the rule.
+    let by_rule = object(json!({"alertIncidentRule": {"description": "ASC"}}));
+    let refused = rbac
+        .check_sort_permission(incident, &by_rule, &props, &incidents_only)
+        .err()
+        .ok_or("refused")?;
+    assert!(
+        refused.to_string().starts_with(
+            "You do not have permissions to sort on - description of Alert Incident Rule through alertIncidentRule."
+        ),
+        "{refused}"
+    );
+    let rule_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("ReadAlertIncidentRule"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        rbac.check_sort_permission(incident, &by_rule, &props, &rule_reader),
+        Ok(())
+    );
+    // A secret of a related record is no order, whoever asks - through a relation every read
+    // may name too.
+    let owner = HeldPermissions::from_rows(&[UserPermission::allow("ProjectOwner")], &[]);
+    let refused = rbac
+        .check_sort_permission(
+            incident,
+            &object(json!({"createdByUser": {"password": "ASC"}})),
+            &props,
+            &owner,
+        )
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "Cannot sort by protected column 'password' on User."
+    );
     Ok(())
 }

@@ -3,6 +3,7 @@
 //! claim-before-send hourly usage reporting and 72h+30d license classification (`#13754`).
 
 use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
+use crate::cloud_marketplace_adapters::{MarketplacePurchaseFacts, PurchaseStatus};
 use crate::license::{
     EnterpriseFeature, LicenseSnapshot, LicenseStatus, LicenseTokenSource, LicenseVerification,
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
@@ -673,12 +674,13 @@ pub struct ResolvedMarketplacePurchase {
     /// The marketplace's id for the purchase (`externalSubscriptionId`): AWS's
     /// license ARN, Azure's SaaS subscription id, Google's account id.
     pub external_subscription_id: String,
-    /// The buyer's account, where the marketplace says it (`externalCustomerId`):
-    /// the AWS account its usage is metered against.
-    pub external_customer_id: Option<String>,
-    /// The agreement or entitlement it is read back by (`externalEntitlementId`):
-    /// AWS's agreement.
-    pub external_entitlement_id: Option<String>,
+    /// What the marketplace said of it, written onto its record (`MarketplacePurchaseFacts`):
+    /// AWS the buyer's account its usage is metered against and the agreement it is read
+    /// back by; Microsoft the subscription's plan, offer, quantity, tenant, purchaser and
+    /// trial.
+    pub facts: MarketplacePurchaseFacts,
+    /// Where the marketplace says it stands, when it said so.
+    pub status: Option<PurchaseStatus>,
 }
 
 impl ResolvedMarketplacePurchase {
@@ -1152,7 +1154,7 @@ async fn azure_webhook_handler(
     if !constant_time_secret_eq(bearer, &state.azure_webhook_bearer) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !is_azure_webhook_call(&body) {
+    if crate::cloud_marketplace_inbound::parse_azure_webhook_call(&body).is_none() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "message": "Not a Microsoft Marketplace webhook." })),
@@ -1167,18 +1169,6 @@ async fn azure_webhook_handler(
         Json(serde_json::json!({ "received": true })),
     )
         .into_response()
-}
-
-/// Whether `body` is a Microsoft Marketplace webhook call as Node's
-/// `AzureMarketplaceInbound.parseWebhookBody` reads one: an object whose operation
-/// `id`, `subscriptionId` and `action` are each a non-empty string. Nothing else in
-/// it changes the answer.
-pub(crate) fn is_azure_webhook_call(body: &serde_json::Value) -> bool {
-    ["id", "subscriptionId", "action"].iter().all(|key| {
-        body.get(key)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| !value.is_empty())
-    })
 }
 
 async fn gcp_signup_get_instructions(State(state): State<Arc<CloudMarketplaceState>>) -> Response {
@@ -1790,9 +1780,9 @@ struct VercelSsoQuery {
 /// token says - the person, their verified email address, their role - once the
 /// one-time code is exchanged for it and its signature checked
 /// (`VercelMarketplaceAPI.exchangeSsoCode`, `VercelMarketplaceAuth.verifyToken`).
-/// Neither is ported, so no code is taken: every sign-in is answered as Node
-/// answers one whose token it could not check, and nothing the request says of
-/// itself (an email "verified", a second factor) is read.
+/// Neither is ported (#15042), so no code is taken and nobody is signed in: every
+/// sign-in is told so ([`vercel_sign_in_not_served`]), and nothing the request says
+/// of itself (an email "verified", a second factor) is read.
 async fn vercel_sso_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
     Query(q): Query<VercelSsoQuery>,
@@ -1806,20 +1796,26 @@ async fn vercel_sso_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    vercel_sign_in_not_served()
+}
+
+/// What Open in OneUptime (`GET /identity/vercel/sso`) answers until signing in from
+/// Vercel is ported (#15042, `ou_app::not_ported::NOT_PORTED_ROUTES`).
+pub const VERCEL_SIGN_IN_NOT_SERVED: &str =
+    "Signing in from Vercel is not served by this OneUptime server yet.";
+
+/// The page Open in OneUptime shows instead of signing anybody in: nobody is, and the
+/// person is told how to sign in instead.
+pub(crate) fn vercel_sign_in_not_served() -> Response {
     (
-        StatusCode::OK,
+        StatusCode::NOT_IMPLEMENTED,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         format!(
-            "<html><body><h1>{VERCEL_SIGN_IN_EXPIRED}</h1><p>{VERCEL_SIGN_IN_UNCHECKED}</p></body></html>"
+            "<html><body><h1>Sign in to OneUptime with your email address.</h1><p>{VERCEL_SIGN_IN_NOT_SERVED} Sign in with the email address of your Vercel account instead. If it has no password yet, choose Forgot password on the sign-in page.</p></body></html>"
         ),
     )
         .into_response()
 }
-
-/// `VercelSignIn.ts`'s page for a sign-in whose Vercel token could not be checked.
-pub(crate) const VERCEL_SIGN_IN_EXPIRED: &str = "Your sign-in from Vercel expired.";
-pub(crate) const VERCEL_SIGN_IN_UNCHECKED: &str =
-    "Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again.";
 
 #[cfg(test)]
 mod tests {

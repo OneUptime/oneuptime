@@ -24,6 +24,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::code_host_commits::CodeHostCommits;
+use ou_ai::code_task::CodeTaskApiState;
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::server_products::ServerProducts;
@@ -36,6 +38,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::ai_outcomes::McpAiOutcomes;
 use crate::always_ask::{
     asks_in_every_mode_refusal, compared_columns, do_critical_issues_page, find_always_ask_changes,
     AlwaysAskCondition, AlwaysAskWriteFound,
@@ -61,6 +64,7 @@ use crate::server::{
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::telemetry_tools::run_telemetry_tool;
 use crate::toolbox::Toolbox;
+use crate::workflow_runs::McpWorkflowRuns;
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -119,6 +123,10 @@ pub struct PgMcpBackend {
     server_products: Option<ServerProducts>,
     analytics: Option<Arc<AnalyticsApiState>>,
     docs_reader: Option<Arc<dyn McpDocsReader>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
+    ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
+    workflow_runs: Option<Arc<dyn McpWorkflowRuns>>,
+    code_commits: Option<Arc<CodeHostCommits>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -130,6 +138,10 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_server_products", &self.server_products.is_some())
             .field("has_analytics", &self.analytics.is_some())
             .field("has_docs_reader", &self.docs_reader.is_some())
+            .field("has_code_tasks", &self.code_tasks.is_some())
+            .field("has_ai_outcomes", &self.ai_outcomes.is_some())
+            .field("has_workflow_runs", &self.workflow_runs.is_some())
+            .field("reads_code_commits", &self.code_commits.is_some())
             .finish()
     }
 }
@@ -145,6 +157,10 @@ impl PgMcpBackend {
             server_products: None,
             analytics: None,
             docs_reader: None,
+            code_tasks: None,
+            ai_outcomes: None,
+            workflow_runs: None,
+            code_commits: None,
         }
     }
 
@@ -163,6 +179,10 @@ impl PgMcpBackend {
             server_products: None,
             analytics: None,
             docs_reader: None,
+            code_tasks: None,
+            ai_outcomes: None,
+            workflow_runs: None,
+            code_commits: None,
         }
     }
 
@@ -198,6 +218,38 @@ impl PgMcpBackend {
         self
     }
 
+    /// The Code product, as its own routes run it: what `start_code_task` asks AI in a
+    /// repository with, held to what asking in Code is held to.
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// AI Results, as its own routes read it: what `get_ai_outcomes` reads, as its caller.
+    #[must_use]
+    pub fn with_ai_outcomes(mut self, ai_outcomes: Arc<dyn McpAiOutcomes>) -> Self {
+        self.ai_outcomes = Some(ai_outcomes);
+        self
+    }
+
+    /// The workflow service's way of starting a run by hand: what `trigger_workflow` starts
+    /// one through, as its caller.
+    #[must_use]
+    pub fn with_workflow_runs(mut self, workflow_runs: Arc<dyn McpWorkflowRuns>) -> Self {
+        self.workflow_runs = Some(workflow_runs);
+        self
+    }
+
+    /// What repositories' histories are opened with: what `get_change_details` reads a change's
+    /// commits through, from GitHub through the App and from any other host through its
+    /// connection.
+    #[must_use]
+    pub fn with_code_commits(mut self, code_commits: Arc<CodeHostCommits>) -> Self {
+        self.code_commits = Some(code_commits);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -207,6 +259,7 @@ impl PgMcpBackend {
             analytics: self.analytics.as_deref(),
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
+            code_commits: self.code_commits.as_deref(),
         }
     }
 
@@ -218,6 +271,9 @@ impl PgMcpBackend {
             api: self.api_client.as_deref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             products: self.server_products.as_ref(),
+            code_tasks: self.code_tasks.as_deref(),
+            ai_outcomes: self.ai_outcomes.as_deref(),
+            workflow_runs: self.workflow_runs.as_deref(),
         }
     }
 

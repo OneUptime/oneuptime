@@ -4,12 +4,13 @@
 
 use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::generate_opaque_token;
+use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::saml::{GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -297,6 +298,11 @@ pub struct UserSessionRecord {
     /// The SAML sign-in that gave this session, when one did in a browser.
     #[serde(default)]
     pub saml_sign_in: Option<SamlSessionSignIn>,
+    /// What the OpenID Connect sign-in that gave this session kept for the sign-out at its
+    /// provider, when one did in a browser with the provider's "Sign out of the identity
+    /// provider too" on.
+    #[serde(default)]
+    pub oidc_sign_in: Option<OidcSessionSignIn>,
 }
 
 /// Full input for creating a `UserSession` with client IP, device metadata,
@@ -466,6 +472,10 @@ pub struct OidcProviderConfig {
     pub default_team_ids: Vec<String>,
     /// Disable sign-up via this Global OIDC provider.
     pub disable_sign_up_with_sso: bool,
+    /// Whether signing out of OneUptime signs out of this provider too
+    /// (`signOutOfIdentityProvider`, a project's and the server's providers').
+    #[serde(default)]
+    pub sign_out_of_identity_provider: bool,
     /// Global OIDC attached projects.
     pub global_attachments: Vec<GlobalSsoAttachment>,
 }
@@ -608,6 +618,9 @@ pub struct PrivateResourceDetails {
     /// Whether the resource uses master-password protection
     /// (`enableMasterPassword && masterPassword` set).
     pub has_master_password: bool,
+    /// The addresses a dashboard's or a form's visitors sign in from (`ipWhitelist`); none
+    /// lets every address in.
+    pub ip_allowlist: Vec<String>,
     /// Public status-page email logo URL (`StatusPageEmailLogo.getLogoUrl`),
     /// set only when the page is active and its `logoFile` belongs to the page's project.
     pub logo_url: Option<String>,
@@ -728,6 +741,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// (`ServerSendingStatus.canSendEmailPublicly`, #13938).
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
         Ok(false)
+    }
+    /// This installation's SAML signing key and its certificate (Node's
+    /// `InstanceSamlSigningKeyService.getKeyPair`): the one stored, or one made and stored by
+    /// whichever server asks first, so every server signs with the same key. `None` where no
+    /// key can be kept.
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        Ok(None)
     }
     /// Whether this server's email channel is positively known to be not set up
     /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).
@@ -931,6 +951,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         sign_in: SamlSessionSignIn,
     ) -> Result<(), AuthError>;
+    /// Keeps on session `session_id` what its OpenID Connect sign-in gave for the sign-out at
+    /// the provider, its ID token encrypted where it is stored.
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError>;
+    /// Forgets what session `session_id` kept for the sign-out at its identity provider, once
+    /// the session has ended (`UserSessionService.forgetIdentityProviderSignOut`).
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError>;
 
     /// The account's security keys and passkeys, newest first, as Node's
     /// `findBy` sorts them (`UserWebAuthn` where `userId` and `isVerified`).
@@ -1210,6 +1240,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
                 config,
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             }))
@@ -1481,9 +1512,7 @@ impl InMemoryIdentityStore {
                     .private_resources
                     .get(&(session.kind, session.resource_id.clone()))
                 {
-                    if !details.config.allow_password_sign_in
-                        && !details.config.allow_magic_link_sign_in
-                    {
+                    if !details.config.allow_password_sign_in {
                         return false;
                     }
                 }
@@ -1628,6 +1657,7 @@ impl InMemoryIdentityStore {
             config: cfg,
             is_archived: false,
             has_master_password: false,
+            ip_allowlist: Vec::new(),
             logo_url: None,
             smtp_config_id: None,
         });
@@ -2049,6 +2079,7 @@ impl IdentityStore for InMemoryIdentityStore {
             reauthenticated_at,
             additional_info: Some(additional_info),
             saml_sign_in: None,
+            oidc_sign_in: None,
         };
         self.inner
             .write()
@@ -2067,6 +2098,27 @@ impl IdentityStore for InMemoryIdentityStore {
             .sessions
             .entry(session_id.to_string())
             .and_modify(|s| s.saml_sign_in = Some(sign_in));
+        Ok(())
+    }
+
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .sessions
+            .entry(session_id.to_string())
+            .and_modify(|s| s.oidc_sign_in = Some(sign_in));
+        Ok(())
+    }
+
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError> {
+        if let Some(session) = self.inner.write().sessions.get_mut(session_id) {
+            session.saml_sign_in = None;
+            session.oidc_sign_in = None;
+        }
         Ok(())
     }
 

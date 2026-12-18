@@ -31,6 +31,9 @@ use crate::state::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
+use ou_db_pg::enterprise_features::{
+    custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
 use ou_db_pg::Slug;
 use ou_tz::Tz;
 use parking_lot::RwLock;
@@ -259,6 +262,7 @@ pub struct PgOnCallStore {
     previous_encryption_secret: Option<String>,
     setup_reminders: SetupReminderMap,
     paging_feed: Option<PagingFeed>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 /// The secrets are not printed.
@@ -283,7 +287,17 @@ impl PgOnCallStore {
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             setup_reminders: Arc::new(RwLock::new(HashMap::new())),
             paging_feed: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
         }
+    }
+
+    /// The same store, asking `features` whether custom channels are active before readiness
+    /// counts one (Node's `CustomNotificationChannelService.getChannelsThatAreOn`, which read
+    /// none while they are not). Without it, the Community Edition's answer: none is counted.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
     }
 
     /// The same store, telling `feed` of each step of a run and each notification of a page
@@ -4276,16 +4290,22 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
 
-        // 5. Enabled server-level custom notification channels.
-        let custom_channels: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            r#"SELECT "_id", "name", "pageEveryoneByDefault"
-               FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL
-               ORDER BY "name", "_id""#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+        // 5. Enabled server-level custom notification channels: none while custom channels are
+        // not active, as no page reaches one then (Node's `getChannelsThatAreOn`).
+        let custom_channels: Vec<(Uuid, String, bool)> =
+            if custom_channels_are_active(self.enterprise_features.as_ref()) {
+                sqlx::query_as(
+                    r#"SELECT "_id", "name", "pageEveryoneByDefault"
+                       FROM "CustomNotificationChannel"
+                       WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                       ORDER BY "name", "_id""#,
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?
+            } else {
+                Vec::new()
+            };
 
         // 6. Severities for the coverage grid.
         let incident_severities: Vec<(Uuid, String)> = sqlx::query_as(

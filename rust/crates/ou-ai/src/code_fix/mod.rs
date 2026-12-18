@@ -10,6 +10,9 @@
 //! - [`fix_from_incident`]: the fix pull request of an incident's or alert's investigation,
 //!   asked by a person or opened on its own, and what its card says of it
 //!   (`FixFromIncidentTaskTrigger`).
+//! - [`lessons`]: what OneUptime remembers of a repository - the lessons its pull requests
+//!   taught, and the brief a coding agent is told of them (`CodeRepositoryLessonStore`,
+//!   `CodeAgentMemoryContextBuilder`).
 //! - [`instrumentation_fix`]: the instrumentation fix OneUptime AI opens on its own when an
 //!   investigation of an incident or an alert ends inconclusive (`InstrumentationTaskTrigger`).
 //! - [`fix_performance`]: a trace's performance fix, and what the trace page offers of it
@@ -26,6 +29,8 @@
 //!   answers its conversation when it ends.
 //! - [`exception_fix`]: OneUptime AI put to work on an exception, from its page
 //!   (`TelemetryExceptionService.createCodeFixRunForException`).
+//! - [`fix_production`]: whether a merged fix did, in production, what it was opened for
+//!   (`FixProductionVerifier` and the modules it reads with).
 //! - [`fix_pull_request_read`]: what was read of one of its pull requests on its host,
 //!   written to its row with what follows from it (`FixPullRequestRead`).
 //! - [`github_deliveries`]: whether GitHub's webhooks reach this server
@@ -40,7 +45,9 @@
 //! - [`on_its_way`]: one fix at a time of the same problem (`CodeFixOnItsWay`), and
 //!   [`fix_budget`]: the day's limits of incidents' and alerts' fixes (`FixRunBudget`).
 //! - [`profile_evidence`]: what a continuous profile says about one function of a service, as
-//!   evidence (`ProfileEvidence`, `ProfileTypes`, `ProfileHotspot`).
+//!   evidence (`ProfileEvidence`, `ProfileTypes`, `ProfileHotspot`), and [`profile_fix`]: the
+//!   Profiler's "Fix with AI" on a slow function, and what its panel offers of it
+//!   (`ProfileFixTaskTrigger`).
 //! - [`pull_request_record`]: a pull request a worker opened itself, recorded on its run
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
@@ -61,6 +68,11 @@
 //!   (`AIAgentDataAPI`'s `get-instrumentation-task-details`).
 //! - [`suggested_fixes`]: what the fixes OneUptime AI offers outside Code read.
 //! - [`suggestion`]: what a page offers of a fix (`CodeFixSuggestion`, `SuggestionOffer`).
+//! - [`telemetry_ai_fix`]: what every telemetry lane's "Fix with AI" shares
+//!   (`TelemetryAiFix`, `TelemetryAiFixSuggestion`); [`request_insight_fix`]: the planner of the
+//!   lanes whose fixes are Code requests, the Traces lane's ([`trace_insight_fix`],
+//!   `TraceInsightFix`) and the Logs lane's ([`log_insight_fix`], `LogInsightFix`); and the
+//!   Exceptions lane's ([`exception_insight_fix`], `ExceptionInsightFix`).
 //! - [`telemetry_improvement`]: a service's logging or tracing improved, and what its page
 //!   offers of it (`TelemetryImprovementTaskTrigger`).
 
@@ -71,21 +83,27 @@ pub mod ci_log;
 pub mod ci_repair;
 pub mod code_host_run_reply;
 pub mod exception_fix;
+pub mod exception_insight_fix;
 pub mod fix_budget;
 pub mod fix_from_incident;
 pub mod fix_performance;
+pub mod fix_production;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
 pub mod instrumentation_fix;
+pub mod lessons;
 pub mod live;
+pub mod log_insight_fix;
 pub mod on_its_way;
 pub mod profile_evidence;
+pub mod profile_fix;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
+pub mod request_insight_fix;
 pub mod reviewers;
 pub mod run_outcome;
 pub mod runner_token;
@@ -96,5 +114,8 @@ pub mod subject_task_details;
 pub mod suggested_fixes;
 pub mod suggestion;
 pub(crate) mod task_number;
+pub mod telemetry_ai_fix;
 pub mod telemetry_improvement;
+pub mod telemetry_scope;
+pub mod trace_insight_fix;
 pub mod types;

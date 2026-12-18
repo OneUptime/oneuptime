@@ -98,26 +98,11 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-channel-members/:recordType/:recordId/add",
-        ],
-        issue: 14411,
-    },
-    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-chat/respond-to-approval",
-            "POST /api/ai-investigation/conversation/respond-to-approval",
-        ],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
@@ -139,15 +124,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/record",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -162,49 +138,15 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/alerts/:id/feedback",
             "POST /api/data-observability/alerts/:id/lineage",
-            "POST /api/data-observability/attention/count",
-            "POST /api/data-observability/bi-connections",
             "POST /api/data-observability/bi-connections/:id/refresh-alert",
             "POST /api/data-observability/bi-connections/:id/sync",
-            "POST /api/data-observability/checks/:id/alert",
-            "POST /api/data-observability/checks/:id/run-now",
-            "POST /api/data-observability/checks/health",
             "POST /api/data-observability/checks/suggest",
-            "POST /api/data-observability/circuit-breaker",
-            "POST /api/data-observability/data-products/:id/badge/reset",
-            "POST /api/data-observability/data-products/:id/sync",
-            "POST /api/data-observability/database-agents",
-            "POST /api/data-observability/issues",
             "POST /api/data-observability/lineage/expand",
             "POST /api/data-observability/lineage/map",
-            "POST /api/data-observability/overview",
-            "POST /api/data-observability/pipelines/:id/circuit-breaker",
             "POST /api/data-observability/pipelines/lineage",
-            "POST /api/data-observability/quality",
-            "POST /api/data-observability/reconciliations/:id/run-now",
-            "POST /api/data-observability/reconciliations/:id/sync",
-            "POST /api/data-observability/spend/summary",
-            "POST /api/data-observability/storage-paths",
-            "POST /api/data-observability/storage-paths/:id",
-            "POST /api/data-observability/stores",
-            "POST /api/data-observability/stores/:id/collect-now",
-            "POST /api/data-observability/stores/:id/delete",
-            "POST /api/data-observability/stores/:id/remove",
-            "POST /api/data-observability/stores/:id/settings",
-            "POST /api/data-observability/stores/:id/update",
-            "POST /api/data-observability/stores/:id/watch",
-            "POST /api/data-observability/stores/connect",
-            "POST /api/data-observability/stores/of-database-server",
-            "POST /api/data-observability/stores/suggestions",
-            "POST /api/data-observability/tables/ai-apps",
-            "POST /api/data-observability/tables/dashboards",
-            "POST /api/data-observability/tables/errors",
-            "POST /api/data-observability/tables/freshness",
             "POST /api/data-observability/tables/lineage",
             "POST /api/data-observability/tables/lineage/answer",
-            "POST /api/data-observability/tables/sensitivity",
             "POST /api/data-observability/watched-tables",
         ],
         issue: 14516,
@@ -231,19 +173,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence/edit",
             "POST /api/data-security/compliance",
             "POST /api/data-security/issue-groups",
-            "POST /api/data-security/overview",
             "POST /api/data-security/record-of-processing",
             "POST /api/data-security/resource-compliance",
             "POST /api/data-security/resource-scope",
-            "POST /api/data-store-finding/:id/apply-to-similar",
             "POST /api/data-store-finding/:id/drop-metric",
             "POST /api/data-store-finding/:id/drop-metric-impact",
             "POST /api/data-store-finding/:id/occurrences",
             "POST /api/data-store-finding/:id/scrub",
             "POST /api/data-store-finding/:id/scrub-impact",
-            "POST /api/data-store-finding/:id/similar",
-            "POST /api/data-store/:id/check-now",
-            "POST /api/data-store/:id/declared",
             "POST /api/data-store/:id/draft-record",
             "POST /api/data-store/:id/impact-assessment",
             "POST /api/data-store/:id/impact-assessment/draft",
@@ -251,7 +188,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/record-field",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/data-store/:id/scan-now",
             "POST /api/security-case/:caseId/exposure-assessment",
             "POST /api/security-case/:caseId/exposure-assessment/assess",
             "POST /api/security-case/:caseId/exposure-assessment/draft",
@@ -259,13 +195,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/exposure-assessment/held-for",
             "POST /api/security-case/:caseId/exposure-assessment/people",
             "POST /api/security-case/:caseId/exposure-assessment/read-logs",
-        ],
-        issue: 14516,
-    },
-    NotPortedRoute {
-        answer: "Data product badges are not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/data-observability/data-products/:id/badge",
         ],
         issue: 14516,
     },
@@ -291,7 +220,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.",
+        answer: "Fix with AI on a finding of Metrics is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/telemetry-ai/fix",
         ],
@@ -319,14 +248,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "OneUptime AI's fixes from a profile are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/create-profile-fix-task",
-            "POST /api/ai-investigation/profile-fix-suggestion",
-        ],
-        issue: 14464,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
@@ -334,11 +255,12 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Reading AI connections is not served by this OneUptime server yet.",
+        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/llm-observability-connection/:id/read-now",
+            "POST /api/code-task/review-again/:taskId",
+            "POST /api/code-task/review-pull-request/:repositoryId",
         ],
-        issue: 14466,
+        issue: 14464,
     },
     NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
@@ -413,25 +335,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading who is in a record's channels is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/workspace-channel-members/:recordType/:recordId",
-        ],
-        issue: 14411,
-    },
-    NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Running a rule of this kind is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/rule-run/:ruleType/:ruleId/run",
-        ],
-        issue: 14664,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
@@ -448,18 +356,12 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Testing a destination is not served by this OneUptime server yet.",
+        // The Enterprise Edition's Open in OneUptime: nobody is signed in.
+        answer: "Signing in from Vercel is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/security-event-destination/test",
+            "GET /identity/vercel/sso",
         ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Testing a workspace notification rule is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",
-        ],
-        issue: 14411,
+        issue: 15042,
     },
     NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
@@ -495,20 +397,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "Alert",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the alert to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
-        table: "AlertEpisode",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
         table: "AlertVideoCall",
         when: &[When::Create],
         gap: Gap::Partial,
@@ -524,10 +412,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "DataSecurityIssuePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
+        missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
         table: "DatabaseServer",
@@ -558,46 +446,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
-        table: "Incident",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the incident to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
-        table: "IncidentAlert",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Said in Node's words, in the incident's feed and the alert's, which alert was linked to or unlinked from which incident, and posted the incident's entry in its Slack, Microsoft Teams, Mattermost and Matrix channels.",
-    },
-    NotPortedHook {
-        table: "IncidentEpisode",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
         table: "IncidentVideoCall",
         when: &[When::Create, When::Delete],
         gap: Gap::Partial,
         issue: 14887,
         missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
-    },
-    NotPortedHook {
-        table: "Monitor",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
-    },
-    NotPortedHook {
-        table: "OnCallDutyPolicy",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules or owners changed.",
     },
     NotPortedHook {
         table: "OpenStackCloud",
@@ -621,11 +474,18 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
+        table: "SecurityBlock",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
+    },
+    NotPortedHook {
         table: "SecurityCasePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
+        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
     },
     NotPortedHook {
         table: "VMwareVCenter",

@@ -1,10 +1,11 @@
 //! Downtime-aware liveness, auto-archive, container-database discovery, and
 //! stale-resource sweeps (`#14440` Finding 4):
 //! - `DatabaseServer:DiscoverContainerDatabases`
-//! - `DatabaseServer:CleanupStaleResources`
 //! - `Cloud:CleanupStaleResources`
-//! - `MessageQueue:CleanupStaleResources`
 //! - `Rum:CleanupStaleResources`
+//!
+//! `DatabaseServer:CleanupStaleResources` and `MessageQueue:CleanupStaleResources` run here too,
+//! from [`crate::database_cleanup`].
 //!
 //! Uses ONE canonical set of lowercase collector statuses (`STATUS_CONNECTED`,
 //! `STATUS_DISCONNECTED`), `ReceivingCoverage` gap math over `"InstanceReceivingPeriod"`
@@ -14,6 +15,10 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_telemetry::discovery::cloud_app_resource::{
+    link_platform_resources_safely, project_ids_with_platform_resource_apps,
+};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -42,7 +47,6 @@ pub const MESSAGE_QUEUE_CLEANUP_JOB: &str = "MessageQueue:CleanupStaleResources"
 pub const RUM_CLEANUP_JOB: &str = "Rum:CleanupStaleResources";
 
 const DEFAULT_COLLECTOR_STALE_MINUTES: i64 = 15;
-const DATABASE_COLLECTOR_LAG_MINUTES: i64 = 7;
 const DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES: i64 = 60;
 const DEFAULT_AUTO_ARCHIVE_DAYS: i64 = 7;
 /// How many days an app of App Platforms that sends nothing stays listed
@@ -51,7 +55,6 @@ const DEFAULT_APP_RETENTION_DAYS: i64 = 30;
 /// The minutes of an hour in whose run the apps are pruned (`isAppPruneTick`): the job runs
 /// every five.
 const APP_PRUNE_MINUTES: u32 = 5;
-const MANUAL_RESTORE_GRACE_DAYS: i64 = 30;
 const PAGE_LIMIT: i64 = 500;
 const MEMBER_FRESHNESS_MINUTES: i64 = 15;
 
@@ -92,11 +95,11 @@ impl DomainJobExecutor for LivenessSweepsExecutor {
                 discover_container_databases(&self.deps, &ctx.deadline).await?
             }
             DATABASE_SERVER_CLEANUP_JOB => {
-                cleanup_stale_database_servers(&self.deps, &ctx.deadline).await?
+                crate::database_cleanup::cleanup_stale_database_servers(&self.deps).await?
             }
             CLOUD_CLEANUP_JOB => cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?,
             MESSAGE_QUEUE_CLEANUP_JOB => {
-                cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
+                crate::database_cleanup::cleanup_stale_message_queues(&self.deps).await?
             }
             RUM_CLEANUP_JOB => cleanup_stale_rum_applications(&self.deps, &ctx.deadline).await?,
             other => {
@@ -654,8 +657,17 @@ async fn upsert_discovered_database_workload(
 
     if written == Some(id) {
         budget.created(project_id);
-        // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered.
-        write_discovered_line_in(pool, "DatabaseServer", &id.to_string()).await;
+        // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered,
+        // and its project's label and owner rules are applied (`runCreatedSideEffects`).
+        let record = id.to_string();
+        write_discovered_line_in(pool, "DatabaseServer", &record).await;
+        apply_rules_to_discovered_resource(
+            pool,
+            "DatabaseServer",
+            &project_id.to_string(),
+            &record,
+        )
+        .await;
     }
     Ok(u64::from(written.is_some()))
 }
@@ -978,108 +990,7 @@ pub async fn discover_container_databases(
     Ok(touched)
 }
 
-// ============================================================================
-// 2. DatabaseServer:CleanupStaleResources
-// ============================================================================
-
-/// Marks quiet `DatabaseServer` collectors `'disconnected'` after
-/// `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` (default 15m) + 7m lag via
-/// `ReceivingCoverage`, AND auto-archives non-manual `DatabaseServer` rows
-/// unseen for `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` (default 7d; respecting
-/// 30-day `manuallyRestoredAt` grace).
-pub async fn cleanup_stale_database_servers(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let collector_stale_mins = read_positive_env_i64(
-        deps,
-        "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
-        DEFAULT_COLLECTOR_STALE_MINUTES,
-    ) + DATABASE_COLLECTOR_LAG_MINUTES;
-    let disconnect_cutoff =
-        compute_receiving_silence_cutoff(&deps.pool, collector_stale_mins, now).await;
-
-    let disconnected = sqlx::query(
-        r#"UPDATE "DatabaseServer"
-           SET "otelCollectorStatus" = $1,
-               "updatedAt" = $3
-           WHERE "deletedAt" IS NULL
-             AND "otelCollectorStatus" = $2
-             AND "collectorLastSeenAt" IS NOT NULL
-             AND "collectorLastSeenAt" < $4"#,
-    )
-    .bind(STATUS_DISCONNECTED)
-    .bind(STATUS_CONNECTED)
-    .bind(now)
-    .bind(disconnect_cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let mut total = disconnected.rows_affected();
-
-    // Auto-archive stale non-manual DatabaseServer rows.
-    if let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "DATABASE_SERVER_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) {
-        let archive_cutoff = now - ChronoDuration::days(archive_days);
-        let restore_grace_cutoff = now - ChronoDuration::days(MANUAL_RESTORE_GRACE_DAYS);
-        loop {
-            if deadline.has_passed() {
-                break;
-            }
-            let archived = sqlx::query(
-                r#"UPDATE "DatabaseServer"
-                   SET "isArchived" = TRUE,
-                       "archivedAt" = $1,
-                       "autoArchivedAt" = $1,
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id"
-                       FROM "DatabaseServer"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND "discoverySource" IS NOT NULL
-                         AND "discoverySource" <> 'manual'
-                         AND COALESCE("otelCollectorStatus", '') <> $2
-                         AND ("manuallyRestoredAt" IS NULL OR "manuallyRestoredAt" < $3)
-                         AND (
-                             "lastSeenAt" IS NOT NULL
-                             OR "collectorLastSeenAt" IS NOT NULL
-                             OR "workloadLastSeenAt" IS NOT NULL
-                         )
-                         AND GREATEST(
-                             COALESCE("lastSeenAt", '1970-01-01T00:00:00Z'::timestamptz),
-                             COALESCE("collectorLastSeenAt", '1970-01-01T00:00:00Z'::timestamptz),
-                             COALESCE("workloadLastSeenAt", '1970-01-01T00:00:00Z'::timestamptz)
-                         ) < $4
-                       ORDER BY "_id" ASC
-                       LIMIT $5
-                   )"#,
-            )
-            .bind(now)
-            .bind(STATUS_CONNECTED)
-            .bind(restore_grace_cutoff)
-            .bind(archive_cutoff)
-            .bind(PAGE_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let n = archived.rows_affected();
-            total = total.saturating_add(n);
-            if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-                break;
-            }
-        }
-    }
-
-    Ok(total)
-}
+// 2. DatabaseServer:CleanupStaleResources: `crate::database_cleanup`.
 
 // ============================================================================
 // 3. Cloud:CleanupStaleResources
@@ -1098,7 +1009,11 @@ pub async fn cleanup_stale_database_servers(
 /// 5. Prune stale `CloudResourceInstance` rows for STILL `'connected'` environments only.
 /// 6. In the first run of each hour, remove the apps of App Platforms that sent nothing for
 ///    `CLOUD_APP_RETENTION_DAYS` (default 30d), and the revisions no instance reported for as
-///    long but the one an app runs now ([`prune_unseen_apps`]).
+///    long but the one an app runs now ([`prune_unseen_apps`]); then tie every app of a
+///    platform a cloud lists again to the resource it runs as
+///    ([`link_apps_to_their_cloud_resources`]).
+///
+/// A step that fails is logged and the steps after it still run; the run then fails (#12930).
 pub async fn cleanup_stale_cloud_resources(
     deps: &ExecutorDeps,
     deadline: &ou_workers::execution::JobDeadline,
@@ -1107,13 +1022,16 @@ pub async fn cleanup_stale_cloud_resources(
         return Ok(0);
     }
     let now = Utc::now();
-    let mut total = 0u64;
+    // A step that fails ends the run as failed once every step ran (#12930).
+    let mut steps = Steps::default();
 
     // 1. Environments -> disconnected after 15 receiving minutes.
-    let env_cutoff =
-        compute_receiving_silence_cutoff(&deps.pool, DEFAULT_COLLECTOR_STALE_MINUTES, now).await;
-    let r1 = sqlx::query(
-        r#"UPDATE "CloudResource"
+    let environments = async {
+        let env_cutoff =
+            compute_receiving_silence_cutoff(&deps.pool, DEFAULT_COLLECTOR_STALE_MINUTES, now)
+                .await;
+        let r1 = sqlx::query(
+            r#"UPDATE "CloudResource"
            SET "otelCollectorStatus" = $1,
                "updatedAt" = $3
            WHERE "deletedAt" IS NULL
@@ -1121,26 +1039,31 @@ pub async fn cleanup_stale_cloud_resources(
              AND "otelCollectorStatus" = $2
              AND "lastSeenAt" IS NOT NULL
              AND "lastSeenAt" < $4"#,
-    )
-    .bind(STATUS_DISCONNECTED)
-    .bind(STATUS_CONNECTED)
-    .bind(now)
-    .bind(env_cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    total = total.saturating_add(r1.rows_affected());
+        )
+        .bind(STATUS_DISCONNECTED)
+        .bind(STATUS_CONNECTED)
+        .bind(now)
+        .bind(env_cutoff)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        Ok::<u64, HandlerError>(r1.rows_affected())
+    }
+    .await;
+    steps.add("markDisconnectedResources", environments);
 
     // 2. Monitored resources -> disconnected + healthSeverity = NULL after 60 receiving minutes.
-    let res_disconnect_mins = read_positive_env_i64(
-        deps,
-        "CLOUD_RESOURCE_DISCONNECTED_MINUTES",
-        DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES,
-    )
-    .max(DEFAULT_COLLECTOR_STALE_MINUTES);
-    let res_cutoff = compute_receiving_silence_cutoff(&deps.pool, res_disconnect_mins, now).await;
-    let r2 = sqlx::query(
-        r#"UPDATE "CloudResource"
+    let resources = async {
+        let res_disconnect_mins = read_positive_env_i64(
+            deps,
+            "CLOUD_RESOURCE_DISCONNECTED_MINUTES",
+            DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES,
+        )
+        .max(DEFAULT_COLLECTOR_STALE_MINUTES);
+        let res_cutoff =
+            compute_receiving_silence_cutoff(&deps.pool, res_disconnect_mins, now).await;
+        let r2 = sqlx::query(
+            r#"UPDATE "CloudResource"
            SET "otelCollectorStatus" = $1,
                "healthSeverity" = NULL,
                "updatedAt" = $3
@@ -1149,19 +1072,24 @@ pub async fn cleanup_stale_cloud_resources(
              AND "otelCollectorStatus" = $2
              AND "lastSeenAt" IS NOT NULL
              AND "lastSeenAt" < $4"#,
-    )
-    .bind(STATUS_DISCONNECTED)
-    .bind(STATUS_CONNECTED)
-    .bind(now)
-    .bind(res_cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    total = total.saturating_add(r2.rows_affected());
+        )
+        .bind(STATUS_DISCONNECTED)
+        .bind(STATUS_CONNECTED)
+        .bind(now)
+        .bind(res_cutoff)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        Ok::<u64, HandlerError>(r2.rows_affected())
+    }
+    .await;
+    steps.add("markUnreportedMonitoredResources", resources);
 
     // 3. Auto-restore previously auto-archived `'resource'` rows that started reporting again.
-    let restored = sqlx::query(
-        r#"UPDATE "CloudResource"
+    let archive = async {
+        let mut count = 0u64;
+        let restored = sqlx::query(
+            r#"UPDATE "CloudResource"
            SET "isArchived" = FALSE,
                "archivedAt" = NULL,
                "archivedByUserId" = NULL,
@@ -1174,41 +1102,41 @@ pub async fn cleanup_stale_cloud_resources(
              AND "autoArchivedAt" IS NOT NULL
              AND "lastSeenAt" IS NOT NULL
              AND "lastSeenAt" > "autoArchivedAt""#,
-    )
-    .bind(STATUS_CONNECTED)
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    total = total.saturating_add(restored.rows_affected());
-    // One a person restored while it was silent reports again: the sweep may archive it again
-    // should it ever go silent.
-    sqlx::query(
-        r#"UPDATE "CloudResource"
+        )
+        .bind(STATUS_CONNECTED)
+        .bind(now)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        count = count.saturating_add(restored.rows_affected());
+        // One a person restored while it was silent reports again: the sweep may archive it again
+        // should it ever go silent.
+        sqlx::query(
+            r#"UPDATE "CloudResource"
            SET "autoArchivedAt" = NULL
            WHERE "deletedAt" IS NULL
              AND "cloudResourceKind" = 'resource'
              AND COALESCE("isArchived", FALSE) = FALSE
              AND "autoArchivedAt" IS NOT NULL
              AND "lastSeenAt" > "autoArchivedAt""#,
-    )
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
+        )
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
 
-    // 4. Auto-archive silent `'resource'` rows after CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS (default 7d).
-    if let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) {
-        let archive_cutoff = now - ChronoDuration::days(archive_days);
-        loop {
-            if deadline.has_passed() {
-                break;
-            }
-            let archived = sqlx::query(
-                r#"UPDATE "CloudResource"
+        // 4. Auto-archive silent `'resource'` rows after CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS (default 7d).
+        if let Some(archive_days) = read_auto_archive_days(
+            deps,
+            "CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS",
+            DEFAULT_AUTO_ARCHIVE_DAYS,
+        ) {
+            let archive_cutoff = now - ChronoDuration::days(archive_days);
+            loop {
+                if deadline.has_passed() {
+                    break;
+                }
+                let archived = sqlx::query(
+                    r#"UPDATE "CloudResource"
                    SET "isArchived" = TRUE,
                        "archivedAt" = $1,
                        "autoArchivedAt" = $1,
@@ -1227,28 +1155,34 @@ pub async fn cleanup_stale_cloud_resources(
                        ORDER BY COALESCE("lastSeenAt", "createdAt") ASC
                        LIMIT $4
                    )"#,
-            )
-            .bind(now)
-            .bind(STATUS_DISCONNECTED)
-            .bind(archive_cutoff)
-            .bind(PAGE_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let n = archived.rows_affected();
-            total = total.saturating_add(n);
-            if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-                break;
+                )
+                .bind(now)
+                .bind(STATUS_DISCONNECTED)
+                .bind(archive_cutoff)
+                .bind(PAGE_LIMIT)
+                .execute(&deps.pool)
+                .await
+                .map_err(failed)?;
+                let n = archived.rows_affected();
+                count = count.saturating_add(n);
+                if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
+                    break;
+                }
             }
         }
+        Ok::<u64, HandlerError>(count)
     }
+    .await;
+    steps.add("cloud resource auto-archive", archive);
 
     // 5. Prune stale CloudResourceInstance rows for STILL `'connected'` environments only.
-    let stale_minutes = read_positive_env_i64(deps, "CLOUD_INSTANCE_STALE_MINUTES", 10);
-    let mut after_id: Option<Uuid> = None;
-    while !deadline.has_passed() {
-        let envs: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
-            r#"SELECT "_id", "lastSeenAt"
+    let instances = async {
+        let mut count = 0u64;
+        let stale_minutes = read_positive_env_i64(deps, "CLOUD_INSTANCE_STALE_MINUTES", 10);
+        let mut after_id: Option<Uuid> = None;
+        while !deadline.has_passed() {
+            let envs: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+                r#"SELECT "_id", "lastSeenAt"
                FROM "CloudResource"
                WHERE "deletedAt" IS NULL
                  AND COALESCE("cloudResourceKind", 'environment') = 'environment'
@@ -1257,46 +1191,110 @@ pub async fn cleanup_stale_cloud_resources(
                  AND ($2::uuid IS NULL OR "_id" > $2)
                ORDER BY "_id" ASC
                LIMIT $3"#,
-        )
-        .bind(STATUS_CONNECTED)
-        .bind(after_id)
-        .bind(PAGE_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if envs.is_empty() {
-            break;
-        }
-        let page_len = envs.len();
-        after_id = envs.last().map(|(id, _)| *id);
-        let parent_ids: Vec<Uuid> = envs.iter().map(|(id, _)| *id).collect();
-        let cutoffs: Vec<DateTime<Utc>> = envs
-            .iter()
-            .map(|(_, ls)| *ls - ChronoDuration::minutes(stale_minutes))
-            .collect();
-        let del = sqlx::query(
-            r#"DELETE FROM "CloudResourceInstance" AS c
+            )
+            .bind(STATUS_CONNECTED)
+            .bind(after_id)
+            .bind(PAGE_LIMIT)
+            .fetch_all(&deps.pool)
+            .await
+            .map_err(failed)?;
+            if envs.is_empty() {
+                break;
+            }
+            let page_len = envs.len();
+            after_id = envs.last().map(|(id, _)| *id);
+            let parent_ids: Vec<Uuid> = envs.iter().map(|(id, _)| *id).collect();
+            let cutoffs: Vec<DateTime<Utc>> = envs
+                .iter()
+                .map(|(_, ls)| *ls - ChronoDuration::minutes(stale_minutes))
+                .collect();
+            let del = sqlx::query(
+                r#"DELETE FROM "CloudResourceInstance" AS c
                USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
                WHERE c."cloudResourceId" = p.parent_id
                  AND c."lastSeenAt" < p.cutoff"#,
-        )
-        .bind(&parent_ids)
-        .bind(&cutoffs)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        total = total.saturating_add(del.rows_affected());
-        if i64::try_from(page_len).unwrap_or(0) < PAGE_LIMIT {
-            break;
+            )
+            .bind(&parent_ids)
+            .bind(&cutoffs)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            count = count.saturating_add(del.rows_affected());
+            if i64::try_from(page_len).unwrap_or(0) < PAGE_LIMIT {
+                break;
+            }
+        }
+        Ok::<u64, HandlerError>(count)
+    }
+    .await;
+    steps.add("instance prune", instances);
+
+    // 6. Apps and revisions once an hour, each app then tied again to the resource it runs as.
+    if now.minute() < APP_PRUNE_MINUTES {
+        steps.add("app prune", prune_unseen_apps(deps, deadline).await);
+        steps.add(
+            "tying apps to the cloud resources they run as",
+            link_apps_to_their_cloud_resources(deps, deadline).await,
+        );
+    }
+
+    steps.finish()
+}
+
+/// What the sweep's steps did, and the first that failed (`CronRunReport.failed`).
+#[derive(Debug, Default)]
+struct Steps {
+    total: u64,
+    failure: Option<HandlerError>,
+}
+
+impl Steps {
+    /// One step's outcome: a failure is logged, and the steps after it still run.
+    fn add(&mut self, step: &str, outcome: Result<u64, HandlerError>) {
+        match outcome {
+            Ok(count) => self.total = self.total.saturating_add(count),
+            Err(error) => {
+                tracing::error!("{CLOUD_CLEANUP_JOB}: {step} failed: {error}");
+                self.failure.get_or_insert(error);
+            }
         }
     }
 
-    // 6. Apps and revisions, once an hour.
-    if now.minute() < APP_PRUNE_MINUTES {
-        total = total.saturating_add(prune_unseen_apps(deps, deadline).await?);
+    /// The run: failed when a step failed, else what the steps did.
+    fn finish(self) -> Result<u64, HandlerError> {
+        self.failure.map_or(Ok(self.total), Err)
     }
+}
 
-    Ok(total)
+/// Every project's apps of a platform whose apps run as a cloud resource (an App Service site
+/// or slot, a Container App, a Cloud Run or App Engine service, an ECS or App Runner service),
+/// tied again to the resource each runs as (`linkAppsToTheirCloudResources`, #10407): the
+/// sweep archives a resource that went silent and restores one that reports again, a collector
+/// finds resources no connection reads, and a person deletes one - each changes which resource
+/// an app keeps. A connection's read links its project's apps as it ends; this catches the
+/// rest. A project that fails is logged by the link itself, and the others go on. How many
+/// apps were tied to another resource, or to none.
+pub async fn link_apps_to_their_cloud_resources(
+    deps: &ExecutorDeps,
+    deadline: &ou_workers::execution::JobDeadline,
+) -> Result<u64, HandlerError> {
+    let projects = project_ids_with_platform_resource_apps(&deps.pool)
+        .await
+        .map_err(failed)?;
+    let mut changed = 0u64;
+    for project_id in projects {
+        if deadline.has_passed() {
+            break;
+        }
+        let linked = link_platform_resources_safely(&deps.pool, project_id, None).await;
+        changed = changed.saturating_add(u64::try_from(linked).unwrap_or(u64::MAX));
+    }
+    if changed > 0 {
+        tracing::debug!(
+            "{CLOUD_CLEANUP_JOB}: tied {changed} app(s) to another cloud resource, or to none"
+        );
+    }
+    Ok(changed)
 }
 
 /// Removes the App Platforms apps that sent nothing for the retention days, with their
@@ -1365,73 +1363,7 @@ pub async fn prune_unseen_apps(
     Ok(total)
 }
 
-// ============================================================================
-// 4. MessageQueue:CleanupStaleResources
-// ============================================================================
-
-/// Auto-archives non-manual `MessageQueue` rows (`discoverySource IS NOT NULL AND
-/// discoverySource <> 'manual'`, matching real values `'traces'` and `'broker-metrics'`)
-/// unseen for `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` (default 7d; respecting 30-day
-/// `manuallyRestoredAt` grace), without a 500-row cap.
-pub async fn cleanup_stale_message_queues(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(archive_days) = read_auto_archive_days(
-        deps,
-        "MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS",
-        DEFAULT_AUTO_ARCHIVE_DAYS,
-    ) else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::days(archive_days);
-    let restore_grace_cutoff = now - ChronoDuration::days(MANUAL_RESTORE_GRACE_DAYS);
-    let mut total = 0u64;
-
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let res = sqlx::query(
-            r#"UPDATE "MessageQueue"
-               SET "isArchived" = TRUE,
-                   "archivedAt" = $1,
-                   "autoArchivedAt" = $1,
-                   "updatedAt" = $1
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "MessageQueue"
-                   WHERE "deletedAt" IS NULL
-                     AND COALESCE("isArchived", FALSE) = FALSE
-                     AND "discoverySource" IS NOT NULL
-                     AND "discoverySource" <> 'manual'
-                     AND ("manuallyRestoredAt" IS NULL OR "manuallyRestoredAt" < $2)
-                     AND "lastSeenAt" IS NOT NULL
-                     AND "lastSeenAt" < $3
-                   ORDER BY "_id" ASC
-                   LIMIT $4
-               )"#,
-        )
-        .bind(now)
-        .bind(restore_grace_cutoff)
-        .bind(cutoff)
-        .bind(PAGE_LIMIT)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        let n = res.rows_affected();
-        total = total.saturating_add(n);
-        if i64::try_from(n).unwrap_or(0) < PAGE_LIMIT {
-            break;
-        }
-    }
-
-    Ok(total)
-}
+// 4. MessageQueue:CleanupStaleResources: `crate::database_cleanup`.
 
 // ============================================================================
 // 5. Rum:CleanupStaleResources

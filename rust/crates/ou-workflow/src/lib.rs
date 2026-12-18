@@ -34,6 +34,7 @@ mod record_files;
 pub mod redaction;
 pub mod run_as;
 pub mod run_queue;
+pub mod run_records;
 pub mod scheduler;
 mod sleep;
 pub mod step_trace;
@@ -47,9 +48,10 @@ pub mod workflow_store;
 mod zabbix;
 
 pub use api::{
-    build_router, recognize_webhook_handshake, strip_cluster_key_headers, AuthenticatedMember,
-    HuntressDeliveryStore, WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES,
-    PUBLIC_WEBHOOK_MAX_BODY_BYTES, SIGNED_WEBHOOK_TRIGGER_IDS,
+    build_router, recognize_webhook_handshake, start_run_by_hand, strip_cluster_key_headers,
+    AuthenticatedMember, HuntressDeliveryStore, RunByHandAsk, WebhookHandshakeAnswer,
+    WorkflowState, HUNTRESS_MAX_BODY_BYTES, PUBLIC_WEBHOOK_MAX_BODY_BYTES,
+    SIGNED_WEBHOOK_TRIGGER_IDS,
 };
 pub use approval_storage::{
     ApprovalStorage, InMemoryApprovalStorage, PgApprovalStorage, ValkeyApprovalStorage,
@@ -112,9 +114,9 @@ pub use types::{
     ExecuteWorkflowRequest, IncidentSeveritySummary, ResumeState, UnhandledStepFailure,
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
     WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTraceEntry,
-    WorkflowVariable, WorkflowVariableType, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
-    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS, MAX_WORKFLOW_CALL_DEPTH,
-    WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowStepTraceWarning, WorkflowVariable, WorkflowVariableType, WorkflowWebhookState,
+    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
+    MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 pub use worker_executor::WorkflowJobExecutor;
 pub use workflow_store::PgWorkflowStore;

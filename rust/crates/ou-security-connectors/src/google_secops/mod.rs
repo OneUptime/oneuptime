@@ -10,6 +10,7 @@
 //! region allowlist and the rule that a key's `token_uri` is on a Google host.
 
 mod client;
+pub mod closer;
 mod passes;
 
 use crate::catalog::{Provider, GOOGLE_SECOPS_REGIONS};
@@ -143,6 +144,29 @@ impl Settings {
             timeout,
         ))
     }
+}
+
+/// Whether settings name a Google SecOps instance Google can be asked with, without the network:
+/// every rule of Node's `GoogleSecOpsClient` - the region one of Chronicle's, the instance's name
+/// in shape and in that region, and a service account's key Google can be signed in with. A
+/// destination that sends to Google SecOps is held to them too (`GoogleSecOpsSender.validateSettings`).
+///
+/// # Errors
+///
+/// The first rule broken, in Node's words.
+pub fn validate_instance_settings(
+    config: &serde_json::Map<String, Value>,
+    secrets: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    Settings::read(&ConnectorSettings {
+        provider: Provider::GoogleSecOps,
+        config: config.clone(),
+        secrets: secrets.clone(),
+        alerting_only: true,
+        blocking: None,
+    })
+    .map(|_| ())
+    .map_err(|error| error.message().to_owned())
 }
 
 /// An answer of a tenant without curated rules: its other detections are still read
