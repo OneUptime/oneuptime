@@ -13011,4 +13011,56 @@ mod tests {
         assert_eq!(wf.events().len(), 1);
         Ok(())
     }
+
+    /// A write holds its pipeline boxed (#15108). A write's hooks can make writes of their own,
+    /// and those writes' hooks more: an alert-to-incident rule's incident is created inside the
+    /// alert's create, and a grouping rule's episode, its members, owners and state timeline
+    /// inside that. A write that held its pipeline inline put the whole pipeline (about 9 KB for
+    /// a create in an unoptimized build) in the future of every write that nested it, and ten
+    /// tests outgrew libtest's 2 MiB thread; tokio's worker threads have the same 2 MiB.
+    #[test]
+    fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // About 1.1 to 1.6 KB each with the pipeline boxed; 5 to 10 KB with it inline.
+        const MOST: usize = 3 * 1024;
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let root = InteractionProps::root();
+        let id = Uuid::new_v4();
+        let writes = [
+            (
+                "create_with",
+                std::mem::size_of_val(
+                    &service.create_with(incident, CreateBy::new(PgRow::new(), root.clone())),
+                ),
+            ),
+            (
+                "update_by",
+                std::mem::size_of_val(
+                    &service.update_by(incident, UpdateBy::by_id(id, PgRow::new(), root.clone())),
+                ),
+            ),
+            (
+                "delete_by",
+                std::mem::size_of_val(
+                    &service.delete_by(incident, DeleteBy::by_id(id, root.clone())),
+                ),
+            ),
+            (
+                "hard_delete_by",
+                std::mem::size_of_val(&service.hard_delete_by(incident, DeleteBy::by_id(id, root))),
+            ),
+        ];
+        for (write, size) in writes {
+            assert!(
+                size <= MOST,
+                "the future of {write} holds {size} bytes, more than {MOST}: a nested write would \
+                 hold its whole pipeline again"
+            );
+        }
+        Ok(())
+    }
 }
