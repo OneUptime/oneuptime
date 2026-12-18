@@ -41,6 +41,7 @@ members = [
     "crates/ou-sandbox",
     "crates/ou-workflow",
     "crates/ou-kubectl-policy",
+    "crates/ou-resource-policy",
     "crates/ou-database-agent",
     "crates/ou-runbook",
     "crates/ou-ai",
@@ -200,6 +201,7 @@ ou-ical = { version = "18.8.0", path = "crates/ou-ical" }
 ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
+ou-resource-policy = { version = "18.8.0", path = "crates/ou-resource-policy" }
 ou-kubernetes = { version = "18.8.0", path = "crates/ou-kubernetes" }
 ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
 ou-monitor-text = { version = "18.8.0", path = "crates/ou-monitor-text" }

@@ -187,8 +187,9 @@ winget show --id OneUptime.InfrastructureAgent --versions
   runner the release builds it on, for every pull request that changes
   `rust/`, and lints the code only Windows or only macOS builds. The agent
   depends on no server crate (`ou-kubectl-policy` holds the kubectl policy it
-  shares with the Runner), so a crate that builds on Linux alone stays out of
-  it (#14564).
+  shares with the Runner, and `ou-resource-policy` the resource command policy
+  the resource and host AI agents enforce), so a crate that builds on Linux
+  alone stays out of it (#14564).
 - The "Infrastructure Agent Service Test" workflow
   (`.github/workflows/test.infrastructure-agent-service.yaml`) runs the agent
   as a system service on each system it is published for, reporting to a

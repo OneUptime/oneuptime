@@ -2219,6 +2219,7 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-kubectl-policy",
+ "ou-resource-policy",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -3600,6 +3601,14 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "yrs",
+]
+
+[[package]]
+name = "ou-resource-policy"
+version = "18.8.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

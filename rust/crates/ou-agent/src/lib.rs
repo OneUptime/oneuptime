@@ -11,6 +11,7 @@ pub mod database_identity;
 pub mod framework;
 pub mod health;
 pub mod host;
+pub mod host_ai;
 pub mod k8s_ai;
 pub mod k8s_cost;
 pub mod k8s_logs;
