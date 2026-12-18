@@ -1065,15 +1065,15 @@ async fn accounts_of_callback_token(
 /// `getProviderConfigOfAccount`): the project's own when its account matched for the message's
 /// project, else the server's own.
 fn config_of_accounts(accounts: &[Option<String>], project: Option<&str>) -> DeliveryConfig {
-    let is_project_s_own = accounts.iter().flatten().any(|owner| {
-        project.is_some_and(|project| project.eq_ignore_ascii_case(owner))
-    });
+    let is_project_s_own = accounts
+        .iter()
+        .flatten()
+        .any(|owner| project.is_some_and(|project| project.eq_ignore_ascii_case(owner)));
     if is_project_s_own {
         DeliveryConfig::Project
     } else {
         DeliveryConfig::Server
     }
-}
 }
 
 /// Whether one of `accounts` may report on a message of `project` (`resolveAuthorizedAwsAccount`,
@@ -2273,4 +2273,27 @@ fn extract_spoken_message(call_data: &Value) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A report that came in on the project's own account counts on it, as Node's
+    /// `resolveAuthorizedAwsAccount` picked it first; else on the server's own.
+    #[test]
+    fn a_report_counts_on_the_project_s_own_account_when_it_matched() {
+        let project = "6f1c-project";
+        let both = [None, Some(project.to_uppercase())];
+        assert_eq!(
+            config_of_accounts(&both, Some(project)),
+            DeliveryConfig::Project
+        );
+        let servers = [None, Some("another-project".to_string())];
+        assert_eq!(
+            config_of_accounts(&servers, Some(project)),
+            DeliveryConfig::Server
+        );
+        assert_eq!(config_of_accounts(&both, None), DeliveryConfig::Server);
+    }
 }
