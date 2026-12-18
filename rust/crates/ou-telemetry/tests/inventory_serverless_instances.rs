@@ -81,6 +81,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     Ok(Some(Harness {
         _db: db,
