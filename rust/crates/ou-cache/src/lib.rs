@@ -1164,6 +1164,26 @@ impl ValkeyCacheBackend {
         Ok(())
     }
 
+    /// Sets `key` to `value` unless it holds one, and its expiry to `ttl`
+    /// either way (`SET NX EX`, then `EXPIRE`, at once): when something
+    /// began, kept while it goes on.
+    pub async fn keep_first_with_expiry(
+        &self,
+        key: &str,
+        value: &str,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                SET_NX_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![value.to_string(), ttl.as_secs().max(1).to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Takes `members` out of the set at `key` (`SREM`); nothing to take is
     /// no command.
     pub async fn set_remove(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
@@ -1273,6 +1293,11 @@ const SREM_LUA: &str = "return redis.call('SREM', KEYS[1], unpack(ARGV))";
 
 /// `SMEMBERS KEYS[1]`.
 const SMEMBERS_LUA: &str = "return redis.call('SMEMBERS', KEYS[1])";
+
+/// `SET KEYS[1] ARGV[1] EX ARGV[2] NX`, then `EXPIRE KEYS[1] ARGV[2]`.
+const SET_NX_EXPIRE_LUA: &str = "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX')
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1";
 
 /// A builder of a client of `config` whose connections take at most
 /// `connect`, and its commands `command` (none: no limit).

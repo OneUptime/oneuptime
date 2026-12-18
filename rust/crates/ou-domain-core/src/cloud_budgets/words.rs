@@ -111,10 +111,50 @@ fn group_thousands(decimal: &str) -> String {
     }
 }
 
+/// `Intl.NumberFormat`'s rounding of a finite, non-negative value to `digits` decimals: ICU rounds
+/// the shortest decimal that reads back as the double, a half away from zero (ECMA-402's
+/// `halfExpand`). So 1.005 is "1.01" here, where `toFixed`, rounding the double's exact
+/// decimal, writes "1.00".
+fn intl_fixed(value: f64, digits: usize) -> String {
+    // Rust writes a double as its shortest round-tripping decimal, never with an exponent.
+    let shortest = format!("{value}");
+    let (whole, fraction) = shortest.split_once('.').unwrap_or((shortest.as_str(), ""));
+    let mut kept: Vec<u8> = whole.bytes().collect();
+    kept.extend(fraction.bytes().chain(std::iter::repeat(b'0')).take(digits));
+    if fraction
+        .as_bytes()
+        .get(digits)
+        .is_some_and(|next| *next >= b'5')
+    {
+        let mut at = kept.len();
+        loop {
+            if at == 0 {
+                kept.insert(0, b'1');
+                break;
+            }
+            at -= 1;
+            if kept[at] == b'9' {
+                kept[at] = b'0';
+            } else {
+                kept[at] += 1;
+                break;
+            }
+        }
+    }
+    // The last `digits` are the decimals, whether or not a carry made the whole part longer.
+    let (whole, fraction) = kept.split_at(kept.len() - digits);
+    let whole = String::from_utf8_lossy(whole);
+    if digits == 0 {
+        whole.into_owned()
+    } else {
+        format!("{whole}.{}", String::from_utf8_lossy(fraction))
+    }
+}
+
 /// An amount's digits as `en-US` writes them with at most two decimals and at least
 /// `min_digits`: "1,234.5" with none required, "1,234.50" with two.
 fn amount_digits(amount: f64, min_digits: usize) -> String {
-    let fixed = to_fixed(amount.abs(), 2);
+    let fixed = intl_fixed(amount.abs(), 2);
     let mut kept = fixed.as_str();
     if let Some((whole, fraction)) = fixed.split_once('.') {
         let trimmed = fraction.trim_end_matches('0');
@@ -281,6 +321,33 @@ mod tests {
         assert_eq!(format_amount(5.0, "CAD"), "CA$5.00");
         assert_eq!(format_amount(5.0, "usd"), "$5.00");
         assert_eq!(format_amount(5.0, ""), "$5.00");
+    }
+
+    #[test]
+    fn amounts_round_as_intl_rounds_them() {
+        // What Node's `Intl.NumberFormat("en-US", { style: "currency", maximumFractionDigits: 2 })`
+        // wrote: the shortest decimal of the double, a half away from zero.
+        for (amount, currency, written) in [
+            (0.145, "USD", "$0.15"),
+            (1.005, "USD", "$1.01"),
+            (2.675, "USD", "$2.68"),
+            (0.125, "USD", "$0.13"),
+            (1.115, "USD", "$1.12"),
+            (812.345, "USD", "$812.35"),
+            (0.135, "USD", "$0.14"),
+            (1234.565, "USD", "$1,234.57"),
+            (0.005, "USD", "$0.01"),
+            (0.015, "USD", "$0.02"),
+            (-0.145, "USD", "-$0.15"),
+            (123_456.785, "USD", "$123,456.79"),
+            (0.144_999_9, "USD", "$0.14"),
+            (9.995, "USD", "$10.00"),
+            (999.999, "USD", "$1,000.00"),
+            (0.145, "JPY", "¥0.15"),
+            (1e21, "USD", "$1,000,000,000,000,000,000,000.00"),
+        ] {
+            assert_eq!(format_amount(amount, currency), written, "{amount}");
+        }
     }
 
     #[test]

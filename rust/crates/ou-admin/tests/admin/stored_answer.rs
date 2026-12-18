@@ -108,3 +108,93 @@ async fn the_doctor_serves_the_kept_answer_while_it_is_young_and_re_check_checks
     assert_ne!(checked_again["checkedAt"], old["checkedAt"]);
     Ok(())
 }
+
+/// Where the Admin Dashboard was opened is compared with HOST and
+/// HTTP_PROTOCOL (#14998, the Node release's `withAddressMismatch`, #12777):
+/// the answer the Workers kept gets the asking browser's mismatch, in place
+/// of any it held, and an address that agrees adds nothing.
+#[tokio::test]
+async fn the_doctor_says_when_the_dashboard_was_opened_where_the_links_do_not_point() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let auth = Arc::new(InMemoryAuthResolver::new("opened-at-jwt-secret"));
+    let jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("opened-at-session".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(100));
+    let router = build_admin_router(
+        AdminState::new(
+            pool.clone(),
+            AdminSettings {
+                host: "oneuptime.example.com".to_string(),
+                encryption: ou_admin::certificates::EncryptionSecrets::new(
+                    "an encryption secret",
+                    None,
+                ),
+            },
+            AdminServices {
+                cluster_key: cluster_key_gate(),
+                rate_limit_store: None,
+                client_ip: ou_security::ClientIpResolver::default(),
+                installation_health: None,
+            },
+        )
+        .with_auth_resolver(auth as Arc<dyn AuthResolver>)
+        .with_cache(Arc::clone(&cache)),
+    );
+    let ask = |query: &str| {
+        Request::get(format!("/api/admin/health/doctor{query}"))
+            .header("authorization", format!("Bearer {jwt}"))
+            .body(Body::empty())
+    };
+    let kept = json!({
+        "checkedAt": (Utc::now() - Duration::minutes(1)).to_rfc3339_opts(SecondsFormat::Millis, true),
+        "checked": ["postgres"],
+        "unchecked": [],
+        "findings": [
+            { "id": "postgres", "level": "fix", "title": "PostgreSQL" },
+            { "id": "address-mismatch", "level": "warn", "title": "Address" },
+        ],
+        "addressProof": null,
+    });
+    store_answer(cache.as_ref(), &kept).await;
+
+    // Opened over HTTPS, while HTTP_PROTOCOL is http: the links say http://.
+    let served = send(
+        &router,
+        ask("?openedAt=https%3A%2F%2Foneuptime.example.com")?,
+    )
+    .await?
+    .json()?;
+    let findings = served["findings"].as_array().ok_or("the findings")?;
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert_eq!(findings[0]["id"], "postgres");
+    assert_eq!(findings[1]["id"], "address-mismatch");
+    assert_eq!(
+        findings[1]["values"]["openedAt"],
+        "https://oneuptime.example.com"
+    );
+    assert_eq!(
+        findings[1]["values"]["linksAt"],
+        "http://oneuptime.example.com"
+    );
+    assert_eq!(
+        findings[1]["sentence"],
+        "You opened OneUptime at https://oneuptime.example.com (HOST oneuptime.example.com, HTTP_PROTOCOL https), but HOST is oneuptime.example.com and HTTP_PROTOCOL is http, so links in emails and SMS point to http://oneuptime.example.com."
+    );
+
+    // Opened where the links point: the answer as it was kept.
+    let agrees = send(
+        &router,
+        ask("?openedAt=http%3A%2F%2Foneuptime.example.com")?,
+    )
+    .await?
+    .json()?;
+    assert_eq!(agrees, kept);
+    Ok(())
+}
