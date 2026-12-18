@@ -297,6 +297,203 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
     Ok(())
 }
 
+/// One exception group as the stack trace detector reads it.
+struct BareExceptionSeed<'a> {
+    project_id: Uuid,
+    entity_id: Uuid,
+    message: &'a str,
+    stack_trace: Option<&'a str>,
+    count: i32,
+    last_seen_at: DateTime<Utc>,
+    error_class: &'a str,
+    is_resolved: bool,
+}
+
+async fn seed_bare_exception(
+    pool: &PgPool,
+    seed: BareExceptionSeed<'_>,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "message", "exceptionType", "stackTrace", "fingerprint", "occuranceCount",
+               "firstSeenAt", "lastSeenAt", "errorClass", "isResolved")
+           VALUES ($1, 1, $2, $3, $4, 'TimeoutError', $5, $6, $7, NOW() - INTERVAL '10 days',
+                   $8, $9, $10)"#,
+    )
+    .bind(id)
+    .bind(seed.project_id)
+    .bind(seed.entity_id)
+    .bind(seed.message)
+    .bind(seed.stack_trace)
+    .bind(format!("fp-{id}"))
+    .bind(seed.count)
+    .bind(seed.last_seen_at)
+    .bind(seed.error_class)
+    .bind(seed.is_resolved)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_trace() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // The Exceptions product's AI on, AI Insights off.
+    let project_id = seed_project(&pool, false, true).await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let payments = seed_service(&pool, project_id, "payments").await?;
+    let now = Utc::now();
+    let bare = |entity_id: Uuid, message: &'static str, count: i32| BareExceptionSeed {
+        project_id,
+        entity_id,
+        message,
+        stack_trace: None,
+        count,
+        last_seen_at: now - Duration::hours(2),
+        error_class: "unknown",
+        is_resolved: false,
+    };
+
+    // checkout: two exceptions without a stack trace (none and empty), 25 times together.
+    let loudest =
+        seed_bare_exception(&pool, bare(checkout, "deadline 1234567 exceeded", 15)).await?;
+    let quieter = seed_bare_exception(
+        &pool,
+        BareExceptionSeed {
+            stack_trace: Some(""),
+            ..bare(checkout, "pool exhausted", 10)
+        },
+    )
+    .await?;
+    // One of its exceptions of the day did carry one.
+    seed_bare_exception(
+        &pool,
+        BareExceptionSeed {
+            stack_trace: Some("TimeoutError: slow\n    at pay (/app/src/pay.ts:9:3)"),
+            ..bare(checkout, "slow", 4)
+        },
+    )
+    .await?;
+    // Never counted: resolved, a user's error, last seen two days ago.
+    seed_bare_exception(
+        &pool,
+        BareExceptionSeed {
+            is_resolved: true,
+            ..bare(checkout, "resolved", 500)
+        },
+    )
+    .await?;
+    seed_bare_exception(
+        &pool,
+        BareExceptionSeed {
+            error_class: "user-error",
+            ..bare(checkout, "bad input", 500)
+        },
+    )
+    .await?;
+    seed_bare_exception(
+        &pool,
+        BareExceptionSeed {
+            last_seen_at: now - Duration::hours(48),
+            ..bare(checkout, "old", 500)
+        },
+    )
+    .await?;
+    // payments: 19 times is a one-off. A host's exceptions are nobody's code.
+    seed_bare_exception(&pool, bare(payments, "card declined", 19)).await?;
+    seed_bare_exception(&pool, bare(Uuid::new_v4(), "disk full", 900)).await?;
+
+    let scanner = InsightScanner::new(pool.clone(), None, products(&pool, ""), None);
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.routed), (1, 1));
+
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(
+        row.try_get::<String, _>("insightType")?,
+        "ExceptionMissingStackTrace"
+    );
+    assert_eq!(row.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(row.try_get::<String, _>("severity")?, "Low");
+    assert_eq!(
+        row.try_get::<String, _>("fingerprint")?,
+        format!("exception-missing-stack-trace:{checkout}")
+    );
+    assert_eq!(
+        row.try_get::<String, _>("title")?,
+        "2 exceptions in checkout have no stack trace"
+    );
+    assert_eq!(
+        row.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    // It names no exception of its own: the triage's verdict is about instrumentation.
+    assert_eq!(
+        row.try_get::<Option<Uuid>, _>("telemetryExceptionId")?,
+        None
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("serviceName")?.as_deref(),
+        Some("checkout")
+    );
+    let detail: String = row.try_get("detailMarkdown")?;
+    assert_eq!(
+        detail,
+        [
+            "**Missing stack traces in checkout**",
+            "",
+            "- Seen in the last day: 2 exceptions with no stack trace",
+            "- Together they have happened 25 times since they were first seen",
+            "- 1 of its other exceptions seen that day carried a stack trace",
+            "- Without a stack trace, nothing shows where in its code they were raised",
+            "",
+            "**The exceptions**",
+            "",
+            "- `TimeoutError: deadline <NUMBER> exceeded` (15 times)",
+            "- `TimeoutError: pool exhausted` (10 times)",
+        ]
+        .join("\n")
+    );
+    let evidence: Value = row.try_get("evidence")?;
+    let found = &evidence["exceptionStackTrace"];
+    assert_eq!(found["serviceId"], json!(checkout.to_string()));
+    assert_eq!(found["exceptionCount"], 2);
+    assert_eq!(found["occurrenceCount"], 25);
+    assert_eq!(found["withStackTraceCount"], 1);
+    assert_eq!(
+        found["exceptions"][0]["telemetryExceptionId"],
+        json!(loudest.to_string())
+    );
+    assert_eq!(
+        found["exceptions"][1]["telemetryExceptionId"],
+        json!(quieter.to_string())
+    );
+    assert_eq!(found["exceptions"][1]["exceptionMessage"], "pool exhausted");
+
+    // The next look refreshes the same finding.
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.refreshed), (0, 1));
+
+    // With the lane off and AI Insights on, nobody looks for it.
+    let other = seed_project(&pool, true, false).await?;
+    let api = seed_service(&pool, other, "api").await?;
+    for message in ["a", "b"] {
+        seed_bare_exception(
+            &pool,
+            BareExceptionSeed {
+                project_id: other,
+                ..bare(api, message, 30)
+            },
+        )
+        .await?;
+    }
+    scanner.scan_all_projects(&never_out_of_time).await;
+    assert!(insights(&pool, other).await?.is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_stranded_insight_is_routed_and_the_server_switch_stops_the_scan() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
