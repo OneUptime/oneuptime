@@ -52,6 +52,7 @@ use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::ai_outcomes::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 use crate::api_client::McpApiClient;
 use crate::caller::{
     encode_uri_component, js_trim, parse_node_uuid, refusal, resolve_caller, status_of, ToolCaller,
@@ -155,6 +156,7 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
             | LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME
             | CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME
             | START_CODE_TASK_TOOL_NAME
+            | GET_AI_OUTCOMES_TOOL_NAME
     )
 }
 
@@ -274,6 +276,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         required_permissions: Vec::new(),
         readable_columns: Vec::new(),
         is_analytics: false,
+    }, McpToolDescriptor {
+        name: GET_AI_OUTCOMES_TOOL_NAME.to_owned(),
+        description: "Read 12-week AI Results metrics (pages avoided, verified fixes, confirmed root causes, PR verdicts), or drill into one part and outcome.".to_owned(),
+        input_schema: get_ai_outcomes_input_schema(),
+        // `readOnlyToolAnnotations({ idempotent: true })`.
+        annotations: ToolAnnotations {
+            title: "Get AI Outcomes".to_owned(),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
     }]
 }
 
@@ -331,6 +352,9 @@ pub(crate) struct ClosedLoopTools<'a> {
     /// The Code product, which `start_code_task` asks AI in a repository through; none on a
     /// server that does not serve Code's routes.
     pub(crate) code_tasks: Option<&'a CodeTaskApiState>,
+    /// AI Results' readers, which `get_ai_outcomes` reads through; none on a server that does
+    /// not serve AI Results.
+    pub(crate) ai_outcomes: Option<&'a dyn McpAiOutcomes>,
 }
 
 impl ClosedLoopTools<'_> {
@@ -353,6 +377,7 @@ impl ClosedLoopTools<'_> {
                 Some(self.confirm_or_dismiss_insight(ctx, arguments).await)
             }
             START_CODE_TASK_TOOL_NAME => Some(self.start_code_task(ctx, arguments).await),
+            GET_AI_OUTCOMES_TOOL_NAME => Some(self.get_ai_outcomes(ctx, arguments).await),
             _ => None,
         }
     }
@@ -1927,6 +1952,252 @@ impl ClosedLoopTools<'_> {
 // ============================================================================
 
 /// Refuses an argument the tool's input schema does not name.
+// ============================================================================
+// get_ai_outcomes (`handleGetAiOutcomes`)
+// ============================================================================
+
+/// `get_ai_outcomes`.
+pub const GET_AI_OUTCOMES_TOOL_NAME: &str = "get_ai_outcomes";
+
+/// The arguments `get_ai_outcomes` takes (`additionalProperties: false`).
+const GET_AI_OUTCOMES_ARGUMENTS: [&str; 4] = ["part", "outcome", "limit", "skip"];
+
+/// `AI_OUTCOMES_PARTS`.
+const AI_OUTCOMES_PARTS: [&str; 9] = [
+    "pages",
+    "remediationFixes",
+    "pullRequestFixes",
+    "rootCauses",
+    "dataSecurityAnalyses",
+    "dataSecurityChanges",
+    "dataSecurityProposals",
+    "issueVerdicts",
+    "leaks",
+];
+
+/// The outcomes of each part, by the key its count has in the part's counts
+/// (`AI_OUTCOMES_PART_OUTCOMES`).
+const AI_OUTCOMES_PART_OUTCOMES: [(&str, &[&str]); 9] = [
+    (
+        "pages",
+        &[
+            "resolvedByAi",
+            "recoveredOnItsOwn",
+            "handledByPerson",
+            "handedOff",
+            "holdTimeRanOut",
+            "pageNowPressed",
+            "holding",
+        ],
+    ),
+    (
+        "remediationFixes",
+        &["verified", "failed", "pending", "skipped"],
+    ),
+    (
+        "pullRequestFixes",
+        &[
+            "verified",
+            "regressed",
+            "watching",
+            "awaitingDeploy",
+            "unverifiable",
+        ],
+    ),
+    ("rootCauses", &["confirmed", "partial", "wrong"]),
+    ("dataSecurityAnalyses", &["analyzed"]),
+    (
+        "dataSecurityChanges",
+        &["proven", "waiting", "undone", "failed"],
+    ),
+    ("dataSecurityProposals", &["approved", "dismissed"]),
+    (
+        "issueVerdicts",
+        &["agreed", "disagreed", "waiting", "cannotTell"],
+    ),
+    ("leaks", &["fixed", "open", "foundAfter"]),
+];
+
+/// `isAiOutcomesPartOutcome`.
+fn is_part_outcome(part: &str, outcome: &str) -> bool {
+    AI_OUTCOMES_PART_OUTCOMES
+        .iter()
+        .any(|(name, outcomes)| *name == part && outcomes.contains(&outcome))
+}
+
+fn get_ai_outcomes_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "part": {
+                "type": "string",
+                "enum": AI_OUTCOMES_PARTS,
+                "description": "Drill-down category.",
+            },
+            "outcome": { "type": "string", "description": "Outcome key within part." },
+            "limit": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": MAX_LIST_LIMIT,
+                "description": "Max drill-down records.",
+            },
+            "skip": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": MAX_LIST_SKIP,
+                "description": "Pagination offset.",
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// A record of AI Results with its text redacted, as Node's tool redacted it: the finding, the
+/// incident's or alert's title, the pull request's title, the runbook, the proposal and the
+/// Data Security issue's title. Adds what it redacted to `redaction_count`.
+fn redacted_record(record: &Value, redaction_count: &mut usize) -> Value {
+    let Some(fields) = record.as_object() else {
+        return record.clone();
+    };
+    let mut fields = fields.clone();
+    let mut redact = |text: Option<&Value>| -> Option<Value> {
+        let text = text
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())?;
+        let pass = redact_text(Some(text), None);
+        *redaction_count += pass.count;
+        Some(json!(pass.text))
+    };
+    for key in [
+        "summary",
+        "pullRequestTitle",
+        "runbookName",
+        "proposalTitle",
+    ] {
+        if let Some(text) = redact(fields.get(key)) {
+            fields.insert(key.to_owned(), text);
+        }
+    }
+    for key in ["subject", "dataSecurityIssue"] {
+        let Some(Value::Object(nested)) = fields.get(key) else {
+            continue;
+        };
+        let mut nested = nested.clone();
+        if let Some(title) = redact(nested.get("title")) {
+            nested.insert("title".to_owned(), title);
+        }
+        fields.insert(key.to_owned(), Value::Object(nested));
+    }
+    Value::Object(fields)
+}
+
+impl ClosedLoopTools<'_> {
+    /// `get_ai_outcomes` (`handleGetAiOutcomes`): AI Results' twelve weeks of numbers, or the
+    /// records one of them counts - read as the caller in their project
+    /// (`resolveClosedLoopContext` in read mode), each part as they may read it, through the
+    /// readers the AI Results page's routes call.
+    async fn get_ai_outcomes(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            GET_AI_OUTCOMES_TOOL_NAME,
+            &GET_AI_OUTCOMES_ARGUMENTS,
+            arguments,
+        )?;
+        let (Some(auth), Some(readers)) = (self.auth, self.ai_outcomes) else {
+            return Err(McpToolFailure::from(not_run_message(
+                GET_AI_OUTCOMES_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, READ_FAMILY).await?;
+        let part = read_optional_enum(arguments, "part", &AI_OUTCOMES_PARTS)?;
+        let outcome = read_optional_string(arguments, "outcome")?;
+        let citation_url = dashboard_url(self.dashboard_base_url, &caller.project_id, "ai/results");
+        let failed = |error: AiOutcomesReadError| redacted_refusal(error.status, &error.message);
+
+        if part.is_some() || outcome.is_some() {
+            let (Some(part), Some(outcome)) = (part, outcome) else {
+                return Err(refusal(
+                    400,
+                    "Pass both 'part' and 'outcome' to drill into AI outcome records, or omit both for the 12-week summary.",
+                ));
+            };
+            if !is_part_outcome(part, &outcome) {
+                return Err(refusal(
+                    400,
+                    format!("Invalid outcome '{outcome}' for part '{part}'."),
+                ));
+            }
+            let limit = read_bounded_int(
+                arguments.get("limit"),
+                DEFAULT_LIST_LIMIT,
+                1,
+                MAX_LIST_LIMIT,
+            )?;
+            let skip = read_bounded_int(arguments.get("skip"), 0, 0, MAX_LIST_SKIP)?;
+            let ask = AiOutcomeRecordsAsk {
+                part: part.to_owned(),
+                outcome,
+                skip: usize::try_from(skip).unwrap_or(0),
+                page_size: usize::try_from(limit).unwrap_or(1),
+            };
+            let read = readers
+                .records(&caller.props, &caller.project_id, &ask)
+                .await
+                .map_err(failed)?;
+            let mut redaction_count = 0;
+            let records: Vec<Value> = read["records"]
+                .as_array()
+                .map(|records| {
+                    records
+                        .iter()
+                        .map(|record| redacted_record(record, &mut redaction_count))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let total = read["total"].as_u64().unwrap_or(0);
+            let mut citation = Map::from_iter([(
+                "label".to_owned(),
+                json!(format!("AI Outcomes: {part}/{} ({total})", ask.outcome)),
+            )]);
+            if let Some(url) = citation_url {
+                citation.insert("url".to_owned(), json!(url));
+            }
+            return Ok(json!({
+                "success": true,
+                "tool": GET_AI_OUTCOMES_TOOL_NAME,
+                "part": read["part"],
+                "outcome": read["outcome"],
+                "returnedCount": records.len(),
+                "totalCount": total,
+                "nextSkip": read["nextSkip"],
+                "redactionCount": redaction_count,
+                "records": records,
+                "citation": citation,
+            }));
+        }
+
+        let outcomes = readers
+            .outcomes(&caller.props, &caller.project_id)
+            .await
+            .map_err(failed)?;
+        let mut citation =
+            Map::from_iter([("label".to_owned(), json!("AI Outcomes (12-week summary)"))]);
+        if let Some(url) = citation_url {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        Ok(json!({
+            "success": true,
+            "tool": GET_AI_OUTCOMES_TOOL_NAME,
+            "redactionCount": 0,
+            "outcomes": outcomes,
+            "citation": citation,
+        }))
+    }
+}
+
 fn assert_allowed_arguments(
     tool_name: &str,
     allowed: &[&str],
@@ -2280,7 +2551,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 6] = [
+        let tools: [(&str, Value, &[&str]); 7] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -2311,6 +2582,11 @@ mod tests {
                 start_code_task_input_schema(),
                 &START_CODE_TASK_ARGUMENTS,
             ),
+            (
+                GET_AI_OUTCOMES_TOOL_NAME,
+                get_ai_outcomes_input_schema(),
+                &GET_AI_OUTCOMES_ARGUMENTS,
+            ),
         ];
         for (tool, schema, arguments) in tools {
             let mut named: Vec<&str> = schema["properties"]
@@ -2328,8 +2604,33 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 6);
+        assert_eq!(listed.len(), 7);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
+    }
+
+    #[test]
+    fn a_records_text_is_redacted_where_node_redacted_it() {
+        let record = json!({
+            "id": "r1",
+            "at": "2026-03-18T10:00:00.000Z",
+            "summary": "Restarted by jane@example.com with password=hunter2",
+            "subject": { "kind": "incident", "id": "i1", "title": "Checkout", "number": 4 },
+            "dataSecurityIssue": { "id": "d1", "title": "Bucket is public" },
+            "checkId": "public-read",
+        });
+        let mut count = 0;
+        let redacted = redacted_record(&record, &mut count);
+        assert!(count >= 2, "{count}");
+        assert!(redacted["summary"]
+            .as_str()
+            .is_some_and(|text| !text.contains("jane@example.com") && !text.contains("hunter2")));
+        assert_eq!(redacted["subject"]["title"], "Checkout");
+        assert_eq!(redacted["subject"]["number"], 4);
+        assert_eq!(redacted["dataSecurityIssue"]["title"], "Bucket is public");
+        assert_eq!(redacted["checkId"], "public-read");
+        assert!(is_part_outcome("leaks", "foundAfter"));
+        assert!(!is_part_outcome("leaks", "confirmed"));
+        assert!(!is_part_outcome("investigations", "confirmed"));
     }
 
     #[test]

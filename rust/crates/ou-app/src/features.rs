@@ -1040,6 +1040,9 @@ pub struct Builder {
     /// The Code product's state, once the API's routers made it: the MCP server's
     /// `start_code_task` asks AI in a repository through it, as Code's routes do.
     code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
+    /// AI Results' readers, once the incidents domain made them: the MCP server's
+    /// `get_ai_outcomes` reads through them, as the AI Results page's routes do.
+    ai_outcomes: Option<Arc<dyn ou_mcp::McpAiOutcomes>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1812,9 +1815,10 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         Arc::clone(&resolver),
         Arc::clone(&ai_core.ai_service),
     ) {
-        Ok((incidents, wiring)) => {
+        Ok((incidents, wiring, ai_outcomes)) => {
             builder.mount(feature_set, INCIDENTS_ROUTER, incidents);
             builder.wired(INCIDENTS_ROUTER, wiring);
+            builder.ai_outcomes = Some(ai_outcomes);
         }
         Err(error) => builder.mount_built::<ou_domain_incidents::state::DomainError>(
             feature_set,
@@ -2578,6 +2582,10 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     // start_code_task asks AI in Code as Code's own routes do; without them, it says so.
     if let Some(code_tasks) = builder.code_tasks.clone() {
         backend = backend.with_code_tasks(code_tasks);
+    }
+    // get_ai_outcomes reads AI Results as its routes do; without them, it says so.
+    if let Some(ai_outcomes) = builder.ai_outcomes.clone() {
+        backend = backend.with_ai_outcomes(ai_outcomes);
     }
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {

@@ -37,6 +37,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::ai_outcomes::McpAiOutcomes;
 use crate::always_ask::{
     asks_in_every_mode_refusal, compared_columns, do_critical_issues_page, find_always_ask_changes,
     AlwaysAskCondition, AlwaysAskWriteFound,
@@ -121,6 +122,7 @@ pub struct PgMcpBackend {
     analytics: Option<Arc<AnalyticsApiState>>,
     docs_reader: Option<Arc<dyn McpDocsReader>>,
     code_tasks: Option<Arc<CodeTaskApiState>>,
+    ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -133,6 +135,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_analytics", &self.analytics.is_some())
             .field("has_docs_reader", &self.docs_reader.is_some())
             .field("has_code_tasks", &self.code_tasks.is_some())
+            .field("has_ai_outcomes", &self.ai_outcomes.is_some())
             .finish()
     }
 }
@@ -149,6 +152,7 @@ impl PgMcpBackend {
             analytics: None,
             docs_reader: None,
             code_tasks: None,
+            ai_outcomes: None,
         }
     }
 
@@ -168,6 +172,7 @@ impl PgMcpBackend {
             analytics: None,
             docs_reader: None,
             code_tasks: None,
+            ai_outcomes: None,
         }
     }
 
@@ -211,6 +216,13 @@ impl PgMcpBackend {
         self
     }
 
+    /// AI Results, as its own routes read it: what `get_ai_outcomes` reads, as its caller.
+    #[must_use]
+    pub fn with_ai_outcomes(mut self, ai_outcomes: Arc<dyn McpAiOutcomes>) -> Self {
+        self.ai_outcomes = Some(ai_outcomes);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -232,6 +244,7 @@ impl PgMcpBackend {
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             products: self.server_products.as_ref(),
             code_tasks: self.code_tasks.as_deref(),
+            ai_outcomes: self.ai_outcomes.as_deref(),
         }
     }
 
