@@ -28,7 +28,8 @@ use ou_db_pg::{
 };
 use ou_mcp::catalog::McpToolFailure;
 use ou_mcp::closed_loop_tools::{
-    LIST_AI_INSIGHTS_TOOL_NAME, READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME,
+    LIST_AI_INSIGHTS_TOOL_NAME, LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+    READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME,
 };
 use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
@@ -1160,6 +1161,338 @@ async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_
         let (failed, answer) = list_insights(&app, key, json!({})).await?;
         assert!(failed, "{answer}");
         assert!(answer.get("insights").is_none(), "{answer}");
+    }
+    Ok(())
+}
+
+// ============================================================================
+// `list_auto_remediation_suggestions`
+// ============================================================================
+
+/// Calls `list_auto_remediation_suggestions` over `/mcp` as `api_key`: whether it failed, and
+/// what it said.
+async fn list_suggestions(
+    app: &Router,
+    api_key: &str,
+    arguments: Value,
+) -> Result<(bool, Value), Box<dyn std::error::Error>> {
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME, "arguments": arguments }
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(HEADER_X_API_KEY, api_key)
+        .body(Body::from(body.to_string()))?;
+    let response = app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    let result = &answer["result"];
+    Ok((
+        result["isError"].as_bool().unwrap_or(false),
+        result["structuredContent"].clone(),
+    ))
+}
+
+/// The ids of the suggestions an answer lists, in order.
+fn suggestion_ids(answer: &Value) -> Vec<&str> {
+    answer["suggestions"]
+        .as_array()
+        .map(|suggestions| {
+            suggestions
+                .iter()
+                .filter_map(|suggestion| suggestion["id"].as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A row of one of project A's ordered lists (an incident's or alert's state or severity): its
+/// ID.
+async fn list_row(
+    pool: &PgPool,
+    table: &str,
+    name: &str,
+    flag: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4().to_string();
+    let mut row = json!({
+        "_id": id, "version": 1, "projectId": PROJECT_A, "name": name, "color": "#dc2626",
+        "order": 1, "slug": format!("{}-{id}", name.to_lowercase()),
+    });
+    if let Some(row) = row.as_object_mut() {
+        if !flag.is_empty() {
+            row.insert(flag.to_owned(), json!(true));
+        }
+        if !(table.ends_with("Severity") || table == "IncidentState") {
+            row.remove("slug");
+        }
+    }
+    insert_row(pool, table, row).await?;
+    Ok(id)
+}
+
+/// A suggestion of `project`, made `minutes` ago, with `fields`: its ID.
+async fn suggestion(
+    pool: &PgPool,
+    project: &str,
+    minutes: i64,
+    fields: Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4().to_string();
+    let made = (Utc::now() - ChronoDuration::minutes(minutes))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut row = json!({
+        "_id": id, "version": 1, "projectId": project, "status": "Suggested",
+        "executionMode": "Suggest", "suggestionType": "Runbook",
+        "autoResolveOnRecovery": false, "createdAt": made, "updatedAt": made,
+    });
+    if let (Some(row), Some(fields)) = (row.as_object_mut(), fields.as_object()) {
+        row.extend(fields.clone());
+    }
+    insert_row(pool, "AutoRemediationSuggestion", row).await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    let state = list_row(&pool, "IncidentState", "Identified", "isCreatedState").await?;
+    let severity = list_row(&pool, "IncidentSeverity", "Critical", "").await?;
+    let alert_state = list_row(&pool, "AlertState", "Created", "isCreatedState").await?;
+    let alert_severity = list_row(&pool, "AlertSeverity", "High", "").await?;
+    let incident = |title: &str, private: bool| {
+        let id = Uuid::new_v4().to_string();
+        let row = json!({
+            "_id": id, "version": 1, "projectId": PROJECT_A, "title": title,
+            "slug": format!("incident-{id}"), "isPrivate": private,
+            "currentIncidentStateId": state, "incidentSeverityId": severity,
+        });
+        (id, row)
+    };
+    let (public_incident, row) = incident("Checkout is slow", false);
+    insert_row(&pool, "Incident", row).await?;
+    // A private incident only the person named on it sees.
+    let (private_incident, row) = incident("Card data exposed", true);
+    insert_row(&pool, "Incident", row).await?;
+    insert_row(
+        &pool,
+        "IncidentOwnerUser",
+        json!({
+            "_id": Uuid::new_v4().to_string(), "version": 1, "projectId": PROJECT_A,
+            "incidentId": private_incident, "userId": USER,
+        }),
+    )
+    .await?;
+    let alert = Uuid::new_v4().to_string();
+    insert_row(
+        &pool,
+        "Alert",
+        json!({
+            "_id": alert, "version": 1, "projectId": PROJECT_A, "title": "Disk is full",
+            "currentAlertStateId": alert_state, "alertSeverityId": alert_severity,
+        }),
+    )
+    .await?;
+    // A person's own chat, which only that person reads.
+    let chat = ai_run(&pool, "Chat", Some(USER)).await?;
+
+    let on_public = suggestion(
+        &pool,
+        PROJECT_A,
+        40,
+        json!({ "incidentId": public_incident, "runbookNameSnapshot": "Restart checkout" }),
+    )
+    .await?;
+    let on_private = suggestion(
+        &pool,
+        PROJECT_A,
+        30,
+        json!({ "incidentId": private_incident, "rationaleMarkdown": "Rotate the leaked card keys" }),
+    )
+    .await?;
+    let on_alert = suggestion(
+        &pool,
+        PROJECT_A,
+        20,
+        json!({
+            "alertId": alert, "status": "AutoExecuted", "executionMode": "FullAuto",
+            "suggestionType": "CommandPlan", "verificationStatus": "Verified",
+            "verificationNote": "Disk usage fell to 40%", "ruleNameSnapshot": "Disk fills",
+            "rationaleMarkdown": "Clear old logs. Authorization: Bearer abcdefghijklmnop0123",
+            "commandPlan": { "steps": [{ "command": "rm -rf /var/log/old" }] },
+        }),
+    )
+    .await?;
+    let from_chat = suggestion(&pool, PROJECT_A, 10, json!({ "aiRunId": chat })).await?;
+    let of_b = suggestion(&pool, PROJECT_B, 5, json!({})).await?;
+    let Mcp { app, backend, keys } = mcp(&pool, client)?;
+
+    // An API key sees no private incident, and no person's own AI run: the public incident's
+    // and the alert's, the latest first.
+    let (failed, listed) = list_suggestions(&app, &keys.writer_a, json!({})).await?;
+    assert!(!failed, "{listed}");
+    assert_eq!(suggestion_ids(&listed), [on_alert.as_str(), &on_public], "{listed}");
+    assert_eq!(listed["success"], json!(true));
+    assert_eq!(listed["tool"], json!(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME));
+    assert_eq!(
+        (&listed["returnedCount"], &listed["totalCount"], &listed["skip"], &listed["limit"], &listed["hasMore"]),
+        (&json!(2), &json!(2), &json!(0), &json!(20), &json!(false))
+    );
+    let fixed = &listed["suggestions"][0];
+    assert_eq!(fixed["status"], json!("AutoExecuted"));
+    assert_eq!(fixed["executionMode"], json!("FullAuto"));
+    assert_eq!(fixed["suggestionType"], json!("CommandPlan"));
+    assert_eq!(fixed["verificationStatus"], json!("Verified"));
+    assert_eq!(fixed["verificationNote"], json!("Disk usage fell to 40%"));
+    assert_eq!(fixed["alertId"], json!(alert));
+    assert_eq!(fixed["incidentId"], Value::Null);
+    assert_eq!(fixed["ruleName"], json!("Disk fills"));
+    assert_eq!(fixed["runbookName"], Value::Null);
+    // Its rationale with the token taken out, and its plan as JSON.
+    assert_eq!(
+        fixed["rationaleMarkdown"],
+        json!("Clear old logs. Authorization: Bearer [redacted-token]")
+    );
+    assert_eq!(listed["redactionCount"], json!(1));
+    assert_eq!(
+        fixed["commandPlan"],
+        json!({ "steps": [{ "command": "rm -rf /var/log/old" }] })
+    );
+    assert!(fixed["createdAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{fixed}");
+    assert_eq!(fixed["url"], json!(format!("{DASHBOARD}/{PROJECT_A}/alerts/{alert}")));
+    let proposed = &listed["suggestions"][1];
+    assert_eq!(proposed["runbookName"], json!("Restart checkout"));
+    assert!(proposed.get("rationaleMarkdown").is_none(), "{proposed}");
+    assert_eq!(
+        proposed["url"],
+        json!(format!("{DASHBOARD}/{PROJECT_A}/incidents/{public_incident}"))
+    );
+    assert_eq!(
+        listed["citation"],
+        json!({
+            "label": "Auto-Remediation Suggestions (2 of 2)",
+            "url": format!("{DASHBOARD}/{PROJECT_A}/ai"),
+        })
+    );
+    assert!(!listed.to_string().contains("leaked card keys"), "{listed}");
+
+    // Asked about the private incident, it answers as for one that is not there.
+    let (failed, unseen) = list_suggestions(
+        &app,
+        &keys.writer_a,
+        json!({ "incidentId": private_incident }),
+    )
+    .await?;
+    assert!(!failed, "{unseen}");
+    assert_eq!(
+        unseen,
+        json!({
+            "success": true, "tool": LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
+            "returnedCount": 0, "totalCount": 0, "skip": 0, "limit": 20, "hasMore": false,
+            "isTruncated": false, "redactionCount": 0, "suggestions": [],
+            "citation": { "label": "Auto-Remediation Suggestions (0)" },
+        })
+    );
+
+    // The person named on the private incident sees its suggestion, and their chat's.
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME)
+        .ok_or(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME)?;
+    let signed_in = ToolExecutionContext {
+        project_id: Some(PROJECT_A.to_string()),
+        user_id: Some(USER.to_string()),
+        is_oauth: true,
+        delegation_token: Some(READ_ONLY_TOKEN.to_string()),
+        can_write: false,
+        ..ToolExecutionContext::default()
+    };
+    let theirs = backend
+        .execute_tool_reporting_status(&catalog, tool, &serde_json::Map::new(), &signed_in)
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    assert_eq!(
+        suggestion_ids(&theirs),
+        [from_chat.as_str(), &on_alert, &on_private, &on_public],
+        "{theirs}"
+    );
+    let about_private = serde_json::Map::from_iter([(
+        "incidentId".to_owned(),
+        json!(private_incident),
+    )]);
+    let one = backend
+        .execute_tool_reporting_status(&catalog, tool, &about_private, &signed_in)
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    assert_eq!(suggestion_ids(&one), [on_private.as_str()], "{one}");
+    assert_eq!(
+        one["suggestions"][0]["rationaleMarkdown"],
+        json!("Rotate the leaked card keys")
+    );
+    assert_eq!(
+        one["citation"]["url"],
+        json!(format!("{DASHBOARD}/{PROJECT_A}/incidents/{private_incident}"))
+    );
+
+    // By the alert, by status in any case, by verification, and a page of one.
+    let (_, by_alert) = list_suggestions(&app, &keys.writer_a, json!({ "alertId": alert })).await?;
+    assert_eq!(suggestion_ids(&by_alert), [on_alert.as_str()]);
+    assert_eq!(
+        by_alert["citation"]["url"],
+        json!(format!("{DASHBOARD}/{PROJECT_A}/alerts/{alert}"))
+    );
+    let (_, executed) =
+        list_suggestions(&app, &keys.writer_a, json!({ "status": " autoexecuted " })).await?;
+    assert_eq!(suggestion_ids(&executed), [on_alert.as_str()]);
+    let (_, verified) = list_suggestions(
+        &app,
+        &keys.writer_a,
+        json!({ "verificationStatus": "Verified" }),
+    )
+    .await?;
+    assert_eq!(suggestion_ids(&verified), [on_alert.as_str()]);
+    let (_, page) = list_suggestions(&app, &keys.writer_a, json!({ "limit": 1 })).await?;
+    assert_eq!(suggestion_ids(&page), [on_alert.as_str()]);
+    assert_eq!((&page["totalCount"], &page["hasMore"]), (&json!(2), &json!(true)));
+    // A read-only key reads them too; another project's key reads its own.
+    let (failed, read_only) = list_suggestions(&app, &keys.read_only_a, json!({})).await?;
+    assert!(!failed, "{read_only}");
+    assert_eq!(suggestion_ids(&read_only), [on_alert.as_str(), &on_public]);
+    let (_, of_theirs) = list_suggestions(&app, &keys.writer_b, json!({})).await?;
+    assert_eq!(suggestion_ids(&of_theirs), [of_b.as_str()]);
+
+    // What Node refused, refused in its words.
+    for (arguments, error) in [
+        (
+            json!({ "since": "yesterday" }),
+            "Unexpected argument(s) for 'list_auto_remediation_suggestions': since.",
+        ),
+        (
+            json!({ "status": "Running" }),
+            "Invalid 'status': \"Running\". Expected one of: Planning, Suggested, Approved, AutoExecuted, Dismissed, NoneApplicable.",
+        ),
+        (
+            json!({ "alertId": "not-a-uuid" }),
+            "'alertId' must be a valid UUID like \"550e8400-e29b-41d4-a716-446655440000\".",
+        ),
+    ] {
+        let (failed, answer) = list_suggestions(&app, &keys.writer_a, arguments.clone()).await?;
+        assert!(failed, "{arguments}: {answer}");
+        assert_eq!(answer["statusCode"], json!(400), "{arguments}: {answer}");
+        assert_eq!(answer["error"], json!(error), "{arguments}: {answer}");
+    }
+    // A Viewer may not read suggestions; nor does the Master API Key or a blocked project.
+    for key in [&keys.viewer_a, &keys.master, &keys.blocked_project] {
+        let (failed, answer) = list_suggestions(&app, key, json!({})).await?;
+        assert!(failed, "{answer}");
+        assert!(answer.get("suggestions").is_none(), "{answer}");
     }
     Ok(())
 }
