@@ -2060,7 +2060,11 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "futures",
+ "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",

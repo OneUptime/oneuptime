@@ -655,11 +655,10 @@ async fn serve_http(
             },
             () = signal_tx.closed() => break,
         };
-        let service = TowerToHyperService::new(
-            router
-                .clone()
-                .map_request(|request: http::Request<Incoming>| request.map(axum::body::Body::new)),
-        );
+        let service =
+            TowerToHyperService::new(router.clone().map_request(
+                |request: http::Request<Incoming>| request.map(axum::body::Body::new),
+            ));
         let signal_tx = signal_tx.clone();
         let close_rx = close_rx.clone();
         tokio::spawn(async move {
@@ -670,8 +669,7 @@ async fn serve_http(
                 .header_read_timeout(header_read_timeout);
             // The CONNECT protocol, for WebSockets over HTTP/2.
             builder.http2().enable_connect_protocol();
-            let connection =
-                builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+            let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
             let mut connection = std::pin::pin!(connection);
             let mut asked_to_finish = false;
             loop {
@@ -2095,7 +2093,10 @@ mod tests {
             .map_err(|_| "the stream never ended")??;
         let ticks = String::from_utf8_lossy(&ticks);
         assert!(ticks.contains("200 OK"), "{ticks}");
-        assert!(ticks.contains("tick 0") && ticks.contains("tick 3"), "{ticks}");
+        assert!(
+            ticks.contains("tick 0") && ticks.contains("tick 3"),
+            "{ticks}"
+        );
         assert!(started.elapsed() >= Duration::from_millis(900));
 
         shutdown.trigger(&gate);
