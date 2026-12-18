@@ -1915,7 +1915,7 @@ Wenn es wieder geschieht, prüfen Sie, ob Autovacuum eingeschaltet ist, für Pos
 
 PostgreSQL kann antworten, während die Abfragen von OneUptime fehlschlagen: Jede Verbindung des eigenen Pools von OneUptime ist belegt, durch langsame oder blockierte Abfragen, sodass jede Abfrage auf eine wartet und fehlschlägt. „OneUptime-Zustand“ öffnet dann eine eigene Verbindung, außerhalb des Pools, und sagt, dass der Pool voll ist, während PostgreSQL antwortet. Seine Befunde zu PostgreSQL-Sperren und langen Transaktionen nennen die Sitzungen, die im Weg sind: Beenden Sie diese zuerst. Ein Pool, der zu Beginn und am Ende der Prüfung voll war, mit wartenden Abfragen, ist einen Blick wert, auch während seine Abfragen noch durchkommen.
 
-Der Pool jedes Containers hält `DATABASE_MAX_OPEN_CONNECTIONS` Verbindungen, standardmäßig 20. Braucht OneUptime mehr, erhöhen Sie es in `config.env` innerhalb von `max_connections` von PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, standardmäßig 500), mit Platz für den Pool jedes Containers, und führen Sie dann `npm start` aus.
+Der Pool jedes Containers hält `DATABASE_MAX_OPEN_CONNECTIONS` Verbindungen, standardmäßig 50. Braucht OneUptime mehr, erhöhen Sie es in `config.env` innerhalb von `max_connections` von PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, standardmäßig 500), mit Platz für den Pool jedes Containers, und führen Sie dann `npm start` aus.
 :::
 
 :::details Der Datenträger von PostgreSQL füllt sich

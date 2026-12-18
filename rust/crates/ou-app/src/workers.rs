@@ -582,22 +582,14 @@ pub async fn start_with_auth(
     if let Err(err) = requeue_waiting_workflows_on_boot(&pool, queue.as_ref()).await {
         tracing::warn!(error = %err, "failed to recover Waiting workflows on worker boot");
     }
-    let max_queue_job_connections = env
-        .get_non_empty("DATABASE_MAX_QUEUE_JOB_CONNECTIONS")
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .filter(|&count| count > 0)
-        .unwrap_or_else(|| {
-            // The jobs share the pool `DATABASE_MAX_OPEN_CONNECTIONS` sizes.
-            ou_config::postgres_pool_size(
-                env,
-                crate::datastores::POSTGRES_POOL_SIZE,
-                &mut Vec::new(),
-            ) as usize
-        });
+    // The jobs hold their share of the pool at most: about a connection each, and two for
+    // the queue itself.
+    let jobs_share = composition.datastores.connection_shares(env);
+    let max_jobs = jobs_share.queue_job_connections.saturating_sub(2).max(1);
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
         composition.config.graceful_shutdown_timeout_ms,
     ))
-    .with_max_concurrent_jobs(max_queue_job_connections.saturating_sub(2).max(1));
+    .with_max_concurrent_jobs(usize::try_from(max_jobs).unwrap_or(usize::MAX));
     let driver = drive(
         Arc::clone(&runtime),
         settings,

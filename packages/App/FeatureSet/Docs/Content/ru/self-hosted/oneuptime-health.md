@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Если OneUptime нужно больше подключений, задайте в `config.env` значение `DATABASE_MAX_OPEN_CONNECTIONS` больше 20 (значения по умолчанию) так, чтобы пулы всех контейнеров укладывались в `max_connections` PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Затем выполните `npm start`.
+Если OneUptime нужно больше подключений, задайте в `config.env` значение `DATABASE_MAX_OPEN_CONNECTIONS` больше 50 (значения по умолчанию) так, чтобы пулы всех контейнеров укладывались в `max_connections` PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Затем выполните `npm start`.
 @tab Kubernetes
 Посмотрите, какие поды занимают подключения, в каком они состоянии и какие запросы выполняются дольше всего:
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### Настройки сессии PostgreSQL
 
-При подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
+Если заданы `DATABASE_LOCK_TIMEOUT_MS` и `DATABASE_DISABLE_JIT`, при подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
 
 :::tabs
 @tab Docker Compose
