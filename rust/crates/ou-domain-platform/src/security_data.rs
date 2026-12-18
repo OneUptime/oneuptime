@@ -826,14 +826,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-observability/tables/lineage/answer",
             refusing(MethodFilter::POST, &DO_READ_BY_KEY),
         )
-        .route(
-            "/data-observability/tables/{action}",
-            refusing_actions(MethodFilter::POST, &DO_TABLE_ACTIONS),
-        )
-        .route(
-            "/data-observability/pipelines/lineage",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
+        .merge(crate::data_observability::lineage::routes::routes())
         .route(
             "/data-observability/lineage/{action}",
             refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
@@ -4359,12 +4352,8 @@ static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
     [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
-/// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
-
 /// `/data-observability/lineage/:action`.
-static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
-    [("map", DO_READ_BY_KEY), ("expand", DO_READ_BY_KEY)];
+static DO_LINEAGE_ACTIONS: [(&str, Unserved); 1] = [("map", DO_READ_BY_KEY)];
 
 // ---- Data Security ----------------------------------------------------------
 

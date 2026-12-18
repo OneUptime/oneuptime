@@ -49,6 +49,7 @@ pub mod dataverse_tables;
 pub mod event_monitor;
 pub mod failing_rows;
 pub mod js;
+pub mod lineage;
 pub mod metric_rows;
 pub mod overview;
 pub mod personal_data_columns;
