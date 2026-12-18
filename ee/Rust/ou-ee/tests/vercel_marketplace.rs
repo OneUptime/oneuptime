@@ -2024,7 +2024,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     // Vercel refuses: the project is deleted all the same, and the team deletes it there.
     let refused = cloud.add("Staging", "key-refused").await?;
     let refused_purchase = cloud.purchase(&refused).await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     cloud
         .vercel
         .answer_json(500, json!({ "error": { "code": "internal" } }));
@@ -2038,7 +2041,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     // Ended by Vercel already: nothing is sent.
     let ended_by_vercel = cloud.add("Preview", "key-ended").await?;
     let ended_purchase = cloud.purchase(&ended_by_vercel).await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     sqlx::query(
         r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled' WHERE _id = $1::uuid"#,
     )
@@ -2063,7 +2069,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     .execute(&pool)
     .await?;
     refuse(&cloud, "DELETE", "VercelMarketplaceConnection").await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     delete_project_of(&service, &unforgotten_purchase).await?;
     assert!(cloud.asked().is_empty());
     let deleted: bool =
@@ -2076,7 +2085,10 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     // An installation without a token it can be called with: nothing is sent.
     let tokenless = cloud.add("Docs", "key-tokenless").await?;
     let tokenless_purchase = cloud.purchase(&tokenless).await?;
-    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
     cloud
         .change(r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = NULL"#)
         .await?;
