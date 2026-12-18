@@ -674,22 +674,21 @@ impl ContextBuilder<'_> {
         let ask = ProfileFunctionAsk {
             service_id: profile.service_id,
             function_name: &profile.function_name,
-            file_name: profile.file_name.as_deref().unwrap_or_default(),
+            file_name: profile.file_name.as_deref(),
             profile_type: profile.profile_type.as_deref(),
             window: ProfileWindow { start, end },
             before_window: profile
                 .before
                 .map(|(start, end)| ProfileWindow { start, end }),
         };
-        let evidence = match read_function(telemetry, self.props, self.project_id, &ask).await {
-            Ok(evidence) => evidence,
-            Err(DbError::NotAuthorized(_) | DbError::Forbidden(_)) => {
-                return Err(bad(
+        let evidence = read_function(telemetry, self.props, self.project_id, &ask)
+            .await
+            .map_err(|error| {
+                telemetry::not_read(
+                    error,
                     "That profile could not be read. You may not have access to profiles.",
-                ))
-            }
-            Err(error) => return Err(error),
-        };
+                )
+            })?;
         let Some(evidence) = evidence else {
             return Err(bad("That function took no time in this service's profiles in that time range. Pick a function shown in Profiles, or a longer time range."));
         };
@@ -715,8 +714,15 @@ impl ContextBuilder<'_> {
             }
             None => "The continuous profile, for the function below:".to_string(),
         };
+        // As `get_profile_function` writes it: the evidence, and why its kind is read when CPU
+        // time was the default and the window had none.
+        let mut written = evidence.to_text();
+        let note = evidence.kind.note();
+        if !note.is_empty() {
+            written.push_str(&format!("\nNote:{note}"));
+        }
         let text = ToolResultSerializer::redact_and_omit_embedded_data(
-            &evidence.to_text(),
+            &written,
             RedactionOptions::default(),
         )
         .text;

@@ -1,8 +1,8 @@
 //! Rows of the analytics tables read for someone the server acts for - a person whose request
 //! in Code carries a trace, say - as the list routes read them for a request of theirs: refused
 //! what their role does not read, and held to the services their labels and what they own let
-//! them read. A profile's kinds and one of its functions are read the same way, as the
-//! Profiler's routes answer them ([`profile_types`], [`function_focus`]).
+//! them read. A profile's kinds, its functions and one of them are read the same way, as the
+//! Profiler's routes answer them ([`profile_types`], [`function_list`], [`function_focus`]).
 
 use ou_db_ch::{FindRequest, SortOrder, StatementGenerator};
 use ou_db_pg::InteractionProps;
@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::base_api::{bind_post_auth_read_query, serialize_analytics_row_for_wire};
 use crate::caller::caller_of;
-use crate::profiles_api::{function_focus_of, profile_types_of};
+use crate::profiles_api::{function_focus_of, function_list_of, profile_types_of};
 use crate::scope::{
     authorize_and_scope_query_with_columns, CheckedColumns, OperationKind, TelemetryReadScope,
 };
@@ -109,6 +109,21 @@ pub async fn profile_types(
 ) -> Result<Value, AnalyticsApiError> {
     let (project_id, scope) = profile_scope(state, props, "ProfileItemV3").await?;
     profile_types_of(state, &project_id, &scope, body).await
+}
+
+/// The most functions [`function_list`] reads: a function's files are looked for among the
+/// thousand that take the most time (Node's `ProfileEvidence.readFunction`).
+const FUNCTION_LIST_LIMIT: u64 = 1000;
+
+/// The functions a window's time went to, as `POST /telemetry/profiles/function-list` answers
+/// `body` for `props` - up to a thousand of them.
+pub async fn function_list(
+    state: &AnalyticsApiState,
+    props: &InteractionProps,
+    body: &Value,
+) -> Result<Value, AnalyticsApiError> {
+    let (project_id, scope) = profile_scope(state, props, "ProfileSampleItemV3").await?;
+    function_list_of(state, &project_id, &scope, body, FUNCTION_LIST_LIMIT).await
 }
 
 /// One function's part of a window, with who calls it and what it calls, as

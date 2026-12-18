@@ -113,6 +113,17 @@ pub trait TelemetryReads: Send + Sync {
         Err(refused(PROFILES_NOT_READ_MESSAGE))
     }
 
+    /// The functions a window's time went to, as the Profiler's
+    /// `POST /telemetry/profiles/function-list` answers `body` (up to a thousand of them).
+    async fn function_list(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _body: &Value,
+    ) -> Result<Value, DbError> {
+        Err(refused(PROFILES_NOT_READ_MESSAGE))
+    }
+
     /// One function's part of a window, with who calls it and what it calls, as the Profiler's
     /// `POST /telemetry/profiles/function-focus` answers `body`.
     async fn function_focus(
@@ -302,7 +313,7 @@ pub(crate) async fn logs_item(
 
 /// What a read that failed is told as: what the person may not read in `words`, and a failure
 /// of the server's as it is.
-fn not_read(error: DbError, words: &str) -> DbError {
+pub(crate) fn not_read(error: DbError, words: &str) -> DbError {
     match error {
         DbError::NotAuthorized(_) | DbError::Forbidden(_) | DbError::NotFound(_) => refused(words),
         other => other,

@@ -1,5 +1,6 @@
-//! The traces and logs a person adds to a request in Code, read for them through the analytics
-//! API's own checks (`ou_analytics_api::reads`): the same rows their Traces and Logs pages show.
+//! The traces, logs and profiles a person adds to a request in Code, read for them through the
+//! analytics API's own checks (`ou_analytics_api::reads`): the same rows their Traces and Logs
+//! pages show, and the same answers their Profiles page reads.
 
 use std::sync::Arc;
 
@@ -145,6 +146,17 @@ impl TelemetryReads for AnalyticsTelemetryReads {
         body: &Value,
     ) -> Result<Value, DbError> {
         ou_analytics_api::reads::profile_types(&self.0, &in_project(props, project_id), body)
+            .await
+            .map_err(database_error)
+    }
+
+    async fn function_list(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        ou_analytics_api::reads::function_list(&self.0, &in_project(props, project_id), body)
             .await
             .map_err(database_error)
     }

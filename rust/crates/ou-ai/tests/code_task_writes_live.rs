@@ -1336,9 +1336,32 @@ impl TelemetryReads for FakeTelemetry {
         project_id: Uuid,
         body: &Value,
     ) -> Result<Value, DbError> {
-        self.read(props, format!("{project_id} profile types {}", body["serviceIds"]))?;
+        self.read(
+            props,
+            format!("{project_id} profile types {}", body["serviceIds"]),
+        )?;
         Ok(json!({ "profileTypes": [
             { "profileType": "cpu", "unit": "nanoseconds", "sampleCount": "400", "profileCount": 4 },
+        ] }))
+    }
+
+    async fn function_list(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.read(
+            props,
+            format!(
+                "{project_id} functions {} by {}",
+                body["profileTypes"], body["sortBy"]
+            ),
+        )?;
+        Ok(json!({ "functions": [
+            { "functionName": "handler", "fileName": "src/handler.ts", "totalValue": 100_000_000 },
+            { "functionName": "parse", "fileName": "src/parse.ts", "totalValue": 100_000_000 },
+            { "functionName": "parse", "fileName": "src/legacy/parse.ts", "totalValue": 1_000_000 },
         ] }))
     }
 
@@ -1350,7 +1373,10 @@ impl TelemetryReads for FakeTelemetry {
     ) -> Result<Value, DbError> {
         self.read(
             props,
-            format!("{project_id} focus {} {}", body["functionName"], body["profileTypes"]),
+            format!(
+                "{project_id} focus {} {} {}",
+                body["functionName"], body["fileName"], body["profileTypes"]
+            ),
         )?;
         if body["functionName"] != json!("parse") {
             return Ok(json!({ "totalValue": 0, "windowTotal": 0, "callees": {}, "callers": {} }));
@@ -1511,10 +1537,51 @@ async fn a_profile_goes_with_a_request_as_the_person_may_read_it() -> TestResult
     ] {
         assert!(snapshot.contains(part), "no {part:?} in {snapshot}");
     }
+    assert!(!snapshot.contains("also ran in"), "{snapshot}");
     // Read as the person who asks: the kinds, then the function in CPU time.
-    let asked = telemetry.asked.lock().clone();
+    let asked = std::mem::take(&mut *telemetry.asked.lock());
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked.iter().all(|(who, _)| who.as_deref() == Some(OWNER)));
+    assert!(
+        asked[1]
+            .1
+            .ends_with("focus \"parse\" \"src/parse.ts\" [\"cpu\"]"),
+        "{asked:?}"
+    );
+
+    // With no file named, the one the function takes the most time in, and the others.
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Profile", "serviceId": service, "functionName": "parse", "hours": 24 }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = h.run(body["taskId"].as_str().ok_or("no taskId")?).await?;
+    let item = json_at(&row, "taskContext")["request"]["context"][0].clone();
+    assert_eq!(item.get("fileName"), None);
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    for part in [
+        "File: src/parse.ts:12",
+        "A function of the same name also ran in: src/legacy/parse.ts",
+    ] {
+        assert!(snapshot.contains(part), "no {part:?} in {snapshot}");
+    }
+    let asked = std::mem::take(&mut *telemetry.asked.lock());
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(
+        asked[1]
+            .1
+            .ends_with("functions [\"cpu\"] by \"totalValue\""),
+        "{asked:?}"
+    );
+    assert!(
+        asked[2]
+            .1
+            .ends_with("focus \"parse\" \"src/parse.ts\" [\"cpu\"]"),
+        "{asked:?}"
+    );
 
     let (status, body) = h
         .post(

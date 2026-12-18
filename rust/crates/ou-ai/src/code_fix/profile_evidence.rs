@@ -9,7 +9,8 @@
 //! - One function's part of the window ([`read_function`]): its self, total and own-code time
 //!   (the function with the library, runtime and system code it calls, down to the next
 //!   function of the application's own: what a change to it can win back), who calls it and
-//!   what it calls, and the same of a window it is compared with.
+//!   what it calls, and the same of a window it is compared with. With no file named, the file
+//!   it takes the most time in, the others listed.
 //! - The same, as text an engineer or a model reads ([`ProfileFunctionEvidence::to_text`]).
 //!
 //! Every read is the person's own, through [`TelemetryReads`]: held to the services their labels
@@ -159,6 +160,17 @@ impl ProfileKind {
             || format!("the \"{}\" profile", self.selection),
             |category| category.noun().to_string(),
         )
+    }
+
+    /// Why this kind is read rather than CPU time, when it is (`kindNote`): "" otherwise.
+    pub fn note(&self) -> String {
+        self.instead_of.map_or_else(String::new, |category| {
+            format!(
+                " (no {} profiles in this window, so this reads {})",
+                category.noun(),
+                self.describe()
+            )
+        })
     }
 }
 
@@ -560,8 +572,11 @@ pub struct BeforeEvidence {
 pub struct ProfileFunctionEvidence {
     /// The function.
     pub function_name: String,
-    /// Its file, as the profile shows it ("" for a bare frame).
+    /// Its file, as the profile shows it ("" for a bare frame): the one asked for, or the one it
+    /// takes the most time in.
     pub file_name: String,
+    /// Other files a function of this name ran in, when no file was asked for.
+    pub other_files: Vec<String>,
     /// Its hottest line.
     pub line_number: f64,
     /// Whose code it is.
@@ -660,6 +675,12 @@ impl ProfileFunctionEvidence {
                 format!("- {}: {function} ({whose})", share(value))
             }));
         }
+        if !self.other_files.is_empty() {
+            lines.push(format!(
+                "A function of the same name also ran in: {}",
+                self.other_files.join(", ")
+            ));
+        }
         let is_cut = found.is_cut
             || self
                 .before_focus
@@ -680,8 +701,9 @@ pub struct ProfileFunctionAsk<'a> {
     pub service_id: Uuid,
     /// The function.
     pub function_name: &'a str,
-    /// Its file, as the profile shows it ("" for a bare frame).
-    pub file_name: &'a str,
+    /// Its file, as the profile shows it ("" for a bare frame); none for the file it takes the
+    /// most time in.
+    pub file_name: Option<&'a str>,
     /// A kind ("cpu", "memory", ...) or one raw type: CPU time by default.
     pub profile_type: Option<&'a str>,
     /// The window.
@@ -698,9 +720,15 @@ fn scope(service_id: Uuid, window: ProfileWindow) -> Map<String, Value> {
     ])
 }
 
-/// `readEvidence`'s reads: the kind, then the function's part of the window - and of the window
-/// it is compared with - as `props` may read them. None when the window holds no profile of the
-/// kind, or the function took no time there.
+/// How many other files a function of the same name is listed in.
+const OTHER_FILES: usize = 5;
+
+/// The most functions a function's file is looked for among.
+const FUNCTION_LIST_LIMIT: u64 = 1000;
+
+/// `readEvidence`'s reads: the kind, the function's file when none is asked for, then the
+/// function's part of the window - and of the window it is compared with - as `props` may read
+/// them. None when the window holds no profile of the kind, or the function took no time there.
 pub async fn read_function(
     telemetry: &dyn TelemetryReads,
     props: &InteractionProps,
@@ -725,10 +753,35 @@ pub async fn read_function(
     let Some(kind) = resolve_kind(&activity, ask.profile_type) else {
         return Ok(None);
     };
+    // With no file named: the one the function takes the most time in, the others listed.
+    let (file_name, other_files) = match ask.file_name {
+        Some(file) => (file.to_string(), Vec::new()),
+        None => {
+            let mut body = scope(ask.service_id, ask.window);
+            body.insert("profileTypes".to_string(), json!(kind.types));
+            body.insert("limit".to_string(), json!(FUNCTION_LIST_LIMIT));
+            body.insert("sortBy".to_string(), json!("totalValue"));
+            let list = telemetry
+                .function_list(props, project_id, &Value::Object(body))
+                .await?;
+            let mut files = list
+                .get("functions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .filter(|row| text_at(row, "functionName").as_deref() == Some(ask.function_name))
+                .map(|row| text_at(row, "fileName").unwrap_or_default());
+            let Some(first) = files.next() else {
+                return Ok(None);
+            };
+            (first, files.take(OTHER_FILES).collect())
+        }
+    };
     let focus_of = |window: ProfileWindow| {
         let mut body = scope(ask.service_id, window);
         body.insert("functionName".to_string(), json!(ask.function_name));
-        body.insert("fileName".to_string(), json!(ask.file_name));
+        body.insert("fileName".to_string(), json!(file_name));
         body.insert("profileTypes".to_string(), json!(kind.types));
         Value::Object(body)
     };
@@ -753,9 +806,10 @@ pub async fn read_function(
     };
     Ok(Some(ProfileFunctionEvidence {
         function_name: ask.function_name.to_string(),
-        file_name: ask.file_name.to_string(),
         line_number: found.line,
-        origin: frame_origin(ask.file_name, ask.function_name, &found.frame_type),
+        origin: frame_origin(&file_name, ask.function_name, &found.frame_type),
+        file_name,
+        other_files,
         kind,
         window: ask.window,
         sample_count: found.sample_count,
@@ -818,11 +872,28 @@ mod tests {
             resolve_kind(&window, Some("custom_latency")).map(|kind| kind.describe()),
             Some("the \"custom_latency\" profile".to_string())
         );
+        assert_eq!(cpu_note(&window), "");
         let instead = resolve_kind(&activity(&[("heap", "bytes", 10)]), None);
         assert_eq!(
-            instead.and_then(|kind| kind.instead_of),
+            instead.as_ref().and_then(|kind| kind.instead_of),
             Some(ProfileCategory::Cpu)
         );
+        assert_eq!(
+            cpu_note(&activity(&[("heap", "bytes", 10)])),
+            " (no CPU time profiles in this window, so this reads memory in use)"
+        );
+        // Asked for by name, a kind the window has none of is not read as another.
+        assert_eq!(
+            resolve_kind(&activity(&[("heap", "bytes", 10)]), Some("cpu")),
+            None
+        );
+        assert_eq!(resolve_kind(&[], None), None);
+    }
+
+    fn cpu_note(window: &[Map<String, Value>]) -> String {
+        resolve_kind(window, None)
+            .map(|kind| kind.note())
+            .unwrap_or_default()
     }
 
     #[test]
