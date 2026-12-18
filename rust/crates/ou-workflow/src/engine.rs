@@ -327,6 +327,37 @@ pub trait WorkflowStore: Send + Sync + Debug {
     ) -> Result<RunAsGrant, WorkflowError> {
         Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as))
     }
+
+    /// Whether the caller `access.props` stands for may start a run of `workflow` by hand - the
+    /// whole of it, again, or one step - past the permission the route asked first
+    /// (`WorkflowRunAccess.assertMayRunWorkflow`, `assertMayRunStep`): they hold what the
+    /// workflow runs as, and the workflow is one their grant reaches. Refused with
+    /// [`WorkflowError::NotAuthorized`]. A store with no database has nothing more to ask.
+    async fn assert_may_run_by_hand(
+        &self,
+        _workflow: &WorkflowDefinition,
+        _access: &RunByHand<'_>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+}
+
+/// Who starts a run of a workflow by hand, and with which of their grants
+/// ([`WorkflowStore::assert_may_run_by_hand`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RunByHand<'a> {
+    /// The caller, as the request's session read them.
+    pub props: &'a ou_db_pg::InteractionProps,
+    /// Whether they hold a permission that edits workflows (`WORKFLOW_EDIT_PERMISSIONS`).
+    pub may_edit: bool,
+    /// Whether they hold a permission that only runs them (`WORKFLOW_RUN_ONLY_PERMISSIONS`).
+    pub may_run_only: bool,
+    /// The run-only permissions, whose rows alone decide which workflows such a grant reaches.
+    pub run_only_permissions: &'a [&'a str],
+    /// One step on its own, which only an editor runs.
+    pub one_step: bool,
+    /// What a refusal says (`WORKFLOW_RUN_REFUSED_MESSAGE`, `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`).
+    pub refusal: &'a str,
 }
 
 /// Outcome of queueing a new workflow run through [`enqueue_workflow_run`]

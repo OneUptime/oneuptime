@@ -1317,17 +1317,13 @@ MQTT_INGEST_ENABLED=false
 
 ## मेमोरी सीमाएँ
 
-जिस सर्वर पर Docker के पास 16 GB से कम मेमोरी है, वहाँ `npm start` हर सेवा को उसकी अपनी मेमोरी सीमा देता है और उसे `config.env` में लिखता है। तब किसी व्यस्त पल में एक सेवा पूरे सर्वर की मेमोरी खत्म करने के बजाय अपनी ही सीमा में काम करती है। PostgreSQL के साझा बफ़र के साथ, ये सीमाएँ मिलकर मेमोरी का लगभग चार-पाँचवाँ हिस्सा होती हैं, और `npm start` बताता है कि उसने क्या सेट किया।
+जिस सर्वर पर Docker के पास 16 GB से कम मेमोरी है, वहाँ `npm start` ClickHouse, Valkey और `probe-1` को उनकी अपनी मेमोरी सीमा देता है और उसे `config.env` में लिखता है। OneUptime की अपनी सेवाएँ अब Node.js नहीं चलातीं और उनकी कोई सीमा सेट करने को नहीं है: `npm start` इसके बजाय हर सेवा के लिए मेमोरी का एक हिस्सा अलग रखता है, उतना जितना उसके Node.js हीप के पास था। तब किसी व्यस्त पल में एक सेवा पूरे सर्वर की मेमोरी खत्म करने के बजाय अपनी ही सीमा में काम करती है। PostgreSQL के साझा बफ़र और अलग रखे गए हिस्सों के साथ, ये सीमाएँ मिलकर मेमोरी का लगभग चार-पाँचवाँ हिस्सा होती हैं, और `npm start` बताता है कि उसने क्या सेट किया।
 
 | सेटिंग | यह किसे सीमित करती है | मेमोरी में हिस्सा | कम से कम |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` का Node.js हीप, MB में | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, बाइट में | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` का Node.js हीप, MB में | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | पूरा `probe-1`: उसकी Node.js प्रोसेस और उसके सिंथेटिक रन के ब्राउज़र | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` का Node.js हीप, MB में | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` का Node.js हीप, MB में | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | पूरा `probe-1`: खुद प्रोब और उसके सिंथेटिक रन के ब्राउज़र | — | 2048 MB |
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` हर उस सर्वर पर 2048 MB होती है जहाँ इसे सेट किया जाता है: प्रोब और 1.5 GiB तक के एक सिंथेटिक रन के लिए जगह, इसलिए `probe-1` अपने सिंथेटिक रन एक-एक करके चलाता है, और शुरू होते समय उसका लॉग यही बताता है। यह उस चार-पाँचवें हिस्से में शामिल नहीं है, क्योंकि किसी रन का ब्राउज़र, आमतौर पर 600 से 900 MiB, अपनी मेमोरी केवल तब तक लेता है जब तक रन चलता है। जब तक `config.env` में `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` या `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` सेट है, `npm start` `probe-1` को कोई सीमा नहीं देता, और हर शुरुआत पर यह बताता है: रिलीज़ 18.3.0 या उससे पहले की `config.env` इन्हें `4` और `1610612736` पर सेट करती है, यानी एक साथ चार रन, हर एक 1.5 GiB तक, जो 2048 MB में नहीं समा सकते। सीमा सेट करवाने के लिए दोनों को ख़ाली कर दें।
 
@@ -1335,21 +1331,14 @@ MQTT_INGEST_ENABLED=false
 
 `npm start` यह भी `config.env` में `ONEUPTIME_MEMORY_SIZED_FOR` के रूप में लिखता है कि उसने सीमाएँ कितनी मेमोरी के लिए तय कीं। जब Docker की मेमोरी 5% से ज़्यादा बदलती है, जैसे सर्वर का आकार बदलने पर, तो यह हर उस सीमा का आकार फिर से तय करता है जिसमें अब भी उसका लिखा मान है। 16 GB या उससे अधिक पर, और स्केल ओवरले के बिना, यह उन्हें ख़ाली कर देता है, ताकि हर सेवा फिर से अपना डिफ़ॉल्ट ले। यह अपनी बदली हर सीमा छापता है। जो सीमा आपने बदली, वह वैसी ही रहती है जैसी आपने सेट की; जब वह उससे आधी से कम हो जो `npm start` उसे देता, तो `npm start` हर शुरुआत पर यह बताता है।
 
-अपनी सीमा से अधिक मेमोरी चाहने वाली Node.js सेवा अपने लॉग में `JavaScript heap out of memory` के साथ रुक जाती है और फिर से शुरू होती है। अगर वह बार-बार फिर से शुरू होती रहे, तो `npm run doctor` बताता है कि कौन-सी सेटिंग बढ़ानी है। ClickHouse ऐसी क्वेरी को मना कर देता है जो उसे उसकी सीमा से आगे ले जाए, और भरा हुआ Valkey लिखने से मना कर देता है, जिन्हें टेलीमेट्री भेजने वाले फिर से आज़माते हैं। `probe-2` `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` लेता है, जिसे `npm start` आप पर छोड़ता है।
+ClickHouse ऐसी क्वेरी को मना कर देता है जो उसे उसकी सीमा से आगे ले जाए, और भरा हुआ Valkey लिखने से मना कर देता है, जिन्हें टेलीमेट्री भेजने वाले फिर से आज़माते हैं। 18.8.0 से पहले की `config.env` में अब भी वे Node.js हीप हो सकते हैं जो `npm start` ने लिखे थे, जैसे `APP_NODE_MAX_HEAP_MB`: `npm start` हर उस हीप को खाली कर देता है जिसमें अब भी उसका लिखा मान है, क्योंकि अब उन्हें कुछ नहीं पढ़ता, और सर्वर उस मान का नाम लेता है जो आपने खुद सेट किया हो।
 
-स्केल ओवरले के साथ, `npm start` हर सर्वर पर सीमाएँ तय करता है, 16 GB या उससे अधिक वाले पर भी, और उनके साथ ओवरले की `worker`, `critical-worker` और `telemetry-writer` सेवाओं के हीप भी। उसका Valkey `VALKEY_MAX_MEMORY` के बजाय `SCALE_VALKEY_MAX_MEMORY` लेता है, जो ख़ाली होने पर 4 GB है, और PostgreSQL 1 GB साझा बफ़र। इसलिए बाकी सेवाएँ छोटे हिस्से लेती हैं, हर रेप्लिका के लिए एक हीप, और ClickHouse मेमोरी के 85% में से बचा हुआ हिस्सा लेता है। किसी हीप को 8096 MB से ज़्यादा नहीं मिलता, जो इमेज का अपना डिफ़ॉल्ट है।
+स्केल ओवरले के साथ, `npm start` हर सर्वर पर सीमाएँ तय करता है, 16 GB या उससे अधिक वाले पर भी, और ओवरले की `worker`, `critical-worker` और `telemetry-writer` सेवाओं की हर रेप्लिका के लिए एक हिस्सा अलग रखता है। उसका Valkey `VALKEY_MAX_MEMORY` के बजाय `SCALE_VALKEY_MAX_MEMORY` लेता है, जो ख़ाली होने पर 4 GB है, और PostgreSQL 1 GB साझा बफ़र। इसलिए सेवाओं के हिस्से छोटे होते हैं, और ClickHouse मेमोरी के 85% में से बचा हुआ हिस्सा लेता है। किसी सेवा के लिए 8096 MB से ज़्यादा अलग नहीं रखा जाता।
 
 | सेटिंग | यह किसे सीमित करती है | मेमोरी में हिस्सा | कम से कम |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` का Node.js हीप, MB में | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | हर `worker` का Node.js हीप, MB में | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | हर `critical-worker` का Node.js हीप, MB में | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | हर `telemetry-writer` का Node.js हीप, MB में | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, बाइट में | 85% में से बाकी | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` का Node.js हीप, MB में | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | पूरा `probe-1`: उसकी Node.js प्रोसेस और उसके सिंथेटिक रन के ब्राउज़र | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` का Node.js हीप, MB में | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | हर `global-runner` का Node.js हीप, MB में | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | पूरा `probe-1`: खुद प्रोब और उसके सिंथेटिक रन के ब्राउज़र | 1/8 | 2048 MB |
 
 16 GB के सर्वर पर, जब हर लेयर अपनी दो रेप्लिका पर हो, सीमाएँ मिलकर मेमोरी का 85% होती हैं। `probe-1` 16 GB के सर्वर पर एक समय में एक सिंथेटिक रन चलाता है, 32 GB पर एक साथ दो, और 64 GB पर चार। जब `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` या `TELEMETRY_WRITER_REPLICAS` ज़्यादा रेप्लिका चलाकर सीमाओं को मेमोरी के नौ-दसवें हिस्से से आगे ले जाता है, तो `npm start` बताता है कि कौन-सी सेटिंग घटानी है। 16 GB या उससे अधिक वाले सर्वर पर ओवरले हटा दें, तो `npm start` अपनी लिखी सीमाएँ ख़ाली कर देता है।
 
@@ -1403,7 +1392,7 @@ DATABASE_PORT=6432
 
 `worker` कंटेनर केवल क्यू वर्कर शुरू करते हैं (`APP_ROLE=worker`), और `telemetry-writer` कंटेनर केवल टेलीमेट्री एंडपॉइंट (`APP_ROLE=telemetry-writer`): इनमें से कोई भी API, UI या दस्तावेज़ नहीं परोसता, और न ही gRPC पर OTLP या MQTT के लिए सुनता है। किसी एक से API, UI और दस्तावेज़ भी शुरू करवाने के लिए `config.env` में `WORKER_APP_ROLE=all` या `TELEMETRY_WRITER_APP_ROLE=all` सेट करें। `critical-worker` कंटेनर केवल क्रिटिकल क्यू के वर्कर शुरू करते हैं (`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`), `config.env` का `WORKER_QUEUES` बाकियों को चाहे जो दे।
 
-ओवरले के साथ, `npm start` हर सेवा की मेमोरी सीमा सर्वर के हिसाब से तय करता है, `worker` और `telemetry-writer` के हीप भी, जैसा ऊपर मेमोरी सीमाओं वाला हिस्सा बताता है।
+ओवरले के साथ, `npm start` मेमोरी सीमाएँ सर्वर के हिसाब से तय करता है, और हर `worker`, `critical-worker` और `telemetry-writer` के लिए मेमोरी का एक हिस्सा अलग रखता है, जैसा ऊपर मेमोरी सीमाओं वाला हिस्सा बताता है।
 
 आप `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` और Valkey की मेमोरी के ज़रिये सीधे `config.env` में भी डेटास्टोर सीमाएँ ट्यून कर सकते हैं: इस ओवरले में वह `VALKEY_MAX_MEMORY` नहीं, बल्कि `SCALE_VALKEY_MAX_MEMORY` है (ख़ाली होने पर `4gb`)।
 
