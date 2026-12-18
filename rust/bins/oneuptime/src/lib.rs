@@ -7,6 +7,10 @@ mod ops;
 
 use axum::Router;
 use clap::{Parser, Subcommand};
+use hyper::body::Incoming;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
+use hyper_util::service::TowerToHyperService;
 use ou_app::datastore_wait::DatastoreWait;
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
@@ -23,6 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Mutex};
+use tower::ServiceExt as _;
 
 /// Maximum time the HTTP server waits for lingering connections (such as a
 /// client that opened a TCP socket and sent only half a request) to finish
@@ -565,6 +570,13 @@ pub async fn build_app_router(
     Ok(boot_router)
 }
 
+/// How long a client has to send a request's head, as Node's `headersTimeout` gave it: 76
+/// seconds, above the 60 seconds NGINX keeps an idle upstream connection open, so the server is
+/// never the side that closes a reused connection first. A connection that sends no complete
+/// request head in that time, idle between requests too, is closed. Only a request's head is
+/// timed, never a response, so a live stream or a WebSocket stays open as long as it runs.
+pub const HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(76);
+
 /// Serves `router` on `listener` until `shutdown_signal` fires, then waits at
 /// most `drain_timeout` for in-flight connections to finish before aborting
 /// lingering connections (such as a half-sent HTTP request that would
@@ -575,11 +587,28 @@ pub async fn serve_router_with_bounded_drain(
     shutdown_signal: ou_runtime::ShutdownSignal,
     drain_timeout: Duration,
 ) {
+    serve_router_with_timeouts(
+        listener,
+        router,
+        shutdown_signal,
+        drain_timeout,
+        HTTP_HEADER_READ_TIMEOUT,
+    )
+    .await;
+}
+
+/// [`serve_router_with_bounded_drain`], closing a connection that sends no complete request
+/// head within `header_read_timeout`.
+pub async fn serve_router_with_timeouts(
+    listener: TcpListener,
+    router: Router,
+    shutdown_signal: ou_runtime::ShutdownSignal,
+    drain_timeout: Duration,
+    header_read_timeout: Duration,
+) {
     let serve_shutdown = shutdown_signal.clone();
     let mut server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, router)
-            .with_graceful_shutdown(serve_shutdown.wait())
-            .await;
+        serve_http(listener, router, serve_shutdown, header_read_timeout).await;
     });
 
     tokio::select! {
@@ -598,6 +627,83 @@ pub async fn serve_router_with_bounded_drain(
             }
         }
     }
+}
+
+/// `axum::serve`, with a timer for each HTTP/1 connection so a request's head is read within
+/// `header_read_timeout`: accepts connections until `shutdown_signal` fires, then tells each
+/// to finish what it is doing and waits for them.
+async fn serve_http(
+    listener: TcpListener,
+    router: Router,
+    shutdown_signal: ou_runtime::ShutdownSignal,
+    header_read_timeout: Duration,
+) {
+    let (signal_tx, signal_rx) = watch::channel(());
+    tokio::spawn(async move {
+        shutdown_signal.wait().await;
+        drop(signal_rx);
+    });
+    let (close_tx, close_rx) = watch::channel(());
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    handle_accept_error(error).await;
+                    continue;
+                }
+            },
+            () = signal_tx.closed() => break,
+        };
+        let service = TowerToHyperService::new(
+            router
+                .clone()
+                .map_request(|request: http::Request<Incoming>| request.map(axum::body::Body::new)),
+        );
+        let signal_tx = signal_tx.clone();
+        let close_rx = close_rx.clone();
+        tokio::spawn(async move {
+            let mut builder = ConnectionBuilder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_read_timeout);
+            // The CONNECT protocol, for WebSockets over HTTP/2.
+            builder.http2().enable_connect_protocol();
+            let connection =
+                builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+            let mut connection = std::pin::pin!(connection);
+            let mut asked_to_finish = false;
+            loop {
+                tokio::select! {
+                    _ = connection.as_mut() => break,
+                    () = signal_tx.closed(), if !asked_to_finish => {
+                        asked_to_finish = true;
+                        connection.as_mut().graceful_shutdown();
+                    }
+                }
+            }
+            drop(close_rx);
+        });
+    }
+    drop(close_rx);
+    drop(listener);
+    close_tx.closed().await;
+}
+
+/// What `axum::serve` does when accepting fails: a client that went away is no error, and
+/// anything else (no file descriptors left) is told and waited out a second.
+async fn handle_accept_error(error: std::io::Error) {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    ) {
+        return;
+    }
+    tracing::error!(%error, "the HTTP server could not accept a connection");
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 /// Binds and serves the `oneuptime` HTTP server (and the native OTLP/gRPC
@@ -1919,6 +2025,81 @@ mod tests {
         );
 
         drop(half_sent);
+        Ok(())
+    }
+
+    /// A client that never finishes a request's head is cut off once the header read timeout
+    /// passes (Node's `headersTimeout`), while a response that streams for longer than that
+    /// stays open to its end, as a live stream does.
+    #[tokio::test]
+    async fn a_request_head_that_never_ends_is_cut_off_and_a_live_stream_is_not(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let router = Router::new()
+            .route("/status", get(|| async { (StatusCode::OK, "ok") }))
+            .route(
+                "/stream",
+                get(|| async {
+                    let ticks = futures::stream::unfold(0_u8, |tick| async move {
+                        if tick == 4 {
+                            return None;
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let line = axum::body::Bytes::from(format!("tick {tick}\n"));
+                        Some((Ok::<_, std::convert::Infallible>(line), tick + 1))
+                    });
+                    Body::from_stream(ticks)
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let shutdown = Arc::new(ShutdownController::new());
+        let gate = StartupGate::new("OneUptime", "running");
+        gate.open();
+        let signal = shutdown.subscribe();
+        let server = tokio::spawn(async move {
+            serve_router_with_timeouts(
+                listener,
+                router,
+                signal,
+                Duration::from_millis(250),
+                Duration::from_millis(300),
+            )
+            .await;
+        });
+
+        let mut half_sent = tokio::net::TcpStream::connect(addr).await?;
+        half_sent
+            .write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .await?;
+        half_sent.flush().await?;
+        let mut streamed = tokio::net::TcpStream::connect(addr).await?;
+        streamed
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .await?;
+        streamed.flush().await?;
+        let started = tokio::time::Instant::now();
+
+        // The head that never ends: the server closes the connection, and never answers it.
+        let mut cut_off = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), half_sent.read_to_end(&mut cut_off))
+            .await
+            .map_err(|_| "a request head that never ended kept its connection open")??;
+        let cut_off = String::from_utf8_lossy(&cut_off);
+        assert!(!cut_off.contains("200 OK"), "{cut_off}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        // The stream: every tick, a second after it began, three header timeouts later.
+        let mut ticks = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), streamed.read_to_end(&mut ticks))
+            .await
+            .map_err(|_| "the stream never ended")??;
+        let ticks = String::from_utf8_lossy(&ticks);
+        assert!(ticks.contains("200 OK"), "{ticks}");
+        assert!(ticks.contains("tick 0") && ticks.contains("tick 3"), "{ticks}");
+        assert!(started.elapsed() >= Duration::from_millis(900));
+
+        shutdown.trigger(&gate);
+        tokio::time::timeout(Duration::from_secs(2), server).await??;
         Ok(())
     }
 
