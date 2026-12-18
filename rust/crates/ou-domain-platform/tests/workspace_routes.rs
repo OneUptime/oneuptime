@@ -1087,6 +1087,17 @@ async fn asking_members_to_connect_shows_who_has_and_how_the_last_ask_went() -> 
     Ok(())
 }
 
+/// A Notification Logs row as a test reads it: its action, status, words, channel, user and
+/// incident.
+type LogRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+
 /// A rule of `project`, as the rule form writes it.
 async fn insert_rule(
     pool: &PgPool,
@@ -1329,14 +1340,7 @@ async fn a_test_of_a_rule_opens_its_channel_invites_the_tester_and_posts_where_i
         "{message}"
     );
 
-    let logs: Vec<(
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<Uuid>,
-        Option<Uuid>,
-    )> = sqlx::query_as(
+    let logs: Vec<LogRow> = sqlx::query_as(
         r#"SELECT "actionType", "status", "statusMessage", "channelId", "userId", "incidentId"
                FROM "WorkspaceNotificationLog" WHERE "projectId" = $1
                ORDER BY "createdAt", "actionType""#,
@@ -1344,14 +1348,7 @@ async fn a_test_of_a_rule_opens_its_channel_invites_the_tester_and_posts_where_i
     .bind(project)
     .fetch_all(&pool)
     .await?;
-    let without_order = |mut rows: Vec<(
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<Uuid>,
-        Option<Uuid>,
-    )>| {
+    let without_order = |mut rows: Vec<LogRow>| {
         rows.sort();
         rows
     };
