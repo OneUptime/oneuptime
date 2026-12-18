@@ -1,8 +1,9 @@
 //! The Dashboard's workspace routes this server serves, on PostgreSQL: the
 //! links behind a record's "Open in ..." buttons, the project's number
-//! prefixes for the rule form, who is in a record's channels when it has
-//! none, how far asking the members to connect their accounts got, "Send
-//! Test Now" of a workspace summary and "Test Rule" of a notification rule.
+//! prefixes for the rule form, who is in a record's channels and adding
+//! people to them (against fake Slack, Mattermost and Matrix servers), how
+//! far asking the members to connect their accounts got, "Send Test Now" of
+//! a workspace summary and "Test Rule" of a notification rule.
 
 mod common;
 
@@ -20,8 +21,7 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::workspace_routes::{
-    CHANNEL_MEMBERS_ADD_NOT_SERVED, CHANNEL_MEMBERS_NOT_SERVED, RECORD_NOT_FOUND,
-    RULE_NUMBER_PREFIXES_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
+    RECORD_NOT_FOUND, RULE_NUMBER_PREFIXES_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
@@ -373,7 +373,8 @@ async fn a_records_channels_are_linked_on_the_workspace_each_was_made_in() -> Te
 }
 
 #[tokio::test]
-async fn who_is_in_a_records_channels_is_answered_only_for_a_record_with_none() -> TestResult {
+async fn the_channel_members_routes_check_the_caller_the_path_and_the_body_as_node_does(
+) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let router = common::router(pg_state(&pool));
     let project = Uuid::new_v4();
@@ -408,7 +409,8 @@ async fn who_is_in_a_records_channels_is_answered_only_for_a_record_with_none() 
     );
     assert_eq!(response.header("cache-control"), Some(NO_CACHE));
 
-    // A record with a channel: who is in it is not read here yet.
+    // A record with a channel of a workspace the project is not connected to:
+    // said so, and nothing is asked of the workspace.
     let busy = insert_incident(
         &pool,
         project,
@@ -425,7 +427,19 @@ async fn who_is_in_a_records_channels_is_answered_only_for_a_record_with_none() 
     .await?;
     assert_eq!(
         answer(&response)?,
-        thrown(StatusCode::BAD_REQUEST, CHANNEL_MEMBERS_NOT_SERVED)
+        (
+            StatusCode::OK,
+            json!({ "canAddPeople": true, "channels": [{
+                "channelId": "C0456DEF",
+                "workspaceType": "Slack",
+                "name": "inc-42",
+                "isPrivate": null,
+                "state": "not-connected",
+                "people": [],
+                "peopleCount": 0,
+                "viewer": "not-found"
+            }] })
+        )
     );
 
     // A record the caller cannot see is not found; no one signs in first.
@@ -451,8 +465,9 @@ async fn who_is_in_a_records_channels_is_answered_only_for_a_record_with_none() 
     .await?;
     assert_eq!(response.status, StatusCode::UNAUTHORIZED);
 
-    // Adding people: Node's checks of the caller, the path and the body,
-    // in Node's order, then a refusal - nothing is added.
+    // Adding people: Node's checks of the caller, the path and the body, in
+    // Node's order; then the channel, which can take nobody: Slack is not
+    // connected.
     let add = format!("/api/workspace-channel-members/incident/{busy}/add");
     let asked = |body: Value| {
         let router = router.clone();
@@ -485,7 +500,10 @@ async fn who_is_in_a_records_channels_is_answered_only_for_a_record_with_none() 
     );
     assert_eq!(
         asked(json!({ "channelId": "C0456DEF", "userIds": [Uuid::new_v4().to_string()] })).await?,
-        thrown(StatusCode::BAD_REQUEST, CHANNEL_MEMBERS_ADD_NOT_SERVED)
+        (
+            StatusCode::OK,
+            json!({ "channelState": "not-connected", "results": [] })
+        )
     );
     let elsewhere = format!(
         "/api/workspace-channel-members/incident/{}/add",
@@ -1499,5 +1517,1256 @@ async fn a_test_of_a_rule_opens_its_channel_invites_the_tester_and_posts_where_i
     assert!(posted(&calls.lock())
         .iter()
         .all(|channel| channel == "C_OLD"));
+    Ok(())
+}
+
+// ============================================================================
+// Who is in a record's channels, and adding people to them
+// ============================================================================
+
+/// A request a fake workspace got: its method or path, and what it sent - a
+/// form or JSON, read as JSON.
+type Seen = Arc<parking_lot::Mutex<Vec<(String, Value)>>>;
+
+/// What a request sent: JSON, else a form, as a JSON object of its fields.
+fn sent_body(body: &Bytes) -> Value {
+    serde_json::from_slice(body).unwrap_or_else(|_| {
+        Value::Object(
+            url::form_urlencoded::parse(body)
+                .map(|(key, value)| (key.into_owned(), json!(value.into_owned())))
+                .collect(),
+        )
+    })
+}
+
+/// A Slack channel as the fake Slack keeps it.
+#[derive(Clone)]
+struct FakeSlackChannel {
+    name: &'static str,
+    is_private: bool,
+    is_archived: bool,
+    /// Whether the app is in it: a public channel it is not in is joined before an invitation.
+    app_in: bool,
+    members: Vec<String>,
+}
+
+/// A fake Slack Web API: channels, people and the answers Slack gives.
+#[derive(Default)]
+struct FakeSlack {
+    channels: std::collections::HashMap<String, FakeSlackChannel>,
+    /// Slack's own user objects, by id.
+    users: std::collections::HashMap<String, Value>,
+    /// Who has an email address.
+    emails: std::collections::HashMap<String, String>,
+}
+
+fn slack_refused(code: &str) -> Value {
+    json!({ "ok": false, "error": code })
+}
+
+impl FakeSlack {
+    fn answer(&mut self, method: &str, sent: &Value) -> Value {
+        let field = |key: &str| sent[key].as_str().unwrap_or_default().to_string();
+        let channel_id = field("channel");
+        match method {
+            "conversations.info" => match self.channels.get(&channel_id) {
+                Some(channel) => json!({ "ok": true, "channel": {
+                    "id": channel_id, "name": channel.name, "is_private": channel.is_private,
+                    "is_archived": channel.is_archived, "is_member": channel.app_in
+                } }),
+                None => slack_refused("channel_not_found"),
+            },
+            "conversations.members" => match self.channels.get(&channel_id) {
+                Some(channel) => {
+                    // Two to a page, so a channel is read page by page.
+                    let from: usize = field("cursor").parse().unwrap_or(0);
+                    let page: Vec<&String> = channel.members.iter().skip(from).take(2).collect();
+                    let next = if from + 2 < channel.members.len() {
+                        (from + 2).to_string()
+                    } else {
+                        String::new()
+                    };
+                    json!({ "ok": true, "members": page, "response_metadata": { "next_cursor": next } })
+                }
+                None => slack_refused("channel_not_found"),
+            },
+            "users.info" => match self.users.get(&field("user")) {
+                Some(user) => json!({ "ok": true, "user": user }),
+                None => slack_refused("user_not_found"),
+            },
+            "users.lookupByEmail" => match self
+                .emails
+                .get(&field("email"))
+                .and_then(|id| self.users.get(id))
+            {
+                Some(user) => json!({ "ok": true, "user": user }),
+                None => slack_refused("users_not_found"),
+            },
+            "conversations.join" => match self.channels.get_mut(&channel_id) {
+                Some(channel) if !channel.is_private => {
+                    channel.app_in = true;
+                    json!({ "ok": true })
+                }
+                Some(_) => slack_refused("method_not_supported_for_channel_type"),
+                None => slack_refused("channel_not_found"),
+            },
+            "conversations.invite" => {
+                let user = field("users");
+                let is_guest = self
+                    .users
+                    .get(&user)
+                    .is_some_and(|user| user["is_restricted"] == json!(true));
+                match self.channels.get_mut(&channel_id) {
+                    None => slack_refused("channel_not_found"),
+                    Some(channel) if channel.is_archived => slack_refused("is_archived"),
+                    Some(channel) if !channel.app_in => slack_refused("not_in_channel"),
+                    Some(channel) if channel.members.contains(&user) => {
+                        slack_refused("already_in_channel")
+                    }
+                    Some(_) if is_guest => slack_refused("user_is_restricted"),
+                    Some(channel) => {
+                        channel.members.push(user);
+                        json!({ "ok": true })
+                    }
+                }
+            }
+            _ => slack_refused("unknown_method"),
+        }
+    }
+}
+
+/// A Slack user object.
+fn slack_user(id: &str, name: &str, email: &str, flags: &[&str]) -> Value {
+    let mut user = json!({ "id": id, "name": name.to_lowercase(), "profile": { "real_name": name, "email": email } });
+    for flag in flags {
+        user[*flag] = json!(true);
+    }
+    user
+}
+
+/// A person of `project`: a member of `team` when `team` names one (an invitation they accepted,
+/// unless `accepted` is false), with the name and address given.
+async fn insert_person(
+    pool: &PgPool,
+    project: Uuid,
+    team: Option<Uuid>,
+    accepted: bool,
+    name: &str,
+    email: &str,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified",
+               "createdAt", "updatedAt") VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(email)
+    .bind(name)
+    .bind(format!("u-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    if let Some(team) = team {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation", "inviteeName", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(id)
+        .bind(accepted)
+        .bind((!accepted).then_some("Invited Ivy"))
+        .execute(pool)
+        .await?;
+    }
+    Ok(id)
+}
+
+/// A team of `project`.
+async fn insert_team(pool: &PgPool, project: Uuid, name: &str) -> TestResult<Uuid> {
+    let team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt",
+               "updatedAt") VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(name)
+    .bind(format!("t-{}", team.simple()))
+    .execute(pool)
+    .await?;
+    Ok(team)
+}
+
+/// The account `user` connected in a workspace, in `project`.
+async fn connect_account(
+    pool: &PgPool,
+    project: Uuid,
+    user: Uuid,
+    workspace_type: &str,
+    account: &str,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+               "authToken", "workspaceUserId", "workspaceType", "miscData", "createdAt",
+               "updatedAt") VALUES ($1, 1, $2, $3, 'token', $4, $5, '{}', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(user)
+    .bind(account)
+    .bind(workspace_type)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The project's connection to a workspace, its token encrypted as Node keeps it.
+async fn connect_project(
+    service: &PgService,
+    project: Uuid,
+    workspace_type: &str,
+    workspace_project_id: &str,
+    token: &str,
+    misc_data: Value,
+) -> TestResult {
+    let mut connection = Map::new();
+    connection.insert("projectId".into(), json!(project.to_string()));
+    connection.insert("workspaceType".into(), json!(workspace_type));
+    connection.insert("workspaceProjectId".into(), json!(workspace_project_id));
+    connection.insert("authToken".into(), json!(token));
+    connection.insert("miscData".into(), misc_data);
+    service
+        .create(
+            find_table("WorkspaceProjectAuthToken").ok_or("the schema has the table")?,
+            connection,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Serves `fake` on a port of this machine; its address.
+async fn serve(fake: Router) -> TestResult<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, fake).await;
+    });
+    Ok(address)
+}
+
+/// The platform over `pool`, its bots posting through `slack` and to servers on this machine.
+fn members_state(pool: &PgPool, service: &Arc<PgService>, slack: &str) -> Arc<PlatformDomainState> {
+    Arc::new(
+        PlatformDomainState::with_components(
+            PlatformConfig::default(),
+            Arc::new(PgPlatformStore::new(
+                pool.clone(),
+                &PlatformConfig::default(),
+            )),
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+        )
+        .with_hooked_service(Arc::clone(service))
+        .with_workspace_bot_posts(
+            WorkspaceBotPosts::new(pool.clone(), Arc::clone(service))
+                .with_slack_client(SlackClient::new(format!("{slack}/api"), false))
+                .with_ssrf_policy(ou_http_kit::SsrfPolicy {
+                    allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+                        .into_iter()
+                        .collect(),
+                    ..ou_http_kit::SsrfPolicy::default()
+                }),
+        ),
+    )
+}
+
+/// The `ChannelMemberAdded` entries of an incident's feed: what each says, and who it is by.
+async fn channel_feed(pool: &PgPool, incident: Uuid) -> TestResult<Vec<(String, Option<Uuid>)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "userId" FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'ChannelMemberAdded'
+           ORDER BY "createdAt""#,
+    )
+    .bind(incident)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The invitations an incident's Notification Logs hold: whom, into which channel, and what they say.
+async fn invitations(
+    pool: &PgPool,
+    incident: Uuid,
+) -> TestResult<Vec<(Option<Uuid>, String, String, String)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "userId", "channelId", "status", "message" FROM "WorkspaceNotificationLog"
+           WHERE "incidentId" = $1 AND "actionType" = 'InviteUser' ORDER BY "createdAt""#,
+    )
+    .bind(incident)
+    .fetch_all(pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn a_records_slack_channel_lists_its_people_and_takes_the_people_a_member_adds() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let team = insert_team(&pool, project, "Responders").await?;
+    let ada = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Ada Lovelace",
+        "ada@acme.test",
+    )
+    .await?;
+    let bob = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Bob Jones",
+        "bob@acme.test",
+    )
+    .await?;
+    let carol = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Carol Lee",
+        "carol@acme.test",
+    )
+    .await?;
+    let gwen = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Gwen Guest",
+        "gwen@acme.test",
+    )
+    .await?;
+    let ivy = insert_person(
+        &pool,
+        project,
+        Some(team),
+        false,
+        "Ivy Own Name",
+        "ivy@acme.test",
+    )
+    .await?;
+    let oscar = insert_person(
+        &pool,
+        project,
+        None,
+        true,
+        "Oscar Outside",
+        "oscar@acme.test",
+    )
+    .await?;
+    connect_account(&pool, project, ada, "Slack", "U0ADA").await?;
+
+    let slack = Arc::new(parking_lot::Mutex::new(FakeSlack::default()));
+    {
+        let mut fake = slack.lock();
+        for (id, name, is_private, is_archived, app_in, members) in [
+            (
+                "C0INC42",
+                "inc-42",
+                true,
+                false,
+                true,
+                vec![
+                    "U0BOT",
+                    "U0ADA",
+                    "U0BOB",
+                    "U0STRANGER",
+                    "U0APP",
+                    "U0GONE",
+                    "USLACKBOT",
+                ],
+            ),
+            ("C0PUB", "inc-42-public", false, false, false, vec!["U0BOB"]),
+            ("C0OLD", "inc-41", false, true, true, vec!["U0BOB"]),
+        ] {
+            fake.channels.insert(
+                id.to_string(),
+                FakeSlackChannel {
+                    name,
+                    is_private,
+                    is_archived,
+                    app_in,
+                    members: members.into_iter().map(str::to_string).collect(),
+                },
+            );
+        }
+        for user in [
+            slack_user("U0BOB", "Bobby Slack", "BOB@acme.test", &[]),
+            slack_user("U0STRANGER", "Slack Stranger", "stranger@else.test", &[]),
+            slack_user("U0APP", "Some App", "", &["is_bot"]),
+            slack_user("U0GONE", "Gone Person", "gone@acme.test", &["deleted"]),
+            slack_user("U0CAROL", "Carol Slack", "carol@acme.test", &[]),
+            slack_user("U0GWEN", "Gwen Slack", "gwen@acme.test", &["is_restricted"]),
+        ] {
+            let id = user["id"].as_str().unwrap_or_default().to_string();
+            let email = user["profile"]["email"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase();
+            if !email.is_empty() {
+                fake.emails.insert(email, id.clone());
+            }
+            fake.users.insert(id, user);
+        }
+    }
+    let seen: Seen = Arc::default();
+    let (state_of_fake, calls) = (Arc::clone(&slack), Arc::clone(&seen));
+    let address = serve(Router::new().route(
+        "/api/{method}",
+        any(move |Path(method): Path<String>, body: Bytes| {
+            let (fake, calls) = (Arc::clone(&state_of_fake), Arc::clone(&calls));
+            async move {
+                let sent = sent_body(&body);
+                calls.lock().push((method.clone(), sent.clone()));
+                let answer = fake.lock().answer(&method, &sent);
+                Json(answer)
+            }
+        }),
+    ))
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    connect_project(
+        &service,
+        project,
+        "Slack",
+        "T0ACME",
+        "xoxb-1",
+        json!({ "teamId": "T0ACME", "botUserId": "U0BOT" }),
+    )
+    .await?;
+    let router = common::router(members_state(&pool, &service, &address));
+    let incident = insert_incident(
+        &pool,
+        project,
+        Some(json!([
+            { "workspaceType": "Slack", "id": "C0INC42", "name": "inc-42" },
+            { "workspaceType": "Slack", "id": "C0PUB", "name": "inc-42-public" },
+            { "workspaceType": "Slack", "id": "C0OLD", "name": "inc-41" },
+            { "workspaceType": "MicrosoftTeams", "id": "19:abc@thread.tacv2", "name": "inc-42", "teamId": "11111111-2222-3333-4444-555555555555" }
+        ])),
+    )
+    .await?;
+    let owner = user_headers(leak(ada.to_string()), leak(project.to_string()));
+    let read = |headers: Vec<(&'static str, &'static str)>| {
+        let router = router.clone();
+        async move {
+            answer(
+                &send(
+                    &router,
+                    Method::GET,
+                    &format!("/api/workspace-channel-members/incident/{incident}"),
+                    &headers,
+                    None,
+                )
+                .await?,
+            )
+        }
+    };
+    let add = |body: Value| {
+        let (router, owner) = (router.clone(), owner.clone());
+        async move {
+            answer(
+                &send_json(
+                    &router,
+                    Method::POST,
+                    &format!("/api/workspace-channel-members/incident/{incident}/add"),
+                    &owner,
+                    &body,
+                )
+                .await?,
+            )
+        }
+    };
+    let methods = |seen: &Seen| -> Vec<String> {
+        seen.lock()
+            .iter()
+            .map(|(method, _)| method.clone())
+            .collect()
+    };
+
+    // Who is in each channel: OneUptime's name for a connected account and for one with a member's
+    // address, Slack's for anybody else, the viewer first; apps, bots and deactivated accounts are
+    // nobody. The Teams channel is managed in Teams, and Teams is not connected.
+    let (status, body) = read(owner.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["canAddPeople"], json!(true));
+    let channels = body["channels"].as_array().cloned().unwrap_or_default();
+    assert_eq!(channels.len(), 4, "{body}");
+    assert_eq!(
+        channels[0],
+        json!({
+            "channelId": "C0INC42",
+            "workspaceType": "Slack",
+            "name": "inc-42",
+            "url": "https://slack.com/app_redirect?channel=C0INC42&team=T0ACME",
+            "isPrivate": true,
+            "state": "members",
+            "people": [
+                { "key": "U0ADA", "name": "Ada Lovelace", "userId": ada.to_string(), "isViewer": true },
+                { "key": "U0BOB", "name": "Bob Jones", "userId": bob.to_string() },
+                { "key": "U0STRANGER", "name": "Slack Stranger" }
+            ],
+            "peopleCount": 3,
+            "viewer": "in"
+        })
+    );
+    assert_eq!(channels[1]["state"], json!("members"));
+    assert_eq!(channels[1]["isPrivate"], json!(false));
+    assert_eq!(channels[1]["viewer"], json!("not-in"));
+    assert_eq!(channels[2]["state"], json!("archived"));
+    assert_eq!(
+        channels[3],
+        json!({
+            "channelId": "19:abc@thread.tacv2",
+            "workspaceType": "MicrosoftTeams",
+            "name": "inc-42",
+            "url": "https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/inc-42?groupId=11111111-2222-3333-4444-555555555555",
+            "isPrivate": null,
+            "state": "not-connected",
+            "people": [],
+            "peopleCount": 0,
+            "viewer": "not-found"
+        })
+    );
+    let asked_names: Vec<String> = seen
+        .lock()
+        .iter()
+        .filter(|(method, _)| method == "users.info")
+        .map(|(_, sent)| sent["user"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        !asked_names.contains(&"U0ADA".to_string()),
+        "a connected account is not asked about: {asked_names:?}"
+    );
+    assert!(
+        asked_names.contains(&"U0STRANGER".to_string()),
+        "{asked_names:?}"
+    );
+    assert!(
+        !asked_names.contains(&"U0BOT".to_string())
+            && !asked_names.contains(&"USLACKBOT".to_string())
+    );
+
+    // The names come from the cache on the next read: no users.info at all.
+    seen.lock().clear();
+    let (_, again) = read(owner.clone()).await?;
+    assert_eq!(again["channels"][0], channels[0]);
+    assert!(
+        !methods(&seen).contains(&"users.info".to_string()),
+        "{:?}",
+        methods(&seen)
+    );
+
+    // Somebody who may only read incidents may not add people, and is told so.
+    let reader = Uuid::new_v4();
+    let reader_headers = member_headers(
+        leak(reader.to_string()),
+        leak(project.to_string()),
+        "ReadIncident",
+    );
+    let (status, body) = read(reader_headers.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["canAddPeople"], json!(false));
+    assert_eq!(body["channels"][0]["viewer"], json!("not-found"));
+    let response = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/workspace-channel-members/incident/{incident}/add"),
+        &reader_headers,
+        &json!({ "channelId": "C0INC42", "userIds": [reader.to_string()] }),
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You do not have permission to add people to this incident's channel: it needs permission to edit the incident."
+        )
+    );
+
+    // Adding: each person on their own. Carol is found by her address and invited, Bob is in it
+    // already, Oscar is no member and is not even looked up, Gwen is a guest Slack will not let
+    // in, and Ivy is only invited to the project, named as the project named her.
+    seen.lock().clear();
+    let (status, body) = add(json!({
+        "channelId": "C0INC42",
+        "userIds": [carol.to_string(), bob.to_string(), oscar.to_string(), gwen.to_string(), ivy.to_string()]
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "results": [
+            { "userId": carol.to_string(), "name": "Carol Lee", "outcome": "added" },
+            { "userId": bob.to_string(), "name": "Bob Jones", "outcome": "already-in" },
+            { "userId": oscar.to_string(), "name": "Oscar Outside", "outcome": "not-project-member" },
+            { "userId": gwen.to_string(), "name": "Gwen Guest", "outcome": "guest" },
+            { "userId": ivy.to_string(), "name": "Invited Ivy", "outcome": "not-project-member" }
+        ] })
+    );
+    let lookups: Vec<Value> = seen
+        .lock()
+        .iter()
+        .filter(|(method, _)| method == "users.lookupByEmail")
+        .map(|(_, sent)| sent["email"].clone())
+        .collect();
+    assert_eq!(
+        lookups,
+        vec![
+            json!("carol@acme.test"),
+            json!("bob@acme.test"),
+            json!("gwen@acme.test")
+        ]
+    );
+    let invites: Vec<Value> = seen
+        .lock()
+        .iter()
+        .filter(|(method, _)| method == "conversations.invite")
+        .map(|(_, sent)| sent["users"].clone())
+        .collect();
+    assert_eq!(invites, vec![json!("U0CAROL"), json!("U0GWEN")]);
+    // One feed entry, by Ada, for the one person added; the invitation on Notification Logs.
+    let feed = channel_feed(&pool, incident).await?;
+    assert_eq!(feed.len(), 1, "{feed:?}");
+    assert_eq!(feed[0].1, Some(ada));
+    assert!(
+        feed[0].0.starts_with("👥 Added **[Carol Lee]("),
+        "{}",
+        feed[0].0
+    );
+    assert!(
+        feed[0].0.contains(&format!("/{project}/users/{carol})**")),
+        "{}",
+        feed[0].0
+    );
+    assert!(
+        feed[0].0.ends_with(" to the Slack channel [#inc-42](https://slack.com/app_redirect?channel=C0INC42&team=T0ACME)."),
+        "{}",
+        feed[0].0
+    );
+    assert_eq!(
+        invitations(&pool, incident).await?,
+        vec![(
+            Some(carol),
+            "C0INC42".to_string(),
+            "Success".to_string(),
+            "User was invited to channel \"inc-42\"".to_string()
+        )]
+    );
+
+    // A public channel the app was taken out of: it joins first, once, then invites. Ada joins it
+    // herself, and the whole team is added beside her, each once.
+    seen.lock().clear();
+    let (status, body) = add(json!({ "channelId": "C0PUB", "userIds": [ada.to_string()], "teamIds": [team.to_string()] })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let outcomes: Vec<(String, String)> = body["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|result| {
+            (
+                result["userId"].as_str().unwrap_or_default().to_string(),
+                result["outcome"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        outcomes[0],
+        (ada.to_string(), "added".to_string()),
+        "{body}"
+    );
+    assert!(
+        outcomes.contains(&(bob.to_string(), "already-in".to_string())),
+        "{body}"
+    );
+    assert!(
+        outcomes.contains(&(carol.to_string(), "added".to_string())),
+        "{body}"
+    );
+    assert!(
+        outcomes.contains(&(gwen.to_string(), "guest".to_string())),
+        "{body}"
+    );
+    // Ivy has not accepted: the team's people who accepted are added, not her.
+    assert!(
+        !outcomes.iter().any(|(user, _)| *user == ivy.to_string()),
+        "{body}"
+    );
+    assert_eq!(outcomes.len(), 4, "{body}");
+    assert_eq!(
+        methods(&seen)
+            .iter()
+            .filter(|method| *method == "conversations.join")
+            .count(),
+        1
+    );
+    let feed = channel_feed(&pool, incident).await?;
+    assert_eq!(feed.len(), 2, "{feed:?}");
+    assert!(
+        feed[1].0.starts_with("👥 Joined the Slack channel [#inc-42-public](https://slack.com/app_redirect?channel=C0PUB&team=T0ACME) and added **[Carol Lee]("),
+        "{}",
+        feed[1].0
+    );
+
+    // A channel that can take nobody is said so, and nobody is invited.
+    seen.lock().clear();
+    assert_eq!(
+        add(json!({ "channelId": "C0OLD", "userIds": [carol.to_string()] })).await?,
+        (
+            StatusCode::OK,
+            json!({ "channelState": "archived", "results": [] })
+        )
+    );
+    assert!(!methods(&seen).contains(&"conversations.invite".to_string()));
+    // Only into the record's own channels; never into a Microsoft Teams one.
+    assert_eq!(
+        add(json!({ "channelId": "C0ELSEWHERE", "userIds": [carol.to_string()] })).await?,
+        thrown(
+            StatusCode::NOT_FOUND,
+            "This channel is not one of this incident's channels."
+        )
+    );
+    assert_eq!(
+        add(json!({ "channelId": "19:abc@thread.tacv2", "userIds": [carol.to_string()] })).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "People are added to a Microsoft Teams channel in Microsoft Teams: its team, or for a private channel its owners, decide who can open it."
+        )
+    );
+    // A team of another project adds nobody, and is said to have nobody in it.
+    let other_project = Uuid::new_v4();
+    ensure_project(&pool, other_project).await?;
+    let their_team = insert_team(&pool, other_project, "Theirs").await?;
+    insert_person(
+        &pool,
+        other_project,
+        Some(their_team),
+        true,
+        "Theo",
+        "theo@else.test",
+    )
+    .await?;
+    assert_eq!(
+        add(json!({ "channelId": "C0INC42", "teamIds": [their_team.to_string()] })).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "The team you picked has nobody in it yet."
+        )
+    );
+    Ok(())
+}
+
+/// A Mattermost id: 26 lowercase letters and digits.
+fn mattermost_id(seed: char) -> String {
+    std::iter::repeat_n(seed, 26).collect()
+}
+
+/// A fake Mattermost server and Matrix homeserver in one: what the channel card asks of each.
+#[derive(Default)]
+struct FakeServers {
+    /// Mattermost's channels: id to (name, type, archived, members).
+    channels: std::collections::HashMap<String, (String, String, bool, Vec<String>)>,
+    /// Mattermost's accounts, by id.
+    accounts: std::collections::HashMap<String, Value>,
+    /// The accounts of the channel's team.
+    in_team: Vec<String>,
+    /// Matrix rooms: id to joined members (user id, display name).
+    rooms: std::collections::HashMap<String, Vec<(String, String)>>,
+}
+
+impl FakeServers {
+    fn answer(
+        &mut self,
+        method: &Method,
+        path: &str,
+        query: &str,
+        sent: &Value,
+    ) -> (StatusCode, Value) {
+        let refused = |status: StatusCode, id: &str| {
+            (
+                status,
+                json!({ "id": id, "message": "refused", "status_code": status.as_u16() }),
+            )
+        };
+        let bot = mattermost_id('b');
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (method.as_str(), segments.as_slice()) {
+            ("GET", ["api", "v4", "channels", id]) => match self.channels.get(*id) {
+                Some((name, kind, archived, _)) => (
+                    StatusCode::OK,
+                    json!({
+                        "id": id, "name": name, "type": kind, "team_id": mattermost_id('t'),
+                        "delete_at": if *archived { 1 } else { 0 }
+                    }),
+                ),
+                None => refused(StatusCode::NOT_FOUND, "app.channel.get.existing.app_error"),
+            },
+            ("GET", ["api", "v4", "users"]) => {
+                let channel = query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("in_channel="))
+                    .unwrap_or_default();
+                match self.channels.get(channel) {
+                    Some((_, _, _, members)) if members.contains(&bot) => (
+                        StatusCode::OK,
+                        Value::Array(
+                            members
+                                .iter()
+                                .filter_map(|id| self.accounts.get(id).cloned())
+                                .collect(),
+                        ),
+                    ),
+                    Some(_) => refused(StatusCode::FORBIDDEN, "api.context.permissions.app_error"),
+                    None => refused(StatusCode::NOT_FOUND, "app.channel.get.existing.app_error"),
+                }
+            }
+            ("GET", ["api", "v4", "users", "email", email]) => match self
+                .accounts
+                .values()
+                .find(|account| account["email"].as_str() == Some(*email))
+            {
+                Some(account) => (StatusCode::OK, account.clone()),
+                None => refused(StatusCode::NOT_FOUND, "app.user.missing_account.const"),
+            },
+            ("POST", ["api", "v4", "channels", id, "members"]) => {
+                let user = sent["user_id"].as_str().unwrap_or_default().to_string();
+                if !self.in_team.contains(&user) {
+                    return refused(
+                        StatusCode::NOT_FOUND,
+                        "app.team.get_member.missing.app_error",
+                    );
+                }
+                match self.channels.get_mut(*id) {
+                    Some((_, _, _, members)) => {
+                        if !members.contains(&user) {
+                            members.push(user);
+                        }
+                        (
+                            StatusCode::CREATED,
+                            json!({ "channel_id": id, "user_id": sent["user_id"] }),
+                        )
+                    }
+                    None => refused(StatusCode::NOT_FOUND, "app.channel.get.existing.app_error"),
+                }
+            }
+            ("GET", ["_matrix", "client", "v3", "rooms", room, "joined_members"]) => {
+                match self.rooms.get(*room) {
+                    Some(members) => (
+                        StatusCode::OK,
+                        json!({ "joined": members.iter().map(|(id, name)| (id.clone(), json!({ "display_name": name }))).collect::<Map<String, Value>>() }),
+                    ),
+                    None => (
+                        StatusCode::FORBIDDEN,
+                        json!({ "errcode": "M_FORBIDDEN", "error": "not in the room" }),
+                    ),
+                }
+            }
+            ("GET", ["_matrix", "client", "v3", "rooms", _, "state", "m.room.name"]) => {
+                (StatusCode::OK, json!({ "name": "Incident 42 room" }))
+            }
+            ("POST", ["_matrix", "client", "v3", "rooms", room, "invite"]) => {
+                match self.rooms.get_mut(*room) {
+                    Some(members) => {
+                        members.push((
+                            sent["user_id"].as_str().unwrap_or_default().to_string(),
+                            String::new(),
+                        ));
+                        (StatusCode::OK, json!({}))
+                    }
+                    None => (
+                        StatusCode::FORBIDDEN,
+                        json!({ "errcode": "M_FORBIDDEN", "error": "not in the room" }),
+                    ),
+                }
+            }
+            _ => (
+                StatusCode::NOT_FOUND,
+                json!({ "id": "api.no_route", "message": path }),
+            ),
+        }
+    }
+}
+
+/// A Mattermost account.
+fn mattermost_account(
+    id: &str,
+    username: &str,
+    first: &str,
+    last: &str,
+    email: &str,
+    flags: &[(&str, Value)],
+) -> Value {
+    let mut account = json!({ "id": id, "username": username, "first_name": first, "last_name": last, "email": email, "delete_at": 0 });
+    for (key, value) in flags {
+        account[*key] = value.clone();
+    }
+    account
+}
+
+#[tokio::test]
+async fn a_records_mattermost_and_matrix_channels_list_their_people_and_take_the_people_added(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let team = insert_team(&pool, project, "Responders").await?;
+    let ada = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Ada Lovelace",
+        "ada@acme.test",
+    )
+    .await?;
+    let bob = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Bob Jones",
+        "bob@acme.test",
+    )
+    .await?;
+    let carol = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Carol Lee",
+        "carol@acme.test",
+    )
+    .await?;
+    let dan = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Dan Brown",
+        "dan@acme.test",
+    )
+    .await?;
+    let (bot, ada_mm, bob_mm, carol_mm, dan_mm, ghost_mm, app_mm) = (
+        mattermost_id('b'),
+        mattermost_id('a'),
+        mattermost_id('c'),
+        mattermost_id('d'),
+        mattermost_id('e'),
+        mattermost_id('g'),
+        mattermost_id('p'),
+    );
+    connect_account(&pool, project, ada, "Mattermost", &ada_mm).await?;
+    connect_account(&pool, project, ada, "Matrix", "@ada:example.org").await?;
+    connect_account(&pool, project, carol, "Matrix", "@carol:example.org").await?;
+
+    let servers = Arc::new(parking_lot::Mutex::new(FakeServers::default()));
+    let (private_channel, public_channel) = (mattermost_id('x'), mattermost_id('y'));
+    {
+        let mut fake = servers.lock();
+        fake.channels.insert(
+            private_channel.clone(),
+            (
+                "inc-42".to_string(),
+                "P".to_string(),
+                false,
+                vec![
+                    bot.clone(),
+                    ada_mm.clone(),
+                    bob_mm.clone(),
+                    ghost_mm.clone(),
+                    app_mm.clone(),
+                ],
+            ),
+        );
+        fake.channels.insert(
+            public_channel.clone(),
+            (
+                "inc-42-ops".to_string(),
+                "O".to_string(),
+                false,
+                vec![bob_mm.clone()],
+            ),
+        );
+        for account in [
+            mattermost_account(&bot, "oneuptime", "", "", "", &[("is_bot", json!(true))]),
+            mattermost_account(&ada_mm, "ada", "Ada", "L", "", &[]),
+            mattermost_account(
+                &bob_mm,
+                "bob",
+                "",
+                "",
+                "bob@acme.test",
+                &[("nickname", json!("Bobby"))],
+            ),
+            mattermost_account(&carol_mm, "carol", "Carol", "Lee", "carol@acme.test", &[]),
+            mattermost_account(&dan_mm, "dan", "Dan", "Brown", "dan@acme.test", &[]),
+            mattermost_account(
+                &ghost_mm,
+                "ghost",
+                "Gone",
+                "Person",
+                "",
+                &[("delete_at", json!(5))],
+            ),
+            mattermost_account(&app_mm, "app", "", "", "", &[("is_bot", json!(true))]),
+        ] {
+            let id = account["id"].as_str().unwrap_or_default().to_string();
+            fake.accounts.insert(id, account);
+        }
+        // Dan's account is outside the channel's team.
+        fake.in_team = vec![
+            bot.clone(),
+            ada_mm.clone(),
+            bob_mm.clone(),
+            carol_mm.clone(),
+        ];
+        fake.rooms.insert(
+            "!room:example.org".to_string(),
+            vec![
+                (
+                    "@oneuptime:example.org".to_string(),
+                    "OneUptime".to_string(),
+                ),
+                ("@ada:example.org".to_string(), "Ada".to_string()),
+                ("@stranger:example.org".to_string(), String::new()),
+            ],
+        );
+    }
+    let seen: Seen = Arc::default();
+    let (fake, calls) = (Arc::clone(&servers), Arc::clone(&seen));
+    let address = serve(Router::new().fallback(any(
+        move |method: Method, uri: axum::http::Uri, body: Bytes| {
+            let (fake, calls) = (Arc::clone(&fake), Arc::clone(&calls));
+            async move {
+                let sent = sent_body(&body);
+                // The ids in a path are as the client encoded them: `!`, `:` and `@` read back.
+                let path = uri
+                    .path()
+                    .replace("%21", "!")
+                    .replace("%3A", ":")
+                    .replace("%40", "@");
+                calls
+                    .lock()
+                    .push((format!("{method} {path}"), sent.clone()));
+                let (status, answer) =
+                    fake.lock()
+                        .answer(&method, &path, uri.query().unwrap_or_default(), &sent);
+                (status, Json(answer))
+            }
+        },
+    )))
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let team_id = mattermost_id('t');
+    connect_project(
+        &service,
+        project,
+        "Mattermost",
+        &team_id,
+        &json!({ "serverUrl": address, "accessToken": "mm-token", "teamId": team_id, "botUserId": bot }).to_string(),
+        json!({ "serverUrl": address, "teamId": team_id, "teamName": "ops", "botUserId": bot }),
+    )
+    .await?;
+    connect_project(
+        &service,
+        project,
+        "Matrix",
+        &address,
+        &json!({ "homeserverUrl": address, "accessToken": "mx-token", "botUserId": "@oneuptime:example.org" }).to_string(),
+        json!({ "homeserverUrl": address, "botUserId": "@oneuptime:example.org", "webClientUrl": "https://app.element.io" }),
+    )
+    .await?;
+    let router = common::router(members_state(&pool, &service, &address));
+    let incident = insert_incident(
+        &pool,
+        project,
+        Some(json!([
+            { "workspaceType": "Mattermost", "id": private_channel, "name": "inc-42", "teamId": team_id },
+            { "workspaceType": "Mattermost", "id": public_channel, "name": "inc-42-ops", "teamId": team_id },
+            { "workspaceType": "Mattermost", "id": "not-a-mattermost-id", "name": "inc-40" },
+            { "workspaceType": "Matrix", "id": "!room:example.org", "name": "" }
+        ])),
+    )
+    .await?;
+    let owner = user_headers(leak(ada.to_string()), leak(project.to_string()));
+    let add = |body: Value| {
+        let (router, owner) = (router.clone(), owner.clone());
+        async move {
+            answer(
+                &send_json(
+                    &router,
+                    Method::POST,
+                    &format!("/api/workspace-channel-members/incident/{incident}/add"),
+                    &owner,
+                    &body,
+                )
+                .await?,
+            )
+        }
+    };
+
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-members/incident/{incident}"),
+        &owner,
+        None,
+    )
+    .await?;
+    let (status, body) = answer(&response)?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let channels = body["channels"].as_array().cloned().unwrap_or_default();
+    assert_eq!(channels.len(), 4, "{body}");
+    // The private channel: Ada by her connected account and OneUptime's name, Bob by his address;
+    // the bot, another bot and a deactivated account are nobody.
+    assert_eq!(
+        channels[0],
+        json!({
+            "channelId": private_channel,
+            "workspaceType": "Mattermost",
+            "name": "inc-42",
+            "url": format!("{address}/ops/channels/inc-42"),
+            "isPrivate": true,
+            "state": "members",
+            "people": [
+                { "key": ada_mm, "name": "Ada Lovelace", "userId": ada.to_string(), "isViewer": true },
+                { "key": bob_mm, "name": "Bob Jones", "userId": bob.to_string() }
+            ],
+            "peopleCount": 2,
+            "viewer": "in"
+        })
+    );
+    // The bot left the public channel: out of sight, and it does not join because somebody looked.
+    assert_eq!(channels[1]["state"], json!("unreachable"), "{body}");
+    assert_eq!(channels[2]["state"], json!("unreachable"), "{body}");
+    // The Matrix room: named as the homeserver names it, linked on the project's web client.
+    assert_eq!(
+        channels[3],
+        json!({
+            "channelId": "!room:example.org",
+            "workspaceType": "Matrix",
+            "name": "Incident 42 room",
+            "url": "https://app.element.io/#/room/!room%3Aexample.org",
+            "isPrivate": null,
+            "state": "members",
+            "people": [
+                { "key": "@ada:example.org", "name": "Ada Lovelace", "userId": ada.to_string(), "isViewer": true },
+                { "key": "@stranger:example.org", "name": "stranger" }
+            ],
+            "peopleCount": 2,
+            "viewer": "in"
+        })
+    );
+    assert!(
+        !seen.lock().iter().any(|(call, _)| call.starts_with("POST")),
+        "a look joins nothing"
+    );
+
+    // Adding to the public channel: the bot joins it first, then adds Carol, found by her
+    // address; Dan is outside the team; Bob is in it already.
+    seen.lock().clear();
+    let (status, body) = add(json!({ "channelId": public_channel, "userIds": [carol.to_string(), dan.to_string(), bob.to_string()] })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "results": [
+            { "userId": carol.to_string(), "name": "Carol Lee", "outcome": "added" },
+            { "userId": dan.to_string(), "name": "Dan Brown", "outcome": "not-in-team" },
+            { "userId": bob.to_string(), "name": "Bob Jones", "outcome": "already-in" }
+        ] })
+    );
+    let posted: Vec<(String, Value)> = seen
+        .lock()
+        .iter()
+        .filter(|(call, _)| call.starts_with("POST"))
+        .map(|(call, sent)| (call.clone(), sent["user_id"].clone()))
+        .collect();
+    let members_path = format!("POST /api/v4/channels/{public_channel}/members");
+    assert_eq!(
+        posted,
+        vec![
+            (members_path.clone(), json!(bot)),
+            (members_path.clone(), json!(carol_mm)),
+            (members_path, json!(dan_mm)),
+        ]
+    );
+    let feed = channel_feed(&pool, incident).await?;
+    assert_eq!(feed.len(), 1, "{feed:?}");
+    assert!(
+        feed[0].0.starts_with("👥 Added **[Carol Lee]("),
+        "{}",
+        feed[0].0
+    );
+    assert!(
+        feed[0].0.ends_with(&format!(
+            " to the Mattermost channel [inc-42-ops]({address}/ops/channels/inc-42-ops)."
+        )),
+        "{}",
+        feed[0].0
+    );
+
+    // Matrix: Carol by the account she connected; Bob connected none and is not found.
+    let (status, body) = add(json!({ "channelId": "!room:example.org", "userIds": [carol.to_string(), bob.to_string()] })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "results": [
+            { "userId": carol.to_string(), "name": "Carol Lee", "outcome": "added" },
+            { "userId": bob.to_string(), "name": "Bob Jones", "outcome": "not-found" }
+        ] })
+    );
+    let invited: Vec<(Option<Uuid>, String, String, String)> = invitations(&pool, incident).await?;
+    assert_eq!(
+        invited,
+        vec![
+            (
+                Some(carol),
+                public_channel.clone(),
+                "Success".to_string(),
+                "User was invited to channel \"inc-42-ops\"".to_string()
+            ),
+            (
+                Some(carol),
+                "!room:example.org".to_string(),
+                "Success".to_string(),
+                "User was invited to channel \"\"".to_string()
+            ),
+        ]
+    );
+
+    // A channel id of the wrong shape: nothing is asked with it.
+    seen.lock().clear();
+    assert_eq!(
+        add(json!({ "channelId": "not-a-mattermost-id", "userIds": [carol.to_string()] })).await?,
+        (
+            StatusCode::OK,
+            json!({ "channelState": "unreachable", "results": [] })
+        )
+    );
+    assert!(seen.lock().is_empty());
     Ok(())
 }
