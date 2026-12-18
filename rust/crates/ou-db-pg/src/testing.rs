@@ -3,11 +3,16 @@
 //! workspaces that only keep what they are asked to post ([`RecordedChannels`]).
 //!
 //! `fresh_database` hands each test a database of its own holding the
-//! baseline, as `oneuptime migrate` leaves a new installation's. Applying the
-//! baseline takes a while, so it is applied once per server and baseline, to
-//! a template database (`ou_tpl_<fingerprint>`, kept for the next run), and
-//! each test gets a copy of that. Without `OU_TEST_PG_URL` the helpers return
-//! `None` and the test skips, unless `OU_TEST_REQUIRE_SERVICES=1`.
+//! baseline and what this release's own migrations make
+//! ([`rust_schema_migrations`]), as `oneuptime migrate` leaves a new
+//! installation's, but for their records in `ou_schema_migrations`: a test of
+//! the migration runner finds each of them its to apply, as on a database an
+//! 18.7 release made them in. `fresh_baseline_pool` holds the baseline alone.
+//! Applying them takes a while, so they are applied once per server, baseline
+//! and migrations, to a template database (`ou_tpl_<hash of both>`, kept for
+//! the next run), and each test gets a copy of that. Without `OU_TEST_PG_URL`
+//! the helpers return `None` and the test skips, unless
+//! `OU_TEST_REQUIRE_SERVICES=1`.
 
 use crate::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
@@ -15,13 +20,17 @@ use crate::workspace_messaging::{
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType,
 };
-use crate::{run_schema_migrations_with, Baseline, MigrationOptions, PgError};
+use crate::{
+    run_schema_migrations_with, rust_schema_migrations, Baseline, MigrationOptions, PgError,
+    SqlMigration,
+};
 use async_trait::async_trait;
 use ou_testkit::{
     execute_admin, quote_pg_ident, service_url, unique_name, TestPgDatabase, TestkitError,
     PG_URL_VAR,
 };
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, PgPool};
 
 /// Why a fixture could not be set up.
@@ -153,19 +162,27 @@ impl WorkspaceMessaging for RecordedChannels {
     async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
 }
 
-/// A database of the test's own, holding the embedded baseline; `None` to skip.
+/// A database of the test's own, holding the embedded baseline and this
+/// release's migrations; `None` to skip.
 pub async fn fresh_database() -> Result<Option<TestPgDatabase>, TestingError> {
-    fresh_database_on(service_url(PG_URL_VAR)?, Baseline::embedded()?).await
+    fresh_database_on(
+        service_url(PG_URL_VAR)?,
+        Baseline::embedded()?,
+        &rust_schema_migrations(),
+    )
+    .await
 }
 
-/// A database holding `baseline` on the server `admin_url` names, if it names one.
+/// A database holding `baseline`, then `migrations`, on the server
+/// `admin_url` names, if it names one.
 pub async fn fresh_database_on(
     admin_url: Option<String>,
     baseline: &Baseline,
+    migrations: &[SqlMigration],
 ) -> Result<Option<TestPgDatabase>, TestingError> {
     match admin_url {
         Some(admin_url) => {
-            let template = template_for(&admin_url, baseline).await?;
+            let template = template_for(&admin_url, baseline, migrations).await?;
             Ok(Some(
                 TestPgDatabase::create_on(&admin_url, Some(&template)).await?,
             ))
@@ -177,6 +194,13 @@ pub async fn fresh_database_on(
 /// `fresh_database`, with a pool of connections to it.
 pub async fn fresh_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
     with_pool(fresh_database().await?).await
+}
+
+/// A database of the test's own holding the embedded baseline alone, as the Node release left
+/// it, before any of this release's migrations: for the tests of the baseline and of the
+/// migration runner. With a pool of connections to it; `None` to skip.
+pub async fn fresh_baseline_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
+    with_pool(fresh_database_on(service_url(PG_URL_VAR)?, Baseline::embedded()?, &[]).await?).await
 }
 
 /// `db`, if there is one, with a pool of connections to it.
@@ -192,17 +216,23 @@ pub async fn with_pool(
     }
 }
 
-/// The name of the template holding the embedded baseline on the server
-/// `admin_url` names, built first if it is not there.
+/// The name of the template holding the embedded baseline and this
+/// release's migrations on the server `admin_url` names, built first if it
+/// is not there.
 pub async fn baseline_template(admin_url: &str) -> Result<String, TestingError> {
-    template_for(admin_url, Baseline::embedded()?).await
+    template_for(admin_url, Baseline::embedded()?, &rust_schema_migrations()).await
 }
 
-/// The name of the template holding `baseline` on the server `admin_url`
-/// names, built first if it is not there. Processes that start at once take
-/// turns at building it, under an advisory lock of the admin database.
-pub async fn template_for(admin_url: &str, baseline: &Baseline) -> Result<String, TestingError> {
-    let template = format!("ou_tpl_{}", &baseline.fingerprint()[..24]);
+/// The name of the template holding `baseline`, then `migrations`, on the
+/// server `admin_url` names, built first if it is not there. Processes that
+/// start at once take turns at building it, under an advisory lock of the
+/// admin database.
+pub async fn template_for(
+    admin_url: &str,
+    baseline: &Baseline,
+    migrations: &[SqlMigration],
+) -> Result<String, TestingError> {
+    let template = template_name(baseline, migrations);
 
     let mut admin = PgConnection::connect(admin_url).await?;
     let lock_key = template_lock_key(&template);
@@ -210,7 +240,8 @@ pub async fn template_for(admin_url: &str, baseline: &Baseline) -> Result<String
         .bind(lock_key)
         .execute(&mut admin)
         .await?;
-    let built = build_template_unless_there(admin_url, &mut admin, baseline, &template).await;
+    let built =
+        build_template_unless_there(admin_url, &mut admin, baseline, migrations, &template).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(lock_key)
         .execute(&mut admin)
@@ -219,10 +250,34 @@ pub async fn template_for(admin_url: &str, baseline: &Baseline) -> Result<String
     built.map(|()| template)
 }
 
+/// How [`template_for`] makes a template, in its name: the baseline, then the migrations' statements,
+/// unrecorded.
+const TEMPLATE_LAYOUT: &str = "baseline+unrecorded-migrations/1";
+
+/// `ou_tpl_` and a hash of `baseline` and `migrations`, so a branch that adds
+/// a migration, or changes one, builds a template of its own instead of
+/// copying one that lacks it.
+fn template_name(baseline: &Baseline, migrations: &[SqlMigration]) -> String {
+    let mut hasher = Sha256::new();
+    // How a template is made: bump it when that changes, so no server copies one made before.
+    hasher.update(TEMPLATE_LAYOUT.as_bytes());
+    hasher.update(baseline.fingerprint().as_bytes());
+    for migration in migrations {
+        hasher.update(migration.timestamp.to_be_bytes());
+        for part in [&migration.name, &migration.sql] {
+            hasher.update(part.len().to_be_bytes());
+            hasher.update(part.as_bytes());
+        }
+        hasher.update([u8::from(migration.non_transactional)]);
+    }
+    format!("ou_tpl_{}", &hex::encode(hasher.finalize())[..24])
+}
+
 async fn build_template_unless_there(
     admin_url: &str,
     admin: &mut PgConnection,
     baseline: &Baseline,
+    migrations: &[SqlMigration],
     template: &str,
 ) -> Result<(), TestingError> {
     let exists: bool =
@@ -252,13 +307,16 @@ async fn build_template_unless_there(
         .connect(&db_url)
         .await?;
     let applied =
-        run_schema_migrations_with(&pool, baseline, &[], MigrationOptions::default()).await;
+        match run_schema_migrations_with(&pool, baseline, &[], MigrationOptions::default()).await {
+            Ok(_) => apply_unrecorded(&pool, migrations).await,
+            Err(err) => Err(err.into()),
+        };
     pool.close().await;
     if let Err(err) = applied {
         // A template that is not whole is no use to anyone.
         let drop = format!("DROP DATABASE {} WITH (FORCE)", quote_pg_ident(&building));
         execute_admin(admin_url, &drop).await?;
-        return Err(err.into());
+        return Err(err);
     }
     execute_admin(
         admin_url,
@@ -278,6 +336,21 @@ async fn build_template_unless_there(
         ),
     )
     .await?;
+    Ok(())
+}
+
+/// Runs the statements of `migrations`, in order, on the database `pool` connects to, without
+/// recording them in `ou_schema_migrations`: the database then holds what they make, as one an
+/// 18.7 release made them in does, and a test of the migration runner still finds each of them
+/// its to apply (they are written to run again, `IF NOT EXISTS`).
+async fn apply_unrecorded(pool: &PgPool, migrations: &[SqlMigration]) -> Result<(), TestingError> {
+    for migration in migrations {
+        for statement in crate::split_statements(&migration.sql) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(pool)
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -349,7 +422,7 @@ CREATE TABLE public.{} (id integer);
 
     #[tokio::test]
     async fn without_a_server_there_is_no_database() -> Result<(), TestingError> {
-        assert!(fresh_database_on(None, Baseline::embedded()?)
+        assert!(fresh_database_on(None, Baseline::embedded()?, &[])
             .await?
             .is_none());
         assert!(with_pool(None).await?.is_none());
@@ -360,10 +433,10 @@ CREATE TABLE public.{} (id integer);
     async fn templates_are_built_once_and_copied() -> Result<(), Box<dyn std::error::Error>> {
         let admin_url = ou_testkit::or_skip!(service_url(PG_URL_VAR)?);
         let baseline = small_baseline("")?;
-        let template = template_for(&admin_url, &baseline).await?;
-        assert_eq!(template_for(&admin_url, &baseline).await?, template);
+        let template = template_for(&admin_url, &baseline, &[]).await?;
+        assert_eq!(template_for(&admin_url, &baseline, &[]).await?, template);
 
-        let copy = fresh_database_on(Some(admin_url.clone()), &baseline).await?;
+        let copy = fresh_database_on(Some(admin_url.clone()), &baseline, &[]).await?;
         let (db, pool) = ou_testkit::or_skip!(with_pool(copy).await?);
         let migrations: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
             .fetch_one(&pool)
@@ -385,17 +458,156 @@ CREATE TABLE public.{} (id integer);
         let admin_url = ou_testkit::or_skip!(service_url(PG_URL_VAR)?);
         let baseline = small_baseline("SELECT no_such_function();")?;
         assert!(matches!(
-            template_for(&admin_url, &baseline).await,
+            template_for(&admin_url, &baseline, &[]).await,
             Err(TestingError::Pg(PgError::BaselineStatement { .. }))
         ));
         let mut admin = PgConnection::connect(&admin_url).await?;
-        let template = format!("ou_tpl_{}", &baseline.fingerprint()[..24]);
+        let template = template_name(&baseline, &[]);
         let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
             .bind(&template)
             .fetch_one(&mut admin)
             .await?;
         assert_eq!(left, 0);
         admin.close().await?;
+        Ok(())
+    }
+
+    /// A migration that adds a column, to the small baseline's `GlobalConfig`.
+    fn adding(column: &str) -> SqlMigration {
+        SqlMigration {
+            timestamp: 1_809_999_000_000,
+            name: format!("Add{column}"),
+            sql: format!(
+                r#"ALTER TABLE public."GlobalConfig" ADD COLUMN IF NOT EXISTS "{column}" text;"#
+            ),
+            non_transactional: false,
+        }
+    }
+
+    /// The columns `table` has in the database `pool` connects to.
+    async fn columns_of(pool: &PgPool, table: &str) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = $1 ORDER BY column_name",
+        )
+        .bind(table)
+        .fetch_all(pool)
+        .await
+    }
+
+    #[test]
+    fn a_template_is_named_for_its_baseline_and_its_migrations() -> Result<(), PgError> {
+        let baseline = small_baseline("")?;
+        let bare = template_name(&baseline, &[]);
+        assert!(bare.starts_with("ou_tpl_"));
+        assert_eq!(bare.len(), "ou_tpl_".len() + 24);
+        assert_eq!(template_name(&baseline, &[]), bare);
+
+        // A branch that adds a migration, or changes one, gets a template of its own.
+        let added = template_name(&baseline, &[adding("first")]);
+        assert_ne!(added, bare);
+        assert_eq!(template_name(&baseline, &[adding("first")]), added);
+        assert_ne!(template_name(&baseline, &[adding("other")]), added);
+        let mut outside = adding("first");
+        outside.non_transactional = true;
+        assert_ne!(template_name(&baseline, &[outside]), added);
+        assert_ne!(
+            template_name(&baseline, &[adding("first"), adding("second")]),
+            added
+        );
+        // And so does another baseline.
+        assert_ne!(template_name(&small_baseline("")?, &[]), bare);
+        Ok(())
+    }
+
+    /// A test's database holds what the migrations make after the baseline,
+    /// unrecorded, so the runner applies them again; a template without them is
+    /// another.
+    #[tokio::test]
+    async fn a_copy_holds_the_migrations_its_template_applied(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin_url = ou_testkit::or_skip!(service_url(PG_URL_VAR)?);
+        let baseline = small_baseline("")?;
+        let migrations = [adding("addedByTest")];
+
+        let with = template_for(&admin_url, &baseline, &migrations).await?;
+        let without = template_for(&admin_url, &baseline, &[]).await?;
+        assert_ne!(with, without);
+
+        let copy = fresh_database_on(Some(admin_url.clone()), &baseline, &migrations).await?;
+        let (db, pool) = ou_testkit::or_skip!(with_pool(copy).await?);
+        assert_eq!(
+            columns_of(&pool, "GlobalConfig").await?,
+            ["_id", "addedByTest", "createdAt", "instanceId", "updatedAt"]
+        );
+        let recorded: Option<i64> = sqlx::query_scalar(
+            "SELECT count(*) FROM ou_schema_migrations WHERE name = 'AddaddedByTest'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap_or(None);
+        assert_eq!(recorded.unwrap_or(0), 0);
+        // The runner applies it again, as it was written to, and records it.
+        let report =
+            run_schema_migrations_with(&pool, &baseline, &migrations, MigrationOptions::default())
+                .await?;
+        assert_eq!(report.applied, ["AddaddedByTest"]);
+        pool.close().await;
+        drop(db);
+
+        let copy = fresh_database_on(Some(admin_url.clone()), &baseline, &[]).await?;
+        let (db, pool) = ou_testkit::or_skip!(with_pool(copy).await?);
+        assert_eq!(
+            columns_of(&pool, "GlobalConfig").await?,
+            ["_id", "createdAt", "instanceId", "updatedAt"]
+        );
+        pool.close().await;
+        drop(db);
+
+        for template in [with, without] {
+            execute_admin(
+                &admin_url,
+                &format!("DROP DATABASE {}", quote_pg_ident(&template)),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// A test's database holds every column the Schema IR names, those this
+    /// release's migrations add among them (`GlobalConfig.blockedEmailDomains`),
+    /// so a read of any record selects only columns that are there (#15169).
+    #[tokio::test]
+    async fn a_fresh_database_holds_every_column_the_schema_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+        let held: std::collections::BTreeSet<(String, String)> = sqlx::query_as(
+            "SELECT table_name::text, column_name::text FROM information_schema.columns \
+             WHERE table_schema = 'public'",
+        )
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .collect();
+        // Node's virtual columns are computed in the query, not stored (`is_virtual_column`).
+        let missing: Vec<String> = ou_schema_ir::pg_tables()
+            .iter()
+            .flat_map(|table| {
+                table
+                    .columns()
+                    .iter()
+                    .map(move |column| (table.table_name, column.name))
+            })
+            .filter(|(table, column)| !crate::query::is_virtual_column(table, column))
+            .filter(|(table, column)| !held.contains(&(table.to_string(), column.to_string())))
+            .map(|(table, column)| format!("{table}.{column}"))
+            .collect();
+        assert_eq!(missing, Vec::<String>::new());
+        assert!(columns_of(&pool, "GlobalConfig")
+            .await?
+            .contains(&"blockedEmailDomains".to_string()));
+        pool.close().await;
+        drop(db);
         Ok(())
     }
 

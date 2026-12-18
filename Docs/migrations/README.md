@@ -22,11 +22,11 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
    cargo run --bin oneuptime -- generate all
    ```
 
-2. **Add a `SqlMigration` entry.** Place the SQL file in `rust/crates/ou-db-pg/migrations/<13-digit-timestamp>-<Name>.sql` (included with `include_str!`) and append a new [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs) to `rust_schema_migrations()` in [`rust/bins/oneuptime/src/migrate.rs`](../../rust/bins/oneuptime/src/migrate.rs):
+2. **Add a `SqlMigration` entry.** Place the SQL file in `rust/crates/ou-db-pg/migrations/<13-digit-timestamp>-<Name>.sql` (included with `include_str!`) and append a new [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs) to `rust_schema_migrations()` in [`rust/crates/ou-db-pg/src/release.rs`](../../rust/crates/ou-db-pg/src/release.rs). `oneuptime migrate` applies that list after the baseline, and so does every test database (`ou_db_pg::testing`), so the tests read the column you add:
    - Give it a millisecond `timestamp` strictly greater than the previous migration's timestamp.
    - Give it a unique, descriptive `name` (recorded in `ou_schema_migrations`).
    - Set `non_transactional: true` for statements that must run outside a transaction (`CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `VALIDATE CONSTRAINT`), and make each non-transactional statement idempotent (`IF NOT EXISTS` / `IF EXISTS`) so an interrupted run can safely retry it.
-   - Keep every statement compliant with [`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/lib.rs); `run_schema_migrations` refuses any migration that violates it, and the unit test `rust_schema_migrations_are_ordered_unique_and_online_ddl_safe` checks every registered migration in CI.
+   - Keep every statement compliant with [`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/lib.rs); `run_schema_migrations` refuses any migration that violates it, and the unit test `rust_schema_migrations_are_ordered_unique_and_online_ddl_safe` checks every registered migration in CI (`every_migration_file_is_applied` checks that every file in `migrations/` is registered or a bridge migration).
 
 3. **Test against a real PostgreSQL.** Run `oneuptime migrate` (and `oneuptime migrate --dry-run`) against a local PostgreSQL instance and verify both a fresh database (frozen baseline + Rust migrations) and an existing database upgrade path.
 

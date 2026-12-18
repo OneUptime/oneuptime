@@ -2650,6 +2650,7 @@ async fn probe_syslog(
                             .map(ToString::to_string),
                         msg_id: None,
                         structured_data: HashMap::new(),
+                        structured_data_raw: None,
                     };
                     rows.push(syslog_to_log_row(&project_id, &parsed));
                     continue;
