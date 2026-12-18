@@ -145,12 +145,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:CleanupStaleResources",
-        14468,
-        "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
+        14927,
+        "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
-        14468,
+        14927,
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
@@ -160,17 +160,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "CloudConnection:Read",
-        14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
+        14927,
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
-        14468,
+        14928,
         "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
     ),
     not_run(
         "CloudStream:ReadEventHubs",
-        14468,
+        14928,
         "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
     ),
     not_run(
