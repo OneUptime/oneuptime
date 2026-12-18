@@ -1580,9 +1580,17 @@ impl ResourceAiConfig {
             .unwrap_or_else(|| format!("ou-resource-ai-{resource_identifier}"));
 
         let allow_writes_setting = env.get_non_empty("ONEUPTIME_AI_ALLOW_WRITES");
+        // Only `true` turns changes on, as Node's `parseSwitch` reads the switch; any other value
+        // leaves them off, and is said (`describeUnrecognisedSwitch`).
         let write_switch = allow_writes_setting
             .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        if let Some(value) = allow_writes_setting.as_deref().filter(|v| {
+            let read = v.trim().to_ascii_lowercase();
+            !read.is_empty() && read != "true" && read != "false"
+        }) {
+            warn!("ONEUPTIME_AI_ALLOW_WRITES=\"{value}\" is not \"true\" or \"false\", so changes (fixes) stay off. Set it to \"true\" to allow them.");
+        }
         let ai_settings = resolve_agent_ai_settings(env, write_switch);
         let writes_off_by_fixes = ai_settings.fixes == AgentAiFixesMode::Disabled
             && env.get_non_empty("ONEUPTIME_AI_FIXES").is_some();
@@ -5252,6 +5260,26 @@ mod tests {
         let mut cfg = ResourceAiConfig::from_env(&env, None);
         assert!(cfg.allow_writes);
         assert!(cfg.proxmox_guest_tasks_enabled);
+        // Only `true` turns changes on, as Node reads the switch: `1`, `yes` or a typo leave them
+        // off.
+        for (value, allowed) in [
+            ("TRUE", true),
+            (" true ", true),
+            ("1", false),
+            ("yes", false),
+            ("ture", false),
+            ("false", false),
+        ] {
+            let switch = EnvSource::from_pairs([
+                ("ONEUPTIME_RESOURCE_TYPE", "docker"),
+                ("ONEUPTIME_AI_ALLOW_WRITES", value),
+            ]);
+            assert_eq!(
+                ResourceAiConfig::from_env(&switch, None).allow_writes,
+                allowed,
+                "{value:?}"
+            );
+        }
         // Only a Database Agent reads databases for Data Observability.
         assert!(!cfg.data_observability.is_on);
 
