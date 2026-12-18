@@ -23,6 +23,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
 ou-network-events.workspace = true
+ou-runtime.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 regex-automata.workspace = true

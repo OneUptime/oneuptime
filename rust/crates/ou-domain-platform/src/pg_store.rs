@@ -7,7 +7,7 @@
 //! read and write, so either release reads what the other wrote.
 
 use crate::node_rows::{ContentRead, NodeRow};
-use crate::security_protected_addresses::ProtectedAddresses;
+use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
     CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
@@ -1168,6 +1168,32 @@ impl PlatformStore for PgPlatformStore {
         feed: SecurityBlocklistFeedRecord,
     ) -> StoreResult<SecurityBlocklistFeedRecord> {
         self.pg_hold_blocklist_feed_to_protections(feed).await
+    }
+
+    async fn list_automatic_protections(
+        &self,
+        project_id: &str,
+        props: &ou_db_pg::InteractionProps,
+    ) -> StoreResult<Option<Vec<ProtectedAddressGroup>>> {
+        let Ok(project) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(Some(Vec::new()));
+        };
+        // Read as the reader reads, with the platform's secrets and the same RBAC as its other
+        // reads.
+        let service = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(self.pool.clone(), None)),
+            ou_db_pg::PgServiceConfig {
+                encryption_secret: self.encryption_secret.clone(),
+                previous_encryption_secret: self.previous_encryption_secret.clone(),
+                rbac: ou_db_pg::RbacEngine::new().with_billing_enabled(self.is_billing_enabled),
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        Ok(Some(
+            self.protected_addresses
+                .list_automatic_protections(project, &service, props)
+                .await,
+        ))
     }
 
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {

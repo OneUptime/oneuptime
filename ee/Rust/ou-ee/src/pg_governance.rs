@@ -52,8 +52,8 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner};
 use ou_db_pg::{
-    find_table, project_people, AuditEmitter, AuditEvent, DbError, HookContext, HookRegistryError,
-    ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
+    find_table, project_people, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext,
+    HookRegistryError, ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
     SignInSettingsClearedAudit, SqlxPgExecutor,
 };
 use ou_http_kit::{
@@ -317,6 +317,19 @@ pub fn build_redacted_audit_changes(
     before: Option<&Map<String, Value>>,
     after: Option<&Map<String, Value>>,
 ) -> Vec<Value> {
+    build_redacted_audit_changes_including(action, table, before, after, &[])
+}
+
+/// [`build_redacted_audit_changes`], the `include_columns` recorded even where the audit defaults
+/// leave them out because only OneUptime writes them (Node's `includeColumns`): a write
+/// OneUptime made for a person names the columns that say what they did.
+pub fn build_redacted_audit_changes_including(
+    action: &str,
+    table: Option<&PgTableDescriptor>,
+    before: Option<&Map<String, Value>>,
+    after: Option<&Map<String, Value>>,
+    include_columns: &[&str],
+) -> Vec<Value> {
     let table_name = table.map(|t| t.table_name).unwrap_or_default();
     let root_fk = table.and_then(infer_root_resource_column).map(|(_, fk)| fk);
     let mut changes = Vec::new();
@@ -328,7 +341,10 @@ pub fn build_redacted_audit_changes(
         if col.is_some_and(|c| c.volatile || is_unreadable_column(c)) {
             return (false, col);
         }
-        if root_fk != Some(name) && is_audit_reported_column(table_name, name) {
+        if root_fk != Some(name)
+            && !include_columns.contains(&name)
+            && is_audit_reported_column(table_name, name)
+        {
             return (false, col);
         }
         (true, col)
@@ -791,6 +807,45 @@ impl PgAuditLogRecorder {
         before: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
+        self.record_event_with_changes(event, before, None, now)
+            .await
+    }
+
+    /// Records an Update a write OneUptime made for a person round the database's hooks (Node's
+    /// `AuditLogRecorder.recordUpdate`): its changes are the columns `update.after` holds, from
+    /// their values in `update.before`, its `include_columns` recorded even where the audit
+    /// defaults leave them out. Nothing is written when it changed nothing the audit trail
+    /// tracks.
+    pub async fn record_update_event(
+        &self,
+        update: &AuditUpdate,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let include_columns: Vec<&str> =
+            update.include_columns.iter().map(String::as_str).collect();
+        let changes = build_redacted_audit_changes_including(
+            "Update",
+            find_table(&update.event.table_name),
+            Some(&update.before),
+            Some(&update.after),
+            &include_columns,
+        );
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        self.record_event_with_changes(&update.event, Some(&update.before), Some(changes), now)
+            .await
+    }
+
+    /// Records `event`, its changes the ones given, else those between `before` and the record as
+    /// it is now.
+    async fn record_event_with_changes(
+        &self,
+        event: &AuditEvent,
+        before: Option<&Map<String, Value>>,
+        given_changes: Option<Vec<Value>>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
         if is_audit_table_exempt(&event.table_name) {
             return Ok(false);
         }
@@ -824,7 +879,9 @@ impl PgAuditLogRecorder {
         if !disabling_audit_logs && !self.is_eligible(&settings, is_system, now).await {
             return Ok(false);
         }
-        let changes = build_redacted_audit_changes(action, table, before, current_row.as_ref());
+        let changes = given_changes.unwrap_or_else(|| {
+            build_redacted_audit_changes(action, table, before, current_row.as_ref())
+        });
         // Skip empty no-op updates when a `before` snapshot was provided.
         if action == "Update" && before.is_some() && changes.is_empty() {
             return Ok(false);
@@ -1161,6 +1218,12 @@ impl AuditEmitter for PgAuditLogRecorder {
         let recorded = self.record_people_s_sign_in_settings_cleared(events, Utc::now());
         if let Err(err) = recorded.await {
             tracing::warn!(%err, "AuditLog: failed to record cleared sign-in settings");
+        }
+    }
+
+    async fn record_update(&self, update: AuditUpdate) {
+        if let Err(err) = self.record_update_event(&update, Utc::now()).await {
+            tracing::warn!(%err, table = %update.event.table_name, "AuditLog: failed to record update event");
         }
     }
 }
