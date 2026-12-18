@@ -21,8 +21,8 @@ pub use auth::{
     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
     resolve_caller, resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver,
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy,
-    ResolvedApiKey, SsoCheckStatus, UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION,
-    HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
+    ResolvedApiKey, SsoCheckStatus, SsoEvidence, SsoShown, UserSessionClaims, COOKIE_USER_TOKEN,
+    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
 };
 pub use markdown_files::{
     PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,

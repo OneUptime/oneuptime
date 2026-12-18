@@ -62,6 +62,10 @@ use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
     HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
 };
+use crate::host_checks::{
+    host_check_findings, host_checks_facts, host_checks_lines, read_host_checks, HostChecksReport,
+    CLUSTER_CHECK, CLUSTER_CHECKS_OVERDUE, HOST_CHECK, HOST_CHECKS_CHECK, HOST_CHECKS_OVERDUE,
+};
 use crate::own_work::{
     global_runner_findings, own_checks_finding, process_started_at, read_global_runners,
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
@@ -159,6 +163,7 @@ pub const CHECKS_MADE: &[&str] = &[
     CUSTOM_CHANNELS_CHECK,
     EXTENDED_SENDING_CHANNELS_CHECK,
     TWILIO_CALLBACKS_CHECK,
+    HOST_CHECKS_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -207,6 +212,10 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ),
     (TWILIO_CALLBACKS_REFUSED, TWILIO_CALLBACKS_CHECK),
     (TWILIO_CALLBACKS_NOT_REACHING, TWILIO_CALLBACKS_CHECK),
+    (HOST_CHECK, HOST_CHECKS_CHECK),
+    (CLUSTER_CHECK, HOST_CHECKS_CHECK),
+    (HOST_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
+    (CLUSTER_CHECKS_OVERDUE, HOST_CHECKS_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -538,6 +547,10 @@ pub struct InstallationHealthReport {
     /// External self-heartbeat status, when `SELF_HEARTBEAT_URL` is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
+    /// The card's line of each report of the scheduled doctors OneUptime Health says
+    /// (`hostChecks`, `HostChecksUtil.getLines`), when it says any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_checks: Option<Value>,
 }
 
 impl InstallationHealthReport {
@@ -952,6 +965,7 @@ impl PgInstallationHealthFindings {
             custom_channels,
             extended_channels,
             twilio_callbacks,
+            host_checks,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -1062,6 +1076,12 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read_twilio_callbacks(&self.pool, cache, Utc::now())).await)
             }),
             Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_host_checks(&self.pool)).await
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -1115,6 +1135,7 @@ impl PgInstallationHealthFindings {
         self.judge_custom_channels(&mut checks, custom_channels);
         self.judge_extended_channels(&mut checks, extended_channels);
         self.judge_twilio_callbacks(&mut checks, twilio_callbacks);
+        let host_checks = self.judge_host_checks(&mut checks, host_checks);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1236,6 +1257,7 @@ impl PgInstallationHealthFindings {
             workers,
             probes,
             self_heartbeat,
+            host_checks,
         }
     }
 
@@ -1914,6 +1936,32 @@ impl PgInstallationHealthFindings {
                 TWILIO_CALLBACKS_CHECK,
                 "this process has no cache to read Twilio's callbacks from",
             ),
+        }
+    }
+
+    /// What the scheduled doctors reported from the host and the cluster (`host-checks`, the
+    /// Node release's `hostCheckFindings`, #12820), and the card's lines of the reports it says.
+    fn judge_host_checks(
+        &self,
+        checks: &mut Checks,
+        reports: Result<Result<Vec<HostChecksReport>, String>, UncheckedReason>,
+    ) -> Option<Value> {
+        match reports {
+            Ok(Ok(reports)) => {
+                let facts = host_checks_facts(&reports, Utc::now());
+                for found in host_check_findings(&facts, self.install_kind) {
+                    checks.push(found);
+                }
+                (!facts.is_empty()).then(|| host_checks_lines(&facts))
+            }
+            Ok(Err(err)) => {
+                checks.failed(HOST_CHECKS_CHECK, err);
+                None
+            }
+            Err(reason) => {
+                checks.not_run(HOST_CHECKS_CHECK, reason);
+                None
+            }
         }
     }
 

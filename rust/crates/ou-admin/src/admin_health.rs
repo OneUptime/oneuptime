@@ -80,6 +80,10 @@ pub struct AdminHealthSummary {
     /// The heartbeat to whoever watches this server from outside, when one is set up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
+    /// What the card says of each report of the scheduled doctors (`hostChecks`), when
+    /// OneUptime Health says any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_checks: Option<Value>,
     /// Whether the Enterprise Edition's scheduled backups are on.
     pub are_scheduled_backups_on: bool,
     /// What `POST /api/admin/health/doctor` answers the doctor with, so it can
@@ -313,6 +317,7 @@ pub async fn build_admin_health_summary_with_proof(
         },
         products,
         self_heartbeat: report.self_heartbeat,
+        host_checks: report.host_checks,
         are_scheduled_backups_on,
         address_proof: with_address_proof.then(|| Uuid::new_v4().simple().to_string()),
         checked_at: report
@@ -376,6 +381,7 @@ fn unread_report() -> InstallationHealthReport {
         workers: WorkerHealthStatus::default(),
         probes: ProbeFleetHealthStatus::default(),
         self_heartbeat: None,
+        host_checks: None,
     }
 }
 
@@ -399,7 +405,13 @@ pub(crate) async fn handle_get_health(State(state): State<AdminState>) -> Respon
 /// `POST /api/admin/health/doctor` behind `clusterkey` (`Scripts/Install/Doctor.js`,
 /// `QuickstartDoctor.js`, `HelmChart/Public/diagnose.sh`, and `ou-ops` quickstart doctor).
 pub(crate) async fn handle_post_doctor(State(state): State<AdminState>) -> Response {
-    let summary = build_admin_health_summary_with_proof(&state, true).await;
+    let mut summary = build_admin_health_summary_with_proof(&state, true).await;
+    // The doctors that ask check the host and the cluster themselves: what the scheduled doctor
+    // reported of them is left out, or they would say it twice (`withoutReportedChecks`,
+    // #12820). That its reports stopped is kept: only the server knows.
+    summary
+        .findings
+        .retain(|found| !crate::host_checks::is_reported_check_id(&found.id));
     json_no_store_response(&summary)
 }
 
@@ -574,6 +586,33 @@ mod tests {
             .guide_path(catalogue.guide("selfHeartbeatOnKubernetes"))
             .build(),
         ];
+        // What the scheduled doctor reported from the host: a kind of its findings, and that
+        // its reports stopped.
+        let host_facts = crate::host_checks::host_checks_facts(
+            &crate::host_checks::read_state(Some(&json!({
+                "host": {
+                    "source": "host",
+                    "receivedAt": "2026-12-16T08:45:00.000Z",
+                    "checkedAt": "2026-12-16T08:44:40.000Z",
+                    "everyMinutes": 15,
+                    "findings": [{
+                        "id": "container-restarting",
+                        "level": "fix",
+                        "component": "app",
+                        "title": "Restarted 4 times in the last hour",
+                        "fix": "Read the app's logs: docker compose logs app.",
+                    }],
+                    "skipped": [{ "id": "disk-space", "title": "df could not run." }],
+                },
+            }))),
+            at,
+        );
+        report
+            .findings
+            .extend(crate::host_checks::host_check_findings(
+                &host_facts,
+                InstallKind::DockerCompose,
+            ));
         report.checked = vec!["postgres".to_string(), "queues".to_string()];
         report.unchecked = vec![
             unchecked("migrations", &UncheckedReason::DatastoreDown("postgres")),
@@ -594,6 +633,7 @@ mod tests {
             },
             products: Some(products_answer(None, "", false)),
             self_heartbeat: None,
+            host_checks: Some(crate::host_checks::host_checks_lines(&host_facts)),
             are_scheduled_backups_on: false,
             address_proof: None,
             checked_at: at.to_rfc3339_opts(SecondsFormat::Millis, true),

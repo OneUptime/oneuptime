@@ -612,7 +612,7 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let unchecked = ah_body["unchecked"]
         .as_array()
         .ok_or("expected unchecked")?;
-    assert!(unchecked.iter().any(|u| u["check"] == "host-checks"
+    assert!(unchecked.iter().any(|u| u["check"] == "server-setup"
         && u["words"] == "Could not be checked: {{error}}"
         && u["sentence"]
             == "Could not be checked: this OneUptime release does not make this check yet"
@@ -1718,6 +1718,51 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     assert_eq!(hc_body["received"], true);
     assert_eq!(hc_body["findings"], 1);
 
+    // OneUptime Health says what the doctor found, in its words, under "Seen from the host",
+    // and the card's line of its report.
+    let (st_seen, _, seen) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert_eq!(st_seen, StatusCode::OK);
+    assert!(seen["checked"]
+        .as_array()
+        .is_some_and(|checked| checked.iter().any(|check| check == "host-checks")));
+    let disk_low = seen["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings
+                .iter()
+                .find(|finding| finding["id"] == "host-check-disk-low")
+        })
+        .ok_or_else(|| format!("no host-check-disk-low in {seen}"))?;
+    assert_eq!(disk_low["level"], "warn");
+    assert_eq!(disk_low["title"], "Seen from the host");
+    assert_eq!(
+        disk_low["sentence"],
+        "On the server, npm run doctor found: disk: Disk low."
+    );
+    assert_eq!(seen["hostChecks"][0]["source"], "host");
+    assert_eq!(seen["hostChecks"][0]["everyMinutes"], 15);
+    assert_eq!(seen["hostChecks"][0]["isOverdue"], false);
+    // The doctors that ask check the host themselves: they are not told it twice.
+    let (st_asked, _, asked) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/doctor",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_asked, StatusCode::OK);
+    assert!(asked["findings"].as_array().is_some_and(|findings| findings
+        .iter()
+        .all(|finding| finding["id"] != "host-check-disk-low")));
+
     let (st_hc_stop, _, hc_stop) = send(
         &router,
         Method::POST,
@@ -1728,6 +1773,21 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     .await?;
     assert_eq!(st_hc_stop, StatusCode::OK);
     assert_eq!(hc_stop["forgotten"], true);
+    // Its schedule turned off, nothing of it is said.
+    let (_, _, forgotten) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert!(forgotten["findings"]
+        .as_array()
+        .is_some_and(|findings| findings
+            .iter()
+            .all(|finding| finding["id"] != "host-check-disk-low")));
+    assert!(forgotten.get("hostChecks").is_none());
 
     // 5. POST /api/admin/health/address-check
     let (st_addr, _, addr_body) = send(
