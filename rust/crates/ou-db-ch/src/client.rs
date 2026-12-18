@@ -128,6 +128,11 @@ pub struct ClickHouseConfig {
     /// `CLICKHOUSE_READ_MAX_ROWS_TO_READ`, `CLICKHOUSE_READ_MAX_RESULT_ROWS`;
     /// none by default).
     pub read_ceilings: Vec<(&'static str, u64)>,
+    /// Settings every statement [`ClickHouseClient::execute`] and
+    /// [`ClickHouseClient::execute_on_server`] send carries as HTTP settings:
+    /// the migrations' `distributed_ddl_task_timeout`
+    /// (`CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS`); none by default.
+    pub statement_settings: Vec<(&'static str, String)>,
 }
 
 /// Requests other than inserts open at once, by default (Node's 100).
@@ -208,6 +213,7 @@ impl ClickHouseConfig {
             ingest_max_open_connections: DEFAULT_MAX_OPEN_CONNECTIONS,
             idle_connection_ttl: DEFAULT_IDLE_CONNECTION_TTL,
             read_ceilings: Vec::new(),
+            statement_settings: Vec::new(),
         }
     }
 
@@ -903,13 +909,52 @@ struct MergedWalBatch {
     table: String,
     payload: Vec<u8>,
     source_records: usize,
+    rows: usize,
+}
+
+/// The rows of an NDJSON payload: its lines that hold anything.
+fn ndjson_rows(payload: &[u8]) -> usize {
+    payload
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .count()
+}
+
+/// `payload` in pieces of at most `max_rows` rows each, in order: itself
+/// when it holds no more.
+fn split_ndjson_rows(payload: Vec<u8>, max_rows: usize) -> Vec<(Vec<u8>, usize)> {
+    let rows = ndjson_rows(&payload);
+    if rows <= max_rows {
+        return vec![(payload, rows)];
+    }
+    let mut pieces = Vec::with_capacity(rows.div_ceil(max_rows));
+    let mut piece: Vec<u8> = Vec::new();
+    let mut in_piece = 0usize;
+    for line in payload.split(|byte| *byte == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if in_piece == max_rows {
+            pieces.push((std::mem::take(&mut piece), in_piece));
+            in_piece = 0;
+        }
+        piece.extend_from_slice(line);
+        piece.push(b'\n');
+        in_piece += 1;
+    }
+    if in_piece > 0 {
+        pieces.push((piece, in_piece));
+    }
+    pieces
 }
 
 fn coalesce_segment_records_by_table(
     records: Vec<WalRecord>,
     max_batch_bytes: usize,
+    max_batch_rows: usize,
 ) -> Vec<(String, Vec<MergedWalBatch>)> {
     let cap = max_batch_bytes.max(1);
+    let row_cap = max_batch_rows.max(1);
     let mut table_order: Vec<String> = Vec::new();
     let mut by_table: BTreeMap<String, Vec<MergedWalBatch>> = BTreeMap::new();
 
@@ -921,24 +966,35 @@ fn coalesce_segment_records_by_table(
             table_order.push(rec.table.clone());
         }
         let batches = by_table.entry(rec.table.clone()).or_default();
-        let incoming_len = rec.payload.len();
-        let can_append = batches
-            .last()
-            .is_some_and(|last| last.payload.len().saturating_add(incoming_len) <= cap);
-        if can_append {
-            if let Some(last) = batches.last_mut() {
-                if !last.payload.is_empty() && !last.payload.ends_with(b"\n") {
-                    last.payload.push(b'\n');
-                }
-                last.payload.extend_from_slice(&rec.payload);
-                last.source_records = last.source_records.saturating_add(1);
-            }
-        } else {
-            batches.push(MergedWalBatch {
-                table: rec.table,
-                payload: rec.payload,
-                source_records: 1,
+        // A record of more rows than an insert holds goes as several; the
+        // record counts once, with its first piece.
+        for (index, (payload, rows)) in split_ndjson_rows(rec.payload, row_cap)
+            .into_iter()
+            .enumerate()
+        {
+            let source_records = usize::from(index == 0);
+            let incoming_len = payload.len();
+            let can_append = batches.last().is_some_and(|last| {
+                last.payload.len().saturating_add(incoming_len) <= cap
+                    && last.rows.saturating_add(rows) <= row_cap
             });
+            if can_append {
+                if let Some(last) = batches.last_mut() {
+                    if !last.payload.is_empty() && !last.payload.ends_with(b"\n") {
+                        last.payload.push(b'\n');
+                    }
+                    last.payload.extend_from_slice(&payload);
+                    last.source_records = last.source_records.saturating_add(source_records);
+                    last.rows = last.rows.saturating_add(rows);
+                }
+            } else {
+                batches.push(MergedWalBatch {
+                    table: rec.table.clone(),
+                    payload,
+                    source_records,
+                    rows,
+                });
+            }
         }
     }
 
@@ -1337,6 +1393,7 @@ impl ClickHouseClient {
         let _turn = self.request_turn().await?;
         let resp = self
             .apply_auth(self.http.post(url))
+            .query(&self.config.statement_settings)
             .body(sql.to_string())
             .send()
             .await?;
@@ -1831,6 +1888,7 @@ impl ClickHouseClient {
 
         let max_concurrent = self.config.insert_settings.max_concurrent_inserts.max(1);
         let max_batch_bytes = self.config.insert_settings.max_merged_batch_bytes.max(1);
+        let max_batch_rows = self.config.insert_settings.max_merged_batch_rows.max(1);
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
 
         let mut report = WalFlushReport::default();
@@ -1842,7 +1900,8 @@ impl ClickHouseClient {
                 continue;
             }
 
-            let per_table = coalesce_segment_records_by_table(records, max_batch_bytes);
+            let per_table =
+                coalesce_segment_records_by_table(records, max_batch_bytes, max_batch_rows);
             if per_table.is_empty() {
                 if wal.compact_sealed_segment(seg_id)? {
                     report.compacted_segments += 1;
@@ -2022,6 +2081,60 @@ impl ClickHouseClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wal_records_go_to_clickhouse_in_inserts_of_at_most_telemetry_fanin_max_batch_rows() {
+        let record = |table: &str, rows: usize| WalRecord {
+            table: table.to_string(),
+            payload: (0..rows)
+                .map(|row| format!("{{\"row\":{row}}}\n"))
+                .collect::<String>()
+                .into_bytes(),
+        };
+        let shape = |batches: &[MergedWalBatch]| {
+            batches
+                .iter()
+                .map(|batch| {
+                    (
+                        ndjson_rows(&batch.payload),
+                        batch.rows,
+                        batch.source_records,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let records = || {
+            vec![
+                record("a", 3),
+                record("a", 3),
+                record("a", 12),
+                record("b", 2),
+            ]
+        };
+        // Five rows an insert: merged up to five, a record of twelve split in three.
+        let capped = coalesce_segment_records_by_table(records(), usize::MAX, 5);
+        assert_eq!(capped[0].0, "a");
+        assert_eq!(
+            shape(&capped[0].1),
+            [(3, 3, 1), (3, 3, 1), (5, 5, 1), (5, 5, 0), (2, 2, 0)]
+        );
+        assert_eq!(shape(&capped[1].1), [(2, 2, 1)]);
+        // Node's 100000: one insert a table, as far as the bytes allow.
+        let roomy = coalesce_segment_records_by_table(records(), usize::MAX, 100_000);
+        assert_eq!(shape(&roomy[0].1), [(18, 18, 3)]);
+        let by_bytes = coalesce_segment_records_by_table(records(), 1, 100_000);
+        assert_eq!(by_bytes[0].1.len(), 3);
+        // The setting.
+        let settings = ClickHouseInsertSettings::from_env(&EnvSource::from_pairs([(
+            "TELEMETRY_FANIN_MAX_BATCH_ROWS",
+            "5000",
+        )]));
+        assert_eq!(settings.max_merged_batch_rows, 5000);
+        assert_eq!(
+            ClickHouseInsertSettings::default().max_merged_batch_rows,
+            100_000
+        );
+    }
 
     #[test]
     fn an_error_is_read_as_node_s_client_reads_it() {

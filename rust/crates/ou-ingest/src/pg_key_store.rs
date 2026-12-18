@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{
     InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -89,11 +90,20 @@ const KEYED_CONNECTIONS_SQL: &str = r#"SELECT _id::text FROM "CloudConnection" W
 const TELEMETRY_ALLOWED_SQL: &str = r#"SELECT p."resellerId"::text AS reseller_id, r."enableTelemetryFeatures" AS enable_telemetry_features FROM "Project" p LEFT JOIN "Reseller" r ON r._id = p."resellerId" AND r."deletedAt" IS NULL WHERE p._id = $1::uuid AND p."deletedAt" IS NULL LIMIT 1"#;
 const CONNECTION_FOR_SERVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.name AS conn_name, c."serviceId"::text AS service_id, s.name AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
 const FIND_SERVICE_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) LIMIT 1"#;
-const CREATE_SERVICE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, $2, $4, 1, 'System') RETURNING _id::text"#;
+const CREATE_SERVICE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $5, $2, $4, 1, 'System') RETURNING _id::text"#;
 const LINK_CONNECTION_SERVICE_SQL: &str = r#"UPDATE "CloudConnection" SET "serviceId" = $1::uuid WHERE _id = $2::uuid AND "deletedAt" IS NULL"#;
 const READ_STREAM_SUMMARY_SQL: &str = r#"SELECT "streamSummary" FROM "CloudConnection" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
 const WRITE_STREAM_SUMMARY_SQL: &str = r#"UPDATE "CloudConnection" SET "streamSummary" = $1 WHERE _id = $2::uuid AND "deletedAt" IS NULL"#;
 const MARK_CONNECTED_SQL: &str = r#"UPDATE "IoTDeviceCredential" SET "lastConnectedAt" = $1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2::uuid"#;
+
+/// What a cloud connection's new telemetry service is described as (`ensureTelemetryService`):
+/// the metrics of the connection, named by its name or else by the service's.
+fn cloud_stream_service_description(connection_name: Option<&str>, service_name: &str) -> String {
+    let named = connection_name
+        .filter(|name| !name.is_empty())
+        .unwrap_or(service_name);
+    format!("The metrics the cloud connection \"{named}\" reads.")
+}
 
 /// A cloud stream connection as kept (`CachedStreamConnection`).
 #[derive(Debug, Clone)]
@@ -1150,8 +1160,9 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
             return Ok(Some(existing_name));
         }
         let project_id: String = row.try_get("project_id")?;
-        let conn_name: String = row
-            .try_get::<Option<String>, _>("conn_name")?
+        let connection_name: Option<String> = row.try_get("conn_name")?;
+        let conn_name = connection_name
+            .clone()
             .unwrap_or_else(|| "Cloud".to_string());
         let service_name = self
             .pick_unique_service_name(&project_id, &conn_name)
@@ -1163,8 +1174,14 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
             .bind(&service_name)
             .bind(&slug)
             .bind(color)
+            .bind(cloud_stream_service_description(
+                connection_name.as_deref(),
+                &service_name,
+            ))
             .fetch_one(self.keys.pool())
             .await?;
+        // Its feed says how it came, as `ServiceService` wrote it for a connection's service.
+        write_discovered_line_in(self.keys.pool(), "Service", &service_id).await;
         sqlx::query(LINK_CONNECTION_SERVICE_SQL)
             .bind(&service_id)
             .bind(connection_id)

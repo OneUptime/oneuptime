@@ -4,7 +4,7 @@
 use crate::baseline::{
     apply_bridge_migrations, inspect_database, pending_bridge_migrations, Baseline,
 };
-use crate::migration_lock::{acquire_advisory_lock, release_advisory_lock, AdvisoryLockPolicy};
+use crate::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use crate::schema_migrations::{
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SendFuture, SqlMigration,
 };
@@ -51,9 +51,10 @@ pub async fn apply_pending_bridge_migrations(
     pool: &PgPool,
     baseline: &Baseline,
     schema_migrations: &[SqlMigration],
-    lock_policy: AdvisoryLockPolicy,
+    options: MigrationOptions,
     before_applying: BeforeApplying<'_, '_>,
 ) -> Result<(Vec<String>, bool), PgError> {
+    let lock_policy = options.lock_policy;
     {
         let mut conn = pool.acquire().await?;
         let state = inspect_database(&mut conn).await?;
@@ -90,7 +91,8 @@ pub async fn apply_pending_bridge_migrations(
         before_applying(all_pending)
             .await
             .map_err(PgError::BeforeApplying)?;
-        let applied = apply_bridge_migrations(&mut lock_conn, baseline).await?;
+        let applied =
+            apply_bridge_migrations(&mut lock_conn, baseline, options.statement_lock).await?;
         Ok((applied, true))
     }
     .await;
@@ -111,14 +113,9 @@ pub fn run_release_migrations(pool: &PgPool) -> SendFuture<'_, Result<Vec<String
         let nothing_first = |_: Vec<String>| -> SendFuture<'static, Result<(), String>> {
             Box::pin(std::future::ready(Ok(())))
         };
-        let (mut applied, _) = apply_pending_bridge_migrations(
-            pool,
-            baseline,
-            &migrations,
-            options.lock_policy,
-            &nothing_first,
-        )
-        .await?;
+        let (mut applied, _) =
+            apply_pending_bridge_migrations(pool, baseline, &migrations, options, &nothing_first)
+                .await?;
         let report = run_schema_migrations_with(pool, baseline, &migrations, options).await?;
         applied.extend(report.applied);
         Ok(applied)

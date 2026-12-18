@@ -115,6 +115,11 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
+      name: "DATABASE_QUERY_TIMEOUT_MS",
+      why: "OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).",
+      lastShippedIn: "18.7.0",
+    },
+    {
       name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
       why: "A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.",
       lastShippedIn: "18.7.0",

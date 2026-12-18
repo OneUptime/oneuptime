@@ -39,6 +39,7 @@ pub mod release;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
+pub mod session;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
@@ -80,7 +81,7 @@ pub use release::{
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,
-    SchemaMigrationReport, SendFuture, SqlMigration,
+    SchemaMigrationReport, SendFuture, SqlMigration, StatementLockPolicy,
 };
 pub use sql_script::split_statements;
 

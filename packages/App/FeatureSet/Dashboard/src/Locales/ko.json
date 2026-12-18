@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "이 서버는 아직 스택 추적이 없는 예외를 찾지 않습니다.",
   "This server does not look for metrics to improve or missing metrics yet.": "이 서버는 아직 개선할 메트릭과 누락된 메트릭을 찾지 않습니다.",
   "This server does not look through profiles for slow code yet.": "이 서버는 아직 프로파일에서 느린 코드를 찾지 않습니다.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "이 서버는 아직 트레이스에서 느리거나 실패하는 작업과 부족한 트레이싱을 찾지 않습니다."
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "이 서버는 아직 트레이스에서 느리거나 실패하는 작업과 부족한 트레이싱을 찾지 않습니다.",
+  "Blocked Email Domains": "차단된 이메일 도메인"
 }
