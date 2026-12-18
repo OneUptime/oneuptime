@@ -111,7 +111,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one on GitHub, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, or a log problem; Node also kept them from GitLab's, Forgejo's and Gitea's, and started the watch of the fixes whose production checks are not ported here.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, or a log problem; Node also started the watch of the fixes whose production checks are not ported here.",
     ),
     partial(
         "AIAgent:VerifyFixesInProduction",
@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, slow, failing and untraced operations in traces, and error, missing and noisy logs; Node also ran 15 other detectors over metrics, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics; Node also ran 11 other detectors over metric and data drift, trace latency, RUM, deploys, feature flags and LLM data, opened pull requests on its own for what the lanes and AI Insights filed, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -136,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and ties the project's apps to the resources they run as; Node also read the metrics people added to the reads, every resource of an AWS account and of a Google Cloud project, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and ties the project's apps to the resources they run as; Node also read the metrics people added to the reads of AWS and Google Cloud, and the retired metrics a monitor or a chart still reads, every resource of an AWS account and of a Google Cloud project, what changed in the accounts, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -146,7 +146,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, keeps no sample of failing rows, and adds new tables past a project's free ones where watched tables are charged.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, and adds new tables past a project's free ones where watched tables are charged.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
@@ -276,7 +276,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here: global probes behind or on another release, ClickHouse's disk forecast and refused inserts, telemetry kept past its retention, and PostgreSQL's full pool, stripped session settings and full disk.",
     ),
     partial(
         "LlmObservability:PullConnection",

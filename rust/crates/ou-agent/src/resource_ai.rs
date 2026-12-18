@@ -203,112 +203,6 @@ fn denied_policy(argv: &[String], reason: impl Into<String>) -> ResourceCommandP
     }
 }
 
-fn allowed_policy(
-    tier: ResourceCommandTier,
-    argv: &[String],
-    verb: impl Into<String>,
-    reason: impl Into<String>,
-    targets: Vec<String>,
-    requires_human: bool,
-) -> ResourceCommandPolicyResult {
-    ResourceCommandPolicyResult {
-        tier,
-        reason: reason.into(),
-        program: argv.first().cloned().unwrap_or_default(),
-        args: argv.get(1..).map(<[String]>::to_vec).unwrap_or_default(),
-        verb: verb.into(),
-        display_command: render_resource_display_command(argv),
-        targets,
-        requires_human,
-    }
-}
-
-fn extract_positional_targets(args: &[String], skip_first: usize) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut skip_next = false;
-    for arg in args.iter().skip(skip_first) {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if let Some(flag) = arg.strip_prefix("--") {
-            if !flag.contains('=')
-                && matches!(
-                    flag,
-                    "signal" | "time" | "format" | "filter" | "tail" | "since" | "until"
-                )
-            {
-                skip_next = true;
-            }
-            continue;
-        }
-        if arg.starts_with('-') && arg.len() > 1 {
-            if matches!(arg.as_str(), "-t" | "-s" | "-f" | "-n" | "-u") {
-                skip_next = true;
-            }
-            continue;
-        }
-        if !arg.is_empty() {
-            targets.push(arg.clone());
-        }
-    }
-    targets
-}
-
-fn evaluate_simple_catalog(
-    argv: &[String],
-    read_verbs: &[&str],
-    safe_write_verbs: &[&str],
-    risky_write_verbs: &[&str],
-    human_verbs: &[&str],
-) -> ResourceCommandPolicyResult {
-    let args = &argv[1..];
-    let Some(verb) = args.first().map(String::as_str) else {
-        return denied_policy(argv, "missing subcommand");
-    };
-    if read_verbs.contains(&verb) {
-        return allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            verb,
-            format!("read-only {} {verb}", argv[0]),
-            Vec::new(),
-            false,
-        );
-    }
-    let targets = extract_positional_targets(args, 1);
-    if safe_write_verbs.contains(&verb) {
-        if targets.is_empty() {
-            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
-        }
-        return allowed_policy(
-            ResourceCommandTier::SafeWrite,
-            argv,
-            verb,
-            format!("safe write: {} {verb}", argv[0]),
-            targets,
-            human_verbs.contains(&verb),
-        );
-    }
-    if risky_write_verbs.contains(&verb) {
-        if targets.is_empty() {
-            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
-        }
-        return allowed_policy(
-            ResourceCommandTier::RiskyWrite,
-            argv,
-            verb,
-            format!("risky write: {} {verb}", argv[0]),
-            targets,
-            human_verbs.contains(&verb),
-        );
-    }
-    denied_policy(
-        argv,
-        format!("{} subcommand \"{verb}\" is not allowed", argv[0]),
-    )
-}
-
 /// Evaluate an argv against the resource-type command policy (total & fail-closed).
 ///
 /// A type whose Node policy is ported (`ou_resource_policy::has_tool_policy`) is judged by it
@@ -352,23 +246,9 @@ pub fn evaluate_resource_argv(
         | AiResourceType::VMwareVCenter
         | AiResourceType::CephCluster
         | AiResourceType::Host => ou_resource_policy::evaluate_argv(resource_type, argv),
-        AiResourceType::DatabaseServer => evaluate_simple_catalog(
-            argv,
-            &[
-                "ping",
-                "status",
-                "connections",
-                "locks",
-                "slow_queries",
-                "replication",
-                "tables",
-                "settings",
-                "explain",
-            ],
-            &["cancel_query", "analyze"],
-            &["terminate_backend", "vacuum"],
-            &["terminate_backend"],
-        ),
+        // Node's closed catalog of diagnostics (`db <operation> [argument] [--flag value]...`,
+        // ou_resource_policy::database), never SQL or a database command.
+        AiResourceType::DatabaseServer => ou_resource_policy::evaluate_argv(resource_type, argv),
         // Judged above by Node's closed catalog of cloud operations (`cloud <operation>
         // [RESOURCE] [--flag value]...`, ou_resource_policy::cloud), never as an aws, az or
         // gcloud command.
@@ -2658,21 +2538,84 @@ pub async fn execute_proxmox_api_command(
     }
 }
 
-/// Executes native Redis/Valkey RESP diagnostics over TCP (zero external CLI required),
-/// or invokes engine diagnostic tools (`psql`, `mysql`, `mongosh`) for `DatabaseServer`.
+/// What a database command runs: one operation of Node's db catalog, as the policy read it
+/// (`parse_database_command`, the same reading that tiered it), on the engine `DATABASE_SYSTEM`
+/// names, refused before anything runs when the engine lacks it (Node's
+/// `getDatabaseEngineRefusal`). Never SQL or a database command the model wrote.
+///
+/// Node's executor ran every operation of the catalog through each engine's driver. This one
+/// runs the reads it has always carried - over Redis' own protocol, and through psql or mysql
+/// where the agent has them - and refuses the rest, the two session changes included, before
+/// anything is sent.
 pub async fn execute_database_command(
     env: &EnvSource,
     cmd: &GuardedCommand,
 ) -> ResourceCommandExecutionResult {
-    let engine = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_ENGINE")
+    let refused = |reason: String| ResourceCommandExecutionResult {
+        success: false,
+        exit_code: -1,
+        stdout: String::new(),
+        stderr: String::new(),
+        truncated: false,
+        error: Some(redact_output(
+            AiResourceType::DatabaseServer,
+            ou_resource_policy::database::DATABASE_PROGRAM,
+            &format!(
+                "{}: {reason}",
+                refusal_prefix(Some(AiResourceType::DatabaseServer))
+            ),
+        )),
+    };
+    let command = match ou_resource_policy::database::parse_database_command(&cmd.argv) {
+        Ok(command) => command,
+        Err(reason) => {
+            return refused(format!(
+                "its db translation refuses \"{}\": {reason}.",
+                cmd.display_command
+            ))
+        }
+    };
+    // The engine, as Node's agent and the collector name it (DATABASE_SYSTEM); the agent's own
+    // older names still read.
+    let Some(system) = env
+        .get_non_empty("DATABASE_SYSTEM")
+        .or_else(|| env.get_non_empty("ONEUPTIME_AI_DATABASE_ENGINE"))
         .or_else(|| env.get_non_empty("DATABASE_ENGINE"))
-        .or_else(|| cmd.args.first().cloned())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    else {
+        return refused("DATABASE_SYSTEM is not set. Set it in the .env file the AI agent shares with the Database Agent (or the agent container's environment) to the database engine (postgresql, mysql, mariadb, redis, valkey, mongodb, ...), the same value the collector uses.".to_string());
+    };
+    if let Some(reason) =
+        ou_resource_policy::database::get_database_engine_refusal(&command, &system)
+    {
+        return refused(format!("{reason}."));
+    }
+    let Some(engine) = ou_resource_policy::database::parse_database_engine(&system) else {
+        return refused(format!(
+            "DATABASE_SYSTEM=\"{system}\" names no engine it knows."
+        ));
+    };
+    let operation = command.operation.name;
+    let limit = match command.flag("limit") {
+        Some(ou_resource_policy::database::DatabaseParamValue::Number(limit)) => Some(*limit),
+        _ => None,
+    };
+    // Only --limit is applied here: a filter this executor would not apply is refused rather than
+    // ignored, so what it prints is always what the command asked.
+    let unapplied = command.flags.iter().find(|(name, _)| *name != "limit");
+    let not_carried = || {
+        refused(format!(
+            "this agent does not run \"{}\" on {} yet, so nothing was run.",
+            cmd.display_command,
+            engine.display_name()
+        ))
+    };
+    if unapplied.is_some() {
+        return not_carried();
+    }
+
     let endpoint = env
-        .get_non_empty("ONEUPTIME_AI_DATABASE_ENDPOINT")
-        .or_else(|| env.get_non_empty("DATABASE_ENDPOINT"))
+        .get_non_empty("DATABASE_ENDPOINT")
+        .or_else(|| env.get_non_empty("ONEUPTIME_AI_DATABASE_ENDPOINT"))
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let username = env
         .get_non_empty("ONEUPTIME_AI_DATABASE_USERNAME")
@@ -2693,155 +2636,128 @@ pub async fn execute_database_command(
         .get_non_empty("ONEUPTIME_AI_DATABASE_CA_FILE")
         .or_else(|| env.get_non_empty("DATABASE_CA_FILE"));
     let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
+    let argument = command.argument.as_ref().map(|value| match value {
+        ou_resource_policy::database::DatabaseParamValue::Number(number) => number.to_string(),
+        ou_resource_policy::database::DatabaseParamValue::Word(word) => word.clone(),
+    });
 
-    let op = cmd
-        .args
-        .last()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "status".to_string());
-
-    if matches!(engine.as_str(), "redis" | "valkey" | "keydb" | "dragonfly") {
-        let addr = if endpoint.contains(':') {
-            endpoint.clone()
-        } else {
-            format!("{endpoint}:6379")
-        };
-        let resp_cmd: Vec<&str> = match op.as_str() {
-            "ping" => vec!["PING"],
-            "clients" | "connections" => vec!["CLIENT", "LIST"],
-            "slowlog" | "slow-queries" => vec!["SLOWLOG", "GET", "20"],
-            "memory" => vec!["MEMORY", "STATS"],
-            _ => vec!["INFO"],
-        };
-        return execute_redis_resp_command(&addr, &username, &password, &resp_cmd, timeout).await;
-    }
-
-    if matches!(engine.as_str(), "postgres" | "postgresql") {
-        let (host, port) = endpoint
-            .rsplit_once(':')
-            .map_or((endpoint.as_str(), "5432"), |(h, p)| (h, p));
-        let sql = match op.as_str() {
-            "connections" | "activity" => {
-                "SELECT pid, usename, datname, state, wait_event_type, wait_event, left(query, 200) AS query FROM pg_stat_activity ORDER BY backend_start DESC LIMIT 50;"
+    match engine {
+        ou_resource_policy::database::DatabaseEngine::Redis => {
+            let addr = if endpoint.contains(':') {
+                endpoint.clone()
+            } else {
+                format!("{endpoint}:6379")
+            };
+            let slowlog_count = limit.unwrap_or(20).to_string();
+            let resp_cmd: Vec<&str> = match (operation, argument.as_deref()) {
+                ("ping", _) => vec!["PING"],
+                ("version", _) => vec!["INFO", "server"],
+                ("sessions", _) => vec!["CLIENT", "LIST"],
+                ("replication", _) => vec!["INFO", "replication"],
+                ("connections", _) => vec!["INFO", "clients"],
+                ("slowlog", _) => vec!["SLOWLOG", "GET", slowlog_count.as_str()],
+                ("info", None) => vec!["INFO"],
+                // A section the policy and the engine check both read as one of Redis'.
+                ("info", Some(section)) => vec!["INFO", section],
+                ("memory", _) => vec!["MEMORY", "STATS"],
+                ("keyspace", _) => vec!["INFO", "keyspace"],
+                // A setting by its exact name, never a credential (the policy refuses those).
+                ("settings", Some(name)) => vec!["CONFIG", "GET", name],
+                _ => return not_carried(),
+            };
+            if operation == "sessions" && limit.is_some() {
+                return not_carried();
             }
-            "locks" => {
-                "SELECT pid, locktype, mode, granted, relation::regclass FROM pg_locks WHERE NOT granted LIMIT 50;"
+            execute_redis_resp_command(&addr, &username, &password, &resp_cmd, timeout).await
+        }
+        ou_resource_policy::database::DatabaseEngine::PostgreSql => {
+            let (host, port) = endpoint
+                .rsplit_once(':')
+                .map_or((endpoint.as_str(), "5432"), |(h, p)| (h, p));
+            let rows = limit.unwrap_or(ou_resource_policy::database::DATABASE_DEFAULT_ROW_LIMIT);
+            let sql = match operation {
+                "ping" => "SELECT 1;".to_string(),
+                "version" => "SELECT version(), current_setting('server_version');".to_string(),
+                "sessions" => format!("SELECT pid, usename, datname, state, wait_event_type, wait_event, left(query, 200) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid() ORDER BY backend_start DESC LIMIT {rows};"),
+                "locks" => format!("SELECT pid, locktype, mode, granted, relation::regclass FROM pg_locks WHERE NOT granted LIMIT {rows};"),
+                "replication" => "SELECT * FROM pg_stat_replication;".to_string(),
+                _ => return not_carried(),
+            };
+            let mut extra_env = vec![
+                ("PGHOST".to_string(), host.to_string()),
+                ("PGPORT".to_string(), port.to_string()),
+            ];
+            if !username.is_empty() {
+                extra_env.push(("PGUSER".to_string(), username));
             }
-            "replication" => "SELECT * FROM pg_stat_replication;",
-            _ => "SELECT version(), now(), pg_is_in_recovery();",
-        };
-        let mut extra_env = vec![
-            ("PGHOST".to_string(), host.to_string()),
-            ("PGPORT".to_string(), port.to_string()),
-        ];
-        if !username.is_empty() {
-            extra_env.push(("PGUSER".to_string(), username));
+            if !password.is_empty() {
+                extra_env.push(("PGPASSWORD".to_string(), password));
+            }
+            if !database.is_empty() {
+                extra_env.push(("PGDATABASE".to_string(), database));
+            }
+            if let Some(mode) = tls_mode {
+                extra_env.push(("PGSSLMODE".to_string(), mode));
+            }
+            if let Some(ca) = ca_file {
+                extra_env.push(("PGSSLROOTCERT".to_string(), ca));
+            }
+            // Every statement in a read-only session.
+            extra_env.push((
+                "PGOPTIONS".to_string(),
+                "-c default_transaction_read_only=on".to_string(),
+            ));
+            let args = vec!["-X".to_string(), "-c".to_string(), sql];
+            run_command_with_env(
+                AiResourceType::DatabaseServer,
+                "psql",
+                &args,
+                &extra_env,
+                timeout,
+                "db",
+            )
+            .await
         }
-        if !password.is_empty() {
-            extra_env.push(("PGPASSWORD".to_string(), password));
+        ou_resource_policy::database::DatabaseEngine::MySql => {
+            let (host, port) = endpoint
+                .rsplit_once(':')
+                .map_or((endpoint.as_str(), "3306"), |(h, p)| (h, p));
+            let sql = match operation {
+                "ping" => "SELECT 1;",
+                "version" => "SELECT VERSION(), @@version_comment;",
+                "sessions" if limit.is_none() => "SHOW FULL PROCESSLIST;",
+                "replication" => "SHOW REPLICA STATUS\\G",
+                _ => return not_carried(),
+            };
+            let mut args = vec![
+                format!("--host={host}"),
+                format!("--port={port}"),
+                "-e".to_string(),
+                sql.to_string(),
+            ];
+            if !username.is_empty() {
+                args.push(format!("--user={username}"));
+            }
+            if let Some(ca) = ca_file {
+                args.push(format!("--ssl-ca={ca}"));
+            }
+            let mut extra_env = Vec::new();
+            if !password.is_empty() {
+                extra_env.push(("MYSQL_PWD".to_string(), password));
+            }
+            run_command_with_env(
+                AiResourceType::DatabaseServer,
+                "mysql",
+                &args,
+                &extra_env,
+                timeout,
+                "db",
+            )
+            .await
         }
-        if !database.is_empty() {
-            extra_env.push(("PGDATABASE".to_string(), database));
-        }
-        if let Some(mode) = tls_mode {
-            extra_env.push(("PGSSLMODE".to_string(), mode));
-        }
-        if let Some(ca) = ca_file {
-            extra_env.push(("PGSSLROOTCERT".to_string(), ca));
-        }
-        let args = vec!["-X".to_string(), "-c".to_string(), sql.to_string()];
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "psql",
-            &args,
-            &extra_env,
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    if matches!(engine.as_str(), "mysql" | "mariadb" | "percona") {
-        let (host, port) = endpoint
-            .rsplit_once(':')
-            .map_or((endpoint.as_str(), "3306"), |(h, p)| (h, p));
-        let sql = match op.as_str() {
-            "connections" | "processlist" => "SHOW FULL PROCESSLIST;",
-            "replication" => "SHOW REPLICA STATUS\\G",
-            _ => "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Slow_queries');",
-        };
-        let mut args = vec![
-            format!("--host={host}"),
-            format!("--port={port}"),
-            "-e".to_string(),
-            sql.to_string(),
-        ];
-        if !username.is_empty() {
-            args.push(format!("--user={username}"));
-        }
-        if let Some(ca) = ca_file {
-            args.push(format!("--ssl-ca={ca}"));
-        }
-        let mut extra_env = Vec::new();
-        if !password.is_empty() {
-            extra_env.push(("MYSQL_PWD".to_string(), password));
-        }
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "mysql",
-            &args,
-            &extra_env,
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    if matches!(engine.as_str(), "mongodb" | "mongo") {
-        let js = match op.as_str() {
-            "connections" => "JSON.stringify(db.serverStatus().connections)",
-            "replication" => "JSON.stringify(rs.status())",
-            _ => "JSON.stringify(db.serverStatus().uptime)",
-        };
-        let mut args = vec![
-            endpoint,
-            "--quiet".to_string(),
-            "--eval".to_string(),
-            js.to_string(),
-        ];
-        if !username.is_empty() {
-            args.push("--username".to_string());
-            args.push(username);
-        }
-        if !password.is_empty() {
-            args.push("--password".to_string());
-            args.push(password);
-        }
-        if let Some(ca) = ca_file {
-            args.push("--tls".to_string());
-            args.push("--tlsCAFile".to_string());
-            args.push(ca);
-        }
-        return run_command_with_env(
-            AiResourceType::DatabaseServer,
-            "mongosh",
-            &args,
-            &[],
-            timeout,
-            "db",
-        )
-        .await;
-    }
-
-    ResourceCommandExecutionResult {
-        success: false,
-        exit_code: -1,
-        stdout: String::new(),
-        stderr: String::new(),
-        truncated: false,
-        error: Some(format!(
-            "unsupported or unconfigured database engine '{engine}'; set ONEUPTIME_AI_DATABASE_ENGINE (postgres, mysql, redis, mongodb)"
-        )),
+        // mongosh takes a password only on its command line, where every process on the machine
+        // can read it: nothing runs on MongoDB until the agent speaks its protocol itself.
+        ou_resource_policy::database::DatabaseEngine::MongoDb => not_carried(),
     }
 }
 
@@ -4652,42 +4568,44 @@ mod tests {
         );
         assert_eq!(ho(&["kill", "not-a-pid"]), ResourceCommandTier::Denied);
 
-        // Simple catalog missing subcommand / missing target / unknown subcommand
+        // The db catalog: one operation, its one session for a change, nothing else.
+        let db = |words: &[&str]| {
+            let argv: Vec<String> = std::iter::once("db")
+                .chain(words.iter().copied())
+                .map(str::to_string)
+                .collect();
+            evaluate_resource_argv(AiResourceType::DatabaseServer, &argv)
+        };
+        assert_eq!(db(&[]).tier, ResourceCommandTier::Denied);
+        assert_eq!(db(&["cancel-query"]).tier, ResourceCommandTier::Denied);
+        let cancel = db(&["cancel-query", "42"]);
+        assert_eq!(cancel.tier, ResourceCommandTier::SafeWrite);
+        assert_eq!(cancel.targets, vec!["session:42".to_string()]);
         assert_eq!(
-            evaluate_resource_argv(AiResourceType::DatabaseServer, &["db".into()]).tier,
-            ResourceCommandTier::Denied
+            db(&["terminate-session", "42"]).tier,
+            ResourceCommandTier::RiskyWrite
         );
+        assert_eq!(db(&["terminate-session"]).tier, ResourceCommandTier::Denied);
+        // The old rules' words are not the catalog's.
+        for words in [
+            &["cancel_query", "42"][..],
+            &["terminate_backend", "42"],
+            &["vacuum", "orders"],
+            &["analyze", "orders"],
+            &["explain", "select 1"],
+            &["drop_table"],
+            &["sql", "select 1"],
+            &["sessions", "--host", "evil"],
+        ] {
+            assert_eq!(db(words).tier, ResourceCommandTier::Denied, "{words:?}");
+        }
         assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "cancel_query".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "cancel_query".into(), "42".into()]
-            )
-            .tier,
-            ResourceCommandTier::SafeWrite
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "terminate_backend".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
-        );
-        assert_eq!(
-            evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".into(), "drop_table".into()]
-            )
-            .tier,
-            ResourceCommandTier::Denied
+            db(&["sessions", "--limit=20"]).args,
+            vec![
+                "sessions".to_string(),
+                "--limit".to_string(),
+                "20".to_string()
+            ]
         );
 
         // PrepareGuard edge errors & write scope
@@ -6709,6 +6627,145 @@ mod tests {
                     .starts_with("Refused by the XCP-ng AI agent: XO_ADDRESS is not set.")),
             "{outcome:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_command_runs_only_the_catalog_operation_its_policy_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A Redis that records each command it is sent.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?.to_string();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = vec![0u8; 4096];
+                let Ok(read) = stream.read(&mut buffer).await else {
+                    continue;
+                };
+                let words: Vec<String> = String::from_utf8_lossy(&buffer[..read])
+                    .split("\r\n")
+                    .filter(|line| {
+                        !line.is_empty() && !line.starts_with('*') && !line.starts_with('$')
+                    })
+                    .map(str::to_string)
+                    .collect();
+                recorded.lock().push(words.join(" "));
+                let _ = stream.write_all(b"+OK\r\n").await;
+            }
+        });
+        let env = EnvSource::from_pairs([
+            ("DATABASE_SYSTEM", "valkey"),
+            ("DATABASE_ENDPOINT", address.as_str()),
+        ]);
+        let run = |command: &str| {
+            let argv: Vec<String> = command.split(' ').map(str::to_string).collect();
+            let policy = evaluate_resource_argv(AiResourceType::DatabaseServer, &argv);
+            GuardedCommand {
+                resource_type: AiResourceType::DatabaseServer,
+                program: "db".to_string(),
+                args: policy.args.clone(),
+                argv: std::iter::once("db".to_string())
+                    .chain(policy.args.iter().cloned())
+                    .collect(),
+                tier: policy.tier,
+                display_command: policy.display_command.clone(),
+                policy,
+                timeout_in_ms: 5_000,
+            }
+        };
+        for (command, sent) in [
+            ("db ping", "PING"),
+            ("db info memory", "INFO memory"),
+            ("db slowlog --limit=5", "SLOWLOG GET 5"),
+            (
+                "db settings maxmemory-policy",
+                "CONFIG GET maxmemory-policy",
+            ),
+            ("db current-ops", "CLIENT LIST"),
+        ] {
+            let outcome = execute_database_command(&env, &run(command)).await;
+            assert!(outcome.success, "{command}: {outcome:?}");
+            assert_eq!(
+                seen.lock().last().map(String::as_str),
+                Some(sent),
+                "{command}"
+            );
+        }
+        let before = seen.lock().len();
+        // What Redis lacks, what this agent does not run yet (the session changes included), and
+        // a filter it would not apply: refused, nothing sent.
+        for (command, said) in [
+            ("db table-sizes", "db table-sizes is not available on Redis"),
+            (
+                "db info wiredTiger",
+                "\"wiredTiger\" is not a SECTION on Redis",
+            ),
+            (
+                "db sessions --state idle",
+                "--state is not available for db sessions on Redis",
+            ),
+            (
+                "db sessions --user app",
+                "this agent does not run \"db sessions --user app\" on Redis yet",
+            ),
+            (
+                "db terminate-session 42",
+                "this agent does not run \"db terminate-session 42\" on Redis yet",
+            ),
+            (
+                "db settings",
+                "this agent does not run \"db settings\" on Redis yet",
+            ),
+        ] {
+            let outcome = execute_database_command(&env, &run(command)).await;
+            assert_eq!(outcome.exit_code, -1, "{command}: {outcome:?}");
+            assert!(
+                outcome.error.as_deref().is_some_and(|error| error
+                    .starts_with("Refused by the Database AI agent: ")
+                    && error.contains(said)),
+                "{command}: {outcome:?}"
+            );
+        }
+        // A command the policy would refuse never reaches an engine either.
+        let mut forced = run("db ping");
+        forced.argv = ["db", "eval", "redis.call('FLUSHALL')"]
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect();
+        let outcome = execute_database_command(&env, &forced).await;
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("its db translation refuses")),
+            "{outcome:?}"
+        );
+        // MongoDB, and no engine at all: nothing runs.
+        let mongo = EnvSource::from_pairs([
+            ("DATABASE_SYSTEM", "mongodb"),
+            ("DATABASE_PASSWORD", "hunter2"),
+        ]);
+        let outcome = execute_database_command(&mongo, &run("db ping")).await;
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("on MongoDB yet")),
+            "{outcome:?}"
+        );
+        let outcome = execute_database_command(&EnvSource::new(), &run("db ping")).await;
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("DATABASE_SYSTEM is not set.")),
+            "{outcome:?}"
+        );
+        assert_eq!(seen.lock().len(), before, "{:?}", seen.lock());
+        server.abort();
         Ok(())
     }
 
