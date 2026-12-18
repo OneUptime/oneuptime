@@ -614,12 +614,13 @@ impl CloudMarketplaceBilling<'_> {
     /// has moved on. What the marketplace does not take now, the hourly job sends again.
     pub(crate) async fn send_waiting_reports(&self, purchase: &MarketplacePurchase) {
         let sent = async {
-            let Some((lock, current, adapter)) = self.lock_purchase(purchase).await? else {
-                return Ok(());
-            };
-            let sent = self.resend_pending_reports(&current, adapter).await;
-            self.release(lock).await;
-            sent
+            // Another report of the purchase holds its lock: that one sends them.
+            if let Some((lock, current, adapter)) = self.lock_purchase(purchase).await? {
+                let sent = self.resend_pending_reports(&current, adapter).await;
+                self.release(lock).await;
+                sent?;
+            }
+            Ok::<(), String>(())
         }
         .await;
         report_unsent(purchase.id, purchase.marketplace, sent.err());
