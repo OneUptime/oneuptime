@@ -430,7 +430,7 @@ async fn fluent_ingest(
         TelemetryIngestSurface::Fluent,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let content_type = header_str(&headers, "content-type")
         .unwrap_or("")
@@ -1061,7 +1061,7 @@ async fn syslog_http_ingest(
         TelemetryIngestSurface::Syslog,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let text = String::from_utf8_lossy(&decoded);
@@ -3860,7 +3860,7 @@ async fn vercel_log_drain_ingest(
         TelemetryIngestSurface::VercelLogDrain,
     )
     .await?;
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     if body.len() > LARGE_BODY_LIMIT {
         return Err(map_wire_codec_error(WireCodecError::TooLarge {
@@ -4055,7 +4055,7 @@ async fn pyroscope_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -4138,7 +4138,7 @@ async fn pyroscope_push_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -4466,11 +4466,7 @@ async fn security_events_ingest(
         TelemetryIngestSurface::SecurityEvents,
     )
     .await?;
-    check_project_signal_shed_429(
-        &state.shedding,
-        &policy.project_id,
-        IngestSignal::SecurityEvents,
-    )?;
+    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::SecurityEvents)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let counted = count_batch(
