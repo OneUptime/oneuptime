@@ -11,6 +11,20 @@
 //! - [`stranded`]: a fix whose run ended without settling it is settled, saying why
 //!   (`AutoRemediation:SettleStrandedSuggestions`,
 //!   `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
+//! - [`approval`]: who may approve or dismiss one (`RemediationApproval`).
+//! - [`runbook_start`]: starts the runbook one is (`RunbookStarter`).
+//! - [`verifier`]: each fix that ran is watched until its incident or alert is well again, or is
+//!   not (`AutoRemediation:VerifyRemediations`, `RemediationVerifier`), read from [`subject`]'s
+//!   state and monitors, or from its services and SLOs ([`telemetry_signals`],
+//!   [`telemetry_recovery`] and [`telemetry_baseline`]: `TelemetryRemediationVerifier`).
+//! - [`runbook_rollback`]: the runbook that undoes one that did not help (`CompensatingAction`).
+//! - [`approved_plan`]: a fix's commands, run one after the other once a person approved them;
+//!   [`command_rollback`]: each undone when they did not help; [`agent_job`], [`command_access`]
+//!   and [`stored_plan`]: handed to the agent of their cluster or resource, where that still
+//!   lets OneUptime AI change it, and recorded as they go (`CommandPlanExecutor`).
+//! - [`git_ops_inspector`], [`git_ops_owner`] and [`revert_watch`]: who declares the object a
+//!   kubectl command changes, and whether the change still stands (`GitOpsInspector`,
+//!   `GitOpsOwnership`, `KubectlRevertWatch`).
 //! - [`command_plan`], [`git_ops`], [`mcp_plan`]: the plans as the fix keeps them
 //!   (`AiRemediationCommandPlan`, `AiRemediationGitOps`, `ExternalMcpToolCallPlan`).
 //! - [`resource_type`]: the resources an AI agent gives OneUptime AI access to
@@ -24,9 +38,12 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
 use sqlx::PgPool;
+
+use crate::toolbox::ClickHouseQueryClient;
 
 /// An enum stored by name, as Node's string enums are: `as_str` is the name, `from_value` the
 /// member a stored name is, and it is written to JSON by its name.
@@ -65,14 +82,30 @@ macro_rules! stored_names {
     };
 }
 
+pub mod agent_job;
+pub mod approval;
+pub mod approved_plan;
+pub mod command_access;
 pub mod command_plan;
+pub mod command_rollback;
 pub mod feed;
 pub mod git_ops;
+pub mod git_ops_inspector;
+pub mod git_ops_owner;
 pub mod mcp_plan;
 pub mod resource_type;
+pub mod revert_watch;
 pub mod round_name;
+pub mod runbook_rollback;
+pub mod runbook_start;
+mod stored_plan;
 pub mod stranded;
+pub mod subject;
 pub mod suggestion;
+pub mod telemetry_baseline;
+pub mod telemetry_recovery;
+pub mod telemetry_signals;
+pub mod verifier;
 
 /// What OneUptime goes by when the installation set no name of its own.
 pub const DEFAULT_PRODUCT_NAME: &str = "OneUptime";
@@ -88,6 +121,11 @@ pub struct RemediationServices {
     pub messaging: Arc<dyn WorkspaceMessaging>,
     /// The name the product goes by (`ProductBrandingText.getProductName`).
     pub product_name: String,
+    /// The telemetry store, which tells how the services of an incident with no monitor are.
+    /// With none, such a fix is never said to have helped.
+    pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The products the server has on; none where they all are.
+    pub server_products: Option<ServerProducts>,
 }
 
 impl std::fmt::Debug for RemediationServices {
@@ -107,7 +145,23 @@ impl RemediationServices {
             db,
             messaging,
             product_name: DEFAULT_PRODUCT_NAME.to_string(),
+            clickhouse: None,
+            server_products: None,
         }
+    }
+
+    /// The same, reading telemetry from `clickhouse`.
+    #[must_use]
+    pub fn with_clickhouse(mut self, clickhouse: Option<Arc<dyn ClickHouseQueryClient>>) -> Self {
+        self.clickhouse = clickhouse;
+        self
+    }
+
+    /// The same, on a server with the products `server_products` has on.
+    #[must_use]
+    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = Some(server_products);
+        self
     }
 
     /// The same, of a product that goes by `product_name`, where the installation set one.

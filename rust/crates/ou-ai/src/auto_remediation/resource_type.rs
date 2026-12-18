@@ -72,4 +72,13 @@ impl AiResourceType {
             Self::XcpNgPool => "XCP-ng AI agent",
         }
     }
+
+    /// The table its rows are in.
+    pub const fn table(self) -> &'static str {
+        match self {
+            // The clouds share one: which one an account is of is a column of it.
+            Self::AwsAccount | Self::AzureSubscription | Self::GoogleCloudProject => "CloudAccount",
+            kind => kind.as_str(),
+        }
+    }
 }

@@ -15,6 +15,9 @@ use crate::schedule_math::{
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_notifications::workspace_user_groups::{
+    groups_following_schedules, request_sync_for_schedules, SyncCache, WorkspaceUserGroupSync,
+};
 use ou_workers::user_notifications::UserNotificationService;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -239,17 +242,32 @@ async fn refresh_locked_schedule_roster(
     }
     tell_schedule_handoff(deps, schedule_id, &previous, &new, &turn, now).await?;
     store_roster(deps.pool, schedule_id, &new).await?;
-    // Somebody else is on call now: the Slack user groups and Microsoft Teams
-    // tags that follow this schedule take them, at the user group job's next
-    // minute (Node's `requestSyncForSchedules`, once the new roster is saved).
     if previous.current_user_id != new.current_user_id {
-        ou_notifications::workspace_user_groups::request_sync_for_schedules(
-            deps.pool,
-            &[schedule_id],
-        )
-        .await;
+        groups_follow_the_roster(deps, schedule_id).await;
     }
     Ok(RosterRefresh::Changed)
+}
+
+/// Somebody else is on call in `schedule_id`, whose new roster is saved: the Slack user groups
+/// and Microsoft Teams tags that follow the schedule take them (Node's
+/// `requestSyncForSchedules`). With the server's engine they are looked at now, in the
+/// background, so neither the refresh nor its lock waits for the workspace, as in Node; without
+/// one they are due at their own job's next round. Never fails: a group that could not be
+/// looked at is looked at again by that job.
+async fn groups_follow_the_roster(deps: &HandoffDeps<'_>, schedule_id: Uuid) {
+    let Some(engine) = deps.user_groups else {
+        request_sync_for_schedules(deps.pool, &[schedule_id]).await;
+        return;
+    };
+    let engine = Arc::clone(engine);
+    tokio::spawn(async move {
+        let groups = groups_following_schedules(engine.pool(), &[schedule_id]).await;
+        if !groups.is_empty() {
+            engine
+                .request_sync(&groups, &mut SyncCache::default())
+                .await;
+        }
+    });
 }
 
 /// How many schedules one read of [`run_refresh_handoff_time`] takes (Node's `BATCH_SIZE`).
@@ -343,11 +361,13 @@ pub struct ScheduleChangeTeller {
     notifications: UserNotificationService,
     locks: Semaphore,
     channels: PolicyChannels,
+    user_groups: Option<Arc<WorkspaceUserGroupSync>>,
 }
 
 impl std::fmt::Debug for ScheduleChangeTeller {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScheduleChangeTeller")
+            .field("user_groups", &self.user_groups.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -366,7 +386,17 @@ impl ScheduleChangeTeller {
             notifications,
             locks,
             channels,
+            user_groups: None,
         }
+    }
+
+    /// The same, putting whoever comes on call in the Slack user groups and Microsoft Teams
+    /// tags that follow the schedule at once, through `user_groups` (the server's engine);
+    /// without it they are left due for their own job's next round.
+    #[must_use]
+    pub fn with_user_groups(mut self, user_groups: Arc<WorkspaceUserGroupSync>) -> Self {
+        self.user_groups = Some(user_groups);
+        self
     }
 
     /// Tells the change of `schedule_id`'s layers once (Node's `ScheduleLayersSave`, steps 6):
@@ -390,6 +420,7 @@ impl ScheduleChangeTeller {
             public_base_url,
             locks: &self.locks,
             channels: &self.channels,
+            user_groups: self.user_groups.as_ref(),
         };
         tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
     }
@@ -435,6 +466,7 @@ impl ScheduleChangeTeller {
             public_base_url,
             locks: &self.locks,
             channels: &self.channels,
+            user_groups: self.user_groups.as_ref(),
         };
         for schedule_id in &schedules {
             if let Err(err) = refresh_one_schedule_roster(&handoff, *schedule_id, now).await {
