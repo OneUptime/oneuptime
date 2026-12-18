@@ -236,6 +236,15 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
+    // The wrong keys sent for AI agents and Runners on the code-fix routes are counted in the
+    // counter every server shares.
+    assert_eq!(
+        has(
+            "ou_ai::build_app_pipelines_router",
+            "counts_wrong_agent_keys_together"
+        ),
+        Some(true)
+    );
     // An OAuth 2.0 workflow variable's token is asked of its identity provider, the
     // workflow routes read the server's product switches for each request, so they are
     // refused while Workflows is switched off, and the routes that take the cluster key

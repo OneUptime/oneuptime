@@ -2187,7 +2187,20 @@ fn ai(
     state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
         keeps_connection_tokens_off_global_runners(context),
     );
+    // The different wrong keys each client sends for an AI agent or a Runner on the code-fix
+    // routes, counted in Valkey with the Runner routes' count.
+    state_builder = state_builder.with_wrong_component_keys(
+        Arc::new(WrongComponentKeyLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            context.signing_key.active_key(),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     let pipeline_state = Arc::new(state_builder);
+    let pipeline_wiring = vec![(
+        "counts_wrong_agent_keys_together",
+        pipeline_state.counts_wrong_agent_keys_together(),
+    )];
     // The approval inbox, each kind of approval decided through its own engine (#14411).
     let inbox_parts = approval_inbox_parts(context);
     let products = inbox_parts.products.clone();
@@ -2225,6 +2238,7 @@ fn ai(
                 .merge(closed_loop),
         ),
     );
+    builder.wired(AI_PIPELINES_ROUTER, pipeline_wiring);
     if !ai_core.has_charger {
         builder.lacks(
             feature_set,

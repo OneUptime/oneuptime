@@ -645,6 +645,8 @@ pub struct AiState {
     wrong_keys: Arc<WrongComponentKeyLimit>,
     /// Who a wrong agent key is counted for (`TRUSTED_PROXY_HOPS`).
     agent_client_ip: ClientIpResolver,
+    /// Whether the server handed over the counter every server shares for `wrong_keys`.
+    wrong_keys_shared: bool,
 }
 
 impl std::fmt::Debug for AiState {
@@ -783,6 +785,7 @@ impl AiState {
             trial_gate: Arc::new(NothingHeldBack),
             wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
             agent_client_ip: ClientIpResolver::default(),
+            wrong_keys_shared: false,
         }
     }
 
@@ -797,7 +800,14 @@ impl AiState {
     ) -> Self {
         self.wrong_keys = limit;
         self.agent_client_ip = client_ip;
+        self.wrong_keys_shared = true;
         self
+    }
+
+    /// Whether the wrong keys sent for AI agents and Runners on the code-fix routes are counted
+    /// in a counter the server handed over, rather than in this process alone.
+    pub fn counts_wrong_agent_keys_together(&self) -> bool {
+        self.wrong_keys_shared
     }
 
     /// Holds a trial without a card back from testing a provider the project added, as
