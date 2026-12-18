@@ -698,6 +698,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["content"], json!("Applied fix in handler.rs"));
+    // The default provider's model, gpt-4o-mini: its window.
+    assert_eq!(body["contextWindowTokens"], json!(128_000));
     assert_eq!(body["toolCalls"][0]["name"], json!("read_file"));
     assert_eq!(body["message"]["role"], json!("assistant"));
     assert_eq!(llm.seen_tools.lock()[0], vec!["read_file".to_string()]);
@@ -2441,6 +2443,8 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
     .await?;
     assert_eq!(st, StatusCode::OK, "{reply}");
     assert_eq!(reply["toolCalls"][0]["name"], json!("read_file"));
+    // The model's window, for the worker to size its conversation to: gpt-4o-mini's.
+    assert_eq!(reply["contextWindowTokens"], json!(128_000));
     let limits = &reply["limits"];
     assert_eq!(limits["maxModelCalls"], json!(2));
     assert_eq!(limits["maxToolCalls"], Value::Null);
@@ -2472,7 +2476,6 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
             "maxToolCalls": 12,
         })
     );
-    assert_eq!(reply["contextWindowTokens"], Value::Null);
     let logged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog" WHERE "aiRunId" = $1"#)
         .bind(run_id)
         .fetch_one(&pool)

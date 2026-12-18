@@ -46,6 +46,9 @@ pub struct TestCounts {
     pub requests: f64,
     /// What it cost, in US dollars, to the cent.
     pub cost_usd: f64,
+    /// The resources read, used or not, for a provider whose account holds several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<usize>,
 }
 
 /// A test's answer (`LlmConnectionTestResult`).

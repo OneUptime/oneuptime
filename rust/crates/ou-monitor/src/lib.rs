@@ -21,6 +21,8 @@
 //!   (`IncomingRequestSignature`) and [`server_process_watch`]
 //!   (`ServerProcessWatch`).
 
+pub use ou_monitor_text::{json, record_text};
+
 pub mod active_hours;
 pub mod check_secret_values;
 pub mod claimed_monitor;
@@ -41,7 +43,6 @@ pub mod incoming_signature;
 pub mod infra_scoping;
 pub mod ingest_jobs;
 pub mod js_expression;
-pub mod json;
 pub mod lock_renewal;
 pub mod metric_eval;
 pub mod metric_formula;
@@ -61,7 +62,6 @@ pub mod probe_step_gate;
 pub mod probe_store;
 pub mod receiving_coverage;
 pub mod receiving_heartbeat;
-pub mod record_text;
 pub mod records;
 pub mod retry_hints;
 pub mod schedule;
