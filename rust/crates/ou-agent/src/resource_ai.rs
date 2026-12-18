@@ -930,6 +930,9 @@ pub fn xo_read_token(env: &EnvSource) -> Option<String> {
 /// (`describeTargetEntryProblem`).
 pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
     match resource_type {
+        AiResourceType::OpenStackCloud => {
+            crate::openstack_ai::describe_openstack_target_entry_problem(entry)
+        }
         AiResourceType::XcpNgPool => describe_xcp_ng_target_entry_problem(entry),
         other => ou_resource_policy::describe_target_entry_problem(other, entry),
     }
@@ -1133,6 +1136,14 @@ impl PrepareGuard {
                 &config.write_targets,
                 protected_targets,
                 resource_type,
+            );
+        }
+        if resource_type == AiResourceType::OpenStackCloud {
+            return crate::openstack_ai::get_openstack_write_scope_refusal(
+                result,
+                config.allow_writes,
+                &config.write_targets,
+                protected_targets,
             );
         }
         if resource_type == AiResourceType::XcpNgPool {
