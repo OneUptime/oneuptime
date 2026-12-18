@@ -205,7 +205,8 @@ impl MockGitHub {
                 )
             }
             // How a deploy's commit relates to a fix's: a later one, one GitHub does not know,
-            // and one GitHub fails on.
+            // two with no history in common, and one GitHub fails on; any other compare answers
+            // a range of commits.
             ("GET", ["repos", "acme", _, "compare", range]) => match *range {
                 "fix0001...deploy01" => {
                     answer(200, json!({ "status": "ahead", "total_commits": 2 }))
@@ -216,8 +217,40 @@ impl MockGitHub {
                     422,
                     json!({ "message": "No common ancestor between fix0001 and orphan01." }),
                 ),
-                _ => answer(502, json!({ "message": "Server Error" })),
+                "fix0001...broken01" => answer(502, json!({ "message": "Server Error" })),
+                _ => answer(
+                    200,
+                    json!({
+                        "status": "ahead",
+                        "total_commits": 2,
+                        "commits": [
+                            { "sha": "aaaa111", "commit": { "message": "older", "author": { "name": "Ada" } } },
+                            { "sha": "head222", "commit": { "message": "Fix the cart (#12)", "author": { "name": "Ada" } }, "author": { "login": "ada" } },
+                        ],
+                        "files": [{ "filename": "src/a.ts", "status": "modified", "additions": 2, "deletions": 1 }],
+                    }),
+                ),
             },
+            ("GET", ["repos", "acme", _, "commits", _, "pulls"]) => answer(
+                200,
+                json!([{ "number": 12, "title": "Fix the cart", "user": { "login": "ada" }, "html_url": "https://github.com/acme/web/pull/12" }]),
+            ),
+            ("GET", ["repos", "acme", _, "commits", sha]) => answer(
+                200,
+                json!({
+                    "sha": sha,
+                    "commit": { "message": "Fix the cart (#12)\n\nbody", "author": { "name": "Ada", "date": "2026-12-01T10:00:00Z" } },
+                    "files": [{ "filename": "src/a.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -40,2 +40,3 @@\n-a\n+b\n+c" }],
+                }),
+            ),
+            ("GET", ["repos", "acme", _, "commits"]) => answer(
+                200,
+                json!([
+                    { "sha": "cccc333", "commit": { "message": "one" } },
+                    { "sha": "dddd444", "commit": { "message": "two" } },
+                    { "commit": { "message": "no sha" } },
+                ]),
+            ),
             ("GET", ["repos", "acme", _, "contents", "docs"]) => answer(200, json!([])),
             ("GET", ["repos", "acme", _, "contents", "big.bin"]) => answer(
                 200,
@@ -854,5 +887,96 @@ async fn a_linked_pull_request_is_read_with_a_token_that_reads_pull_requests_alo
     assert!(reads
         .iter()
         .all(|read| read.method == "GET" && read.authorization == "Bearer token-metadata"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repositorys_history_is_read_with_one_token_minted_at_the_first_read() -> TestResult {
+    let mock = MockGitHub::new(Behavior::default());
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    let history = commits::CommitHistory::new(Arc::new(app), "4242", "acme", "web");
+    assert!(
+        mock.seen().is_empty(),
+        "nothing is asked of GitHub before the first read"
+    );
+
+    let range = history.compare("base111", "head222").await?;
+    assert_eq!(
+        range
+            .commits
+            .iter()
+            .map(|commit| (commit.message.as_str(), commit.pull_request_numbers.clone()))
+            .collect::<Vec<_>>(),
+        [("Fix the cart (#12)", vec![12]), ("older", vec![])]
+    );
+    assert_eq!(
+        range.files.first().map(|file| file.additions),
+        Some(Some(2))
+    );
+    let (commit, files) = history.commit("head222").await?;
+    assert_eq!((commit.sha.as_str(), files.len()), ("head222", 1));
+    let (_, patched) = history.commit_with_patches("head222").await?;
+    assert_eq!(
+        patched.first().and_then(|file| file.patch.as_deref()),
+        Some("@@ -40,2 +40,3 @@\n-a\n+b\n+c")
+    );
+    let of_file = history
+        .commits_of_file("src/a.ts", Some(" main "), Some(3))
+        .await?;
+    assert_eq!(
+        of_file
+            .iter()
+            .map(|commit| commit.sha.as_str())
+            .collect::<Vec<_>>(),
+        ["cccc333", "dddd444"]
+    );
+    let pull_requests = history.pull_requests_of_commit("head222").await?;
+    assert_eq!(pull_requests.first().map(|pull| pull.number), Some(12));
+
+    let seen = mock.seen();
+    let mints: Vec<&Seen> = seen
+        .iter()
+        .filter(|seen| seen.path.ends_with("/access_tokens"))
+        .collect();
+    assert_eq!(mints.len(), 1, "{seen:?}");
+    assert_eq!(
+        mints[0].body,
+        json!({
+            "permissions": { "contents": "read", "pull_requests": "read", "metadata": "read" },
+            "repositories": ["web"],
+        })
+    );
+    let reads: Vec<&Seen> = seen
+        .iter()
+        .filter(|seen| !seen.path.ends_with("/access_tokens"))
+        .collect();
+    assert_eq!(reads.len(), 5);
+    assert!(reads
+        .iter()
+        .all(|seen| seen.authorization == "Bearer token-for-web" && seen.method == "GET"));
+    assert!(reads
+        .iter()
+        .any(|seen| seen.path == "/repos/acme/web/commits"
+            && seen.query == "path=src%2Fa.ts&per_page=3&sha=main"));
+    assert!(reads
+        .iter()
+        .any(|seen| seen.path == "/repos/acme/web/compare/base111...head222"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_history_read_through_an_uninstalled_app_says_so() -> TestResult {
+    let mock = MockGitHub::new(Behavior {
+        uninstalled: true,
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    let history = commits::CommitHistory::new(Arc::new(app), "4242", "acme", "web");
+    assert_eq!(
+        history.commit("head222").await.err(),
+        Some(GitHubAppError::InstallationNotFound)
+    );
     Ok(())
 }

@@ -17,6 +17,9 @@
 //! are ordinary from then on: owners, on-call, maintenance, status pages. Deleting the product
 //! deletes them (its hooks).
 
+use crate::data_observability::event_monitor::{
+    build_event_monitor_steps, created_id, live_record, numbers_taken_name, EventMonitorStep,
+};
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::product_check::{LATE_TABLES_METRIC, PRODUCT_ID_ATTRIBUTE};
 use crate::data_observability::read_scope::{db, table};
@@ -32,8 +35,6 @@ const MAX_MONITOR_NAME_LENGTH: usize = 100;
 const SLO_WINDOW_IN_DAYS: i64 = 30;
 /// The alias the monitor's query and criteria share.
 const METRIC_ALIAS: &str = "late_tables";
-/// `getNumbersTakenNameData`: a name OneUptime picked, numbered where it is taken.
-const NUMBERS_TAKEN_NAME_KEY: &str = "numbersTakenName";
 
 /// What a product that is not the project's answers.
 pub const PRODUCT_NOT_FOUND: &str = "Data product not found.";
@@ -81,127 +82,38 @@ pub fn data_product_monitor_name(product_name: &str) -> String {
     .into_owned()
 }
 
-fn object_id(id: &str) -> Value {
-    json!({ "_type": "ObjectID", "value": id })
-}
-
-/// One comparison of the late-tables count.
-fn filter(filter_type: &str, aggregation: &str) -> Value {
-    json!({
-        "checkOn": "Metric Value",
-        "filterType": filter_type,
-        "metricMonitorOptions": {
-            "metricAggregationType": aggregation,
-            "metricAlias": METRIC_ALIAS,
-        },
-        "value": 0,
-    })
-}
-
 /// `buildDataProductMonitorStep`, as `MonitorSteps` writes it: the step of the product's monitor,
-/// with the ids `new_id` makes.
+/// with the ids `new_id` makes. A check is an event: one that finds a table late is enough, and
+/// the ten-minute window holds two checks.
 pub fn build_data_product_monitor_steps(
     product_id: &str,
     product_name: &str,
     seed: &ProductSeed,
-    mut new_id: impl FnMut() -> String,
+    new_id: impl FnMut() -> String,
 ) -> Value {
-    let step_id = new_id();
-    let title = format!("[Data] {product_name} is late");
-    let description = format!(
-        "A table of the data product {product_name} is late by its SLA. Its page in Data Observability lists which, and when each last changed."
-    );
-    let (unhealthy_id, incident_id, alert_id) = (new_id(), new_id(), new_id());
-    // A check is an event: one that finds a table late is enough.
-    let unhealthy = json!({
-        "id": unhealthy_id,
-        "monitorStatusId": seed.degraded_monitor_status_id,
-        "filterCondition": "Any",
-        "filters": [filter("Greater Than", "Any Value")],
-        "incidents": [{
-            "title": title,
-            "description": description,
-            "incidentSeverityId": object_id(&seed.incident_severity_id),
-            "autoResolveIncident": true,
-            "id": incident_id,
-            "onCallPolicyIds": [],
-        }],
-        "alerts": [{
-            "title": title,
-            "description": description,
-            "alertSeverityId": object_id(&seed.alert_severity_id),
-            "autoResolveAlert": true,
-            "id": alert_id,
-            "onCallPolicyIds": [],
-        }],
-        "changeMonitorStatus": true,
-        "createIncidents": true,
-        "createAlerts": true,
-        "name": format!("{product_name} is late"),
-        "description": "Triggers when a check finds any of the data product's tables late by its SLA.",
-    });
-    // Fresh again once the whole window - two checks - found no table late.
-    let healthy = json!({
-        "id": new_id(),
-        "monitorStatusId": seed.online_monitor_status_id,
-        "filterCondition": "Any",
-        "filters": [filter("Less Than Or Equal To", "All Values")],
-        "incidents": [],
-        "alerts": [],
-        "changeMonitorStatus": true,
-        "createIncidents": false,
-        "createAlerts": false,
-        "name": "Healthy",
-        "description": "Criteria for healthy state.",
-    });
-    let mut attributes = Map::new();
-    attributes.insert(PRODUCT_ID_ATTRIBUTE.to_string(), json!(product_id));
-    let step = json!({
-        "_type": "MonitorStep",
-        "value": {
-            "id": step_id,
-            "monitorCriteria": {
-                "_type": "MonitorCriteria",
-                "value": {
-                    "monitorCriteriaInstanceArray": [
-                        { "_type": "MonitorCriteriaInstance", "value": unhealthy },
-                        { "_type": "MonitorCriteriaInstance", "value": healthy },
-                    ],
-                },
-            },
-            "requestType": "GET",
-            "metricMonitor": {
-                "rollingTime": "Past 10 Minutes",
-                "metricViewConfig": {
-                    "queryConfigs": [{
-                        "metricAliasData": {
-                            "metricVariable": METRIC_ALIAS,
-                            "title": format!("Late tables - {product_name}"),
-                            "description": format!("How many of {product_name}'s tables are late by its SLA."),
-                            "legend": product_name,
-                            "legendUnit": "",
-                        },
-                        "metricQueryData": {
-                            "filterData": {
-                                "metricName": LATE_TABLES_METRIC,
-                                "attributes": Value::Object(attributes),
-                                "aggegationType": "Max",
-                                "aggregateBy": {},
-                            },
-                        },
-                    }],
-                    "formulaConfigs": [],
-                },
-            },
+    build_event_monitor_steps(
+        &EventMonitorStep {
+            metric_alias: METRIC_ALIAS,
+            metric_name: LATE_TABLES_METRIC,
+            attribute: (PRODUCT_ID_ATTRIBUTE, product_id),
+            rolling_time: "Past 10 Minutes",
+            query_title: format!("Late tables - {product_name}"),
+            query_description: format!("How many of {product_name}'s tables are late by its SLA."),
+            legend: product_name,
+            unhealthy_status_id: &seed.degraded_monitor_status_id,
+            online_status_id: &seed.online_monitor_status_id,
+            incident_severity_id: &seed.incident_severity_id,
+            alert_severity_id: &seed.alert_severity_id,
+            incident_title: format!("[Data] {product_name} is late"),
+            incident_description: format!(
+                "A table of the data product {product_name} is late by its SLA. Its page in Data Observability lists which, and when each last changed."
+            ),
+            criteria_name: format!("{product_name} is late"),
+            criteria_description:
+                "Triggers when a check finds any of the data product's tables late by its SLA.",
         },
-    });
-    json!({
-        "_type": "MonitorSteps",
-        "value": {
-            "monitorStepsInstanceArray": [step],
-            "defaultMonitorStatusId": seed.online_monitor_status_id,
-        },
-    })
+        new_id,
+    )
 }
 
 /// `readSeed`: the project's first operational status, its least serious degraded one (else its
@@ -293,42 +205,6 @@ async fn read_product(
     }))
 }
 
-/// The record of `table_name` that `id` names in the project, unless someone deleted it on its
-/// own page.
-async fn live(
-    pool: &PgPool,
-    table_name: &'static str,
-    project_id: Uuid,
-    id: Option<Uuid>,
-) -> Result<Option<Uuid>, DbError> {
-    let Some(id) = id else {
-        return Ok(None);
-    };
-    let sql = format!(
-        r#"SELECT "_id" FROM "{table_name}"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
-    );
-    sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql))
-        .bind(id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db)
-}
-
-fn numbers_taken_name() -> Map<String, Value> {
-    Map::from_iter([(NUMBERS_TAKEN_NAME_KEY.to_string(), Value::Bool(true))])
-}
-
-/// The id of a record a create made.
-fn created_id(record: &Map<String, Value>, what: &str) -> Result<Uuid, DbError> {
-    record
-        .get("_id")
-        .and_then(ou_db_pg::relation_id::read)
-        .and_then(|id| Uuid::parse_str(&id).ok())
-        .ok_or_else(|| DbError::Database(format!("The {what} was created without an id.")))
-}
-
 /// Writes `column` of the product round its hooks: OneUptime's own record of what it made.
 async fn keep_on_product(
     service: &PgService,
@@ -386,7 +262,7 @@ async fn sync_monitor(
             Uuid::new_v4().to_string()
         });
     let monitors = table("Monitor")?;
-    if let Some(monitor_id) = live(pool, "Monitor", project_id, product.monitor_id).await? {
+    if let Some(monitor_id) = live_record(pool, "Monitor", project_id, product.monitor_id).await? {
         let data = Map::from_iter([
             ("name".to_string(), json!(name)),
             ("monitorSteps".to_string(), steps),
@@ -435,7 +311,7 @@ async fn sync_slo(
         .sla_target_percentage
         .map_or(json!(DEFAULT_SLA_TARGET_PERCENTAGE), |target| json!(target));
     let slos = table("ServiceLevelObjective")?;
-    if let Some(slo_id) = live(
+    if let Some(slo_id) = live_record(
         pool,
         "ServiceLevelObjective",
         project_id,
