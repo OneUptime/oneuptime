@@ -403,9 +403,11 @@ async fn a_rule_says_that_its_runbook_could_not_be_started() -> TestResult {
     .bind(world.incident_id)
     .fetch_one(&world.pool)
     .await?;
-    // Under the names the Dashboard reads: it leaves out what it does not know.
-    assert_eq!(decision[0]["lane"], json!("Rule"));
-    assert_eq!(decision[0]["reason"], json!("RuleRunbookNotStarted"));
+    // Under the names the Dashboard reads: it leaves out what it does not know. A rule that runs
+    // its runbooks every time lets no OneUptime AI fix the incident, which it says first.
+    assert_eq!(decision[0]["reason"], json!("NoAiFixRuleMatched"));
+    assert_eq!(decision[1]["lane"], json!("Rule"));
+    assert_eq!(decision[1]["reason"], json!("RuleRunbookNotStarted"));
     Ok(())
 }
 
