@@ -1,8 +1,15 @@
-//! Run now on the label and owner rules of a project's resources (Node's
-//! `<Resource>LabelRuleEngineService` and `<Resource>OwnerRuleEngineService`
-//! `.applyRulesToExistingResource`, run by `RuleRunner`, #14664): one rule, applied to the
-//! resources of its kind that are there already. A rule fires when a resource is created, so one
-//! written later never reaches the resources before it.
+//! The label and owner rules of a project's resources (Node's `<Resource>LabelRuleEngineService`
+//! and `<Resource>OwnerRuleEngineService`, #14664), applied two ways with one evaluation, as
+//! Node's engines applied them with one `applyRules`:
+//!
+//! - as a resource is created ([`apply_rules_to_new_resource`], `applyRulesTo<Resource>`): every
+//!   enabled rule of its project, the label rules first, then the owner rules, which read what
+//!   the label rules added. [`NewResourceRuleHooks`] apply them to what is created through a
+//!   table; ingest and discovery, which create resources with SQL of their own, call it for each
+//!   resource they create;
+//! - by Run now ([`run_resource_pass`], `applyRulesToExistingResource`, run by `RuleRunner`): one
+//!   rule, applied to the resources of its kind that are there already. A rule fires when a
+//!   resource is created, so one written later never reaches the resources before it.
 //!
 //! A run goes over the project a bounded pass at a time ([`RESOURCES_PER_PASS`]), by the
 //! resources' ids, and each pass hands back where the next one starts: applying a rule changes no
@@ -19,10 +26,12 @@
 //!
 //! A label rule adds the labels it names that are the project's and the resource has not; an
 //! owner rule its people who are members of the project and its teams that are the project's
-//! teams, each told unless the rule says not to or the run was not asked to tell them. What a
-//! run adds is written on behalf of the person who ran it, and the resources that keep a feed say
-//! which rule did it, in Node's words. A database's and a message queue's record what a rule
-//! added on its own (`automaticAssignments`), which does not keep them from being archived.
+//! teams, each told unless the rule says not to or the run was not asked to tell them - of
+//! several rules naming one owner, once, and told when one of them tells. What a run adds is
+//! written on behalf of the person who ran it, what the rules add to a new resource as
+//! OneUptime's own, and the resources that keep a feed say which rules did it, in Node's words. A
+//! database's and a message queue's record what a rule added on its own
+//! (`automaticAssignments`), which does not keep them from being archived.
 
 use crate::feed::{
     columns, create_feed_item, display_name, invitee_name, member_name, pending_invitee_name,
@@ -33,17 +42,24 @@ use crate::owner_feeds::{record_automatic_assignments, OwnedResource, OWNED_RESO
 use crate::rule_matching::RuleQuestions;
 use crate::rule_patterns;
 use crate::slo_owners::slo_markdown_link;
-use crate::DashboardUrl;
+use crate::{DashboardUrl, ModelHookDeps};
+use async_trait::async_trait;
+use ou_config::EnvSource;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{
-    find_relation, find_table, join_table_columns, DbError, InteractionProps, PgRow, PgService,
+    find_relation, find_table, join_table_columns, DbError, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_wire::LIMIT_PER_PROJECT;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::{Arc, RwLock};
 use uuid::Uuid;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 /// The resources one pass evaluates (`RULE_RUN_RESOURCES_PER_PASS`).
 pub const RESOURCES_PER_PASS: usize = 200;
@@ -646,21 +662,24 @@ pub struct ResourcePassResult {
     pub owners_notified: bool,
 }
 
-/// One pass, as its writes read it.
-struct Pass<'a> {
-    asked: &'a ResourceRulePass,
-    /// What the pass writes is written as: on behalf of whoever ran it (`RuleRunWriteProps`).
+/// Where the rules applied to a resource write, and whose their writes are.
+struct Scope<'a> {
+    /// The kind of resource.
+    kind: &'static RuledResource,
+    /// Its project.
+    project_id: Uuid,
+    /// What the rules write is written as (`RuleRunWriteProps`): on behalf of whoever ran the
+    /// rule, or as OneUptime itself for the rules applied as the resource is created.
     by: InteractionProps,
+    /// Whether the owners the rules add are told, when their rule says so
+    /// (`allowOwnerNotification`): always on create, at the asking of whoever runs a rule.
+    notify_owners: bool,
     dashboard_url: &'a DashboardUrl,
 }
 
-impl Pass<'_> {
-    fn kind(&self) -> &'static RuledResource {
-        self.asked.kind
-    }
-
+impl Scope<'_> {
     fn project(&self) -> String {
-        self.asked.project_id.to_string()
+        self.project_id.to_string()
     }
 }
 
@@ -752,25 +771,36 @@ fn monitor_rule_name(rule: &PgRow) -> String {
         .to_string()
 }
 
+/// The lists of what a rule of `action` adds (`getRuleActionColumns`).
+fn added_lists(action: ResourceRuleAction) -> &'static [&'static str] {
+    match action {
+        ResourceRuleAction::AddLabels => &["labelsToAdd"],
+        ResourceRuleAction::AddOwners => &["ownerUsers", "ownerTeams"],
+    }
+}
+
+/// What evaluation reads of a rule of `action` over `kind` (`ruleSelect`).
+fn rule_select(kind: &RuledResource, action: ResourceRuleAction) -> Map<String, Value> {
+    let mut select = columns(&["_id", "name", "criteria", "isEnabled"]);
+    select.extend(columns(&kind.rule_columns()));
+    if let Some(labels) = kind.labels {
+        select.insert(labels.to_string(), json!({ "_id": true }));
+    }
+    if action == ResourceRuleAction::AddOwners {
+        select.insert("notifyOwners".to_string(), json!(true));
+    }
+    for list in added_lists(action) {
+        select.insert((*list).to_string(), json!({ "_id": true }));
+    }
+    select
+}
+
 /// The rule, read in the run's project, and refused when there is none, when it is turned off,
 /// and when it adds nothing (`assertRuleCanRun`).
 async fn rule_to_run(service: &PgService, pass: &ResourceRulePass) -> Result<PgRow, DbError> {
     let rule_table = pass.kind.rule_table(pass.action);
-    let mut select = columns(&["_id", "name", "criteria", "isEnabled"]);
-    select.extend(columns(&pass.kind.rule_columns()));
-    if let Some(labels) = pass.kind.labels {
-        select.insert(labels.to_string(), json!({ "_id": true }));
-    }
-    let lists: &[&str] = match pass.action {
-        ResourceRuleAction::AddLabels => &["labelsToAdd"],
-        ResourceRuleAction::AddOwners => {
-            select.insert("notifyOwners".to_string(), json!(true));
-            &["ownerUsers", "ownerTeams"]
-        }
-    };
-    for list in lists {
-        select.insert((*list).to_string(), json!({ "_id": true }));
-    }
+    let select = rule_select(pass.kind, pass.action);
+    let lists = added_lists(pass.action);
     let query = Map::from_iter([
         ("_id".to_string(), json!(pass.rule_id.to_string())),
         ("projectId".to_string(), json!(pass.project_id.to_string())),
@@ -809,6 +839,42 @@ async fn rule_to_run(service: &PgService, pass: &ResourceRulePass) -> Result<PgR
         }));
     }
     Ok(rule)
+}
+
+/// The project's enabled rules of `action` over `kind`, as many as one evaluation reads
+/// (`MAX_RULES_EVALUATED_PER_PROJECT`), newest first as Node's `findBy` read them; a project
+/// with that many is said in the log, as the rules past them are never evaluated
+/// (`logIfRuleReadWasTruncated`).
+async fn enabled_rules(
+    service: &PgService,
+    kind: &RuledResource,
+    action: ResourceRuleAction,
+    project_id: Uuid,
+) -> Result<Vec<PgRow>, DbError> {
+    let rule_table = kind.rule_table(action);
+    let query = Map::from_iter([
+        ("projectId".to_string(), json!(project_id.to_string())),
+        ("isEnabled".to_string(), json!(true)),
+    ]);
+    let found = service
+        .find_by(
+            table(&rule_table)?,
+            query,
+            Some(&rule_select(kind, action)),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    if found.rows.len() >= usize::try_from(LIMIT_PER_PROJECT).unwrap_or(usize::MAX) {
+        tracing::error!(
+            %project_id,
+            "{rule_table}: this project has at least {LIMIT_PER_PROJECT} enabled rules, which is the most one evaluation reads. Rules beyond that are NOT being evaluated, and resources they would match will silently go without. Reduce or consolidate the project's {rule_table} rows."
+        );
+    }
+    Ok(found.rows)
 }
 
 /// `isCloudResourceKind`: one of the two kinds, spelled as stored.
@@ -1183,18 +1249,18 @@ async fn labels_of_project(
 async fn add_labels(
     pool: &PgPool,
     service: &PgService,
-    pass: &Pass<'_>,
+    scope: &Scope<'_>,
     id: Uuid,
     labels: &[Uuid],
 ) -> Result<usize, DbError> {
-    let resources = table(pass.kind().table)?;
+    let resources = table(scope.kind.table)?;
     let relation = find_relation(resources, "labels").ok_or_else(|| {
-        DbError::Database(format!("{} has no labels to add to.", pass.kind().table))
+        DbError::Database(format!("{} has no labels to add to.", scope.kind.table))
     })?;
     let join_table = relation.join_table.ok_or_else(|| {
         DbError::Database(format!(
             "{}'s labels are kept in no table.",
-            pass.kind().table
+            scope.kind.table
         ))
     })?;
     let (record_column, label_column) = join_table_columns(resources, relation);
@@ -1213,37 +1279,69 @@ async fn add_labels(
     let added = usize::try_from(written.rows_affected()).unwrap_or(0);
     if added > 0 {
         service
-            .record_update_in_audit_log(resources, id, pass.asked.project_id, &pass.by)
+            .record_update_in_audit_log(resources, id, scope.project_id, &scope.by)
             .await;
     }
     Ok(added)
 }
 
-/// Applies a label rule to one resource (`applyRules` of a label rule engine).
-async fn apply_label_rule(
+/// Adds `id` to `ids` unless it is there already.
+fn push_once(ids: &mut Vec<String>, id: &str) {
+    if !ids.iter().any(|known| known == id) {
+        ids.push(id.to_string());
+    }
+}
+
+/// Applies label `rules` to one resource (`applyRules` of a label rule engine): the labels of
+/// every rule that matches it, each once, that are the project's and that it has not, in one
+/// statement, with one feed item naming the rules - those that add a label, or on a monitor
+/// every rule that matched. Every rule is matched against the resource as it was before any of
+/// them added a label.
+async fn apply_label_rules(
     pool: &PgPool,
     service: &PgService,
-    pass: &Pass<'_>,
-    rule: &PgRow,
+    scope: &Scope<'_>,
+    rules: &[PgRow],
     id: Uuid,
 ) -> Result<Applied, DbError> {
-    let kind = pass.kind();
+    let kind = scope.kind;
+    if rules.is_empty() {
+        return Ok(Applied::NO_MATCH);
+    }
     let Some(resource) = read_resource(service, kind, id).await? else {
         return Ok(Applied::NO_MATCH);
     };
-    if !matches_rule(kind, rule, &resource) {
+    let mut wanted: Vec<String> = Vec::new();
+    let mut credited: Vec<String> = Vec::new();
+    let mut matched_any = false;
+    for rule in rules {
+        if !matches_rule(kind, rule, &resource) {
+            continue;
+        }
+        matched_any = true;
+        let labels = list_ids(rule, "labelsToAdd");
+        if kind.feed == Feed::Monitor {
+            credited.push(monitor_rule_name(rule));
+        } else if !labels.is_empty() {
+            credited.push(rule_name(rule));
+        }
+        for label in &labels {
+            push_once(&mut wanted, label);
+        }
+    }
+    if !matched_any {
         return Ok(Applied::NO_MATCH);
     }
     let has = list_ids(&resource, "labels");
-    let new: Vec<String> = list_ids(rule, "labelsToAdd")
+    let new: Vec<String> = wanted
         .into_iter()
         .filter(|label| !holds(&has, label))
         .collect();
-    let new = labels_of_project(pool, pass.asked.project_id, &new).await?;
+    let new = labels_of_project(pool, scope.project_id, &new).await?;
     if new.is_empty() {
         return Ok(Applied::ALREADY_APPLIED);
     }
-    let added = add_labels(pool, service, pass, id, &new).await?;
+    let added = add_labels(pool, service, scope, id, &new).await?;
     if added == 0 {
         return Ok(Applied::ALREADY_APPLIED);
     }
@@ -1251,7 +1349,7 @@ async fn apply_label_rule(
         let ids: Vec<String> = new.iter().map(Uuid::to_string).collect();
         record_automatic_assignments(service, kind.table, &id.to_string(), "labelIds", &ids).await;
     }
-    write_rule_feed(pool, service, pass, id, rule, RuleDid::Labelled(&new)).await;
+    write_rule_feed(pool, service, scope, id, &credited, RuleDid::Labelled(&new)).await;
     Ok(Applied::updated(added))
 }
 
@@ -1289,24 +1387,24 @@ async fn is_project_member(
     .map_err(|error| database(&error))
 }
 
-/// `OwnerRuleAssignment.createOwnerWithOutcome`: the owner row, written through its table on
-/// behalf of whoever ran the rule - a person who is not a member of the project skipped, a row
-/// there already answered as such, and a team that is not the project's too.
+/// `OwnerRuleAssignment.createOwnerWithOutcome`: the owner row, written through its table as
+/// the rules write - a person who is not a member of the project skipped, a row there already
+/// answered as such, and a team that is not the project's too.
 async fn create_owner(
     pool: &PgPool,
     service: &PgService,
-    pass: &Pass<'_>,
+    scope: &Scope<'_>,
     id: Uuid,
     (column, owner_id): (&str, &str),
     notify: bool,
 ) -> Result<OwnerAdd, DbError> {
-    let kind = pass.kind();
-    if column == "userId" && !is_project_member(pool, pass.asked.project_id, owner_id).await? {
+    let kind = scope.kind;
+    if column == "userId" && !is_project_member(pool, scope.project_id, owner_id).await? {
         return Ok(OwnerAdd::NotProjectMember);
     }
     let owner = Map::from_iter([
         (kind.record_column.to_string(), json!(id.to_string())),
-        ("projectId".to_string(), json!(pass.project())),
+        ("projectId".to_string(), json!(scope.project())),
         (column.to_string(), json!(owner_id)),
         ("isOwnerNotified".to_string(), json!(!notify)),
     ]);
@@ -1314,7 +1412,7 @@ async fn create_owner(
         .create(
             table(&kind.owner_table(column))?,
             owner,
-            &pass.by,
+            &scope.by,
             Vec::new(),
         )
         .await
@@ -1331,7 +1429,7 @@ async fn create_owner(
 /// Of `ids`, the owners of `column` the resource has not yet (`getOwnersNotYetAssigned`).
 async fn owners_not_yet_assigned(
     service: &PgService,
-    pass: &Pass<'_>,
+    scope: &Scope<'_>,
     id: Uuid,
     column: &str,
     ids: &[String],
@@ -1339,7 +1437,7 @@ async fn owners_not_yet_assigned(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let kind = pass.kind();
+    let kind = scope.kind;
     let query = Map::from_iter([
         (kind.record_column.to_string(), json!(id.to_string())),
         (
@@ -1409,62 +1507,155 @@ impl OwnersAdded {
     }
 }
 
-/// Applies an owner rule to one resource (`applyRules` of an owner rule engine).
-async fn apply_owner_rule(
+/// The owners the matching rules of one resource name, each once, apart by whether their rule
+/// tells them (`usersByNotify`, `teamsByNotify`).
+#[derive(Debug, Default)]
+struct OwnersNamed {
+    /// The people and teams of the rules that tell their owners.
+    told: (Vec<String>, Vec<String>),
+    /// Those of the rules that add them without a word.
+    untold: (Vec<String>, Vec<String>),
+    /// Every person named, each once.
+    users: Vec<String>,
+    /// Every team named, each once.
+    teams: Vec<String>,
+}
+
+/// Takes `id` out of `left`, answering whether it was there (`Set.delete`).
+fn take(left: &mut Vec<String>, id: &str) -> bool {
+    match left.iter().position(|known| known.eq_ignore_ascii_case(id)) {
+        Some(at) => {
+            left.remove(at);
+            true
+        }
+        None => false,
+    }
+}
+
+/// `OwnerRuleFeed.getRulesThatAdded`: of the rules that matched, those that name an owner the
+/// rules added - each of several rules naming one owner who was added.
+fn rules_that_added<'a>(rules: &[&'a PgRow], outcome: &OwnersAdded) -> Vec<&'a PgRow> {
+    rules
+        .iter()
+        .copied()
+        .filter(|rule| {
+            list_ids(rule, "ownerUsers")
+                .iter()
+                .any(|user| holds(&outcome.user_ids, user))
+                || list_ids(rule, "ownerTeams")
+                    .iter()
+                    .any(|team| holds(&outcome.team_ids, team))
+        })
+        .collect()
+}
+
+/// Applies owner `rules` to one resource (`applyRules` of an owner rule engine): the people and
+/// teams of every rule that matches it, each once, that it has not yet - those of a rule that
+/// tells its owners first, so an owner two rules disagree about is added once, and told.
+async fn apply_owner_rules(
     pool: &PgPool,
     service: &PgService,
-    pass: &Pass<'_>,
-    rule: &PgRow,
+    scope: &Scope<'_>,
+    rules: &[PgRow],
     id: Uuid,
 ) -> Result<Applied, DbError> {
-    let kind = pass.kind();
+    let kind = scope.kind;
+    if rules.is_empty() {
+        return Ok(Applied::NO_MATCH);
+    }
     let Some(resource) = read_resource(service, kind, id).await? else {
         return Ok(Applied::NO_MATCH);
     };
-    if !matches_rule(kind, rule, &resource) {
+    let mut named = OwnersNamed::default();
+    // The rules that matched and name an owner.
+    let mut matched: Vec<&PgRow> = Vec::new();
+    let mut matched_any = false;
+    for rule in rules {
+        if !matches_rule(kind, rule, &resource) {
+            continue;
+        }
+        matched_any = true;
+        let tells = rule.get("notifyOwners") != Some(&Value::Bool(false)) && scope.notify_owners;
+        let (users, teams) = if tells {
+            &mut named.told
+        } else {
+            &mut named.untold
+        };
+        let rule_users = list_ids(rule, "ownerUsers");
+        let rule_teams = list_ids(rule, "ownerTeams");
+        for user in &rule_users {
+            push_once(users, user);
+            push_once(&mut named.users, user);
+        }
+        for team in &rule_teams {
+            push_once(teams, team);
+            push_once(&mut named.teams, team);
+        }
+        if !rule_users.is_empty() || !rule_teams.is_empty() {
+            matched.push(rule);
+        }
+    }
+    if !matched_any {
         return Ok(Applied::NO_MATCH);
     }
-    let notify = rule.get("notifyOwners") != Some(&Value::Bool(false)) && pass.asked.notify_owners;
-    let users =
-        owners_not_yet_assigned(service, pass, id, "userId", &list_ids(rule, "ownerUsers")).await?;
-    let teams =
-        owners_not_yet_assigned(service, pass, id, "teamId", &list_ids(rule, "ownerTeams")).await?;
-    // `addOwners` adds a resource's teams first; the engines of the others add its people
-    // first.
-    let order: [(&'static str, &[String]); 2] = if kind.owner_writes == OwnerWrites::AddOwners {
-        [("teamId", teams.as_slice()), ("userId", users.as_slice())]
-    } else {
-        [("userId", users.as_slice()), ("teamId", teams.as_slice())]
-    };
+    // The rules that matched name no owners, so there is nothing to add.
+    if matched.is_empty() {
+        return Ok(Applied::ALREADY_APPLIED);
+    }
+    let mut users_left =
+        owners_not_yet_assigned(service, scope, id, "userId", &named.users).await?;
+    let mut teams_left =
+        owners_not_yet_assigned(service, scope, id, "teamId", &named.teams).await?;
     let mut outcome = OwnersAdded::default();
-    for (column, ids) in order {
-        for owner_id in ids {
-            let owner = (column, owner_id.as_str());
-            let added = create_owner(pool, service, pass, id, owner, notify).await;
-            let added = match added {
-                Ok(added) => added,
-                // An SLO's owner rule counts an owner its table refuses as one it could not
-                // add, and goes on.
-                Err(DbError::BadData(why)) if kind.owner_writes == OwnerWrites::Slo => {
-                    outcome.not_added.push(OwnerNotAdded {
-                        column,
-                        id: owner_id.clone(),
-                        refusal: Some(why),
-                    });
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            match added {
-                OwnerAdd::Added if column == "userId" => outcome.user_ids.push(owner_id.clone()),
-                OwnerAdd::Added => outcome.team_ids.push(owner_id.clone()),
-                OwnerAdd::AlreadyOwner => {}
-                OwnerAdd::NotProjectMember | OwnerAdd::NotProjectRecord => {
-                    outcome.not_added.push(OwnerNotAdded {
-                        column,
-                        id: owner_id.clone(),
-                        refusal: None,
-                    });
+    for (notify, (users, teams)) in [(true, &named.told), (false, &named.untold)] {
+        let users: Vec<String> = users
+            .iter()
+            .filter(|user| take(&mut users_left, user))
+            .cloned()
+            .collect();
+        let teams: Vec<String> = teams
+            .iter()
+            .filter(|team| take(&mut teams_left, team))
+            .cloned()
+            .collect();
+        // `addOwners` adds a resource's teams first; the engines of the others add its people
+        // first.
+        let order: [(&'static str, &[String]); 2] = if kind.owner_writes == OwnerWrites::AddOwners {
+            [("teamId", teams.as_slice()), ("userId", users.as_slice())]
+        } else {
+            [("userId", users.as_slice()), ("teamId", teams.as_slice())]
+        };
+        for (column, ids) in order {
+            for owner_id in ids {
+                let owner = (column, owner_id.as_str());
+                let added = create_owner(pool, service, scope, id, owner, notify).await;
+                let added = match added {
+                    Ok(added) => added,
+                    // An SLO's owner rule counts an owner its table refuses as one it could not
+                    // add, and goes on.
+                    Err(DbError::BadData(why)) if kind.owner_writes == OwnerWrites::Slo => {
+                        outcome.not_added.push(OwnerNotAdded {
+                            column,
+                            id: owner_id.clone(),
+                            refusal: Some(why),
+                        });
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                match added {
+                    OwnerAdd::Added if column == "userId" => {
+                        outcome.user_ids.push(owner_id.clone());
+                    }
+                    OwnerAdd::Added => outcome.team_ids.push(owner_id.clone()),
+                    OwnerAdd::AlreadyOwner => {}
+                    OwnerAdd::NotProjectMember | OwnerAdd::NotProjectRecord => {
+                        outcome.not_added.push(OwnerNotAdded {
+                            column,
+                            id: owner_id.clone(),
+                            refusal: None,
+                        });
+                    }
                 }
             }
         }
@@ -1486,7 +1677,7 @@ async fn apply_owner_rule(
             })
             .collect();
         tracing::warn!(
-            project_id = %pass.asked.project_id,
+            project_id = %scope.project_id,
             "{}OwnerRuleEngine did not add {} of the owners its rules name to {} {id}: {}",
             kind.table,
             outcome.not_added.len(),
@@ -1509,7 +1700,26 @@ async fn apply_owner_rule(
             record_automatic_assignments(service, kind.table, &record, assigned, ids).await;
         }
     }
-    write_rule_feed(pool, service, pass, id, rule, RuleDid::Owned(&outcome)).await;
+    // An SLO's and a monitor's feed credit every rule that matched and names an owner; the
+    // others' the rules that brought an owner who was added.
+    let credited: Vec<String> = match kind.feed {
+        Feed::Nothing => Vec::new(),
+        Feed::Monitor => matched.iter().map(|rule| monitor_rule_name(rule)).collect(),
+        Feed::Slo => matched.iter().map(|rule| rule_name(rule)).collect(),
+        Feed::Owned => rules_that_added(&matched, &outcome)
+            .into_iter()
+            .map(rule_name)
+            .collect(),
+    };
+    write_rule_feed(
+        pool,
+        service,
+        scope,
+        id,
+        &credited,
+        RuleDid::Owned(&outcome),
+    )
+    .await;
     Ok(outcome.result())
 }
 
@@ -1821,15 +2031,14 @@ async fn owner_outcome(
     Ok(FeedMarkdown::join(&parts, "\n\n"))
 }
 
-/// A monitor's feed item: the rule that ran, and what it added (`createRuleExecutedFeedItem`).
+/// A monitor's feed item: the rules that ran, and what they added (`createRuleExecutedFeedItem`).
 async fn monitor_feed_item(
     pool: &PgPool,
     service: &PgService,
-    pass: &Pass<'_>,
-    rule: &PgRow,
+    scope: &Scope<'_>,
+    names: &[String],
     did: &RuleDid<'_>,
 ) -> Result<(String, MarkdownText), DbError> {
-    let names = [monitor_rule_name(rule)];
     Ok(match did {
         RuleDid::Labelled(labels) => {
             let label_names = label_names(pool, labels).await?;
@@ -1838,7 +2047,7 @@ async fn monitor_feed_item(
                 .map(|name| MarkdownArg::Text(name.as_str()))
                 .collect();
             let list = FeedMarkdown::bullet_list(&names_list, Some("(no named labels)"));
-            let line = executed_line("🏷️", "Monitor Label Rule", &names);
+            let line = executed_line("🏷️", "Monitor Label Rule", names);
             let plural = if label_names.len() == 1 { "" } else { "s" };
             let middle = format!("\n\nAdded the following label{plural} to the monitor:\n");
             (
@@ -1850,8 +2059,8 @@ async fn monitor_feed_item(
             )
         }
         RuleDid::Owned(outcome) => {
-            let line = executed_line("🛡️", "Monitor Owner Rule", &names);
-            let what = owner_outcome(service, &pass.project(), "monitor", outcome).await?;
+            let line = executed_line("🛡️", "Monitor Owner Rule", names);
+            let what = owner_outcome(service, &scope.project(), "monitor", outcome).await?;
             (
                 "OwnerRuleExecuted".to_string(),
                 FeedMarkdown::template(
@@ -1863,34 +2072,34 @@ async fn monitor_feed_item(
     })
 }
 
-/// The feed item that says which rule did it, on a resource that keeps a feed its engines
-/// write: labels or owners arriving from a rule rather than from a person is what its page
-/// cannot explain. A feed item that cannot be written is logged: what the rule added stays.
+/// The feed item that says which rules did it, `names`, on a resource that keeps a feed its
+/// engines write: labels or owners arriving from a rule rather than from a person is what its
+/// page cannot explain. A feed item that cannot be written is logged: what the rules added stays.
 async fn write_rule_feed(
     pool: &PgPool,
     service: &PgService,
-    pass: &Pass<'_>,
+    scope: &Scope<'_>,
     id: Uuid,
-    rule: &PgRow,
+    names: &[String],
     did: RuleDid<'_>,
 ) {
-    let kind = pass.kind();
-    let project = pass.project();
+    let kind = scope.kind;
+    let project = scope.project();
     let record = id.to_string();
     let item = match kind.feed {
         Feed::Nothing => return,
-        Feed::Monitor => monitor_feed_item(pool, service, pass, rule, &did)
+        Feed::Monitor => monitor_feed_item(pool, service, scope, names, &did)
             .await
             .map(|(event, info)| (MONITOR_FEED, event, info, None, INDIGO_500)),
         Feed::Owned | Feed::Slo => {
             let link = match kind.feed {
-                Feed::Slo => slo_markdown_link(service, pass.dashboard_url, &project, &record)
+                Feed::Slo => slo_markdown_link(service, scope.dashboard_url, &project, &record)
                     .await
                     .map(|link| (SLO_FEED, link)),
                 _ => match kind.owned() {
                     Some(owned) => owned
                         .link
-                        .markdown_link(kind.table, service, pass.dashboard_url, &project, &record)
+                        .markdown_link(kind.table, service, scope.dashboard_url, &project, &record)
                         .await
                         .map(|link| (owned.feed, link)),
                     None => Err(DbError::Database(format!(
@@ -1900,10 +2109,7 @@ async fn write_rule_feed(
                 },
             };
             link.map(|(feed, link)| {
-                // An SLO's credits every rule that matched; the others' the rules that added
-                // an owner, of which this, the one rule run, is one when anything was added.
-                let names = [rule_name(rule)];
-                let (info, more) = resource_feed_lines(&did, &link, &names, kind.feed == Feed::Slo);
+                let (info, more) = resource_feed_lines(&did, &link, names, kind.feed == Feed::Slo);
                 let event = match &did {
                     RuleDid::Labelled(_) => "LabelRuleExecuted",
                     RuleDid::Owned(_) => "OwnerRuleExecuted",
@@ -1952,9 +2158,11 @@ pub async fn run_resource_pass(
 ) -> Result<ResourcePassResult, DbError> {
     let rule = rule_to_run(service, asked).await?;
     let resources = resources_of_pass(pool, asked, &rule).await?;
-    let pass = Pass {
-        asked,
+    let scope = Scope {
+        kind: asked.kind,
+        project_id: asked.project_id,
         by: asked.props.on_behalf_of(),
+        notify_owners: asked.notify_owners,
         dashboard_url,
     };
     let mut result = ResourcePassResult {
@@ -1964,13 +2172,14 @@ pub async fn run_resource_pass(
             && rule.get("notifyOwners") != Some(&Value::Bool(false)),
         ..ResourcePassResult::default()
     };
+    let rules = std::slice::from_ref(&rule);
     for &id in &resources {
         let applied = match asked.action {
             ResourceRuleAction::AddLabels => {
-                apply_label_rule(pool, service, &pass, &rule, id).await
+                apply_label_rules(pool, service, &scope, rules, id).await
             }
             ResourceRuleAction::AddOwners => {
-                apply_owner_rule(pool, service, &pass, &rule, id).await
+                apply_owner_rules(pool, service, &scope, rules, id).await
             }
         };
         let applied = applied.unwrap_or_else(|error| {
@@ -1999,6 +2208,314 @@ pub async fn run_resource_pass(
         .copied()
         .filter(|_| resources.len() == RESOURCES_PER_PASS);
     Ok(result)
+}
+
+// ============================================================================
+// A resource just created
+// ============================================================================
+
+/// The kinds whose own hooks apply their rules as one is created: a data asset's and a data
+/// store's with an engine of their own (`ou-domain-platform`'s `security_data_hooks`), a data
+/// pipeline's too ([`crate::data_pipeline_owner_rules`]), and an on-call policy's with this one
+/// ([`apply_rules_to_new_resource`]), from its own hooks (`ou-domain-incidents`) between holding
+/// its announcement and writing its "On-Call Policy Created" entry, which names the labels they
+/// add, as `OnCallDutyPolicyService.onCreateSuccess` ran them.
+pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 4] =
+    ["DataAsset", "DataPipeline", "DataStore", "OnCallDutyPolicy"];
+
+/// The kind of resource kept in `table`, when this engine applies its rules.
+pub fn ruled_resource(table: &str) -> Option<&'static RuledResource> {
+    RULED_RESOURCES.iter().find(|kind| kind.table == table)
+}
+
+/// The kinds of resource whose rules [`NewResourceRuleHooks`] apply as one is created.
+pub fn kinds_ruled_on_create() -> impl Iterator<Item = &'static RuledResource> {
+    RULED_RESOURCES
+        .iter()
+        .filter(|kind| !RULES_APPLIED_BY_THEIR_OWN_HOOKS.contains(&kind.table))
+}
+
+/// Applies its project's enabled label rules, then its owner rules, to the resource `id` of
+/// `kind` just created (Node's `<Resource>LabelRuleEngineService.applyRulesTo<Resource>` and
+/// its owner twin, run by `<Resource>Service.onCreateSuccess`, and by what ingest and discovery
+/// create): as OneUptime itself, the owners they add told when their rule says so. The labels
+/// come first, and the owner rules read the resource again, so an owner rule matches the labels
+/// a label rule added. Never fails the create: what goes wrong is logged, and what was added
+/// before it stays.
+pub async fn apply_rules_to_new_resource(
+    pool: &PgPool,
+    service: &PgService,
+    dashboard_url: &DashboardUrl,
+    kind: &'static RuledResource,
+    project_id: Uuid,
+    id: Uuid,
+) {
+    let scope = Scope {
+        kind,
+        project_id,
+        by: InteractionProps::root(),
+        notify_owners: true,
+        dashboard_url,
+    };
+    for action in [ResourceRuleAction::AddLabels, ResourceRuleAction::AddOwners] {
+        if action == ResourceRuleAction::AddLabels && !kind.has_label_rules {
+            continue;
+        }
+        let applied = match enabled_rules(service, kind, action, project_id).await {
+            Ok(rules) => match action {
+                ResourceRuleAction::AddLabels => {
+                    apply_label_rules(pool, service, &scope, &rules, id).await
+                }
+                ResourceRuleAction::AddOwners => {
+                    apply_owner_rules(pool, service, &scope, &rules, id).await
+                }
+            },
+            Err(error) => Err(error),
+        };
+        if let Err(error) = applied {
+            let rules = match action {
+                ResourceRuleAction::AddLabels => "label",
+                ResourceRuleAction::AddOwners => "owner",
+            };
+            tracing::error!(
+                %project_id,
+                resource_id = %id,
+                "Error applying {} {rules} rules: {error}",
+                kind.noun,
+            );
+        }
+    }
+}
+
+/// The rules of a kind of resource, applied as one is created through its table
+/// ([`apply_rules_to_new_resource`]): after the table's own hooks, which add the owners its
+/// create form picked, so a rule does not add one of them again.
+#[derive(Debug)]
+pub struct NewResourceRuleHooks {
+    kind: &'static RuledResource,
+    dashboard_url: DashboardUrl,
+    postgres: Option<PgPool>,
+}
+
+#[async_trait]
+impl ModelHooks for NewResourceRuleHooks {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let read = |column: &str| {
+            created
+                .get(column)
+                .and_then(read_id)
+                .and_then(|id| Uuid::try_parse(&id).ok())
+        };
+        let (Some(project_id), Some(id)) = (read("projectId"), read("_id")) else {
+            return Ok(created);
+        };
+        match self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    ctx.service,
+                    &self.dashboard_url,
+                    self.kind,
+                    project_id,
+                    id,
+                )
+                .await;
+            }
+            None => tracing::error!(
+                %project_id,
+                resource_id = %id,
+                "Error applying {} rules: the database is not reachable from this process",
+                self.kind.noun,
+            ),
+        }
+        Ok(created)
+    }
+}
+
+/// What applies its project's rules to a resource ingest or discovery creates with SQL of its
+/// own, where no hook runs - where Node created it through its service, whose `onCreateSuccess`
+/// applied them, or created it without hooks and then ran its `runCreatedSideEffects`
+/// ([`apply_rules_to_new_resource`]). The owners the rules add are written through the tables
+/// of `service`: the server's own service, whose hooks every crate registers and whose writes
+/// the audit log records; or, where a process has none, one with this crate's hooks
+/// ([`NewResourceRules::over`]), the owners' feed entries among them.
+#[derive(Clone)]
+pub struct NewResourceRules {
+    service: Arc<PgService>,
+    dashboard_url: DashboardUrl,
+}
+
+impl std::fmt::Debug for NewResourceRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewResourceRules").finish_non_exhaustive()
+    }
+}
+
+impl NewResourceRules {
+    /// The rules, written through `service`, their feed items linking to `dashboard_url`.
+    pub fn new(service: Arc<PgService>, dashboard_url: DashboardUrl) -> Self {
+        Self {
+            service,
+            dashboard_url,
+        }
+    }
+
+    /// The rules over `pool`, written through a service with this crate's model hooks, for a
+    /// process that has no service of the server's to hand: what they add is applied the same,
+    /// and the owners' own feed entries are written, but not the hooks of other crates nor the
+    /// audit log.
+    pub fn over(pool: PgPool, dashboard_url: DashboardUrl) -> Self {
+        let mut hooks = PgHookRegistry::new();
+        let deps = ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_dashboard_url(dashboard_url.clone());
+        if let Err(error) = crate::register_model_hooks(&mut hooks, &deps) {
+            tracing::error!("The model hooks the rules write through were not registered: {error}");
+        }
+        let service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+            ou_db_pg::PgServiceConfig {
+                hooks,
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        Self::new(Arc::new(service), dashboard_url)
+    }
+
+    /// Applies its project's rules to the row `id` of `table` just created in `project_id`,
+    /// when `table` keeps a kind whose rules this engine applies. Never fails: what goes wrong
+    /// is logged.
+    pub async fn apply(&self, table: &str, project_id: &str, id: &str) {
+        let Some(kind) = kinds_ruled_on_create().find(|kind| kind.table == table) else {
+            return;
+        };
+        let (Ok(project_id), Ok(id)) = (Uuid::try_parse(project_id), Uuid::try_parse(id)) else {
+            tracing::error!(
+                project_id,
+                resource_id = id,
+                "Error applying {} rules: the resource is not named by its id",
+                kind.noun,
+            );
+            return;
+        };
+        match self.service.primary_pool() {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    &self.service,
+                    &self.dashboard_url,
+                    kind,
+                    project_id,
+                    id,
+                )
+                .await;
+            }
+            None => tracing::error!(
+                %project_id,
+                resource_id = %id,
+                "Error applying {} rules: the database is not reachable from this process",
+                kind.noun,
+            ),
+        }
+    }
+}
+
+/// The rules the server applies to what ingest and discovery create, written through its own
+/// service ([`install_new_resource_rules`]).
+static INSTALLED_RULES: RwLock<Option<NewResourceRules>> = RwLock::new(None);
+
+/// Has [`apply_rules_to_discovered_resource`] write what the rules add through `rules`: the
+/// server installs its own service once it has built it, as it configures the rest of what
+/// ingest shares. The last installed is used.
+pub fn install_new_resource_rules(rules: NewResourceRules) {
+    match INSTALLED_RULES.write() {
+        Ok(mut installed) => *installed = Some(rules),
+        Err(poisoned) => *poisoned.into_inner() = Some(rules),
+    }
+}
+
+/// The rules installed, if any.
+fn installed_rules() -> Option<NewResourceRules> {
+    match INSTALLED_RULES.read() {
+        Ok(installed) => installed.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// Applies its project's rules to the row `id` of `table` that ingest or discovery has just
+/// created in `project_id` with SQL of its own: through the server's service where it was
+/// installed ([`install_new_resource_rules`]), else through rules over `pool`
+/// ([`NewResourceRules::over`]). A table whose rules this engine does not apply is passed over.
+/// Never fails the ingest: what goes wrong is logged.
+pub async fn apply_rules_to_discovered_resource(
+    pool: &PgPool,
+    table: &str,
+    project_id: &str,
+    id: &str,
+) {
+    if !kinds_ruled_on_create().any(|kind| kind.table == table) {
+        return;
+    }
+    match installed_rules() {
+        Some(rules) => rules.apply(table, project_id, id).await,
+        None => {
+            let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
+            NewResourceRules::over(pool.clone(), DashboardUrl::from_env(&env))
+                .apply(table, project_id, id)
+                .await;
+        }
+    }
+}
+
+/// The kinds whose rules run before the other hooks of a create that read their labels: a
+/// monitor's, before its SLOs' and status pages' monitor rules place it
+/// ([`crate::monitor_rules`]), as `MonitorService.onCreateSuccess` applied its label rules first
+/// so a monitor given labels only by a rule still lands where they say. The rules of the other
+/// kinds run after their feed says how they came ([`crate::resource_feeds`]).
+pub const RULED_BEFORE_WHAT_READS_THEIR_LABELS: [&str; 1] = ["Monitor"];
+
+/// When [`register_new_resource_rule_hooks`] registers the hooks of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleHooksTurn {
+    /// Before the hooks that read what labels a new resource has: the kinds of
+    /// [`RULED_BEFORE_WHAT_READS_THEIR_LABELS`].
+    BeforeWhatReadsLabels,
+    /// After the hooks that tell of a new resource: every other kind.
+    AfterWhatTellsOfIt,
+}
+
+/// Registers [`NewResourceRuleHooks`] for the kinds of [`kinds_ruled_on_create`] whose `turn`
+/// it is, after the hooks each table has of its own and after the additional hooks registered
+/// before them.
+pub fn register_new_resource_rule_hooks(
+    registry: &mut PgHookRegistry,
+    deps: &ModelHookDeps,
+    turn: RuleHooksTurn,
+) -> Result<(), HookRegistryError> {
+    for kind in kinds_ruled_on_create() {
+        let early = RULED_BEFORE_WHAT_READS_THEIR_LABELS.contains(&kind.table);
+        if early != (turn == RuleHooksTurn::BeforeWhatReadsLabels) {
+            continue;
+        }
+        registry.register_additional(
+            kind.table,
+            Arc::new(NewResourceRuleHooks {
+                kind,
+                dashboard_url: deps.dashboard_url.clone(),
+                postgres: deps.postgres.clone(),
+            }),
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2231,6 +2748,65 @@ mod tests {
             executed_line("🏷️", "Monitor Label Rule", &names).as_str(),
             "🏷️ **Monitor Label Rule executed:** **Prod \\*web\\***"
         );
+    }
+
+    /// The rules applied as a resource is created are this engine's hooks' for every kind but
+    /// those whose own hooks apply theirs, and a monitor's run before what reads its labels.
+    #[test]
+    fn every_kind_but_four_is_ruled_on_create_by_these_hooks() {
+        let ruled: Vec<&str> = kinds_ruled_on_create().map(|kind| kind.table).collect();
+        assert_eq!(
+            ruled.len(),
+            RULED_RESOURCES.len() - RULES_APPLIED_BY_THEIR_OWN_HOOKS.len()
+        );
+        for own in RULES_APPLIED_BY_THEIR_OWN_HOOKS {
+            assert!(ruled_resource(own).is_some(), "{own}");
+            assert!(!ruled.contains(&own), "{own}");
+        }
+        for early in RULED_BEFORE_WHAT_READS_THEIR_LABELS {
+            assert!(ruled.contains(&early), "{early}");
+        }
+        assert!(ruled_resource("Incident").is_none());
+    }
+
+    /// A resource's feed credits the rules that brought an owner who was added: several rules
+    /// naming one owner each, and none whose owners were all skipped or there already.
+    #[test]
+    fn the_rules_credited_are_those_that_added_an_owner() {
+        let ada = row(json!({ "name": "Ada", "ownerUsers": [{ "_id": "AAA" }] }));
+        let also_ada = row(
+            json!({ "name": "Also Ada", "ownerUsers": [{ "_id": "aaa" }], "ownerTeams": [{ "_id": "t-2" }] }),
+        );
+        let team = row(json!({ "name": "Team", "ownerTeams": [{ "_id": "t-1" }] }));
+        let skipped = row(json!({ "name": "Bob", "ownerUsers": [{ "_id": "bbb" }] }));
+        let outcome = OwnersAdded {
+            user_ids: vec!["aaa".to_string()],
+            team_ids: vec!["T-1".to_string()],
+            not_added: vec![OwnerNotAdded {
+                column: "userId",
+                id: "bbb".to_string(),
+                refusal: None,
+            }],
+        };
+        let matched = [&ada, &also_ada, &team, &skipped];
+        let credited: Vec<String> = rules_that_added(&matched, &outcome)
+            .into_iter()
+            .map(rule_name)
+            .collect();
+        assert_eq!(credited, ["Ada", "Also Ada", "Team"]);
+    }
+
+    /// An owner is taken once from what is left to add, whatever its case.
+    #[test]
+    fn an_owner_left_to_add_is_taken_once() {
+        let mut left = vec!["AAA".to_string(), "bbb".to_string()];
+        assert!(take(&mut left, "aaa"));
+        assert!(!take(&mut left, "aaa"));
+        assert_eq!(left, ["bbb"]);
+        let mut ids = vec!["a".to_string()];
+        push_once(&mut ids, "a");
+        push_once(&mut ids, "b");
+        assert_eq!(ids, ["a", "b"]);
     }
 
     #[test]
