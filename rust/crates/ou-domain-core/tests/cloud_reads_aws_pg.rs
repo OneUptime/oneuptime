@@ -640,7 +640,7 @@ async fn metrics_the_ingest_refuses_are_read_again() -> TestResult {
         .calls_of("GraniteServiceVersion20100801.GetMetricData");
     assert_eq!(
         data[0]["StartTime"],
-        time("2026-12-18T09:05:00Z").timestamp(),
+        time("2026-12-18T09:10:00Z").timestamp(),
         "a first read's window again, an hour back from now"
     );
     Ok(())

@@ -29,7 +29,7 @@
 //! metrics people added to the reads, and leave to a stream the metrics it writes.
 
 use super::aws_catalog::{self, AwsKeyMetric, AwsNamespaceKeyMetrics};
-use super::aws_cloudwatch::{CloudWatch, Dimension, ListedMetric, MetricQuery, MetricResult};
+use super::aws_cloudwatch::{CloudWatch, ListedMetric, MetricQuery, MetricResult};
 use super::monitored::{self, CloudMonitoredResource};
 use super::payload::{
     build_metrics_payloads, connection_resource_attributes, count_points, kvlist_attribute,
@@ -650,7 +650,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         })
         .collect();
     let listed: Vec<Result<Vec<Series>, ReadError>> = stream::iter(pairs.iter())
-        .map(|(region, namespace)| reader.list_series(region, namespace, &account_id))
+        .map(|(region, namespace)| reader.list_series(region, *namespace, &account_id))
         .buffered(CONCURRENCY)
         .collect()
         .await;
@@ -826,11 +826,9 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
     }
 
     let mut resources: Vec<DiscoveredResource> = Vec::new();
+    let mut known: HashSet<&str> = HashSet::new();
     for entry in &series {
-        if resources
-            .iter()
-            .any(|known| known.resource.identity_key == entry.resource.identity_key)
-        {
+        if !known.insert(entry.resource.identity_key.as_str()) {
             continue;
         }
         resources.push(DiscoveredResource {
@@ -863,6 +861,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_reads::aws_cloudwatch::Dimension;
 
     fn time(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)

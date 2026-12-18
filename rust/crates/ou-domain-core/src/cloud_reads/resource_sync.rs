@@ -615,15 +615,17 @@ pub async fn sync(
             new_ids.push(*id);
             continue;
         }
-        let live = match live {
-            Some(ref mut count) => count,
-            None => live.insert(count_live(store.pool, project_id).await?),
+        let mut live_count = match live {
+            Some(count) => count,
+            None => count_live(store.pool, project_id).await?,
         };
         let mut resource = entry.resource.clone();
         if let Some(name) = entry.display_name.as_deref().filter(|name| !name.is_empty()) {
             resource.name = name.to_string();
         }
-        match find_or_create(store, project_id, &resource, live).await {
+        let made = find_or_create(store, project_id, &resource, &mut live_count).await;
+        live = Some(live_count);
+        match made {
             Ok(Created::Row(id)) => new_ids.push(id),
             Ok(Created::OverBudget) => {
                 budget_reached = true;
