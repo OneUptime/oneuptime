@@ -394,7 +394,7 @@ Every other tool this page names works.
 
 **`oneuptime_whoami`** 도구는 자격 증명이 속한 프로젝트(ID와 이름)를 반환합니다. 로그인한 클라이언트라면 누구로 로그인했는지, 변경할 수 있는지도 알려 줍니다. 에이전트가 상황을 파악하기에 좋은 첫 호출이며, 생성 도구는 자격 증명에서 `projectId` 를 가져오므로 에이전트가 프로젝트 ID를 넘길 필요가 없습니다.
 
-**`get_setup_health`** 도구는 프로젝트에서 잘못 구성되었거나 누락된 항목(온콜 정책이 없는 모니터, 미인증 알림 수단, 연결 끊긴 프로브, 모니터가 없는 상태 페이지 등)을 점검하고 각 항목의 권장 해결 방법을 반환합니다. 아무것도 변경하지 않습니다. It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
+**`get_setup_health`** 도구는 프로젝트에서 잘못 구성되었거나 누락된 항목(온콜 정책이 없는 모니터, 미인증 알림 수단, 연결 끊긴 프로브, 모니터가 없는 상태 페이지 등)을 점검하고 각 항목의 권장 해결 방법을 반환합니다. 아무것도 변경하지 않습니다. It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key.
 
 **`oneuptime_call_read_tool`** 도구는 `oneuptime_list_resources`로 찾은 프로젝트의 모든 읽기 전용 도구(`list_security_events`, `get_runbook`, `get_data_table_lineage` 등)를 기본 `core` 도구 집합에 직접 나열되지 않았더라도 실행합니다. `tool`과 선택적 `arguments` 객체를 전달하세요. 아무것도 변경하지 않으며 쓰기 도구는 거부합니다. `core` 밖의 쓰기 도구를 호출하려면 `?toolsets=all` 또는 해당 도메인 도구 집합으로 연결하세요.
 

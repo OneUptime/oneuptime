@@ -940,6 +940,20 @@ async fn drain_handles(
         }
     }
 
+    // The refusals of known keys counted since the last write
+    // (`TelemetryIngestRefusalRecorder.flushAll`).
+    if let Some(recorder) = ou_telemetry::key_refusals::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
+        }
+    }
+
     report
 }
 
@@ -2117,9 +2131,18 @@ fn ai(
         context,
         Arc::clone(&resolver),
     ));
+    // Fix with AI on an exception finding starts the exception's own AI task, as its page
+    // starts it (#15135).
+    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        Arc::clone(&code_fix_readiness),
+    );
     code_state = code_state
         .with_live(live.clone())
-        .with_telemetry(Arc::new(telemetry));
+        .with_telemetry(Arc::new(telemetry))
+        .with_exception_fixes(exception_fixes);
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);

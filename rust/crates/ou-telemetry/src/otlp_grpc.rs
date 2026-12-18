@@ -25,6 +25,7 @@ use crate::decompress::{
     decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
 };
 use crate::ingest_refusals::count_budget_refusal;
+use crate::key_refusals::RefusedKey;
 use crate::otlp_http::{
     stamp_key_used, IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
     SERVICE_UNRESOLVED_MESSAGE,
@@ -366,7 +367,15 @@ async fn answer_grpc_export(
         .check_shed(&authorized.policy.project_id, signal)
     {
         count_grpc_rejected(signal, "queue_shed");
-        count_budget_refusal(TelemetryIngestSurface::Grpc, signal, &shed_refusal);
+        count_budget_refusal(
+            Some(RefusedKey {
+                project_id: &authorized.policy.project_id,
+                ingestion_key_id: &authorized.policy.ingestion_key_id,
+            }),
+            TelemetryIngestSurface::Grpc,
+            signal,
+            &shed_refusal,
+        );
         return grpc_error_response(
             GRPC_STATUS_RESOURCE_EXHAUSTED,
             &shed_refusal.message,

@@ -2060,7 +2060,11 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "futures",
+ "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",
@@ -2810,6 +2814,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-openstack",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -3518,6 +3523,17 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "ou-openstack"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "ou-kubernetes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
