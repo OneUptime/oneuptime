@@ -89,8 +89,9 @@ use crate::own_work::{
     read_own_check_runs, GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK, RUNNER_ALIVE_WINDOW,
 };
 use crate::postgres_health::{
-    postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
-    POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
+    postgres_health_findings, read_postgres_health, stopped_by_disk_finding,
+    PostgresHealthSettings, PostgresHealthSnapshot, POSTGRES_HEALTH_CHECK,
+    POSTGRES_HEALTH_FINDINGS,
 };
 use crate::probe_behind::read_global_probes_behind;
 use crate::probe_behind::BEHIND_ON_DEVICE_POLLS;
@@ -726,6 +727,7 @@ pub struct PgInstallationHealthFindings {
     network_check: Option<NetworkCheckStore>,
     datastore_versions_read_on: Option<chrono::NaiveDate>,
     device_poll_capacity: Option<Arc<dyn DevicePollCapacitySource>>,
+    disk_full_write_key: String,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -780,7 +782,15 @@ impl PgInstallationHealthFindings {
             network_check: None,
             datastore_versions_read_on: None,
             device_poll_capacity: None,
+            disk_full_write_key: ou_db_pg::disk_full_writes::DISK_FULL_WRITE_KEY.to_string(),
         }
+    }
+
+    /// Where the processes keep the last write PostgreSQL refused for its
+    /// full disk: the Node release's key, or a test's own.
+    pub fn with_disk_full_write_key(mut self, key: &str) -> Self {
+        self.disk_full_write_key = key.to_string();
+        self
     }
 
     /// Where what a global probe behind on its network devices needs to keep
@@ -1068,6 +1078,14 @@ impl PgInstallationHealthFindings {
         if let Some(found) = read_replica {
             checks.push(found);
         }
+        // The last write PostgreSQL refused for its full disk, as a process
+        // kept it in Valkey (#12766): read while Valkey answers.
+        let disk_full_write = match self.cache.as_deref() {
+            Some(cache) if valkey.reachable => {
+                ou_db_pg::disk_full_writes::read(cache, &self.disk_full_write_key).await
+            }
+            _ => None,
+        };
         let postgres = match pg_ping {
             Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
@@ -1090,7 +1108,15 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let admin_path = catalogue().admin_path("postgres");
-                checks.push(err.finding(Datastore::Postgres, admin_path, self.install_kind));
+                // Stopped by its full disk, once it refused a write for it.
+                let stopped = stopped_by_disk_finding(
+                    disk_full_write.as_ref(),
+                    err.is_explained_by_disk(),
+                    self.install_kind,
+                );
+                checks.push(stopped.unwrap_or_else(|| {
+                    err.finding(Datastore::Postgres, admin_path, self.install_kind)
+                }));
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -1323,6 +1349,10 @@ impl PgInstallationHealthFindings {
                     .flatten()
             }),
         );
+        let postgres_health = postgres_health.map(|snapshot| PostgresHealthSnapshot {
+            disk_full_write: disk_full_write.clone(),
+            ..snapshot
+        });
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
         // The datastores' versions against those OneUptime runs on (#12893):

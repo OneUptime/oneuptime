@@ -318,6 +318,8 @@ impl PostgresErrorTranslator {
 
     /// Translates a `sqlx::Error` into `DbError`.
     pub fn translate_sqlx(err: &sqlx::Error, table_name: Option<&str>) -> DbError {
+        // A write PostgreSQL refused for its full disk, for OneUptime Health to say.
+        crate::disk_full_writes::record(err);
         if let sqlx::Error::Database(db_err) = err {
             let info = PgDriverErrorInfo {
                 code: db_err.code().map(|c| c.into_owned()),

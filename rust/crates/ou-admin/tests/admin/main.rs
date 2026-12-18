@@ -8,6 +8,7 @@ mod global_probe_release;
 mod global_probes_behind;
 mod ingress_certificates;
 mod migrations_health;
+mod postgres_session_and_disk;
 mod realtime_connections;
 mod server_setup_backups;
 mod status_health;

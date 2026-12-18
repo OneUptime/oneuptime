@@ -152,6 +152,7 @@ import {
 } from "../../../Types/InstallationHealth/PostgresFindings";
 import {
   INSTALLATION_HEALTH_POSTGRES_DISK_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX,
   INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
   INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
 } from "../../../Types/InstallationHealth/PostgresDisk";
@@ -663,6 +664,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
         },
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
+          // A write PostgreSQL refused for its full disk, and PostgreSQL stopped after one (postgres_health.rs).
+          refused: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refused,
+          refusedWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.refusedWithSlot,
+          stopped: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.stopped,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
           cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
         },
@@ -756,6 +761,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         "postgresDiskExternal",
         installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
       ],
+      // PostgreSQL's full disk where the size of its volume is not known (postgres_health.rs).
+      ["postgresDiskFull", installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX)],
       [
         "valkeyNoMemoryLimit",
         installWords({
