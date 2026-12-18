@@ -47,6 +47,12 @@ use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
+use ou_domain_incidents::policy_runs::undelivered_level::{
+    UndeliveredLevels, UndeliveredLevelsRelay,
+};
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1238,9 +1244,22 @@ pub fn register_model_hooks(
         ProjectBillingConfig::default(),
         (keys::DEFAULT_ENCRYPTION_SECRET, None),
         MonitorPlanCheck::off(),
-        &ProjectLlmRelay::new(),
-        &LinkedPullRequestsRelay::new(),
+        &HookRelays::default(),
     )
+}
+
+/// What the incidents' and on-call models' hooks reach that is built after them: the app puts
+/// each here once it has it.
+#[derive(Debug, Clone, Default)]
+struct HookRelays {
+    /// The project's AI service.
+    project_llm: ProjectLlmRelay,
+    /// What tells a change of who is on call at once.
+    schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered.
+    undelivered_levels: UndeliveredLevelsRelay,
+    /// What reads a pull request linked to a security case.
+    linked_pull_requests: LinkedPullRequestsRelay,
 }
 
 fn register_model_hooks_inner(
@@ -1250,8 +1269,7 @@ fn register_model_hooks_inner(
     project_billing: ProjectBillingConfig,
     (encryption_secret, previous_encryption_secret): (&str, Option<String>),
     monitor_plans: MonitorPlanCheck,
-    project_llm: &ProjectLlmRelay,
-    linked_pull_requests: &LinkedPullRequestsRelay,
+    relays: &HookRelays,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
@@ -1259,7 +1277,9 @@ fn register_model_hooks_inner(
         .with_workspace_messaging(deps.workspace_messaging.clone())
         .with_previous_encryption_secret(previous_encryption_secret)
         .with_dashboard_url(deps.dashboard_url.clone())
-        .with_project_llm(project_llm.clone());
+        .with_project_llm(relays.project_llm.clone())
+        .with_schedule_change_teller(relays.schedule_change_teller.clone())
+        .with_undelivered_levels(relays.undelivered_levels.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1305,7 +1325,7 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone())
         // A pull request linked to a security case is read through the reader the server fills
         // once its database service is built.
-        .with_linked_pull_requests(Arc::new(linked_pull_requests.clone())),
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone())),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
@@ -1404,7 +1424,7 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
-    project_llm: ProjectLlmRelay,
+    relays: HookRelays,
 }
 
 impl AppDatabase {
@@ -1463,8 +1483,7 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        let project_llm = ProjectLlmRelay::new();
-        let linked_pull_requests = LinkedPullRequestsRelay::new();
+        let relays = HookRelays::default();
         register_model_hooks_inner(
             &mut hooks,
             &deps,
@@ -1472,8 +1491,7 @@ impl AppDatabase {
             project_billing,
             (&encryption_secret, previous_encryption_secret.clone()),
             MonitorPlanCheck::from_env(env, billing_enabled),
-            &project_llm,
-            &linked_pull_requests,
+            &relays,
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
@@ -1577,7 +1595,9 @@ impl AppDatabase {
             public_base_url,
         );
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
-        linked_pull_requests.fill(Arc::new(linked_pull_request_reader(env, &service)));
+        relays
+            .linked_pull_requests
+            .fill(Arc::new(linked_pull_request_reader(env, &service)));
         Ok(Self {
             config,
             service,
@@ -1588,7 +1608,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
-            project_llm,
+            relays,
         })
     }
 
@@ -1655,7 +1675,19 @@ impl AppDatabase {
     /// Hands the project's AI service to the model hooks: a new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
-        self.project_llm.set(llm);
+        self.relays.project_llm.set(llm);
+    }
+
+    /// Hands what tells a change of who is on call to the model hooks: a user override's write
+    /// tells through it at once whoever it puts on call.
+    pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
+        self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// Hands what moves an on-call run on from a level whose every page was reported
+    /// undelivered to the model hooks, which ask it as a page's notification fails.
+    pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
+        self.relays.undelivered_levels.fill(levels);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

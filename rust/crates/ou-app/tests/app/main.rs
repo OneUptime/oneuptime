@@ -30,6 +30,7 @@ mod probes;
 mod process_settings;
 mod public_pages;
 mod realtime;
+mod remediation_jobs;
 mod support;
 mod tool_import;
 mod wiring;

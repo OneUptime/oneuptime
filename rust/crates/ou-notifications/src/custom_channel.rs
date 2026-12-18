@@ -62,15 +62,20 @@ const DEFAULT_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(100), Duration::from_millis(250)];
 const HEALTH_REPEAT_WINDOW_SECS: i64 = 60 * 60;
 
+/// Whether an `ALLOW_PRIVATE_NETWORK_WEBHOOKS` value opens private addresses: only `true`,
+/// exactly as written (Node's `PrivateNetworkWebhookConfig.isPrivateNetworkAllowed`). A near
+/// miss in a security switch fails closed: `TRUE`, `1`, `yes` or `on` keep it off.
+pub fn allows_private_network_webhooks(allow_private_raw: Option<&str>) -> bool {
+    allow_private_raw == Some("true")
+}
+
 /// Builds a webhook [`SsrfPolicy`] from `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and
 /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` values (`#14456` Findings 3 & 4).
 pub fn ssrf_policy_from_webhook_env(
     allow_private_raw: Option<&str>,
     allowlist_raw: Option<&str>,
 ) -> SsrfPolicy {
-    let allow_private = allow_private_raw
-        .map(str::trim)
-        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"));
+    let allow_private = allows_private_network_webhooks(allow_private_raw);
     let allowlist = allowlist_raw
         .map(|raw| {
             raw.split([',', '\n', ';'])
@@ -1666,6 +1671,18 @@ mod tests {
         );
         assert!(relaxed.allow_private_networks);
         assert_eq!(relaxed.allowlist.len(), 3);
+
+        // Only `true` as written opens private addresses, as in Node: a near miss keeps them shut.
+        for near_miss in ["TRUE", "True", "1", "yes", "on", " true"] {
+            let policy = ssrf_policy_from_webhook_env(Some(near_miss), None);
+            assert!(!policy.allow_private_networks, "{near_miss:?}");
+            assert!(
+                !allows_private_network_webhooks(Some(near_miss)),
+                "{near_miss:?}"
+            );
+        }
+        assert!(allows_private_network_webhooks(Some("true")));
+        assert!(!allows_private_network_webhooks(None));
     }
 
     #[test]

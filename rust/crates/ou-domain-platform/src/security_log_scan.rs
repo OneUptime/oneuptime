@@ -132,7 +132,7 @@ const LOG_SCAN_ORDER_COLUMNS: [&str; 1] = ["_id"];
 
 /// The prefilter as a condition on the body, each list of words one parameter, kept out of the
 /// query's plan (`LogService.buildSecurityLogPrefilter`).
-fn prefilter_condition(prefilter: &SecurityLogPrefilter) -> Statement {
+pub(crate) fn prefilter_condition(prefilter: &SecurityLogPrefilter) -> Statement {
     let keep_out = ParamOptions::keep_out_of_plan();
     let mut stmt = Statement::from_sql("(multiSearchAnyCaseInsensitive(body, ");
     stmt.push_text_array_param(&prefilter.any_of, keep_out);

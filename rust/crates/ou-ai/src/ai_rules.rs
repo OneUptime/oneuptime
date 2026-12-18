@@ -1061,6 +1061,113 @@ pub async fn mcp_server_allowance(
     }
 }
 
+/// An AI rule that fixes what it matches, as the pull requests OneUptime AI opens on its own
+/// read it (`RemediationRulePullRequestFacts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequestRule {
+    /// The rule.
+    pub id: Uuid,
+    /// Its name.
+    pub name: String,
+    /// Whether it opens a fix pull request when an investigation finds the cause in the code
+    /// (`openCodeFixPullRequests`).
+    pub opens_code_fix_pull_requests: bool,
+    /// Whether it opens one for the telemetry an investigation lacked
+    /// (`openTelemetryPullRequests`).
+    pub opens_telemetry_pull_requests: bool,
+    /// The code repositories it names, lower-cased: none is every connected one.
+    pub code_repository_ids: Vec<String>,
+    /// The LLM provider it picks.
+    pub llm_provider_id: Option<Uuid>,
+}
+
+/// The project's enabled AI rules of one kind, as the pull requests OneUptime AI opens on its
+/// own read them (`AutomaticFixPullRequestRules`): whether it has any, and those that fix the
+/// incident or alert and match it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequestRules {
+    /// Whether the project has any enabled rule of this kind, investigating or fixing.
+    pub rules_set_up: bool,
+    /// Those that fix the incident or alert and match it.
+    pub matching_rules: Vec<PullRequestRule>,
+}
+
+/// `RemediationRulePullRequests.getRulesForSignal`: the project's enabled AI rules about the
+/// incident's (or alert's) kind - whether it has any, and the ones that fix it and match it -
+/// or `None` when they cannot be read, or the record is gone: a pull request is a fix, and a
+/// fix that cannot be checked against the rules that may keep it out is not made.
+pub async fn pull_request_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> Option<PullRequestRules> {
+    let read = async {
+        let sql = format!(
+            r#"SELECT r."_id", r."name", r."fixes", r."openCodeFixPullRequests",
+                      r."openTelemetryPullRequests", r."llmProviderId",
+                      ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
+                              JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
+                             WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
+                             ORDER BY c."_id") AS "codeRepositoryIds",
+                      {}
+                 FROM "AutoRemediationRule" r
+                WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
+                  AND r."isEnabled" = TRUE AND r."deletedAt" IS NULL
+                ORDER BY r."createdAt" DESC, r."_id" ASC
+                LIMIT $3"#,
+            conditions_sql(AI_RULES, entity)
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(entity.name())
+            .bind(MAX_RULES_EVALUATED_PER_PROJECT)
+            .fetch_all(pool)
+            .await?;
+        if rows.is_empty() {
+            return Ok(Some(PullRequestRules::default()));
+        }
+        let Some(subject) = RuleSubject::load(pool, project_id, entity, subject_id).await? else {
+            return Ok(None);
+        };
+        let mut matching_rules = Vec::new();
+        for row in &rows {
+            // A rule fixes unless it was saved as one that does not (`doesAiRuleFix`).
+            let fixes = row.try_get::<Option<bool>, _>("fixes")? != Some(false);
+            if !fixes || !RuleConditions::of_row(row)?.matches(&subject) {
+                continue;
+            }
+            matching_rules.push(PullRequestRule {
+                id: row.try_get("_id")?,
+                name: row
+                    .try_get::<Option<String>, _>("name")?
+                    .unwrap_or_default(),
+                // Strictly true: a value that was not read never opens one.
+                opens_code_fix_pull_requests: row
+                    .try_get::<Option<bool>, _>("openCodeFixPullRequests")?
+                    == Some(true),
+                opens_telemetry_pull_requests: row
+                    .try_get::<Option<bool>, _>("openTelemetryPullRequests")?
+                    == Some(true),
+                code_repository_ids: row
+                    .try_get::<Vec<Uuid>, _>("codeRepositoryIds")?
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                llm_provider_id: row.try_get("llmProviderId")?,
+            });
+        }
+        Ok::<_, sqlx::Error>(Some(PullRequestRules {
+            rules_set_up: true,
+            matching_rules,
+        }))
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::error!(%project_id, "AI: could not read the AI rules for a pull request; none opens: {error}");
+        None
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

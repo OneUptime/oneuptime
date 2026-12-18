@@ -52,7 +52,7 @@ uuid.workspace = true
 # Node's words for a TWILIO_CA_BUNDLE file that cannot be read: an errno,
 # which only Unix has.
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 hmac.workspace = true

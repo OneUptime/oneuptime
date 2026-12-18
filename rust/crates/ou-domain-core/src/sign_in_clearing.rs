@@ -5,10 +5,28 @@
 //! authenticator apps, backup codes and two-factor authentication go, and their sessions not
 //! signed in with single sign-on end: for one person at a master admin's say-so, for
 //! everyone the server's SSO requirement covers, or by an organization for its own people.
-//! Each person something was removed from is emailed what was removed and how they sign in
-//! now (#9818), by a job a worker sends (#9991,
+//! Each person something was removed from is recorded in the audit log of every project they
+//! are a member of, as an Update of them by whoever cleared it, and is emailed what was
+//! removed and how they sign in now (#9818), by a job a worker sends (#9991,
 //! `ou_workers::executors::sign_in_settings_cleared`): the clear never waits for the mail
 //! service, nor fails with it.
+//!
+//! TWO CLEARS OF ONE PERSON AT THE SAME MOMENT (#10776). Every clear reads what a person has,
+//! then clears it. Two at once - a master admin's and an owner's, or the same dialog sent
+//! twice - could both read the settings before either cleared them, and both record the whole
+//! removal: two audit entries in each of the person's projects, one of them untrue. So a clear
+//! holds a lock on each person, by their id, from before it reads what they have until it has
+//! cleared it ([`while_holding_people`]). The second waits, reads what the first left -
+//! nothing - and records nothing, emails nothing and counts nobody.
+//!
+//! - A batch takes its people's locks one after another, in the order of their ids, and gives
+//!   them all back before the next batch: two clears that meet never each wait for the other.
+//! - A lock is kept while its clear runs and runs out [`CLEAR_LOCK_TIMEOUT`] after one that
+//!   stopped half way.
+//! - A clear waits for a person [`CLEAR_LOCK_WAIT`] at most, and is then refused: nothing more
+//!   of it is cleared, and it can be sent again.
+//! - When Valkey cannot be reached, a clear goes on unlocked: it is never refused for a lock it
+//!   could not take.
 //!
 //! AN ORGANIZATION'S OWN CLEAR (#9820). An account can belong to several organizations, and
 //! one organization never decides about a credential somebody uses for another's projects.
@@ -18,18 +36,49 @@
 //! requires SSO, manages sign-in with it, and is one the owner holds Project Owner in by
 //! their own permission rows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
-use ou_db_pg::InteractionProps;
+use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
+use ou_db_pg::{InteractionProps, SignInSettingsClearedAudit};
 use ou_workers::executors::sign_in_settings_cleared::{
     notify, LocalSignInSettings, SignInSettingsClearedBy, SignInSettingsClearedEmail,
 };
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::state::{CoreDomainState, UserRecord};
+use crate::users::{
+    clear_two_factor_wrong_codes, CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE,
+};
 use crate::{holds_any_of, DomainError};
+
+/// How many people one batch of a bulk clear clears (`CLEAR_BATCH_SIZE`).
+const CLEAR_BATCH_SIZE: usize = 500;
+
+/// Where the lock a clear holds on a person lives in Valkey (`CLEAR_LOCK_NAMESPACE`).
+pub(crate) const CLEAR_LOCK_NAMESPACE: &str = "LocalSignInClearing.person";
+
+/// How long a person's lock lasts, kept while its clear runs (`CLEAR_LOCK_TIMEOUT_IN_MS`).
+const CLEAR_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a clear waits for a person another clear holds (`CLEAR_LOCK_WAIT_IN_MS`): longer
+/// than a batch takes, and than a lock a stopped clear left lasts.
+const CLEAR_LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a waiting clear asks for the lock again (`CLEAR_LOCK_RETRY_INTERVAL_IN_MS`).
+const CLEAR_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Why a clear that waited too long for a person was refused
+/// (`CLEAR_SIGN_IN_SETTINGS_BUSY_MESSAGE`).
+pub const CLEAR_SIGN_IN_SETTINGS_BUSY_MESSAGE: &str =
+    "These sign-in settings are already being cleared. Try again in a moment.";
+
+/// What an audit entry holds in place of a secret that was there (`AUDIT_LOG_REDACTED_VALUE`).
+const REDACTED: &str = "[REDACTED]";
 
 /// The permission an organization's clear is an owner's by.
 const PROJECT_OWNER: &str = "ProjectOwner";
@@ -75,40 +124,243 @@ pub(crate) fn clear_saved_settings(user: &mut UserRecord) {
     user.sessions_without_sso = 0;
 }
 
-/// The email that tells `user_id` what a clear by `cleared_by` removed, now: none for an
-/// id that is no account's.
-pub(crate) fn cleared_email(
-    state: &CoreDomainState,
-    user_id: &str,
-    cleared: LocalSignInSettings,
-    cleared_by: SignInSettingsClearedBy,
-) -> Option<SignInSettingsClearedEmail> {
-    Some(SignInSettingsClearedEmail {
-        user_id: Uuid::parse_str(user_id.trim()).ok()?,
-        cleared_by,
-        cleared_at: DateTime::<Utc>::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now),
-        cleared,
-    })
+/// Whether `user` has anything of their own to sign in with: what the count of people with
+/// settings saved counts them for.
+pub(crate) fn has_anything_saved(user: &UserRecord) -> bool {
+    user.has_local_sign_in
+        || user.password_hash.is_some()
+        || user.reset_password_token_hash.is_some()
+        || user.enable_two_factor_auth
+        || !user.totp_authenticators.is_empty()
+        || !user.backup_code_hashes.is_empty()
+        || !user.webauthn_credentials.is_empty()
 }
 
-/// Tells each person cleared what was removed and how they sign in now
-/// (`SignInSettingsClearedEmail.notify`): one job each, queued for a worker to send, so the
-/// clear never waits for the mail service or fails with it. Only those something was
-/// removed from; nothing where no PostgreSQL keeps the server's queues.
-pub(crate) async fn email_the_cleared(
+/// Who is clearing: the person, and how the email names them.
+#[derive(Debug, Clone)]
+pub(crate) struct Clearer {
+    /// The master admin, or the owner.
+    pub(crate) user_id: String,
+    /// By role, with the project of an owner's clear.
+    pub(crate) by: SignInSettingsClearedBy,
+}
+
+/// One person a clear cleared, and what it removed, read under their lock (`ClearedPerson`).
+#[derive(Debug, Clone)]
+pub(crate) struct ClearedPerson {
+    user_id: String,
+    /// What they had, all of which is gone.
+    pub(crate) cleared: LocalSignInSettings,
+    /// Their sessions not signed in with single sign-on, which ended.
+    pub(crate) sessions_ended: u32,
+}
+
+/// Clears one person's saved sign-in settings for a master admin (`clearForPerson`), another
+/// master admin's only when `is_master_admin_confirmed` says they asked for exactly that. What
+/// they have is read under their lock, so a clear of them that came first has cleared it by
+/// now: this one then records and emails nothing, and still ends their sessions not signed in
+/// with single sign-on.
+pub(crate) async fn clear_person(
     state: &CoreDomainState,
-    emails: &[SignInSettingsClearedEmail],
-) {
-    if emails.is_empty() {
+    user_id: &str,
+    is_master_admin_confirmed: bool,
+    clearer: &Clearer,
+) -> Result<ClearedPerson, DomainError> {
+    let person = [user_id.trim().to_ascii_lowercase()];
+    let cleared = while_holding_people(state, &person, async {
+        let user = state
+            .store
+            .get_user(&person[0])
+            .await?
+            .ok_or_else(|| DomainError::NotFound("User not found.".to_string()))?;
+        if user.is_master_admin && !is_master_admin_confirmed {
+            return Err(DomainError::BadData(
+                CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+        forget_saved_settings(state, user).await
+    })
+    .await?;
+    tell_of(state, clearer, std::slice::from_ref(&cleared)).await;
+    Ok(cleared)
+}
+
+/// Clears these people's saved sign-in settings, a batch at a time (`readAndClear`): what each
+/// has, read under their lock, and then cleared - only those who have anything left, and never
+/// a master admin, so somebody made one since they were chosen keeps everything. Each is
+/// recorded and emailed once their batch is done, also when a later person of it fails. How
+/// many it cleared.
+pub(crate) async fn clear_people(
+    state: &CoreDomainState,
+    user_ids: &[String],
+    clearer: &Clearer,
+) -> Result<usize, DomainError> {
+    let mut people_cleared = 0;
+    for batch in user_ids.chunks(CLEAR_BATCH_SIZE) {
+        let mut cleared = Vec::new();
+        let done = while_holding_people(state, batch, async {
+            for user_id in batch {
+                let Some(user) = state.store.get_user(user_id).await? else {
+                    continue;
+                };
+                if !user.is_master_admin && has_anything_saved(&user) {
+                    cleared.push(forget_saved_settings(state, user).await?);
+                }
+            }
+            Ok(())
+        })
+        .await;
+        people_cleared += cleared.len();
+        tell_of(state, clearer, &cleared).await;
+        done?;
+    }
+    Ok(people_cleared)
+}
+
+/// Forgets everything `user` saved, and their wrong second-step codes with it.
+async fn forget_saved_settings(
+    state: &CoreDomainState,
+    mut user: UserRecord,
+) -> Result<ClearedPerson, DomainError> {
+    let person = ClearedPerson {
+        user_id: user.id.to_ascii_lowercase(),
+        cleared: saved_settings_of(&user, state.now_ms()),
+        sessions_ended: user.sessions_without_sso,
+    };
+    clear_saved_settings(&mut user);
+    state.store.upsert_user(user).await?;
+    clear_two_factor_wrong_codes(state, &person.user_id).await;
+    Ok(person)
+}
+
+/// Runs `work` - a read of what these people have, and its clear - while this clear holds each
+/// of their locks, and gives them back however it ends (`whileHoldingPeople`). Refused, with
+/// nothing run, when another clear holds one of them for longer than [`CLEAR_LOCK_WAIT`].
+async fn while_holding_people<T>(
+    state: &CoreDomainState,
+    user_ids: &[String],
+    work: impl Future<Output = Result<T, DomainError>>,
+) -> Result<T, DomainError> {
+    let semaphore = Semaphore::from_backend(state.cache.as_deref().and_then(|c| c.as_valkey()));
+    let mut locks: Vec<HeldLock> = Vec::new();
+    // Each person once, in the order of their ids: every clear takes them in that order.
+    let people: BTreeSet<String> = user_ids.iter().map(|id| id.to_ascii_lowercase()).collect();
+    for person in &people {
+        let taken = semaphore
+            .lock(LockRequest {
+                lock_timeout: Some(CLEAR_LOCK_TIMEOUT),
+                acquire_timeout: Some(CLEAR_LOCK_WAIT),
+                retry_interval: Some(CLEAR_LOCK_RETRY_INTERVAL),
+                ..LockRequest::new(CLEAR_LOCK_NAMESPACE, person)
+            })
+            .await;
+        match taken {
+            Ok(lock) => locks.push(lock),
+            Err(error) if error.is_timeout() => {
+                release(&semaphore, &locks).await;
+                return Err(DomainError::BadData(
+                    CLEAR_SIGN_IN_SETTINGS_BUSY_MESSAGE.to_string(),
+                ));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "Clearing sign-in settings: could not lock user {person}; clearing {} of {} people unlocked.",
+                    people.len() - locks.len(),
+                    people.len()
+                );
+                break;
+            }
+        }
+    }
+    let done = work.await;
+    release(&semaphore, &locks).await;
+    done
+}
+
+/// Gives these locks back. One not given back runs out.
+async fn release(semaphore: &Semaphore, locks: &[HeldLock]) {
+    for lock in locks {
+        if let Err(error) = semaphore.release(lock).await {
+            tracing::warn!(%error, "Clearing sign-in settings: could not give a lock back.");
+        }
+    }
+}
+
+/// Records each person something was removed from in the audit log of their projects, and tells
+/// them what was removed and how they sign in now (`recordSignInSettingsCleared`,
+/// `SignInSettingsClearedEmail.notify`): one job each, queued for a worker to send. Nobody is
+/// told where no PostgreSQL keeps the server's queues.
+async fn tell_of(state: &CoreDomainState, clearer: &Clearer, people: &[ClearedPerson]) {
+    let removed: Vec<(Uuid, LocalSignInSettings)> = people
+        .iter()
+        .filter(|person| person.cleared.has_any())
+        .filter_map(|person| Some((Uuid::parse_str(&person.user_id).ok()?, person.cleared)))
+        .collect();
+    if removed.is_empty() {
         return;
     }
+    if let Ok(cleared_by_user_id) = Uuid::parse_str(clearer.user_id.trim()) {
+        let events: Vec<SignInSettingsClearedAudit> = removed
+            .iter()
+            .map(|(user_id, cleared)| SignInSettingsClearedAudit {
+                user_id: *user_id,
+                cleared_by_user_id,
+                changes: audit_changes_of(cleared),
+            })
+            .collect();
+        state.store.record_sign_in_settings_cleared(&events).await;
+    }
+    let cleared_at =
+        DateTime::<Utc>::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+    let emails: Vec<SignInSettingsClearedEmail> = removed
+        .iter()
+        .map(|(user_id, cleared)| SignInSettingsClearedEmail {
+            user_id: *user_id,
+            cleared_by: clearer.by,
+            cleared_at,
+            cleared: *cleared,
+        })
+        .collect();
     match state.store.pg_pool() {
-        Some(pool) => notify(pool, emails).await,
+        Some(pool) => notify(pool, &emails).await,
         None => tracing::warn!(
             people = emails.len(),
             "The emails saying their sign-in settings were cleared were not queued: this server keeps no queue."
         ),
     }
+}
+
+/// The fields of an audit entry about one clear, in the order they are listed
+/// (`getSignInSettingsClearedChanges`): the password and a reset link that still worked as
+/// removed, never their values; two-factor authentication from on to off; and how many
+/// authenticator apps, passkeys and security keys, and backup codes there were, to none. A
+/// field with nothing to remove is left out.
+fn audit_changes_of(cleared: &LocalSignInSettings) -> Vec<Value> {
+    let change = |field: &str, old: Value, new: Value| json!({ "field": field, "oldValue": old, "newValue": new });
+    let mut changes = Vec::new();
+    if cleared.has_password {
+        changes.push(change("password", json!(REDACTED), Value::Null));
+    }
+    if cleared.has_password_reset_link {
+        changes.push(change("passwordResetLink", json!(REDACTED), Value::Null));
+    }
+    if cleared.is_two_factor_auth_enabled {
+        changes.push(change("enableTwoFactorAuth", json!(true), json!(false)));
+    }
+    for (field, count) in [
+        ("authenticatorApps", cleared.authenticator_app_count),
+        (
+            "passkeysAndSecurityKeys",
+            cleared.passkey_and_security_key_count,
+        ),
+        ("backupCodes", cleared.backup_code_count),
+    ] {
+        if count > 0 {
+            changes.push(change(field, json!(count), json!(0)));
+        }
+    }
+    changes
 }
 
 /// Whether `text` is a user id as `ObjectID.isValidUUID` reads one: 8, 4, 4, 4 and 12

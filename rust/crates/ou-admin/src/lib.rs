@@ -38,10 +38,13 @@ pub mod certificates;
 pub mod clickhouse_health;
 pub mod clock;
 pub mod clock_skew;
+pub mod custom_channels;
 pub mod custom_domain_allowed;
 pub mod datastore_failure;
 mod datastore_ping;
+pub mod delivery_ledger;
 pub mod enterprise_license;
+pub mod extended_channels;
 pub mod fleet_processes;
 pub mod health_actions;
 pub mod health_catalogue;
@@ -54,6 +57,7 @@ pub mod master_admin_auth;
 pub mod migration_status;
 pub mod own_work;
 pub mod postgres_health;
+pub mod probe_fleet;
 pub mod probe_scheduling;
 pub mod process_health;
 pub mod process_registry;
@@ -61,6 +65,7 @@ pub mod raised_log_level_audit;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod text;
 pub mod tls_certificates;
@@ -144,6 +149,7 @@ pub struct AdminState {
     scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
     updates: Option<Arc<dyn update_available::UpdateSource>>,
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
+    extended_channels: Option<Arc<dyn extended_channels::ExtendedChannelSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
 }
 
@@ -406,6 +412,7 @@ impl AdminState {
             scheduled_jobs: None,
             updates: None,
             license: None,
+            extended_channels: None,
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
@@ -497,6 +504,16 @@ impl AdminState {
         license: Arc<dyn enterprise_license::LicenseSource>,
     ) -> Self {
         self.license = Some(license);
+        self
+    }
+
+    /// Where the server's WhatsApp and Telegram stand: OneUptime Health says
+    /// when either fails. Without one, the check is not made.
+    pub fn with_extended_channel_source(
+        mut self,
+        channels: Arc<dyn extended_channels::ExtendedChannelSource>,
+    ) -> Self {
+        self.extended_channels = Some(channels);
         self
     }
 
@@ -737,6 +754,7 @@ impl AdminState {
             .with_scheduled_jobs(self.scheduled_jobs.clone())
             .with_update_source(self.updates.clone())
             .with_license_source(self.license.clone())
+            .with_extended_channel_source(self.extended_channels.clone())
             .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));

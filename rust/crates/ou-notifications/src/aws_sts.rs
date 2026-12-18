@@ -1,5 +1,6 @@
-//! Pure-Rust AWS default credential chain and STS (`AssumeRole`, `AssumeRoleWithWebIdentity`,
-//! `GetCallerIdentity`) client for Amazon SES IAM role authentication (`#14452` Finding 3).
+//! AWS STS (`AssumeRole`, `GetCallerIdentity`) client for Amazon SES IAM role authentication
+//! (`#14452` Finding 3), signing as the server's own credentials, which
+//! [`AwsDefaultCredentialChain`] finds as the AWS SDKs do.
 //!
 //! Uses [`crate::email_providers::sign_aws_request`] (AWS Signature Version 4) and caches
 //! assumed role credentials in memory until 5 minutes before their expiration.
@@ -12,13 +13,11 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_http_kit::trusting_process_roots;
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
-use serde_json::Value;
 
+use crate::aws_credentials::{AwsChainOptions, AwsCredentialSource, AwsDefaultCredentialChain};
 use crate::email_providers::{encode_uri_component, sign_aws_request, AwsSignInput};
 
 const CREDENTIAL_REFRESH_BUFFER_SECS: i64 = 300;
-const IMDS_BASE_URL: &str = "http://169.254.169.254";
-const ECS_LOCAL_BASE_URL: &str = "http://169.254.170.2";
 
 /// Temporary or static AWS credentials used to sign SES or STS requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,13 +112,15 @@ fn parse_sts_credentials_xml(xml: &str) -> Result<AwsCredentials, String> {
 #[derive(Debug, Clone)]
 pub struct AwsStsClient {
     http: Client,
-    imds_http: Client,
     /// Optional STS endpoint override (e.g. `http://127.0.0.1:PORT` for tests).
     pub sts_origin_override: Option<String>,
-    /// Optional static base credentials override (skips env/ECS/IMDS lookup when set).
+    /// Optional static base credentials override (skips the credential chain when set).
     pub base_credentials_override: Option<AwsCredentials>,
-    /// Whether to probe ECS/WebIdentity/IMDSv2 when environment keys are absent.
+    /// Whether the server's credentials may come from any source of the chain; `false` reads
+    /// keys in the environment alone.
     pub probe_instance_metadata: bool,
+    /// Where the server's own credentials come from: the process's one chain, by default.
+    pub chain: Arc<AwsDefaultCredentialChain>,
     assumed_cache: Arc<Mutex<HashMap<String, AwsCredentials>>>,
     caller_arn_cache: Arc<Mutex<Option<String>>>,
 }
@@ -131,18 +132,12 @@ impl Default for AwsStsClient {
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();
-        let imds_http = trusting_process_roots(Client::builder())
-            .redirect(redirect::Policy::none())
-            .connect_timeout(Duration::from_millis(400))
-            .timeout(Duration::from_millis(800))
-            .build()
-            .unwrap_or_default();
         Self {
             http,
-            imds_http,
             sts_origin_override: None,
             base_credentials_override: None,
             probe_instance_metadata: true,
+            chain: AwsDefaultCredentialChain::shared(),
             assumed_cache: Arc::new(Mutex::new(HashMap::new())),
             caller_arn_cache: Arc::new(Mutex::new(None)),
         }
@@ -183,171 +178,33 @@ impl AwsStsClient {
         (format!("https://{host}/"), host)
     }
 
-    /// Resolves the server's default AWS credentials:
-    /// 1. Explicit override (tests)
-    /// 2. `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ optional `AWS_SESSION_TOKEN`)
-    /// 3. ECS Container Credentials (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` / `FULL_URI`)
-    /// 4. EKS IRSA Web Identity (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`)
-    /// 5. EC2 IMDSv2 (`169.254.169.254`)
+    /// The server's own AWS credentials, from the first source the environment sets up, in the
+    /// AWS SDKs' order ([`AwsDefaultCredentialChain`]); or why there are none, in words that say
+    /// what to change. `region` is where the request goes: STS is asked there for a web identity
+    /// when the server does not say which Region it runs in.
     pub async fn resolve_server_credentials(&self, region: &str) -> Result<AwsCredentials, String> {
         if let Some(creds) = &self.base_credentials_override {
             return Ok(creds.clone());
         }
-
-        // 1. Environment variables
-        if let (Ok(ak), Ok(sk)) = (
-            std::env::var("AWS_ACCESS_KEY_ID"),
-            std::env::var("AWS_SECRET_ACCESS_KEY"),
-        ) {
-            let ak = ak.trim();
-            let sk = sk.trim();
-            if !ak.is_empty() && !sk.is_empty() {
-                let st = std::env::var("AWS_SESSION_TOKEN")
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty());
-                return Ok(AwsCredentials {
-                    access_key_id: ak.to_owned(),
-                    secret_access_key: sk.to_owned(),
-                    session_token: st,
-                    expires_at: None,
-                });
-            }
-        }
-
-        if !self.probe_instance_metadata {
-            return Err("No AWS credentials configured.".to_owned());
-        }
-
-        // 2. ECS Container Credentials
-        if let Some(creds) = self.load_ecs_credentials().await {
-            return Ok(creds);
-        }
-
-        // 3. EKS Web Identity Token
-        if let Some(creds) = self.load_web_identity_credentials(region).await {
-            return Ok(creds);
-        }
-
-        // 4. EC2 IMDSv2
-        if let Some(creds) = self.load_imds_v2_credentials().await {
-            return Ok(creds);
-        }
-
-        Err("No AWS credentials found in environment, ECS, Web Identity, or EC2 IMDSv2.".to_owned())
-    }
-
-    async fn load_ecs_credentials(&self) -> Option<AwsCredentials> {
-        let url = if let Ok(rel) = std::env::var("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") {
-            let trimmed = rel.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            format!("{ECS_LOCAL_BASE_URL}{trimmed}")
-        } else if let Ok(full) = std::env::var("AWS_CONTAINER_CREDENTIALS_FULL_URI") {
-            let trimmed = full.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            trimmed.to_owned()
+        let found = if self.probe_instance_metadata {
+            self.chain.credentials(Some(region)).await
         } else {
-            return None;
+            // Keys in the environment alone.
+            AwsDefaultCredentialChain::new(AwsChainOptions {
+                sources: vec![AwsCredentialSource::Environment],
+                ..AwsChainOptions::default()
+            })
+            .credentials(Some(region))
+            .await
         };
-
-        let mut req = self.imds_http.get(&url);
-        if let Ok(token) = std::env::var("AWS_CONTAINER_AUTHORIZATION_TOKEN") {
-            if !token.trim().is_empty() {
-                req = req.header("Authorization", token.trim());
-            }
-        }
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body: Value = resp.json().await.ok()?;
-        parse_metadata_json_credentials(&body)
-    }
-
-    async fn load_web_identity_credentials(&self, region: &str) -> Option<AwsCredentials> {
-        let token_file = std::env::var("AWS_WEB_IDENTITY_TOKEN_FILE").ok()?;
-        let role_arn = std::env::var("AWS_ROLE_ARN").ok()?;
-        let web_token = tokio::fs::read_to_string(token_file.trim()).await.ok()?;
-        let web_token = web_token.trim();
-        if web_token.is_empty() || role_arn.trim().is_empty() {
-            return None;
-        }
-        let session_name = std::env::var("AWS_ROLE_SESSION_NAME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "oneuptime-ses".to_owned());
-        let (url, _) = self.sts_endpoint(region);
-        let form_body = format!(
-            "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn={}&RoleSessionName={}&WebIdentityToken={}",
-            encode_uri_component(role_arn.trim()),
-            encode_uri_component(&session_name),
-            encode_uri_component(web_token)
-        );
-        let resp = self
-            .http
-            .post(&url)
-            .header(
-                "Content-Type",
-                "application/x-www-form-urlencoded; charset=utf-8",
-            )
-            .body(form_body)
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let xml = resp.text().await.ok()?;
-        parse_sts_credentials_xml(&xml).ok()
-    }
-
-    async fn load_imds_v2_credentials(&self) -> Option<AwsCredentials> {
-        let token_resp = self
-            .imds_http
-            .put(format!("{IMDS_BASE_URL}/latest/api/token"))
-            .header("X-aws-ec2-metadata-token-ttl-seconds", "21600")
-            .send()
-            .await
-            .ok()?;
-        if !token_resp.status().is_success() {
-            return None;
-        }
-        let imds_token = token_resp.text().await.ok()?;
-        let role_resp = self
-            .imds_http
-            .get(format!(
-                "{IMDS_BASE_URL}/latest/meta-data/iam/security-credentials/"
-            ))
-            .header("X-aws-ec2-metadata-token", imds_token.trim())
-            .send()
-            .await
-            .ok()?;
-        if !role_resp.status().is_success() {
-            return None;
-        }
-        let role_list = role_resp.text().await.ok()?;
-        let role_name = role_list.lines().next()?.trim();
-        if role_name.is_empty() {
-            return None;
-        }
-        let creds_resp = self
-            .imds_http
-            .get(format!(
-                "{IMDS_BASE_URL}/latest/meta-data/iam/security-credentials/{role_name}"
-            ))
-            .header("X-aws-ec2-metadata-token", imds_token.trim())
-            .send()
-            .await
-            .ok()?;
-        if !creds_resp.status().is_success() {
-            return None;
-        }
-        let body: Value = creds_resp.json().await.ok()?;
-        parse_metadata_json_credentials(&body)
+        found
+            .map(|credentials| AwsCredentials {
+                access_key_id: credentials.access_key_id,
+                secret_access_key: credentials.secret_access_key,
+                session_token: credentials.session_token,
+                expires_at: credentials.expires_at,
+            })
+            .map_err(|error| error.message)
     }
 
     /// Calls AWS STS `AssumeRole` using the server's AWS credentials and caches the
@@ -477,37 +334,4 @@ impl AwsStsClient {
         *self.caller_arn_cache.lock() = Some(arn.clone());
         Ok(arn)
     }
-}
-
-fn parse_metadata_json_credentials(body: &Value) -> Option<AwsCredentials> {
-    let access_key_id = body
-        .get("AccessKeyId")
-        .and_then(Value::as_str)?
-        .trim()
-        .to_owned();
-    let secret_access_key = body
-        .get("SecretAccessKey")
-        .and_then(Value::as_str)?
-        .trim()
-        .to_owned();
-    if access_key_id.is_empty() || secret_access_key.is_empty() {
-        return None;
-    }
-    let session_token = body
-        .get("Token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let expires_at = body
-        .get("Expiration")
-        .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc));
-    Some(AwsCredentials {
-        access_key_id,
-        secret_access_key,
-        session_token,
-        expires_at,
-    })
 }
