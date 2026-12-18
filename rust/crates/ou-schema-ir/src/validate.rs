@@ -5,7 +5,10 @@
 //! `ou-base-api`, `ou-analytics-api`, and `ou-codegen`.
 
 use crate::document::{SchemaIrDocument, SchemaIrError, CANONICAL_SCHEMA_VERSION};
-use crate::{CH_TABLES, PG_TABLES, SCHEMA_IR_SHA256, SCHEMA_IR_VERSION};
+use crate::{
+    find_pg_table, AFTER_CREATE_COLUMNS_AN_UPDATE_SETS, CH_TABLES, PG_TABLES, SCHEMA_IR_SHA256,
+    SCHEMA_IR_VERSION,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -782,6 +785,24 @@ pub fn validate_compiled_schema() -> Result<(), Vec<SchemaValidationIssue>> {
             issues.push(SchemaValidationIssue::new(
                 format!("compiled:pg:{}", table.table_name),
                 "columns are not strictly sorted by name",
+            ));
+        }
+    }
+    // An after-create column an update may set is one OneUptime keeps once the record exists,
+    // and one some permission may update.
+    for &(table_name, column_name) in AFTER_CREATE_COLUMNS_AN_UPDATE_SETS {
+        let is_updatable_after_create = find_pg_table(table_name)
+            .and_then(|table| table.find_column(column_name))
+            .is_some_and(|column| {
+                column.server_owned == Some("after-create")
+                    && !column.update_permissions().is_empty()
+            });
+        if !is_updatable_after_create {
+            issues.push(SchemaValidationIssue::new(
+                format!("compiled:pg:{table_name}"),
+                format!(
+                    "AFTER_CREATE_COLUMNS_AN_UPDATE_SETS names {column_name:?}, which is not a column marked serverOwned \"after-create\" that some permission may update"
+                ),
             ));
         }
     }

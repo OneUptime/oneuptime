@@ -20,8 +20,8 @@ use super::accounts::TaggedResource;
 use super::azure_pacing::{query_qpu, CostReader, Management, QueryError};
 use super::lane::resource_key;
 use super::records::{
-    AccountOutcome, CostRecord, CostState, CostWrite, CostsRead, ReadBudget, Window,
-    CLOUD_COST_DEFAULT_CURRENCY,
+    order_least_recently_read, AccountOutcome, CostRecord, CostState, CostWrite, CostsRead,
+    ReadBudget, Window, CLOUD_COST_DEFAULT_CURRENCY,
 };
 use crate::cloud_budgets::costs::{add_days, is_usd, start_of_month, CostBasis};
 use crate::cloud_budgets::words::to_day;
@@ -936,28 +936,6 @@ pub fn describe_cost_failure(error: &CloudError) -> (CostState, String) {
     (CostState::Failed, error.message.chars().take(500).collect())
 }
 
-/// `orderLeastRecentlyRead`: the subscriptions in the order a read takes them - the one read
-/// least recently first, one never read before any other; read at the same time, as listed.
-pub fn order_least_recently_read(
-    accounts: Vec<String>,
-    read_at: &Map<String, Value>,
-) -> Vec<String> {
-    let mut ordered: Vec<(usize, i64, String)> = accounts
-        .into_iter()
-        .enumerate()
-        .map(|(index, account)| {
-            let at = read_at
-                .get(&account.to_lowercase())
-                .and_then(Value::as_str)
-                .and_then(parse_time)
-                .map_or(i64::MIN, |at| at.timestamp_millis());
-            (index, at, account)
-        })
-        .collect();
-    ordered.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-    ordered.into_iter().map(|(_, _, account)| account).collect()
-}
-
 /// The subscriptions a read of costs is about, as the reads find them
 /// (`getCostSubscriptions`): the ones the read reached, else those the connection names, else
 /// every subscription the app may see that is not turned off - fifty at most.
@@ -1111,8 +1089,15 @@ pub async fn read_costs(
     let (whole, in_parts): (Vec<String>, Vec<String>) = listed
         .into_iter()
         .partition(|id| !memory.reads.contains_key(&id.to_lowercase()));
-    let subscriptions =
-        order_least_recently_read(whole.into_iter().chain(in_parts).collect(), read_at);
+    let subscriptions = order_least_recently_read(
+        whole.into_iter().chain(in_parts).collect(),
+        |id: &String| {
+            read_at
+                .get(&id.to_lowercase())
+                .and_then(Value::as_str)
+                .and_then(parse_time)
+        },
+    );
     let regions: HashMap<String, String> = ask
         .known
         .iter()
@@ -1534,24 +1519,6 @@ mod tests {
         assert_eq!(
             describe_queued_shares(3, &[0.5, 0.25]),
             " 2 of them are read a few days at a time, each read carrying on where the last stopped: 37% read so far."
-        );
-    }
-
-    #[test]
-    fn the_least_recently_read_go_first() {
-        let read_at = json!({"b": "2026-12-15T00:00:00.000Z", "c": "2026-12-14T00:00:00.000Z"});
-        let read_at = read_at.as_object().cloned().unwrap_or_default();
-        assert_eq!(
-            order_least_recently_read(
-                vec![
-                    "b".to_string(),
-                    "c".to_string(),
-                    "a".to_string(),
-                    "d".to_string()
-                ],
-                &read_at
-            ),
-            vec!["a", "d", "c", "b"]
         );
     }
 
