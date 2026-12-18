@@ -22,6 +22,7 @@ use crate::state::DomainError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
 use ou_notifications::user_notification_rule_defaults::default_ladder_waits_for_channel;
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -787,7 +788,7 @@ async fn sweep(
 /// next five-minute tick. A failure is logged; the next tick picks the severity up anyway.
 pub async fn queue_backfill(pool: &PgPool, severity_id: &str) {
     let payload = json!({ "jobName": JOB_NAME, "data": {} });
-    if let Err(err) = sqlx::query(
+    let queued = sqlx::query(
         r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
            VALUES ($1, $2, 'queued', $3, NOW())
            ON CONFLICT DO NOTHING"#,
@@ -796,8 +797,12 @@ pub async fn queue_backfill(pool: &PgPool, severity_id: &str) {
     .bind(payload)
     .bind(format!("{JOB_NAME}:{severity_id}"))
     .execute(pool)
-    .await
-    {
+    .await;
+    count_enqueue(
+        QueueName::Worker.as_str(),
+        Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+    );
+    if let Err(err) = queued {
         tracing::warn!(
             job = JOB_NAME,
             severity_id,
