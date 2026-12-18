@@ -579,16 +579,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
     partial(
-        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
-        14510,
-        "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",
-    ),
-    partial(
-        "VideoCall:GetIncidentCallTranscripts",
-        14510,
-        "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
-    ),
-    partial(
         "XcpNg:WarnExpiringApiTokens",
         14440,
         "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",

@@ -3,6 +3,7 @@
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
 pub mod auth;
+pub mod auto_create_budget;
 pub mod batch_meter;
 pub mod billable;
 pub mod billing_admission;
@@ -28,6 +29,7 @@ pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
+pub mod profile_frames;
 pub mod scrub_rules;
 pub mod service_resolution;
 pub mod span_repair;
