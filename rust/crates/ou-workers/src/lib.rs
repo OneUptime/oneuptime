@@ -25,11 +25,13 @@ mod pg_queue;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
+pub mod rotation;
 pub mod run_history;
 pub mod scheduled_job_records;
 pub mod self_heartbeat;
 pub mod update_check;
 pub mod user_notifications;
+pub mod workspace_summary;
 
 /// The executors of the catalog's jobs, organized by domain under
 /// `src/executors/<domain>.rs`, each registering the jobs it runs in
@@ -78,6 +80,7 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_summaries;
     pub mod workspace_user_groups;
 }
 

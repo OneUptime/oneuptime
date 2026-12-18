@@ -11,7 +11,6 @@ use crate::email::{
 use crate::email_address::{cc_addresses, reply_to_address, to_one_line};
 use crate::email_mime::{encoded_words, quoted_string, MimeIds};
 use async_trait::async_trait;
-use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -19,7 +18,6 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use rand::Rng as _;
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Amazon SES's path for sending an email (`AMAZON_SES_SEND_EMAIL_PATH`).
@@ -257,158 +255,10 @@ pub fn api_mailbox(address: &str, name: Option<&str>, encode_non_ascii: bool) ->
 }
 
 // ----------------------------------------------------------------------------
-// AWS Signature Version 4, as Node signs (AwsSecurityHubClient.signRequest)
+// AWS Signature Version 4: ou-http-kit's, which the security connectors sign with too
 // ----------------------------------------------------------------------------
 
-/// One request to sign with AWS Signature Version 4.
-#[derive(Debug, Clone, Copy)]
-pub struct AwsSignInput<'a> {
-    /// `POST`, `GET`...
-    pub method: &'a str,
-    /// The host the request is for.
-    pub host: &'a str,
-    /// Its path.
-    pub path: &'a str,
-    /// Its query parameters.
-    pub query: &'a [(&'a str, &'a str)],
-    /// The headers it carries besides those the signature adds, all signed.
-    pub headers: &'a [(&'a str, &'a str)],
-    /// Its body.
-    pub body: &'a [u8],
-    /// The access key's id.
-    pub access_key_id: &'a str,
-    /// The access key's secret.
-    pub secret_access_key: &'a str,
-    /// A session's token, for temporary credentials.
-    pub session_token: Option<&'a str>,
-    /// The Region.
-    pub region: &'a str,
-    /// The service, such as `ses`.
-    pub service: &'a str,
-    /// When it is signed.
-    pub now: DateTime<Utc>,
-}
-
-/// AWS's `UriEncode`: `encodeURIComponent`, then `!'()*` too.
-fn aws_uri_encode(value: &str) -> String {
-    encode_uri_component(value)
-        .replace('!', "%21")
-        .replace('\'', "%27")
-        .replace('(', "%28")
-        .replace(')', "%29")
-        .replace('*', "%2A")
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
-    lc_hmac::sign(&lc_hmac::Key::new(lc_hmac::HMAC_SHA256, key), data)
-}
-
-/// The request's headers with its signature, in the order Node writes them: those
-/// given, `X-Amz-Date`, `X-Amz-Security-Token` for a session, `Authorization`.
-pub fn sign_aws_request(input: &AwsSignInput<'_>) -> Vec<(String, String)> {
-    let amz_date = input.now.format("%Y%m%dT%H%M%SZ").to_string();
-    let date_stamp = &amz_date[..8];
-    let region = input.region.trim().to_lowercase();
-    let service = input.service.trim().to_lowercase();
-
-    let mut signed: Vec<(String, String)> = Vec::new();
-    let mut set = |name: String, value: String| match signed.iter_mut().find(|(n, _)| *n == name) {
-        Some(entry) => entry.1 = value,
-        None => signed.push((name, value)),
-    };
-    for (name, value) in input.headers {
-        set(name.to_lowercase(), (*value).to_owned());
-    }
-    set("host".to_owned(), input.host.to_owned());
-    set("x-amz-date".to_owned(), amz_date.clone());
-    if let Some(token) = input.session_token.filter(|t| !t.is_empty()) {
-        set("x-amz-security-token".to_owned(), token.to_owned());
-    }
-    signed.sort_by(|a, b| a.0.cmp(&b.0));
-    let canonical_headers: String = signed
-        .iter()
-        .map(|(name, value)| {
-            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!("{name}:{value}\n")
-        })
-        .collect();
-    let signed_headers = signed
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>()
-        .join(";");
-
-    let mut query: Vec<(String, String)> = input
-        .query
-        .iter()
-        .map(|(k, v)| (aws_uri_encode(k), aws_uri_encode(v)))
-        .collect();
-    query.sort();
-    let canonical_query = query
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("&");
-    let canonical_uri = if input.path.is_empty() || input.path == "/" {
-        "/".to_owned()
-    } else {
-        input
-            .path
-            .split('/')
-            .map(aws_uri_encode)
-            .collect::<Vec<_>>()
-            .join("/")
-    };
-    let payload_hash = hex::encode(Sha256::digest(input.body));
-    let canonical_request = [
-        input.method,
-        &canonical_uri,
-        &canonical_query,
-        &canonical_headers,
-        &signed_headers,
-        &payload_hash,
-    ]
-    .join("\n");
-    let scope = format!("{date_stamp}/{region}/{service}/aws4_request");
-    let string_to_sign = [
-        "AWS4-HMAC-SHA256",
-        &amz_date,
-        &scope,
-        &hex::encode(Sha256::digest(canonical_request.as_bytes())),
-    ]
-    .join("\n");
-    let k_date = hmac_sha256(
-        format!("AWS4{}", input.secret_access_key).as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
-    let k_service = hmac_sha256(k_region.as_ref(), service.as_bytes());
-    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
-    let signature = hex::encode(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
-
-    // The headers given, then the signature's: one given under the same name is
-    // replaced where it stands, as a JavaScript object's key is.
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut put = |name: &str, value: String| match headers.iter_mut().find(|(n, _)| n == name) {
-        Some(entry) => entry.1 = value,
-        None => headers.push((name.to_owned(), value)),
-    };
-    for (name, value) in input.headers {
-        put(name, (*value).to_owned());
-    }
-    put("X-Amz-Date", amz_date);
-    if let Some(token) = input.session_token.filter(|t| !t.is_empty()) {
-        put("X-Amz-Security-Token", token.to_owned());
-    }
-    put(
-        "Authorization",
-        format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
-            input.access_key_id
-        ),
-    );
-    headers
-}
+pub use ou_http_kit::{sign_aws_request, AwsSignInput};
 
 // ----------------------------------------------------------------------------
 // Amazon SES
