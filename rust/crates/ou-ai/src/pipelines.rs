@@ -3242,8 +3242,6 @@ async fn auto_remediation_dry_run(
     })))
 }
 
-/// The service a person's permissions on a fix are read through. A server that has none decides
-/// about no fix.
 /// The incident or alert a fix is about.
 fn fix_signal(fix: &AutoRemediationSuggestionRecord) -> Option<Signal> {
     let id = |id: &Option<String>| id.as_deref().and_then(|id| Uuid::parse_str(id).ok());
@@ -3348,6 +3346,8 @@ async fn count_round_request(
     }
 }
 
+/// The service a person's permissions on a fix are read through. A server that has none decides
+/// about no fix.
 fn permissions_service(state: &AiState) -> Result<Arc<ou_db_pg::PgService>, AiError> {
     state.pipeline_store.pg_service().ok_or_else(|| {
         AiError::Internal(
