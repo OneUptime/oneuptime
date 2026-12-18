@@ -1079,6 +1079,16 @@ impl ModelHooks for RecordHooks {
             ),
         );
         if self.record == Record::Incident {
+            // What a monitor adds, in Node's order (`applyToIncident`): who is to be told of an
+            // OpenStack part, then the member roles.
+            record_open_stack_notices(
+                ctx,
+                self.postgres.as_ref(),
+                &record_id,
+                &project_id,
+                create_by,
+            )
+            .await;
             add_member_roles(ctx, &record_id, &project_id, create_by).await;
         }
         let carried_alerts = if self.record == Record::Incident {
@@ -2779,6 +2789,36 @@ pub(super) fn written_by_api_key(props: &mut InteractionProps, by: &InteractionP
         props.api_key_id = Some(api_key_id.clone());
         props.api_key_name = Some(js::slice(name, 100).to_string());
     }
+}
+
+/// Node's `MonitorCreateAdditionsUtil`, for an incident on an OpenStack part: the notices a
+/// monitor decided on before the create (`miscDataProps.monitorCreateAdditions.openStackNotices`,
+/// from OneUptime's own write only), written down once the incident exists
+/// (`OpenStackProjectNotices.recordPreparedForIncident`). Never fails the incident.
+async fn record_open_stack_notices(
+    ctx: HookContext<'_>,
+    postgres: Option<&sqlx::PgPool>,
+    incident_id: &str,
+    project_id: &str,
+    create_by: &CreateBy,
+) {
+    let notices = create_by
+        .misc_data_props
+        .get("monitorCreateAdditions")
+        .filter(|_| create_by.props.is_root)
+        .and_then(|additions| additions.get("openStackNotices"))
+        .and_then(Value::as_object);
+    let (Some(notices), Some(pool)) = (notices, postgres.or(ctx.service.primary_pool())) else {
+        return;
+    };
+    ou_model_hooks::openstack_notice_deliveries::record_prepared_for_incident(
+        ctx.service,
+        pool,
+        project_id,
+        incident_id,
+        notices,
+    )
+    .await;
 }
 
 /// Node's `MonitorCreateAdditionsUtil`, for an incident: the roles a monitor's criteria give
