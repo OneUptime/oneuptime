@@ -181,7 +181,7 @@ async fn project(pool: PgPool) -> TestResult<Project> {
     let oncall: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
     let clock = Arc::new(ManualClock::new(Utc::now()));
     let state = IncidentsDomainState::new(
-        Arc::clone(&resolver),
+        resolver.clone(),
         incidents,
         oncall,
         Arc::new(ReferenceAiDraftProvider),
@@ -502,7 +502,8 @@ async fn an_answer_a_check_not_worked_out_here_would_change_is_refused() -> Test
     Ok(())
 }
 
-/// A person, a member of the project's team `team` when `accepted` says whether they joined.
+/// A person on the policy's first rule, in the project's team `team` when it is given, and
+/// whether they accepted its invitation - which names them as they were invited.
 async fn add_person(
     project: &Project,
     rule: Uuid,
@@ -513,14 +514,15 @@ async fn add_person(
     add_user(&project.pool, person, name).await?;
     if let Some((team, accepted)) = team {
         sqlx::query(
-            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), 1)"#,
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), 1)"#,
         )
         .bind(Uuid::new_v4())
         .bind(project.id)
         .bind(team)
         .bind(person)
         .bind(accepted)
+        .bind(name)
         .execute(&project.pool)
         .await?;
     }
@@ -632,7 +634,10 @@ async fn the_people_an_on_call_policy_pages_are_checked_as_readiness_sees_them()
     let token = sign_in(&resolver, project.id, outsider, "StatusPageViewer")?;
     let (code, viewed) = project.get_as(Some(&token), "/setup-health").await?;
     assert_eq!(code, StatusCode::OK, "{viewed}");
-    assert!(about_person(&viewed, "responder_cannot_be_paged", left).is_none(), "{viewed}");
+    assert!(
+        about_person(&viewed, "responder_cannot_be_paged", left).is_none(),
+        "{viewed}"
+    );
     assert!(about_person(&viewed, "responder_has_no_phone", no_phone).is_none());
     Ok(())
 }

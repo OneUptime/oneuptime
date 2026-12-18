@@ -320,7 +320,11 @@ async fn read_policies(pool: &PgPool, project: Uuid) -> Result<Vec<PolicyFact>, 
 /// A responder as Readiness sees them, as a fact (`toResponderFact`): why nothing reaches them
 /// read off the first of Readiness's reasons, never worked out again here.
 fn responder_fact(person: &PersonReadiness) -> ResponderFact {
-    let first_reason = person.reasons.first().map(String::as_str).unwrap_or_default();
+    let first_reason = person
+        .reasons
+        .first()
+        .map(String::as_str)
+        .unwrap_or_default();
     let reason = if first_reason == readiness::NOT_A_MEMBER[0] {
         ResponderReason::NotAMember
     } else if first_reason == readiness::NOT_JOINED[0] {
@@ -932,10 +936,7 @@ fn environment_columns(settings: &ServerEmailSettings) -> HashMap<&'static str, 
         ("mailgunRegion", text(&settings.mailgun_region)),
         ("mailgunFromEmail", text(&settings.mailgun_from_email)),
         ("mailgunFromName", text(&settings.mailgun_from_name)),
-        (
-            "postmarkServerToken",
-            text(&settings.postmark_server_token),
-        ),
+        ("postmarkServerToken", text(&settings.postmark_server_token)),
         ("postmarkFromEmail", text(&settings.postmark_from_email)),
         ("postmarkFromName", text(&settings.postmark_from_name)),
         ("resendApiKey", text(&settings.resend_api_key)),
@@ -1155,8 +1156,11 @@ async fn read_server_can_send_email(
         return Some(false);
     };
     let environment = read_email_environment(&settings.env);
-    let current =
-        current_email_fingerprint(row.as_ref().map(|(columns, _)| columns), &environment, secret);
+    let current = current_email_fingerprint(
+        row.as_ref().map(|(columns, _)| columns),
+        &environment,
+        secret,
+    );
     // Learned with other settings, it is read as nothing remembered of these: untested.
     Some(!current.is_none_or(|current| current == learned_with))
 }
@@ -2354,7 +2358,8 @@ mod tests {
             ("GLOBAL_EMAIL_SENDGRID_API_KEY", "ignored"),
         ]));
         assert!(smtp.is_usable(), "{:?}", smtp.problems);
-        let described = describe_email_settings(smtp.settings.as_ref().map(environment_columns).as_ref());
+        let described =
+            describe_email_settings(smtp.settings.as_ref().map(environment_columns).as_ref());
         assert_eq!(
             described,
             [
