@@ -1154,7 +1154,7 @@ async fn azure_webhook_handler(
     if !constant_time_secret_eq(bearer, &state.azure_webhook_bearer) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !is_azure_webhook_call(&body) {
+    if crate::cloud_marketplace_inbound::parse_azure_webhook_call(&body).is_none() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "message": "Not a Microsoft Marketplace webhook." })),
@@ -1169,18 +1169,6 @@ async fn azure_webhook_handler(
         Json(serde_json::json!({ "received": true })),
     )
         .into_response()
-}
-
-/// Whether `body` is a Microsoft Marketplace webhook call as Node's
-/// `AzureMarketplaceInbound.parseWebhookBody` reads one: an object whose operation
-/// `id`, `subscriptionId` and `action` are each a non-empty string. Nothing else in
-/// it changes the answer.
-pub(crate) fn is_azure_webhook_call(body: &serde_json::Value) -> bool {
-    ["id", "subscriptionId", "action"].iter().all(|key| {
-        body.get(key)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| !value.is_empty())
-    })
 }
 
 async fn gcp_signup_get_instructions(State(state): State<Arc<CloudMarketplaceState>>) -> Response {
