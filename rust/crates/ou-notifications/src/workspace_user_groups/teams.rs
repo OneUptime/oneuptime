@@ -129,7 +129,8 @@ impl TeamsAppCredentials {
         }
     }
 
-    fn client(&self) -> Option<(&str, &str)> {
+    /// Its client id and secret, when the server names both.
+    pub(crate) fn client(&self) -> Option<(&str, &str)> {
         let id = self
             .client_id
             .as_deref()
@@ -141,6 +142,16 @@ impl TeamsAppCredentials {
             .map(str::trim)
             .filter(|secret| !secret.is_empty())?;
         Some((id, secret))
+    }
+
+    /// The tenant its bot signs in to the Bot Framework at: its own, as Node's single-tenant bot
+    /// did (`MicrosoftAppTenantId`), else the Bot Framework's.
+    pub(crate) fn bot_tenant(&self) -> &str {
+        self.tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|tenant| !tenant.is_empty())
+            .unwrap_or("botframework.com")
     }
 }
 
@@ -658,13 +669,7 @@ impl MicrosoftTeamsTags {
             .map(str::trim)
             .filter(|secret| !secret.is_empty())
             .ok_or(no_answer)?;
-        let bot_tenant = self
-            .app
-            .tenant_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|tenant| !tenant.is_empty())
-            .unwrap_or("botframework.com");
+        let bot_tenant = self.app.bot_tenant();
         let bot_token = self
             .teams
             .get_bot_access_token(bot_tenant, client_id, client_secret)

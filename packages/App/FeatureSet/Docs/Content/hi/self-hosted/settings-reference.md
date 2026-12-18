@@ -235,15 +235,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | The most memory each service may take, so that a busy moment in one makes it work within its own limit rather than run the whole server out of memory. | a whole number |  | `app.nodeMaxHeapMb` | npm start / helm upgrade |
-| `INGRESS_NODE_MAX_HEAP_MB` |  | a whole number |  | `nginx.nodeMaxHeapMb` | npm start / helm upgrade |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` |  | a whole number |  | `probes.one.nodeMaxHeapMb` | npm start / helm upgrade |
-| `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` |  | text |  |  | npm start / helm upgrade |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` |  | a whole number |  | `globalRunner.nodeMaxHeapMb` | npm start / helm upgrade |
-| `WORKER_NODE_MAX_HEAP_MB` |  | a whole number |  | `worker.nodeMaxHeapMb` | npm start / helm upgrade |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` |  | a whole number |  | `telemetryWriter.nodeMaxHeapMb` | npm start / helm upgrade |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | And docker-compose.scale.yml's critical workers' (#12914). | a whole number |  | `criticalWorker.nodeMaxHeapMb` | npm start / helm upgrade |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All the memory probe-1's container may take. | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | The most memory each of these may take, so that a busy moment in one makes it work within its own limit rather than run the whole server out of memory. | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse's memory, in bytes. | text |  |  | npm start / helm upgrade |
 | `VALKEY_MAX_MEMORY` | Valkey's memory ("2gb", "512mb", or bytes. | text |  | `valkey.maxmemory` | npm start / helm upgrade |
 | `SCALE_VALKEY_MAX_MEMORY` | Valkey's memory under the scale overlay (docker-compose.scale.yml), which reads this one instead of VALKEY_MAX_MEMORY. | text |  |  | npm start / helm upgrade |
@@ -352,6 +344,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | The databases telemetry and container discovery may add to a project on their own; databases added by hand and archived ones do not count. 0 adds none. | a whole number, 0 or more | `500` |  | npm start / helm upgrade |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
+| `DATABASE_SERVER_MIN_CALLS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS` | A statement of the server slower than this is logged as a warning; 0 logs none. | a whole number of milliseconds, 0 or more | `1000` |  | npm start / helm upgrade |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `REDIS_COMMAND_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
@@ -360,15 +353,6 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `REDIS_HOST` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_PORT` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_PORT` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINELS` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `REDIS_QUEUE_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_SENTINELS` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
@@ -381,17 +365,6 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `REDIS_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
 | `VALKEY_COMMAND_TIMEOUT_MS` | How long a command to Valkey may take. Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `VALKEY_CONNECT_TIMEOUT_MS` | How long a connection to Valkey may take to open. | a whole number of milliseconds, 1 or more | `10000` |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_HOST` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_PORT` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINELS` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_QUEUE_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINELS` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
@@ -886,7 +859,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `ENABLE_PROFILING_FOR_APP` | By default profiling is disabled for all services. | true or false |  | `app.enableProfiling`, `worker.enableProfiling`, `telemetryWriter.enableProfiling`, `ingest.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
+| `ENABLE_QUEUE_DASHBOARD` | Queue Dashboard When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
 | `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
 | `DATASTORE_BOOT_WAIT_TIMEOUT_MS` | How long the server waits for PostgreSQL, Valkey and ClickHouse as it starts before it exits. Unset, as long as they take. | a whole number of milliseconds, more than 0 |  |  | npm start / helm upgrade |
 | `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS` | How long one part of the shutdown (the open HTTP connections, the OTLP/gRPC and MQTT listeners) may take, from 1 to 120 seconds and never past GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS. | a whole number of milliseconds, 1000 to 120000 | `5000` |  | npm start / helm upgrade |
@@ -1107,6 +1080,7 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `AIRTABLE_API_KEY` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
 | `AIRTABLE_BASE_ID` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
 | `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | OneUptime keeps no recordings of AI investigations, so there is nothing to sample. |  | 18.7.0 |
+| `APP_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `app.nodeMaxHeapMb`, `ingest.nodeMaxHeapMb`, `home.nodeMaxHeapMb` | 18.7.0 |
 | `AUDIT_LOG_WRITE_IN_QUEUE` | OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch. |  | 18.7.0 |
 | `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` | OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set. | `billing.telemetry.averageExceptionRowSizeInBytes` | 18.7.0 |
 | `AVERAGE_LOG_ROW_SIZE_IN_BYTES` | OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set. | `billing.telemetry.averageLogRowSizeInBytes` | 18.7.0 |
@@ -1123,23 +1097,27 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
 | `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
 | `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` | OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690). |  | 18.7.0 |
+| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `criticalWorker.nodeMaxHeapMb` | 18.7.0 |
 | `DATABASE_QUERY_TIMEOUT_MS` | OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725). |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
-| `DATABASE_SERVER_MIN_CALLS` | OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440). |  | 18.7.0 |
 | `DISABLE_TELEMETRY_FOR_TEST_SERVER` | The test server sends no telemetry of its own, so there is nothing to turn off. | `testServer.disableTelemetryCollection` | 18.7.0 |
 | `ENABLE_PROFILING_FOR_TEST_SERVER` | The test server has no profiler, so there is nothing to turn on. | `testServer.enableProfiling` | 18.7.0 |
 | `ERROR_STACK_TRACE_LIMIT` | OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set. |  | 18.7.0 |
 | `EXIT_ON_UNCAUGHT_EXCEPTION` | OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again. |  | 18.7.0 |
 | `EXIT_ON_UNHANDLED_REJECTION` | OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on. |  | 18.7.0 |
 | `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `probes.*.nodeMaxHeapMb` | 18.7.0 |
+| `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. |  | 18.7.0 |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `globalRunner.nodeMaxHeapMb` | 18.7.0 |
 | `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
 | `INBOUND_EMAIL_PROVIDER` | SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose. | `inboundEmail.provider` | 18.7.0 |
 | `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` | OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207). |  | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
+| `INGRESS_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `nginx.nodeMaxHeapMb` | 18.7.0 |
 | `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MESSAGE_QUEUE_MIN_SPANS` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |
@@ -1165,6 +1143,15 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
 | `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch. |  | 18.7.0 |
 | `REDIS_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. |  | 18.7.0 |
+| `REDIS_QUEUE_DB` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_HOST` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_PORT` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINELS` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINEL_NAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINEL_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_SENTINEL_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `REDIS_QUEUE_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
 | `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | OneUptime stores each session replay chunk while it answers the request, so no replay body is staged. | `sessionReplay.inlineStagingMaxBytes` | 18.7.0 |
 | `SESSION_REPLAY_WORKER_CONCURRENCY` | OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size. | `sessionReplay.workerConcurrency` | 18.7.0 |
 | `SLO_EVALUATION_CONCURRENCY` | OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693). |  | 18.7.0 |
@@ -1191,9 +1178,22 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
 | `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead. |  | 18.7.0 |
 | `TELEMETRY_USAGE_TRACKER_FLUSH_MS` | OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517). |  | 18.7.0 |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `telemetryWriter.nodeMaxHeapMb` | 18.7.0 |
 | `VALKEY_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. | `externalValkey.ipFamily`, `valkey.ipFamily` | 18.7.0 |
+| `VALKEY_QUEUE_DB` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.database` | 18.7.0 |
+| `VALKEY_QUEUE_HOST` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `valkey.queue.enabled`, `valkey.queue.master.persistence.size`, `externalValkey.queue.host` | 18.7.0 |
+| `VALKEY_QUEUE_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `valkey.queue.auth.password`, `valkey.queue.auth.existingSecret.name`, `externalValkey.queue.password`, `externalValkey.queue.existingSecret.name` | 18.7.0 |
+| `VALKEY_QUEUE_PASSWORD_FILE` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `VALKEY_QUEUE_PORT` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.port` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINELS` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.sentinel.enabled`, `externalValkey.queue.sentinel.nodes` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_NAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.sentinel.masterName` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_PASSWORD` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.sentinel.password`, `externalValkey.queue.sentinel.existingSecret.name` | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_PASSWORD_FILE` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `VALKEY_QUEUE_SENTINEL_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. |  | 18.7.0 |
+| `VALKEY_QUEUE_USERNAME` | OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. | `externalValkey.queue.username` | 18.7.0 |
 | `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
 | `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
 | `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |
 | `WATCHED_TABLE_VOLUME_THRESHOLD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumeThreshold` | 18.7.0 |
+| `WORKER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `worker.nodeMaxHeapMb` | 18.7.0 |
 | `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` | OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693). |  | 18.7.0 |

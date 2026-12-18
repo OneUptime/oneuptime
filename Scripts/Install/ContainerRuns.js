@@ -4,11 +4,7 @@
 
 const { NO_OVERLAY, OVERLAY_SETTING } = require("./ComposeFiles");
 const { PRODUCTS_SETTING, TURN_ON } = require("./LowRamProfile");
-const {
-  LOW_RAM_OVERRIDE,
-  NODE_HEAP_SETTINGS,
-  usesLowRamOverride,
-} = require("./MemoryBudget");
+const { LOW_RAM_OVERRIDE, usesLowRamOverride } = require("./MemoryBudget");
 const {
   APP_SERVICE,
   compareVersions,
@@ -29,8 +25,7 @@ const StartOutput = require("./StartOutput");
  * started (`docker inspect`, one call for all of them). A restart policy's
  * restart clears the exit code and OOMKilled of the run before it, so how
  * that run ended is read from Docker's events (die, with its exit code, and
- * oom) while Docker still has them, and from what the run printed in the
- * minute before it ended: a Node.js heap that ran out.
+ * oom) while Docker still has them.
  *
  * So, for each running container that restarted in the last day, a warning
  * with how many times, when it last started and how its last run ended -
@@ -79,10 +74,6 @@ const LINES_BEFORE_RESTART = 200;
 // How long before a die event an oom event of the same container is its cause.
 const OOM_BEFORE_DIE_MS = 60 * 1000;
 
-// What node prints as it stops when its heap is full (Doctor.js's).
-const HEAP_OUT_OF_MEMORY_PATTERN =
-  /JavaScript heap out of memory|Reached heap limit|Ineffective mark-compacts near heap limit/i;
-
 /*
  * The setting in config.env that sizes a service's memory limit, where one
  * does (MemoryBudget.js's BUDGETS).
@@ -91,16 +82,12 @@ const MEMORY_LIMIT_SETTINGS = {
   "probe-1": "GLOBAL_PROBE_1_MEMORY_LIMIT",
 };
 
-/*
- * The setting in config.env that sizes what a service takes of the
- * server's memory: a Node.js service's heap (NODE_HEAP_SETTINGS), and each
- * datastore's own.
- */
-const MEMORY_SETTINGS = Object.assign({}, NODE_HEAP_SETTINGS, {
+// The setting in config.env that sizes what a datastore takes of the server's memory.
+const MEMORY_SETTINGS = {
   clickhouse: "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE",
   valkey: "VALKEY_MAX_MEMORY",
   postgres: "POSTGRES_SHARED_BUFFERS",
-});
+};
 
 // The services docker-compose.low-ram.yml gives a memory limit of its own.
 const LOW_RAM_LIMITED_SERVICES = [
@@ -419,8 +406,7 @@ const memoryFixOf = (service, container, options) => {
  * ended, with what it printed in the minute before. data: { services (the
  * services to look at), containers (`docker compose ps`'s), inspected
  * (inspectedOf), events (eventsOf), linesBefore: (container) => [lines],
- * settings, now, composeFile, composePathSeparator, heapHint: (service,
- * lines, settings) => text (Doctor.js's heapOutOfMemoryHint) }.
+ * settings, now, composeFile, composePathSeparator }.
  */
 const restartFindings = (data) => {
   const findings = [];
@@ -451,27 +437,18 @@ const restartFindings = (data) => {
 
     const end = lastEndOf(container, data.events, startedAtMs);
     const lines = data.linesBefore(container) || [];
-    const heapRanOut = HEAP_OUT_OF_MEMORY_PATTERN.test(lines.join("\n"));
     const code = end.exitCode;
     let how = "";
 
     if (end.killedForMemory) {
       how = `, after it was killed for running out of memory (exit code ${code === null ? 137 : code})`;
-    } else if (heapRanOut) {
-      how = `, after its Node.js heap ran out of memory${code === null ? "" : ` (exit code ${code})`}`;
     } else if (code !== null) {
       how = `, after its last run ended with exit code ${code}`;
     }
 
-    const logFix = `Read the lines above. For more, run npm run logs -- ${service}.`;
-    let fix = logFix;
-
-    if (end.killedForMemory) {
-      fix = memoryFixOf(service, container, data);
-    } else if (heapRanOut) {
-      fix = `${logFix}${data.heapHint(service, lines, data.settings)}`;
-    }
-
+    const fix = end.killedForMemory
+      ? memoryFixOf(service, container, data)
+      : `Read the lines above. For more, run npm run logs -- ${service}.`;
     const times = container.restartCount === 1 ? "time" : "times";
 
     findings.push({
@@ -887,7 +864,7 @@ const runningImageFindings = (options, running, inspected) => {
  * an image of OneUptime's, the images Compose would start them on now
  * (runningImageFindings). options: { runCommand (as Doctor.js's runInCwd:
  * in the install's folder, with config.env's settings), services,
- * containers, settings, now, composeFile, composePathSeparator, heapHint,
+ * containers, settings, now, composeFile, composePathSeparator,
  * linesOf: (output) => [lines], appTag }. A note, for what Docker does not
  * answer.
  */
@@ -1001,7 +978,6 @@ const containerRunFindings = (options) => {
     now: options.now,
     composeFile: options.composeFile,
     composePathSeparator: options.composePathSeparator,
-    heapHint: options.heapHint,
   });
 
   const limited = inspected.filter((container) => {

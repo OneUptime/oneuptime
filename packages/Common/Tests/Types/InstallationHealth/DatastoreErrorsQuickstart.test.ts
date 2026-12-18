@@ -92,7 +92,6 @@ const NAMES: Readonly<Record<InstallationHealthPingedDatastore, string>> = {
   [InstallationHealthPingedDatastore.Postgres]: "PostgreSQL",
   [InstallationHealthPingedDatastore.Clickhouse]: "ClickHouse",
   [InstallationHealthPingedDatastore.Valkey]: "Valkey",
-  [InstallationHealthPingedDatastore.QueueValkey]: "Queue Valkey",
 };
 
 // The datastore's own fix, which a kind with none keeps, as the catalogue words it.
@@ -519,11 +518,6 @@ describe("a datastore that did not answer, on the standalone quickstart (#13059)
         check: InstallationHealthCheck.Valkey,
         id: InstallationHealthFindingId.Valkey,
         down: { isValkeyConnected: false },
-      },
-      {
-        check: InstallationHealthCheck.QueueValkey,
-        id: InstallationHealthFindingId.QueueValkey,
-        down: { isQueueValkeySeparate: true, isQueueValkeyConnected: false },
       },
     ];
 

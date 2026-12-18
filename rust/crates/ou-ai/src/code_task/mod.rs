@@ -31,6 +31,7 @@
 pub(crate) mod access;
 pub(crate) mod brief;
 pub(crate) mod context;
+mod declared_code_owner;
 mod filter;
 mod fix_retry;
 mod fix_runs;
@@ -274,6 +275,30 @@ impl CodeTaskApiState {
             props,
             project_id,
         }
+    }
+
+    /// The project's repositories AI can work in, ranked by what points to each as the code
+    /// that declares `resource`, the likeliest first (`DeclaredCodeOwner.findCandidates`).
+    pub async fn declared_code_candidates(
+        &self,
+        project_id: Uuid,
+        declared: &ou_code_host::declared_code::DeclaredCode,
+        resource: ou_code_host::declared_code::DeclaredResource<'_>,
+    ) -> Result<Vec<ou_code_host::declared_code::DeclaredCodeOwnerCandidate>, DbError> {
+        declared_code_owner::find_candidates(self, project_id, declared, resource).await
+    }
+
+    /// Starts a task in Code for `props` in the repository `repository_id`, asking `message`,
+    /// held to what asking in Code is held to (`CodeTaskRuns.start` after
+    /// `CodeTaskGate.assertCanStart`): the task's id, and the repository's full name.
+    pub async fn start_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for(self, props, project_id, repository_id, message).await
     }
 }
 

@@ -11,6 +11,7 @@ pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod encrypted_json;
 pub mod grant_ceiling;
+pub mod heap_future;
 pub mod hooks;
 pub mod instance_change_events;
 mod kept_columns;
@@ -39,6 +40,7 @@ pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
 pub mod session;
+pub mod session_audit;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]

@@ -86,7 +86,7 @@ Geef de chart de wachtwoorden en sleutels die hij nodig heeft als Kubernetes-sec
 Elk van deze instellingen kan in plaats daarvan uit een bestand komen. Stel `NAME_FILE` in op het pad van het bestand, zoals `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, en OneUptime leest `NAME` uit het bestand, zonder de spaties en regeleinden eromheen:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` en `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, en de wachtwoorden van Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` en `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, en de wachtwoorden van Valkey: `VALKEY_PASSWORD` en `VALKEY_SENTINEL_PASSWORD`
 - De e-mailgeheimen van de server: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` en `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` en `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, zoals voorheen

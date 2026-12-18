@@ -90,7 +90,7 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 
 ## Valkey: 캐시, 큐, 세션
 
-캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요. `scale` 프로필이 `medium` 이상인 새 설치는 큐 전용 두 번째 Valkey(`valkey.queue`)도 실행합니다. 볼륨에 보관되므로 재시작해도 큐의 작업이 남습니다. 따로 정하지 않으면 캐시와 같은 리소스를 쓰며, 실행 여부는 `valkey.queue.enabled`가 정합니다.
+캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요.
 
 ## 애플리케이션 컴퓨팅
 
@@ -164,18 +164,16 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 최대 7 GB | 15일 | `small` | 50Gi(프로필 기본값) | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
 | 최대 7 GB | 30일 | `small` | 100Gi | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
-| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 10.4 CPU, 21.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 10.4 CPU, 21.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 10.4 CPU, 21.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 45.5 CPU, 148.0 GiB | 없음 |
-| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 45.5 CPU, 148.0 GiB | 없음 |
-| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 121.4 CPU, 381.0 GiB | 없음 |
+| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 10.2 CPU, 20.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 44.5 CPU, 132.0 GiB | 없음 |
+| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 44.5 CPU, 132.0 GiB | 없음 |
+| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 119.4 CPU, 349.0 GiB | 없음 |
 
 ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토리지-공식)에서 나온 값입니다. [결정하기 전에 측정하기](#결정하기-전에-측정하기)에서 말하듯 직접 디스크를 지켜보며 조정하세요. `large`와 `petabyte` 행은 새 설치에서 `highAvailability: true`가 필요합니다. 이 설정은 ClickHouse를 Altinity 오퍼레이터에서 프로필의 샤드 수와 샤드마다 복제본 두 개로 실행합니다. 이 행의 볼륨은 각 복제본의 볼륨으로 `clickhouseOperator.altinity.persistence.size`로 설정하고, PostgreSQL의 볼륨은 `postgresOperator.cnpg.persistence.size`로 설정합니다.
 
 요청량은 자동 확장이 파드를 더하기 전, 가장 적은 파드 수에서 OneUptime의 파드와 내장 데이터베이스가 요청하는 양입니다. `highAvailability`를 쓰면 오퍼레이터가 데이터베이스를 더 많은 파드로 실행하며, 각 파드가 따로 요청합니다. PostgreSQL 인스턴스 세 개, ClickHouse 샤드마다 복제본 두 개, ClickHouse Keeper 노드 세 개입니다. Docker Compose는 모든 것을 서버 한 대에서 실행하므로 `medium`까지이며, 행에 적힌 파일을 사용합니다([Docker Compose](/docs/installation/docker-compose) 참고).
-
-이 값은 새 설치의 요청량이며, `medium` 이상에서는 큐 전용 Valkey(`valkey.queue`)를 포함합니다. 프로필로의 `helm upgrade`는 `valkey.queue.enabled`가 그렇게 정하지 않는 한 그것 없이 실행 중인 설치에 그것을 추가하지 않으며, 그런 설치의 요청량은 `medium`에서 10.2 CPU, 20.3 GiB, `large`에서 44.5 CPU, 132.0 GiB, `petabyte`에서 119.4 CPU, 349.0 GiB입니다.
 
 프로필은 새 볼륨의 크기만 정합니다. 볼륨이 이미 있는 설치에서는 더 큰 크기를 설정하고 `helm upgrade`를 실행하세요. 스토리지 클래스가 허용하는 경우 차트가 각 볼륨을 그 자리에서 늘립니다.
 
@@ -189,7 +187,7 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true`는 함께 제공되는 [CloudNativePG](https://cloudnative-pg.io) 오퍼레이터(`postgresOperator.cnpg.enabled`)에서 **인스턴스 3개**(`postgresOperator.cnpg.instances`)로 실행합니다. 기본 인스턴스 하나와 핫 스탠바이 둘로 구성되며 자동 장애 조치가 됩니다. |
 | **ClickHouse** | `highAvailability: true`는 함께 제공되는 [Altinity](https://github.com/Altinity/clickhouse-operator) 오퍼레이터(`clickhouseOperator.altinity.enabled`)에서 **샤드당 복제본 2개 이상**(`clickhouseOperator.altinity.cluster.replicasCount`)으로 실행합니다. 함께 제공되는 ClickHouse Keeper는 쿼럼을 위해 **노드 3개**로 실행됩니다. 노드 하나의 디스크나 메모리가 한계가 되면 샤드(`shardsCount`)를 추가하세요. |
-| **Valkey** | `highAvailability: true`는 큐에 볼륨을 갖춘 별도의 Valkey를 주지만, 차트는 Valkey를 복제하지 않으므로 캐시는 **단일 파드**로 남습니다. 장애 조치가 되는 캐시가 필요하면 Sentinel을 쓰는 직접 운영하는 Redis나 Valkey(`externalValkey.sentinel`), 또는 관리형 서비스의 기본 엔드포인트(`externalValkey`)를 OneUptime이 가리키게 하세요. 클러스터 모드 엔드포인트는 쓰지 마세요. |
+| **Valkey** | 차트는 Valkey를 복제하지 않으므로 캐시는 **단일 파드**로 유지됩니다. 장애 조치가 되는 캐시가 필요하면 Sentinel을 쓰는 직접 운영하는 Redis나 Valkey(`externalValkey.sentinel`), 또는 관리형 서비스의 기본 엔드포인트(`externalValkey`)를 OneUptime이 가리키게 하세요. 클러스터 모드 엔드포인트는 쓰지 마세요. |
 
 > [!WARNING]
 > `highAvailability: true`는 데이터를 옮기지 않습니다. 기존 설치에서는 단일 인스턴스 데이터베이스가 그대로 남고, 설치 노트에 각 데이터베이스를 오퍼레이터로 옮기는 업그레이드가 출력됩니다. 차트 가이드에 설명된 대로입니다. [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)용과 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)용이 있습니다. 오퍼레이터를 직접 켜면 비어 있는 새 데이터베이스가 시작되므로, 데이터가 옮겨질 때까지 차트가 이를 거부합니다.
