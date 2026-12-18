@@ -921,7 +921,11 @@ async fn a_hunt_is_saved_as_node_checks_it_and_its_schedule_is_oneuptime_s_to_ke
         messages::UNKNOWN_LIBRARY_HUNT
     );
 
-    // Whose access its runs read with is OneUptime's to write: a save that names it is refused.
+    // A refused save writes nothing.
+    assert_eq!(w.hunt_count().await?, 0);
+
+    // Whose access its runs read with is OneUptime's to write: a create that names somebody is
+    // saved without it, and runs as the person who saved it.
     let chosen = w
         .save_hunt(
             w.noor,
@@ -933,10 +937,17 @@ async fn a_hunt_is_saved_as_node_checks_it_and_its_schedule_is_oneuptime_s_to_ke
                 "scheduledByUserId": w.maya.to_string(),
             }),
         )
-        .await;
-    assert!(chosen.is_err(), "{chosen:?}");
-    // A refused save writes nothing.
-    assert_eq!(w.hunt_count().await?, 0);
+        .await?;
+    let saved_as = w.hunt(chosen).await?;
+    assert_eq!(
+        saved_as["scheduledByUserId"],
+        json!(w.noor.to_string()),
+        "{saved_as}"
+    );
+    sqlx::query(r#"DELETE FROM "SecurityHunt" WHERE "_id" = $1"#)
+        .bind(chosen)
+        .execute(&w.pool)
+        .await?;
 
     // Opened by hand only, over the past week, by default; added from the library, its starter kept.
     let hunt = w

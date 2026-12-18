@@ -1023,9 +1023,21 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
         }))?,
         None,
     )?;
-    let mut ends: Vec<&String> = arrival_only.params.values().collect();
-    ends.sort();
-    assert_eq!(ends, vec!["2026-05-01 00:00:00", "2026-05-01 02:00:00"]);
+    // `createdAt > after AND createdAt <= until AND time >= createdAt - 1 day`: two moments and
+    // the columns, each bound.
+    let mut bound: Vec<&String> = arrival_only.params.values().collect();
+    bound.sort();
+    assert_eq!(
+        bound,
+        vec![
+            "2026-05-01 00:00:00",
+            "2026-05-01 02:00:00",
+            "createdAt",
+            "createdAt",
+            "createdAt",
+            "time"
+        ]
+    );
     assert_eq!(
         arrival_only.sql.matches(" AND ").count(),
         3,
