@@ -2265,7 +2265,8 @@ impl PrivateUserInvitations for RecordedInvitations {
 /// with the link they are written with (Node's `PrivateUserServiceBase` and
 /// `StatusPagePrivateUserService`): counted in the resource's project for the address before the
 /// user is written, sent once it is, its token the one whose hash the user's reset link holds. A
-/// user single sign-on adds is sent none; an invitation the counts refuse refuses the create, with
+/// user single sign-on adds is sent none, nor one of a resource that takes only single sign-on;
+/// an invitation the counts refuse refuses the create, with
 /// nothing written; one a status page sent the address within the hour is not sent again, and the
 /// user is written with no link.
 #[tokio::test]
@@ -2391,6 +2392,29 @@ async fn a_private_user_the_team_adds_is_sent_an_invitation_with_the_link_it_is_
     )
     .await?;
     assert_eq!(recorded.decided.lock().len(), decided_before);
+
+    // Nor is one of a dashboard that takes only single sign-on.
+    let sso_only = create(
+        "Dashboard",
+        json!({ "projectId": project_id, "name": "SSO Board" }),
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "Dashboard" SET "requireSsoForLogin" = true WHERE "_id" = $1::uuid"#)
+        .bind(id_of(&sso_only))
+        .execute(&pool)
+        .await?;
+    create(
+        "DashboardPrivateUser",
+        json!({ "projectId": project_id, "dashboardId": id_of(&sso_only), "email": "dee@acme.test" }),
+    )
+    .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(recorded.decided.lock().len(), decided_before);
+    assert!(!recorded
+        .sent
+        .lock()
+        .iter()
+        .any(|invitation| invitation.email == "dee@acme.test"));
 
     // An invitation the counts refuse refuses the create, before anything is written.
     recorded

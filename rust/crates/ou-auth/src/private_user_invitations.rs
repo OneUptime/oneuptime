@@ -281,7 +281,7 @@ mod tests {
     }
 
     /// A project sends one address ten invitations an hour (`INVITATIONS_PER_CONTACT_IN_PROJECT`);
-    /// the eleventh is refused with 429 in Node's words, and given back counts free a place.
+    /// a count given back frees its place, and the eleventh is refused with 429 in Node's words.
     /// Every project's invitations to the address together stop at fifty
     /// (`INVITATIONS_PER_CONTACT`), refused as "not now" (503), naming nobody else's.
     #[tokio::test]
@@ -295,6 +295,14 @@ mod tests {
             assert!(permit.is_ok());
             permits.push(permit);
         }
+        // A create that sent nothing gives its count back, which frees its place.
+        if let Some(Ok(permit)) = permits.pop() {
+            limits.give_back_invitation(permit).await;
+        }
+        assert!(limits
+            .assert_project_may_invite("project-a", "ana@acme.test")
+            .await
+            .is_ok());
         let refused = limits
             .assert_project_may_invite("project-a", "Ana@Acme.test")
             .await;
@@ -304,13 +312,6 @@ mod tests {
                     && matches!(**error, AuthError::TooManyRequests(_))),
             "{refused:?}"
         );
-        if let Some(Ok(permit)) = permits.pop() {
-            limits.give_back_invitation(permit).await;
-        }
-        assert!(limits
-            .assert_project_may_invite("project-a", "ana@acme.test")
-            .await
-            .is_ok());
 
         // Forty more from other projects reach the cap of fifty; the next is "not now".
         for project in 0..40 {
