@@ -128,6 +128,20 @@ async fn request_json(
     if let Some(fields) = form {
         request = request.form(fields);
     }
+    send_json(transport, request, step).await
+}
+
+/// A request already made, sent and answered as a JSON object, held to its own timeout.
+///
+/// # Errors
+///
+/// As [`get_json`].
+pub async fn send_json(
+    transport: &dyn ConnectorTransport,
+    request: HttpRequest,
+    step: Step<'_>,
+) -> Result<Map<String, Value>, LlmProviderError> {
+    let timeout = request.timeout;
     // A transport that never settles cannot pin a read: a deadline of its own.
     let answer =
         tokio::time::timeout(timeout + Duration::from_secs(1), transport.send(request)).await;

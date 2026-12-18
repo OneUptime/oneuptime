@@ -525,7 +525,7 @@ impl DomainJobExecutor for NoRustExecutor {
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, its sweeps over OneUptime
 /// AI's fixes settle those their runs left undone and see whether the others helped, and its
 /// evaluator has a rule whose fixes stopped helping ask again, its AI connections' reads read
-/// the projects' OpenAI, Anthropic and Azure OpenAI accounts with its connectors,
+/// the projects' OpenAI, Anthropic, Azure OpenAI and Vertex AI accounts with its connectors,
 /// `ou_domain_core`'s cloud budgets and commitments raise alerts from the costs read, its cloud
 /// cost reports read each reader's costs from ClickHouse, its cloud cost views get a group per
 /// value of their tag or per owner team, its cloud savings make changes in customers' clouds
