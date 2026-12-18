@@ -1212,6 +1212,7 @@ pub(crate) async fn write_declared_from_alerts(
     alert_ids: &[String],
     (user_id, props): (Option<&str>, &InteractionProps),
     declared_by: (Option<&str>, Option<&str>),
+    feed_starts_at: Option<DateTime<Utc>>,
 ) {
     let mut mentions = Vec::new();
     let mut found = Vec::new();
@@ -1255,6 +1256,11 @@ pub(crate) async fn write_declared_from_alerts(
             FeedApiKeyActor::from_props(props),
         )
         .posted_with_author();
+    // A millisecond before "Incident Created", which is filed when the incident was created: the
+    // first line of its feed (`getDeclaredFromAlertsAt`).
+    if let Some(starts_at) = feed_starts_at {
+        entry = entry.at(starts_at - chrono::Duration::milliseconds(1));
+    }
     // A rule named without its id is posted wherever its rules send it, card or not.
     if rule_name.is_none() || rule_id.is_some() {
         let mut facts: Vec<String> = found

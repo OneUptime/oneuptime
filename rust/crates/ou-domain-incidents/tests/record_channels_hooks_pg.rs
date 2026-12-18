@@ -1083,7 +1083,8 @@ async fn an_alert_linked_to_an_incident_is_told_on_both_feeds_and_in_the_inciden
         .map(words)
         .find(|said| said.contains("Alert #1"))
         .ok_or("the link is not told in the channel")?;
-    assert!(told.contains("ada") && told.contains("Linked"), "{told}");
+    // "Ada linked …": the post opens with who made the change.
+    assert!(told.contains("ada") && told.contains("linked"), "{told}");
 
     // Unlinked.
     let link_table = find_table("IncidentAlert").ok_or("IncidentAlert")?;
@@ -1126,7 +1127,7 @@ async fn an_alert_linked_to_an_incident_is_told_on_both_feeds_and_in_the_inciden
         posts[posted..]
             .iter()
             .map(words)
-            .any(|said| said.contains("Unlinked")),
+            .any(|said| said.to_lowercase().contains("unlinked")),
         "{posts:?}"
     );
     Ok(())

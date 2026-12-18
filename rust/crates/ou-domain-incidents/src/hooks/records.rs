@@ -1950,6 +1950,7 @@ async fn apply_carried_incident_alerts(
             alerts.declared_by_rule_name.as_deref(),
             Some(rule_id.as_str()).filter(|id| !id.is_empty()),
         ),
+        created.get("createdAt").and_then(moment_of),
     )
     .await;
 
