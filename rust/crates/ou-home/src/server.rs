@@ -1804,6 +1804,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
+    use ou_runtime::app_metrics::http;
     use tempfile::tempdir;
     use tower::ServiceExt;
 
@@ -2520,7 +2521,6 @@ mod tests {
     #[tokio::test]
     async fn each_page_is_counted_in_the_http_metrics_under_its_route(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use ou_runtime::app_metrics::http;
         let counted = |route: &str, code: &str, class: &str| {
             http::SERVER_REQUEST_COUNT.sum_of(&[
                 ("http.request.method", "GET"),

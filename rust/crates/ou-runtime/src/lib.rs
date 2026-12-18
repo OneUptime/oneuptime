@@ -10,6 +10,7 @@ pub mod app_metrics;
 pub mod log_level;
 pub mod own_telemetry;
 
+use app_metrics::http;
 use axum::{
     body::HttpBody as _,
     extract::{MatchedPath, Request, State},
@@ -501,7 +502,6 @@ impl AnsweringRequest {
     }
 
     fn finish(&mut self, status_code: u16, response_bytes: u64) {
-        use app_metrics::http;
         if self.finished {
             return;
         }
@@ -820,6 +820,7 @@ pub fn log_filter_directives(
 mod tests {
     use super::*;
     use axum::body::Body;
+    use axum::routing::post;
     use http_body_util::BodyExt;
     use std::time::Duration;
     use tower::ServiceExt;
@@ -855,9 +856,6 @@ mod tests {
     #[tokio::test]
     async fn each_answered_request_is_in_the_http_metrics() -> Result<(), Box<dyn std::error::Error>>
     {
-        use app_metrics::http;
-        use axum::routing::post;
-
         let state = RuntimeState::new("api", "OneUptime", "18.8.0", "abc1234");
         state.gate().open();
         let app = build_runtime_router(
@@ -1000,8 +998,6 @@ mod tests {
     #[tokio::test]
     async fn a_request_handed_on_to_another_router_is_counted_once_under_the_route_it_matched(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use app_metrics::http;
-
         // As `ou-app` reaches the routes it mounts once it has booted: through a fallback that
         // hands each request on, unrouted, to a router the middleware layers too.
         let mounted = Router::new()
