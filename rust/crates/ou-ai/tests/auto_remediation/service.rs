@@ -1,12 +1,65 @@
-//! What fixes the incident and the alert: the runbooks, and the rules that run them without
-//! asking.
+//! What the incident and the alert are about, and what fixes them: a monitor, the runbooks, and
+//! the rules that run them without asking.
 
-use serde_json::json;
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::support::{TestResult, World};
 
 impl World {
+    /// A monitor of the incident and the alert that is down.
+    pub async fn monitor_down(&self) -> TestResult<Uuid> {
+        for (name, priority, is_up) in [("Operational", 1, true), ("Offline", 2, false)] {
+            sqlx::query(
+                r##"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority,
+                       "isOperationalState", "isOfflineState")
+                   VALUES (1, $1, $2, lower($2), '#22c55e', $3, $4, NOT $4)"##,
+            )
+            .bind(self.project_id)
+            .bind(name)
+            .bind(priority)
+            .bind(is_up)
+            .execute(&self.pool)
+            .await?;
+        }
+        let monitor_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType",
+                   "currentMonitorStatusId")
+               SELECT 1, $1, 'Checkout', 'checkout', 'Website', "_id"
+               FROM "MonitorStatus" WHERE "projectId" = $1 AND name = 'Offline'
+               RETURNING "_id""#,
+        )
+        .bind(self.project_id)
+        .fetch_one(&self.pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(self.incident_id)
+            .bind(monitor_id)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(r#"UPDATE "Alert" SET "monitorId" = $2 WHERE "_id" = $1"#)
+            .bind(self.alert_id)
+            .bind(monitor_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(monitor_id)
+    }
+
+    /// The monitor is operational again.
+    pub async fn bring_up(&self, monitor_id: Uuid) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "currentMonitorStatusId" = s."_id"
+               FROM "MonitorStatus" s
+               WHERE "Monitor"."_id" = $1 AND s."projectId" = "Monitor"."projectId"
+                 AND s.name = 'Operational'"#,
+        )
+        .bind(monitor_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// A runbook of one Bash step.
     pub async fn runbook(&self, name: &str) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
@@ -58,5 +111,56 @@ impl World {
         .execute(&self.pool)
         .await?;
         Ok(rule_id)
+    }
+
+    /// Ends the runbook run of the fix `id` with `status` at `at`, as the runbook engine does.
+    pub async fn end_runbook(&self, id: Uuid, status: &str, at: DateTime<Utc>) -> TestResult {
+        let ended = sqlx::query(
+            r#"UPDATE "RunbookExecution" e
+               SET "status" = $2, "startedAt" = $3 - interval '30 seconds', "completedAt" = $3
+               FROM "AutoRemediationSuggestion" s
+               WHERE s."_id" = $1 AND e."_id" = s."runbookExecutionId""#,
+        )
+        .bind(id)
+        .bind(status)
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
+        assert_eq!(ended.rows_affected(), 1, "the fix has a run");
+        Ok(())
+    }
+
+    /// Every run of the runbook `id`, as JSON.
+    pub async fn runs_of_runbook(&self, id: Uuid) -> TestResult<Vec<Value>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT to_jsonb(e) FROM "RunbookExecution" e WHERE e."runbookId" = $1"#,
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// How many jobs wait to run the runbook run `id`.
+    pub async fn queued_runs(&self, id: &str) -> TestResult<i64> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ou_jobs"
+               WHERE queue = 'Runbook' AND status = 'queued'
+                 AND payload ->> 'runbookExecutionId' = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// The states the incident went through: each state's name, and why.
+    pub async fn incident_states(&self) -> TestResult<Vec<(String, Option<String>)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT s.name, t."rootCause" FROM "IncidentStateTimeline" t
+               INNER JOIN "IncidentState" s ON s."_id" = t."incidentStateId"
+               WHERE t."incidentId" = $1 ORDER BY t."startsAt""#,
+        )
+        .bind(self.incident_id)
+        .fetch_all(&self.pool)
+        .await?)
     }
 }
