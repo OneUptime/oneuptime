@@ -5,9 +5,7 @@
 //! The route answers a signed-in member of the project (`assertAuthenticatedProjectMember`), as
 //! Node's did. So a client that signed in reads its person's findings, and an API key is
 //! refused by the route. A refusal fails the call with the route's status code and answer, as
-//! Node's `OneUptimeApiError` did. The route also refuses an answer that a check it does not
-//! work out yet would change (#14672); the tool passes that refusal on, and never answers
-//! without those checks.
+//! Node's `OneUptimeApiError` did.
 
 use serde_json::{json, Map, Value};
 
