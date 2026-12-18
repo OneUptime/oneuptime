@@ -371,7 +371,7 @@ async fn fetch_with(
     config: Value,
     options: FetchOptions,
 ) -> Result<FetchResult, ConnectorError> {
-    connector(Provider::Cloudflare, api.clone())?
+    connector(Provider::Cloudflare, api.clone())
         .fetch_events(&settings(config, TOKEN), window(), &options)
         .await
 }
@@ -385,13 +385,13 @@ async fn test(api: &Arc<FakeApi>, config: Value) -> Result<TestResult, Connector
         request_timeout: StdDuration::from_secs(5),
         skip_availability: false,
     };
-    Ok(connector(Provider::Cloudflare, api.clone())?
+    Ok(connector(Provider::Cloudflare, api.clone())
         .test_connection(&settings(config, TOKEN), &options)
         .await)
 }
 
 async fn choices(api: &Arc<FakeApi>) -> Result<FieldChoices, ConnectorError> {
-    Ok(connector(Provider::Cloudflare, api.clone())?
+    Ok(connector(Provider::Cloudflare, api.clone())
         .list_field_choices(&settings(json!({}), TOKEN), StdDuration::from_secs(5))
         .await?
         .unwrap_or_default())
@@ -436,7 +436,7 @@ fn refusal_of(read: Result<FetchResult, ConnectorError>) -> Result<ConnectorErro
 #[tokio::test]
 async fn settings_that_cannot_work_are_refused_before_anything_is_asked() -> Outcome {
     let api = Cloudflare::new(Vec::new()).serve();
-    let connector = connector(Provider::Cloudflare, api.clone())?;
+    let connector = connector(Provider::Cloudflare, api.clone());
     let many = (0..51)
         .map(|id| format!("{id:032x}"))
         .collect::<Vec<_>>()

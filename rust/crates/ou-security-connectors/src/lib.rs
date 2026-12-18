@@ -21,6 +21,7 @@ pub mod crowdsec;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
 mod google;
+pub mod google_secops;
 pub mod google_workspace;
 mod microsoft;
 pub mod microsoft_defender_xdr;
@@ -46,69 +47,40 @@ pub use types::*;
 
 use std::sync::Arc;
 
-/// Whether this server reads `provider`. A connection to one it does not read fails its runs,
-/// saying so, and keeps its cursor, so nothing is missed once it is read.
-pub const fn is_read_by_this_server(provider: Provider) -> bool {
-    matches!(
-        provider,
-        Provider::OktaSystemLog
-            | Provider::CrowdStrikeFalcon
-            | Provider::SplunkEnterpriseSecurity
-            | Provider::ElasticSecurity
-            | Provider::AwsSecurityHub
-            | Provider::GoogleWorkspace
-            | Provider::Cloudflare
-            | Provider::MicrosoftDefenderXdr
-            | Provider::MicrosoftEntraId
-            | Provider::MicrosoftSentinel
-    )
-}
-
-/// Whether this server tests `provider`'s connections: those of a product it reads, and those of
-/// one whose alerts are sent to it.
-pub const fn is_tested_by_this_server(provider: Provider) -> bool {
-    is_read_by_this_server(provider) || matches!(provider, Provider::CrowdSec | Provider::NeuVector)
-}
-
 /// The connector of `provider`, asking its API through `transport`
-/// (`SecurityEventConnectorRegistry.getConnector`).
-///
-/// # Errors
-///
-/// When this server does not read the product yet.
+/// (`SecurityEventConnectorRegistry.getConnector`): every product of the catalog has one.
 pub fn connector(
     provider: Provider,
     transport: Arc<dyn ConnectorTransport>,
-) -> Result<Arc<dyn SecurityEventConnector>, ConnectorError> {
-    Ok(match provider {
+) -> Arc<dyn SecurityEventConnector> {
+    match provider {
         Provider::OktaSystemLog => Arc::new(okta::OktaConnector::new(transport)),
-        Provider::CrowdStrikeFalcon => {
-            Arc::new(crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport))
-        }
+        Provider::CrowdStrikeFalcon => Arc::new(
+            crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport),
+        ),
         Provider::SplunkEnterpriseSecurity => Arc::new(splunk::SplunkConnector::new(transport)),
         Provider::ElasticSecurity => {
             Arc::new(elastic_security::ElasticSecurityConnector::new(transport))
         }
-        Provider::AwsSecurityHub => Arc::new(aws_security_hub::AwsSecurityHubConnector::new(transport)),
-        Provider::GoogleWorkspace => Arc::new(google_workspace::GoogleWorkspaceConnector::new(transport)),
+        Provider::AwsSecurityHub => {
+            Arc::new(aws_security_hub::AwsSecurityHubConnector::new(transport))
+        }
+        Provider::GoogleWorkspace => {
+            Arc::new(google_workspace::GoogleWorkspaceConnector::new(transport))
+        }
         Provider::Cloudflare => Arc::new(cloudflare::CloudflareConnector::new(transport)),
         Provider::MicrosoftDefenderXdr => Arc::new(
             microsoft_defender_xdr::MicrosoftDefenderXdrConnector::new(transport),
         ),
-        Provider::MicrosoftEntraId => {
-            Arc::new(microsoft_entra_id::MicrosoftEntraIdConnector::new(transport))
-        }
-        Provider::MicrosoftSentinel => {
-            Arc::new(microsoft_sentinel::MicrosoftSentinelConnector::new(transport))
-        }
+        Provider::MicrosoftEntraId => Arc::new(microsoft_entra_id::MicrosoftEntraIdConnector::new(
+            transport,
+        )),
+        Provider::MicrosoftSentinel => Arc::new(
+            microsoft_sentinel::MicrosoftSentinelConnector::new(transport),
+        ),
+        Provider::GoogleSecOps => Arc::new(google_secops::GoogleSecOpsConnector::new(transport)),
         // A product that sends its alerts is never polled: only its test is asked of it.
         Provider::CrowdSec => Arc::new(crowdsec::CrowdSecConnector::new(transport)),
         Provider::NeuVector => Arc::new(neuvector::NeuVectorConnector::new(transport)),
-        other => {
-            return Err(ConnectorError::new(format!(
-                "{} is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.",
-                other.definition().title
-            )))
-        }
-    })
+    }
 }

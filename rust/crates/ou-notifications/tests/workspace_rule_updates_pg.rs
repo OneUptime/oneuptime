@@ -27,6 +27,14 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 type SlackPosts = Arc<Mutex<Vec<String>>>;
 
+/// The channels of the Slack workspace, by the names the rules post to.
+const CHANNELS: [(&str, &str); 4] = [
+    ("now", "C_NOW"),
+    ("next", "C_NEXT"),
+    ("both", "C_BOTH"),
+    ("every", "C_EVERY"),
+];
+
 /// A Slack that takes every message: the channels posted in, in order.
 async fn start_slack() -> Result<(String, SlackPosts), std::io::Error> {
     let posts: SlackPosts = Arc::new(Mutex::new(Vec::new()));
@@ -47,6 +55,9 @@ async fn start_slack() -> Result<(String, SlackPosts), std::io::Error> {
                         "ok": true,
                         "ts": "1700000000.000100",
                         "channel": parsed["channel"],
+                        "channels": CHANNELS
+                            .map(|(name, id)| json!({ "id": id, "name": name })),
+                        "members": ["U_BOT"],
                     }))
                 },
             ),
@@ -60,7 +71,7 @@ async fn start_slack() -> Result<(String, SlackPosts), std::io::Error> {
     Ok((format!("http://{address}/api"), posts))
 }
 
-/// A rule of `event_type` posting to `channel`, with the updates it chose (`None`: a rule
+/// A rule of `event_type` posting to the channel named, with the updates it chose (`None`: a rule
 /// saved before rules chose, which posts every update) and what else its JSON says. Returns
 /// its id.
 async fn rule(
@@ -73,7 +84,7 @@ async fn rule(
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
     let mut notification_rule = json!({
         "shouldPostToExistingChannel": true,
-        "existingChannelIds": [channel],
+        "existingChannelNames": channel,
     });
     if let Some(rule) = notification_rule.as_object_mut() {
         if let Some(updates) = updates_to_post {
@@ -142,7 +153,7 @@ async fn each_channel_gets_the_updates_its_rule_chose_and_one_message_of_a_chang
     token.insert("workspaceType".to_owned(), json!("Slack"));
     token.insert("workspaceProjectId".to_owned(), json!("T_ACME"));
     token.insert("authToken".to_owned(), json!("xoxb-acme"));
-    token.insert("miscData".to_owned(), json!({}));
+    token.insert("miscData".to_owned(), json!({ "botUserId": "U_BOT" }));
     service
         .create(
             find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?,
@@ -169,7 +180,7 @@ async fn each_channel_gets_the_updates_its_rule_chose_and_one_message_of_a_chang
         &pool,
         project,
         on_call_policy,
-        "C_NOW",
+        "now",
         Some(&["OnCallNow"]),
         json!({}),
     )
@@ -178,7 +189,7 @@ async fn each_channel_gets_the_updates_its_rule_chose_and_one_message_of_a_chang
         &pool,
         project,
         on_call_policy,
-        "C_NEXT",
+        "next",
         Some(&["OnCallNext"]),
         json!({}),
     )
@@ -187,12 +198,12 @@ async fn each_channel_gets_the_updates_its_rule_chose_and_one_message_of_a_chang
         &pool,
         project,
         on_call_policy,
-        "C_BOTH",
+        "both",
         Some(&["OnCallNow", "OnCallNext"]),
         json!({ "shouldMentionWhoIsOnCall": true }),
     )
     .await?;
-    rule(&pool, project, on_call_policy, "C_EVERY", None, json!({})).await?;
+    rule(&pool, project, on_call_policy, "every", None, json!({})).await?;
     // And the channel OneUptime opened for the policy for the first rule: it hears what that
     // rule wants (`isWantedInChannel`), as the channels the rules name do.
     sqlx::query(
