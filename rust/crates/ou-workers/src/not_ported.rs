@@ -321,12 +321,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Evaluates single Sigma rules as Node did, but not correlation rules, which fail saying so; its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
+        "Its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
     ),
-    not_run(
+    partial(
         "DetectionRules:EvaluateRealTime",
         14511,
-        "Evaluated real-time rules for each write as ingest queued them; nothing here queues or reads Node's payload.",
+        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
     partial(
         "DeviceManagementConnection:Read",
@@ -533,10 +533,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:ForwardSecurityEvents",
         14511,
-        "Sent security events to Splunk HEC, Elastic, Sentinel and Google SecOps, each with its own sign-in; the job here posted a shape none of them takes.",
+        "Sends security events to Splunk, Microsoft Sentinel and Elastic Security as Node did, but not to Google SecOps: a destination of it says so and keeps its place.",
     ),
     partial(
         "SecurityEvents:PollSecurityEventConnections",
@@ -551,12 +551,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, stamp threat intel, store once what another way reads, or screen the real-time rules.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, stamp threat intel, or store once what another way reads.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Read traces, network flows, audit logs, RUM and cloud audit by each source's kind; the job here scanned spans once per source and marked kinds it never read.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
     not_run(
         "SecurityHunts:RunScheduledHunts",
@@ -592,11 +592,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ServerAlerts:TellMasterAdmins",
         14998,
         "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
-    ),
-    partial(
-        "ServerSending:CheckServerCredentials",
-        14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
     ),
     partial(
         "Slo:EvaluateSlos",

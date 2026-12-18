@@ -550,6 +550,52 @@ async fn the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(
     Ok(())
 }
 
+/// While single sign-on manages how somebody signs in - every project they are in requires it
+/// and manages their sign-in - no password is set for them, confirmed or not (Node's
+/// `SsoManagedSignIn.assertMayChangeLocalSignIn`).
+async fn no_password_is_set_while_single_sign_on_manages_the_sign_in(world: &World) -> TestResult {
+    let person = world.person(false).await?;
+    let (project, team) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin", "manageSignInWithSso")
+        VALUES ($1::uuid, 1, $1, $1, true, true)"#,
+    )
+    .bind(&project)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, $1, $1)"#,
+    )
+    .bind(&team)
+    .bind(&project)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, $3::uuid, true)"#,
+    )
+    .bind(&project)
+    .bind(&team)
+    .bind(&person.id)
+    .execute(&world.pool)
+    .await?;
+    world.confirms(&person).await?;
+    let refused = world
+        .change(&person, &person.id, json!({ "password": NEW_PASSWORD }))
+        .await?;
+    assert_eq!(
+        (refused.status, refused.message()),
+        (
+            StatusCode::BAD_REQUEST,
+            "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime."
+        ),
+        "{refused:?}"
+    );
+    // The password the account had is still the one it has.
+    assert!(world.password_and_links(&person.id).await?.0);
+    Ok(())
+}
+
 /// One database for every scene: each signs in people of its own.
 #[tokio::test]
 async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they_end() -> TestResult
@@ -562,5 +608,6 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     two_factor_authentication_is_its_owners_to_switch(&world).await?;
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
+    no_password_is_set_while_single_sign_on_manages_the_sign_in(&world).await?;
     the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await
 }
