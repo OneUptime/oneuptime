@@ -994,6 +994,59 @@ fn push_operation_spans(
 }
 
 impl ClickHouseTraceReads<'_> {
+    /// Every service's p99 over the window, the busiest `limit` (`getServiceLatencyProfile`).
+    pub(crate) async fn latency_profile(
+        &self,
+        project_id: Uuid,
+        window: TraceInsightWindow,
+        limit: u32,
+    ) -> Result<LatencyProfile, String> {
+        let mut statement = Statement::new();
+        statement.push_sql(
+            "SELECT primaryEntityId, count() AS cnt, quantile(0.99)(durationUnixNano) AS p99_ns FROM SpanItemV3",
+        );
+        push_minute_window(&mut statement, project_id, window);
+        // Ranked by volume: a slow request on the busiest services is the one that hurts.
+        statement
+            .push_sql(" GROUP BY primaryEntityId ORDER BY cnt DESC LIMIT ")
+            .push_param(ChParamType::UInt64, limit.to_string());
+        let started = Instant::now();
+        let rows = match self
+            .rows(
+                &statement,
+                &Self::projection_settings(TimeoutOverflowMode::Break),
+            )
+            .await
+        {
+            Ok(rows) => rows,
+            // A body cut short cannot be read: that is a partial profile, never "no traffic".
+            Err(ClickHouseError::Protocol(error)) => {
+                tracing::warn!(error = %error, "the service latency profile could not be read; it is taken as partial");
+                return Ok(LatencyProfile {
+                    rows: Vec::new(),
+                    is_partial: true,
+                });
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        // A read that ran (very nearly) to its time limit may hold part of the hour only.
+        let is_partial = started.elapsed().as_secs_f64()
+            >= f64::from(LATENCY_PROFILE_MAX_EXECUTION_SECONDS)
+                * LATENCY_PROFILE_PARTIAL_ELAPSED_RATIO;
+        Ok(LatencyProfile {
+            rows: rows
+                .iter()
+                .map(|row| ServiceLatency {
+                    primary_entity_id: text(row, "primaryEntityId"),
+                    count: number(row, "cnt"),
+                    p99_ms: number(row, "p99_ns") / 1_000_000.0,
+                })
+                .filter(|row| !row.primary_entity_id.is_empty())
+                .collect(),
+            is_partial,
+        })
+    }
+
     async fn rows(
         &self,
         statement: &Statement,
@@ -1052,50 +1105,8 @@ impl TraceReads for ClickHouseTraceReads<'_> {
         project_id: Uuid,
         window: TraceInsightWindow,
     ) -> Result<LatencyProfile, String> {
-        let mut statement = Statement::new();
-        statement.push_sql(
-            "SELECT primaryEntityId, count() AS cnt, quantile(0.99)(durationUnixNano) AS p99_ns FROM SpanItemV3",
-        );
-        push_minute_window(&mut statement, project_id, window);
-        // Ranked by volume: a slow request on the busiest services is the one that hurts.
-        statement
-            .push_sql(" GROUP BY primaryEntityId ORDER BY cnt DESC LIMIT ")
-            .push_param(ChParamType::UInt64, MAX_SERVICES_READ.to_string());
-        let started = Instant::now();
-        let rows = match self
-            .rows(
-                &statement,
-                &Self::projection_settings(TimeoutOverflowMode::Break),
-            )
+        self.latency_profile(project_id, window, MAX_SERVICES_READ)
             .await
-        {
-            Ok(rows) => rows,
-            // A body cut short cannot be read: that is a partial profile, never "no traffic".
-            Err(ClickHouseError::Protocol(error)) => {
-                tracing::warn!(error = %error, "the service latency profile could not be read; it is taken as partial");
-                return Ok(LatencyProfile {
-                    rows: Vec::new(),
-                    is_partial: true,
-                });
-            }
-            Err(error) => return Err(error.to_string()),
-        };
-        // A read that ran (very nearly) to its time limit may hold part of the hour only.
-        let is_partial = started.elapsed().as_secs_f64()
-            >= f64::from(LATENCY_PROFILE_MAX_EXECUTION_SECONDS)
-                * LATENCY_PROFILE_PARTIAL_ELAPSED_RATIO;
-        Ok(LatencyProfile {
-            rows: rows
-                .iter()
-                .map(|row| ServiceLatency {
-                    primary_entity_id: text(row, "primaryEntityId"),
-                    count: number(row, "cnt"),
-                    p99_ms: number(row, "p99_ns") / 1_000_000.0,
-                })
-                .filter(|row| !row.primary_entity_id.is_empty())
-                .collect(),
-            is_partial,
-        })
     }
 
     async fn service_names(
