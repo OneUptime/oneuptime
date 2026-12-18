@@ -349,9 +349,49 @@ async fn the_rules_page_is_told_of_events_no_rule_judged_or_could_count() -> Tes
     Ok(())
 }
 
+/// The network device core-switch of `project`, polled at 192.0.2.250, which its endpoints are
+/// seen on.
+async fn seed_switch(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let device = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname",
+               "isReachable")
+           VALUES ($1, 1, $2, 'core-switch', $3, '192.0.2.250', true)"#,
+    )
+    .bind(device)
+    .bind(project)
+    .bind(format!("core-switch-{}", device.simple()))
+    .execute(pool)
+    .await?;
+    Ok(device)
+}
+
+/// An endpoint `hostname` at `address`, by its MAC address `mac`, seen on `device`.
+async fn seed_endpoint(
+    pool: &PgPool,
+    project: Uuid,
+    device: Uuid,
+    (mac, address, hostname): (&str, &str, &str),
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "NetworkEndpoint" ("_id", "version", "projectId", "attachedNetworkDeviceId",
+               "macAddress", "ipAddress", "hostname")
+           VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(device)
+    .bind(mac)
+    .bind(address)
+    .bind(hostname)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A project that trusts 198.51.100.200 as its proxy, with a host web-3 at 203.0.113.7 and
-/// 10.0.0.5, a probe checking from 198.51.100.77, an Address Name "Office" for 192.0.2.0/25 and a
-/// network endpoint printer-1 at 192.0.2.44.
+/// 10.0.0.5, a probe checking from 198.51.100.77, an Address Name "Office" for 192.0.2.0/25, a
+/// network device core-switch at 192.0.2.250 and a network endpoint printer-1 at 192.0.2.44.
 async fn seed_protected_project(pool: &PgPool) -> TestResult<String> {
     let project = seed_project(pool, "198.51.100.200", false).await?;
     let project_id = Uuid::parse_str(&project)?;
@@ -381,13 +421,13 @@ async fn seed_protected_project(pool: &PgPool) -> TestResult<String> {
     .bind(project_id)
     .execute(pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "NetworkEndpoint" ("_id", "version", "projectId", "ipAddress", "hostname")
-           VALUES ($1, 1, $2, '192.0.2.44', 'printer-1')"#,
+    let switch = seed_switch(pool, project_id).await?;
+    seed_endpoint(
+        pool,
+        project_id,
+        switch,
+        ("02:00:00:00:00:2c", "192.0.2.44", "printer-1"),
     )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(pool)
     .await?;
     Ok(project)
 }
@@ -456,6 +496,10 @@ async fn the_protected_entities_page_lists_what_oneuptime_protects_as_the_reader
         json!([{ "protectedValue": "192.0.2.0/25", "name": "Office" }])
     );
     assert_eq!(
+        group_of(&body, "NetworkDevice")?["protections"],
+        json!([{ "protectedValue": "192.0.2.250", "name": "core-switch" }])
+    );
+    assert_eq!(
         group_of(&body, "NetworkEndpoint")?["protections"],
         json!([{ "protectedValue": "192.0.2.44", "name": "printer-1" }])
     );
@@ -474,13 +518,7 @@ async fn the_protected_entities_page_lists_what_oneuptime_protects_as_the_reader
     assert_eq!(google["protections"].as_array().map(Vec::len), Some(11));
     assert_eq!(google["protections"][0].get("name"), None);
     // Nothing connected in front of the app, no cloud resources: read, and empty.
-    for empty in [
-        "Edge",
-        "CloudResource",
-        "KubernetesNode",
-        "NetworkDevice",
-        "OneUptimeCloud",
-    ] {
+    for empty in ["Edge", "CloudResource", "KubernetesNode", "OneUptimeCloud"] {
         let group = group_of(&body, empty)?;
         assert_eq!(group["isRead"], true, "{empty}");
         assert_eq!(group["protections"], json!([]), "{empty}");
@@ -523,17 +561,11 @@ async fn the_protected_entities_page_lists_fifty_addresses_of_a_source_and_says_
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = seed_project(&pool, "", false).await?;
     let project_id = Uuid::parse_str(&project)?;
+    let switch = seed_switch(&pool, project_id).await?;
     for last in 1..=51 {
-        sqlx::query(
-            r#"INSERT INTO "NetworkEndpoint" ("_id", "version", "projectId", "ipAddress", "hostname")
-               VALUES ($1, 1, $2, $3, $4)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(format!("192.0.2.{last}"))
-        .bind(format!("camera-{last}"))
-        .execute(&pool)
-        .await?;
+        let mac = format!("02:00:00:00:01:{last:02x}");
+        let (address, hostname) = (format!("192.0.2.{last}"), format!("camera-{last}"));
+        seed_endpoint(&pool, project_id, switch, (&mac, &address, &hostname)).await?;
     }
     let state = pg_state(&pool);
     let answered = ask(

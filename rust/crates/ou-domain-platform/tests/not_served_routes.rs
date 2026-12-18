@@ -763,10 +763,14 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some("Project Owners, Project Admins and Security Admins can turn blocking on and off."),
             "Turning blocking on and off is not served by this OneUptime server yet.",
         ),
-        for_members(
-            "/api/security-event-destination/test",
-            Some("Testing a destination takes Security Admin, or Project Owner or Project Admin."),
-            "Testing a destination is not served by this OneUptime server yet.",
+        // Served: what a store without a database answers once the caller is let in.
+        Route::post("/api/security-event-destination/test").answers(
+            not_served("This server has no database to read destinations from."),
+            sign_in_required(),
+            not_authorized(
+                "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         for_principals(
             "/api/security-protected-entity/automatic",
