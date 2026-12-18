@@ -2901,6 +2901,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-config",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-domain-platform",
  "ou-http-kit",
