@@ -675,7 +675,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         .collect();
     let asks: Vec<_> = pairs
         .iter()
-        .map(|(region, namespace)| reader.list_series(region, *namespace, &account_id))
+        .map(|(region, namespace)| reader.list_series(region, namespace, &account_id))
         .collect();
     let listed: Vec<Result<Vec<Series>, ReadError>> =
         stream::iter(asks).buffered(CONCURRENCY).collect().await;
