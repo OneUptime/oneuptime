@@ -141,7 +141,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager; Node also read the Azure resources' metrics, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries, read a resource Azure refused its type's metrics for with its own definitions and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, an AWS organization's member accounts, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
