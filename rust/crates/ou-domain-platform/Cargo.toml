@@ -73,6 +73,8 @@ uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The Bot Framework tokens the chat approval tests sign.
 aws-lc-rs.workspace = true
 ou-cache.workspace = true

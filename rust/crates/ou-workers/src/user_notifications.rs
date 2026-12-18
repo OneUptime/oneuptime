@@ -17,6 +17,9 @@ use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
+use ou_db_pg::enterprise_features::{
+    custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
@@ -24,7 +27,8 @@ use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
     CustomChannelConfig, CustomChannelNotificationInput, CustomChannelPerson,
     CustomChannelReference, MqttChannelConfig, PersonalWebhookRecord,
-    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
+    CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
+    DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
@@ -977,6 +981,7 @@ pub struct ChannelDispatcher {
     public_base_url: String,
     auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
     send_results: Option<Arc<dyn SendResultObserver>>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 impl fmt::Debug for ChannelDispatcher {
@@ -988,6 +993,7 @@ impl fmt::Debug for ChannelDispatcher {
             .field("costs", &self.costs)
             .field("has_global_twilio", &self.global_twilio.is_some())
             .field("push_via_relay", &self.push_via_relay)
+            .field("enterprise_features", &self.enterprise_features)
             .finish_non_exhaustive()
     }
 }
@@ -1005,6 +1011,7 @@ impl ChannelDispatcher {
             deps.public_base_url(),
         )
         .with_cache(Arc::clone(&deps.cache))
+        .with_enterprise_features(Arc::clone(&deps.enterprise_features))
     }
 
     /// Constructs a [`ChannelDispatcher`] from explicit pool, optional mail service,
@@ -1090,7 +1097,65 @@ impl ChannelDispatcher {
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             auto_recharge_handler: None,
             send_results: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
         }
+    }
+
+    /// Asks `features` which Enterprise features work now: custom channels are sent to only
+    /// while they are active. Without it, none is, as on the Community Edition.
+    #[must_use]
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
+    /// Whether anything may reach a custom channel now (Node's `CustomChannelEdition.isActive`):
+    /// an Enterprise feature, active while the license includes it.
+    pub fn custom_channels_are_active(&self) -> bool {
+        custom_channels_are_active(self.enterprise_features.as_ref())
+    }
+
+    /// Sends an on-call page to a custom channel, as [`Self::send_webhook`] sends it - while
+    /// custom channels are active. While they are not, nothing is sent and nothing is logged as
+    /// a webhook: the page's notification says why ([`CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE`]) and
+    /// is counted as not sent, never as failed (Node's
+    /// `CustomNotificationChannelDeliveryService.send`).
+    pub async fn send_custom_channel_page(
+        &self,
+        webhook_url: &str,
+        secret: Option<&str>,
+        event_type: Option<&str>,
+        payload: &Value,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        if !self.custom_channels_are_active() {
+            // Not sent, for OneUptime Health > Delivery too (`recordNotSent`): it never reaches
+            // the sender that counts the rest.
+            let mut delivery = self.start_delivery(DeliveryChannel::CustomChannel, about);
+            self.record_not_sent(
+                &mut delivery,
+                about.user_on_call_log_timeline_id,
+                CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
+            )
+            .await;
+            delivery.end_as_sent(false);
+            return ChannelDeliveryOutcome {
+                sent: false,
+                log_status: "Error".to_string(),
+                status_message: CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE.to_string(),
+                provider_id: None,
+                cost_cents: 0,
+            };
+        }
+        self.send_webhook_on(
+            DeliveryChannel::CustomChannel,
+            webhook_url,
+            secret,
+            event_type,
+            payload,
+            about,
+        )
+        .await
     }
 
     /// Tells `observer` of each send result this dispatcher writes on an on-call page's
@@ -1125,9 +1190,16 @@ impl ChannelDispatcher {
     ) {
         delivery.mark_not_sent();
         if let Some(timeline_id) = timeline_id {
-            let _ = self
+            if let Err(err) = self
                 .write_send_result(timeline_id, "Error", status_message)
-                .await;
+                .await
+            {
+                tracing::error!(
+                    error = %err,
+                    timeline_id = %timeline_id,
+                    "Could not record why a page's notification was not sent."
+                );
+            }
         }
     }
 
@@ -5039,10 +5111,13 @@ impl UserNotificationService {
 
         // 9. Custom Notification Channels (server-scoped, HTTP + MQTT, v1 payload, deliveryHealth;
         //    NEVER writes the channel's private URL into project-visible WebhookLog — #14456 F1/F2)
+        //    Nothing while custom channels are not active (Node's `getChannelsThatAreOn`,
+        //    which reads none then).
         if allow_non_chat
             && setting
                 .try_get::<bool, _>("alertByCustomChannel")
                 .unwrap_or(false)
+            && self.dispatcher.custom_channels_are_active()
         {
             let rows = match sqlx::query(
                 r#"SELECT "_id", "name", "webhookUrl", "secret", "transport", "deliveryHealth",

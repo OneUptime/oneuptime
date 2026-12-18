@@ -28,6 +28,7 @@ use ou_model_hooks::feed::{GREEN_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up;
+use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
     read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
@@ -404,6 +405,42 @@ impl PolicyHooks {
     /// What a new policy's create does once the policy is written, but for its follow-up job: its
     /// Level 1 escalation rule with the responders picked, its "On-Call Policy Created" entry,
     /// and the rules that page it for every new incident and alert when asked.
+    /// Its project's enabled label rules, then its owner rules, applied to the policy just
+    /// created (`OnCallDutyPolicyService.applyLabelAndOwnerRules`). Never fails the create: what
+    /// goes wrong is logged.
+    async fn apply_label_and_owner_rules(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: &str,
+        policy_id: &str,
+    ) {
+        let (Some(kind), Ok(project), Ok(policy)) = (
+            ruled_resource("OnCallDutyPolicy"),
+            Uuid::try_parse(project_id),
+            Uuid::try_parse(policy_id),
+        ) else {
+            return;
+        };
+        match self.postgres.as_ref().or_else(|| ctx.service.primary_pool()) {
+            Some(pool) => {
+                apply_rules_to_new_resource(
+                    pool,
+                    ctx.service,
+                    &self.feeds.dashboard_url,
+                    kind,
+                    project,
+                    policy,
+                )
+                .await;
+            }
+            None => error!(
+                project_id,
+                policy_id,
+                "Error applying on-call policy rules: the database is not reachable from this process"
+            ),
+        }
+    }
+
     async fn after_create(
         &self,
         ctx: HookContext<'_>,
@@ -688,6 +725,11 @@ impl ModelHooks for PolicyHooks {
             &policy_id,
         );
         record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        // Its label and owner rules, before the rest of its create: its "On-Call Policy Created"
+        // entry names the labels they add, its notification rules match on them, and the owners
+        // they add wait for it (`applyLabelAndOwnerRules`, run before `announceCreatedPolicy`).
+        self.apply_label_and_owner_rules(ctx, &project_id, &policy_id)
+            .await;
         let created = self
             .after_create(ctx, on_create, created, (&policy_id, &project_id), &record)
             .await;

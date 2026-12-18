@@ -26,6 +26,9 @@ use base64::Engine;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{
+    custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceRecord,
 };
@@ -359,6 +362,7 @@ pub struct LiveNotificationDispatcher {
     env: Option<EnvSource>,
     cache: Option<Arc<dyn CacheBackend>>,
     paging_feed: Option<PagingFeed>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// What adds the person a page reaches to the channels of the record it pages for; none,
     /// and nobody is added.
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
@@ -384,6 +388,7 @@ impl fmt::Debug for LiveNotificationDispatcher {
             .field("twilio_accounts", &self.twilio_accounts)
             .field("webhook_ssrf_policy", &self.webhook_ssrf_policy)
             .field("calendar_ssrf_policy", &self.calendar_ssrf_policy)
+            .field("enterprise_features", &self.enterprise_features)
             .finish_non_exhaustive()
     }
 }
@@ -433,8 +438,16 @@ impl LiveNotificationDispatcher {
             env: None,
             cache: None,
             paging_feed: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: None,
         }
+    }
+
+    /// Asks `features` which Enterprise features work now: a page goes to a custom channel only
+    /// while custom channels are active. Without it, none is, as on the Community Edition.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
     }
 
     /// Adds the person each page reaches to the Slack, Microsoft Teams, Mattermost and Matrix
@@ -569,7 +582,8 @@ impl LiveNotificationDispatcher {
         .with_whatsapp_client(self.whatsapp_client.clone())
         .with_slack_client(self.slack_client.clone())
         .with_teams_client(self.teams_client.clone())
-        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env));
+        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env))
+        .with_enterprise_features(Arc::clone(&self.enterprise_features));
         if self.expo_push_client_overridden {
             dispatcher = dispatcher.with_expo_push_client(self.expo_push_client.clone());
         }
@@ -2445,23 +2459,29 @@ impl LiveNotificationDispatcher {
                     "isTestPage": page.is_test_page,
                     "message": message,
                 });
-                // A custom channel's page is counted on its own channel, a person's webhook on
-                // the webhook's.
-                let counted_on = if target.channel == DispatchChannel::CustomChannel {
-                    DeliveryChannel::CustomChannel
+                // A custom channel is sent to only while custom channels are active; otherwise
+                // the notification says why and nothing is sent.
+                let out = if target.channel == DispatchChannel::CustomChannel {
+                    channel_dispatcher
+                        .send_custom_channel_page(
+                            &target.destination,
+                            target.secret.as_deref(),
+                            Some(event_name),
+                            &payload,
+                            &about,
+                        )
+                        .await
                 } else {
-                    DeliveryChannel::Webhook
+                    channel_dispatcher
+                        .send_webhook(
+                            &target.destination,
+                            target.secret.as_deref(),
+                            Some(event_name),
+                            &payload,
+                            &about,
+                        )
+                        .await
                 };
-                let out = channel_dispatcher
-                    .send_webhook_on(
-                        counted_on,
-                        &target.destination,
-                        target.secret.as_deref(),
-                        Some(event_name),
-                        &payload,
-                        &about,
-                    )
-                    .await;
                 if out.sent {
                     Ok(out.status_message)
                 } else {
@@ -2543,11 +2563,14 @@ impl LiveNotificationDispatcher {
             enable_telegram_notifications: tg_on,
         };
 
+        // A custom channel pages everyone only while custom channels are active (Node's
+        // `getChannelsThatAreOn`, which reads none otherwise).
+        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
         let rule_methods: Vec<UserNotificationMethod> = available_methods
             .iter()
             .filter(|m| {
                 m.channel != DispatchChannel::CustomChannel
-                    || m.extra.as_deref() == Some("everyone")
+                    || (custom_channels_active && m.extra.as_deref() == Some("everyone"))
             })
             .map(|m| UserNotificationMethod {
                 id: m.method_id.to_string(),

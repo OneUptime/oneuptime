@@ -926,10 +926,22 @@ async fn many_people_at_one_private_address_are_found_from_their_sessions() -> T
 /// A custom channel whose pages fail is found from its stored health
 /// (#14998, the Node release's `customChannelFindings`): one that pages
 /// everyone is to fix. One turned off, and one whose pages get through, say
-/// nothing.
+/// nothing. While custom channels are not active - on the Community Edition,
+/// or under a license that leaves them out - nothing is sent to them, and
+/// nothing is said of them (#15174).
 #[tokio::test]
 async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestResult {
     use ou_admin::custom_channels::CUSTOM_CHANNELS_CHECK;
+    use ou_db_pg::enterprise_features::EnterpriseFeatures;
+
+    #[derive(Debug)]
+    struct CustomChannelsActive;
+
+    impl EnterpriseFeatures for CustomChannelsActive {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "custom-notification-channels"
+        }
+    }
 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -961,25 +973,39 @@ async fn a_custom_channel_whose_pages_fail_is_found_from_its_health() -> TestRes
         .await?;
     }
 
-    let report = PgInstallationHealthFindings::new(pool)
+    let channel_findings =
+        |report: &InstallationHealthReport| -> Vec<(String, InstallationHealthLevel)> {
+            assert!(
+                report
+                    .checked
+                    .iter()
+                    .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
+                "{:?}",
+                report.unchecked
+            );
+            report
+                .findings
+                .iter()
+                .filter(|finding| finding.id.starts_with("custom-channel-failing"))
+                .map(|finding| (finding.id.clone(), finding.level))
+                .collect()
+        };
+
+    // Not active: the check runs, and says nothing of the channels.
+    let inactive = PgInstallationHealthFindings::new(pool.clone())
         .evaluate_detailed()
         .await;
-    assert!(
-        report
-            .checked
-            .iter()
-            .any(|checked| checked == CUSTOM_CHANNELS_CHECK),
-        "{:?}",
-        report.unchecked
-    );
-    let channels: Vec<(&str, InstallationHealthLevel)> = report
-        .findings
-        .iter()
-        .filter(|finding| finding.id.starts_with("custom-channel-failing"))
-        .map(|finding| (finding.id.as_str(), finding.level))
-        .collect();
+    assert!(channel_findings(&inactive).is_empty());
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_enterprise_features(Arc::new(CustomChannelsActive))
+        .evaluate_detailed()
+        .await;
     let id = format!("custom-channel-failing-{everyone}");
-    assert_eq!(channels, [(id.as_str(), InstallationHealthLevel::Fix)]);
+    assert_eq!(
+        channel_findings(&report),
+        [(id, InstallationHealthLevel::Fix)]
+    );
     Ok(())
 }
 
