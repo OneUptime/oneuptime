@@ -1459,6 +1459,422 @@ pub fn build_trace_insight_detail(service_name: &str, evidence: &TraceInsightEvi
     join_lines(&lines)
 }
 
+/// "40 requests", "1 request" (`describeWindowRequests`).
+fn window_requests(evidence: &TraceInsightEvidence) -> String {
+    let plural = if evidence.span_count == 1.0 { "" } else { "s" };
+    format!("{} request{plural}", count(evidence.span_count))
+}
+
+/// The sentences that say something, joined (`filter(hasText).join(" ")`).
+fn join_sentences(sentences: &[String]) -> String {
+    sentences
+        .iter()
+        .filter(|sentence| has_text(Some(sentence.as_str())).is_some())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// " (2.4 s)" when the request's duration was read, else nothing.
+fn sample_duration(evidence: &TraceInsightEvidence) -> String {
+    is_truthy(evidence.sample_duration_ms)
+        .map_or_else(String::new, |ms| format!(" ({})", format_trace_duration(ms)))
+}
+
+/// What the problem is, in sentences: the opening of the request OneUptime writes, and of the
+/// person's (`describeTraceProblem`).
+pub fn describe_trace_problem(evidence: &TraceInsightEvidence) -> String {
+    match evidence.kind {
+        TraceInsightKind::Slow => {
+            let p99 = is_truthy(evidence.p99_ms).map_or_else(String::new, |p99| {
+                format!(
+                    "Over the last hour its slowest requests took {} (p99 of {}).",
+                    format_trace_duration(p99),
+                    window_requests(evidence)
+                )
+            });
+            let slowest = evidence.top_finding().map_or_else(String::new, |finding| {
+                format!(
+                    "In the slowest one{}, {}.",
+                    sample_duration(evidence),
+                    describe_slow_finding_cost(finding)
+                )
+            });
+            join_sentences(&[p99, slowest])
+        }
+        TraceInsightKind::Failing => {
+            let failed = is_truthy(evidence.failed_span_count).unwrap_or(0.0);
+            let share = format_trace_percent(failed_percent(evidence.span_count, failed));
+            let said = evidence.error.as_ref().map_or_else(String::new, |error| {
+                format!(
+                    "{} of the {} most recent failures failed with: {}.",
+                    count(error.sample_matches as f64),
+                    count(error.sample_size as f64),
+                    describe_trace_error(error)
+                )
+            });
+            join_sentences(&[
+                format!(
+                    "Over the last hour {} of its {} failed ({share}).",
+                    count(failed),
+                    window_requests(evidence)
+                ),
+                said,
+            ])
+        }
+        TraceInsightKind::MissingTracing => match evidence.gap {
+            Some(TraceTracingGap::UntracedTime) => format!(
+                "In its slowest request over the last hour{}, {} was spent in {} itself, with no span under it to say where.",
+                sample_duration(evidence),
+                format_trace_duration(is_truthy(evidence.untraced_ms).unwrap_or(0.0)),
+                evidence
+                    .untraced_span_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("one span")
+            ),
+            Some(TraceTracingGap::SilentFailures) => {
+                let failed = is_truthy(evidence.failed_span_count).unwrap_or(0.0);
+                format!(
+                    "Over the last hour {} of its {} failed ({}), and none of the most recent failures recorded an error message or an exception, so nobody can tell why they fail.",
+                    count(failed),
+                    window_requests(evidence),
+                    format_trace_percent(failed_percent(evidence.span_count, failed))
+                )
+            }
+            Some(TraceTracingGap::NoChildSpans) | None => {
+                let busiest = match evidence
+                    .top_operations
+                    .as_ref()
+                    .filter(|operations| !operations.is_empty())
+                {
+                    Some(operations) => format!(
+                        " Its busiest operations: {}.",
+                        operations
+                            .iter()
+                            .map(|operation| format!(
+                                "{} ({})",
+                                operation.name,
+                                count(operation.span_count)
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    None => String::new(),
+                };
+                format!(
+                    "It sent {} spans over the last hour, and every one was its trace's only span: nothing records what a request did inside it, so when a request is slow or fails, its trace cannot say why.{busiest}",
+                    count(evidence.span_count)
+                )
+            }
+        },
+    }
+}
+
+/// The request's first line: what to do, and where - the task's title in Code
+/// (`getTraceFixRequestTitle`).
+pub fn trace_fix_request_title(evidence: &TraceInsightEvidence, service_name: &str) -> String {
+    let operation = evidence
+        .operation_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("this operation");
+    let subject = with_service(operation, service_name);
+    match evidence.kind {
+        TraceInsightKind::Slow => format!("Make {subject} faster"),
+        TraceInsightKind::Failing => format!("Fix why {subject} fails"),
+        TraceInsightKind::MissingTracing => match evidence.gap {
+            Some(TraceTracingGap::UntracedTime) => format!("Add tracing inside {subject}"),
+            Some(TraceTracingGap::SilentFailures) => format!("Record why {subject} fails"),
+            Some(TraceTracingGap::NoChildSpans) | None => {
+                let service = if service_name.is_empty() {
+                    "this service"
+                } else {
+                    service_name
+                };
+                format!("Add tracing inside {service}'s requests")
+            }
+        },
+    }
+}
+
+/// What the AI is asked to do, by kind - and what it must not (`getTraceFixAsk`).
+fn trace_fix_ask(evidence: &TraceInsightEvidence) -> String {
+    let operation = evidence
+        .operation_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("the operation");
+    match evidence.kind {
+        TraceInsightKind::Slow => "The trace attached shows every step of that request, and the note what OneUptime found in it. Change the code so it does this work in less time - one query or call for all of them, calls that run at the same time, or a faster call - keep its behaviour the same, and add or update tests that show it still works.".to_string(),
+        TraceInsightKind::Failing => "The trace attached shows one of these requests, and the note the error and where it was raised. Find why it fails, change the code so it does not, and add a test that reproduces the failure. If it fails on purpose - bad input from its callers, a refused request - make it answer that way without recording an error, rather than hide a real failure.".to_string(),
+        TraceInsightKind::MissingTracing => match evidence.gap {
+            Some(TraceTracingGap::UntracedTime) => format!("The trace attached shows that request. Add OpenTelemetry spans around the steps {operation} runs - each database query, call and expensive piece of work - with the attributes that say what each did, so the next slow request shows where its time goes. Do not change what the code does; if you see why it is slow, say so."),
+            Some(TraceTracingGap::SilentFailures) => format!("Where {operation} fails, record the exception on its span and set the span's error status with a message that says what went wrong. Do not change what the code does, and record no secrets or personal data. If you find why it fails, say so."),
+            Some(TraceTracingGap::NoChildSpans) | None => "Add OpenTelemetry tracing inside its requests: instrument the libraries it uses for HTTP calls, databases and queues (prefer their OpenTelemetry instrumentation packages), and add spans around its own main steps, with the attributes that say what each did. Record exceptions on the spans that fail. Do not change what the code does.".to_string(),
+        },
+    }
+}
+
+/// The leave OneUptime gives the AI on a task nobody waits on (`getTraceFixLeave`).
+fn trace_fix_leave(evidence: &TraceInsightEvidence) -> &'static str {
+    match evidence.kind {
+        TraceInsightKind::Slow => "If it cannot be made meaningfully faster without changing what it does, or the time is not spent in this repository's code, say why and change nothing.",
+        TraceInsightKind::Failing => "If the cause is not in this repository's code, say why and change nothing.",
+        TraceInsightKind::MissingTracing => "If this service's tracing is set up somewhere other than this repository, say where and change nothing.",
+    }
+}
+
+/// What OneUptime asks the AI, for a finding: the title, what was found, and what to do - said
+/// as OneUptime's own, with leave to change nothing, when OneUptime starts the task itself
+/// (nobody waits on it to say otherwise) (`buildTraceFixRequestMessage`).
+pub fn build_trace_fix_request_message(
+    evidence: &TraceInsightEvidence,
+    service_name: &str,
+    is_started_by_oneuptime: bool,
+) -> String {
+    let problem = describe_trace_problem(evidence);
+    let ask = trace_fix_ask(evidence);
+    [
+        trace_fix_request_title(evidence, service_name),
+        String::new(),
+        if is_started_by_oneuptime {
+            format!("OneUptime found this in the service's traces on its own. {problem}")
+        } else {
+            problem
+        },
+        String::new(),
+        if is_started_by_oneuptime {
+            format!("{ask} {}", trace_fix_leave(evidence))
+        } else {
+            ask
+        },
+    ]
+    .join("\n")
+}
+
+/// A `code.*` location's line, as JavaScript writes the number; none when it has none.
+fn location_line(location: &Value) -> Option<String> {
+    location
+        .get("lineNumber")
+        .and_then(Value::as_f64)
+        .map(js_number_to_string)
+}
+
+/// A `code.*` location's text field, when it holds some.
+fn location_text<'a>(location: &'a Value, key: &str) -> Option<&'a str> {
+    location
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+}
+
+/// What the task is told OneUptime found, beside the trace (whose spans may be gone by the time
+/// it runs): the deterministic evidence, in plain text (`buildTraceFixEvidenceNote`).
+pub fn build_trace_fix_evidence_note(evidence: &TraceInsightEvidence) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(operation) = evidence
+        .operation_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        lines.push(format!("Operation: {operation}"));
+    }
+    lines.push(format!(
+        "Window: {} to {}",
+        evidence.window_start_time, evidence.window_end_time
+    ));
+    lines.push(format!(
+        "Spans in the window: {}",
+        count(evidence.span_count)
+    ));
+    if let Some(failed) = evidence.failed_span_count {
+        lines.push(format!("Failed spans: {}", count(failed)));
+    }
+    if let Some(p99) = is_truthy(evidence.p99_ms) {
+        lines.push(format!("p99: {}", format_trace_duration(p99)));
+    }
+    if let Some(trace_id) = evidence
+        .sample_trace_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+    {
+        lines.push(format!("Sample trace: {trace_id}"));
+    }
+    for finding in evidence.performance_findings.iter().flatten() {
+        lines.push(String::new());
+        lines.push(finding.headline.clone());
+        lines.push(finding.evidence.clone());
+        if let Some(statement) = finding
+            .normalized_db_statement
+            .as_deref()
+            .filter(|statement| !statement.is_empty())
+        {
+            lines.push(format!("Statement: {statement}"));
+        }
+    }
+    if let Some(name) = evidence
+        .untraced_span_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        lines.push(String::new());
+        lines.push(format!(
+            "Untraced: {name}, {} of its own work",
+            format_trace_duration(is_truthy(evidence.untraced_ms).unwrap_or(0.0))
+        ));
+    }
+    if let Some(error) = &evidence.error {
+        lines.push(String::new());
+        lines.push(format!("Error: {}", describe_trace_error(error)));
+        if let Some(stack_trace) = error
+            .stack_trace
+            .as_deref()
+            .filter(|stack_trace| !stack_trace.is_empty())
+        {
+            lines.push("Stack trace:".to_string());
+            lines.push(stack_trace.to_string());
+        }
+    }
+    for location in evidence.code_locations.iter().flatten() {
+        let path = location
+            .get("filePath")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let line = location
+            .get("lineNumber")
+            .and_then(Value::as_f64)
+            .filter(|line| *line != 0.0 && !line.is_nan())
+            .map_or_else(String::new, |line| {
+                format!(":{}", js_number_to_string(line))
+            });
+        let function = location_text(location, "functionName")
+            .map_or_else(String::new, |function| format!(" ({function})"));
+        lines.push(format!("Code: {path}{line}{function}"));
+    }
+    lines.join("\n")
+}
+
+/// The code locations the finding's evidence names, as a stack trace the repository resolver
+/// reads ("    at fn (path:line)"), with the error's own stack trace after them
+/// (`getTraceInsightStackTrace`). None when it names none.
+pub fn trace_insight_stack_trace(evidence: &TraceInsightEvidence) -> Option<String> {
+    let mut lines: Vec<String> = evidence
+        .code_locations
+        .iter()
+        .flatten()
+        .map(|location| {
+            let function = location_text(location, "functionName")
+                .map_or_else(String::new, |function| format!("{function} "));
+            let path = location
+                .get("filePath")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // `lineNumber ?? 1`: a location written without one is its first line.
+            let line = location_line(location).unwrap_or_else(|| "1".to_string());
+            format!("    at {function}({path}:{line})")
+        })
+        .collect();
+    if let Some(stack_trace) = evidence
+        .error
+        .as_ref()
+        .and_then(|error| error.stack_trace.as_deref())
+        .filter(|stack_trace| !stack_trace.is_empty())
+    {
+        lines.push(stack_trace.to_string());
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// A number of the evidence as JSON keeps it.
+fn number_of(evidence: &Map<String, Value>, key: &str) -> Option<f64> {
+    evidence.get(key).and_then(Value::as_f64)
+}
+
+/// A text of the evidence as JSON keeps it.
+fn text_of(evidence: &Map<String, Value>, key: &str) -> Option<String> {
+    evidence.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+impl TraceInsightErrorEvidence {
+    /// The error as the evidence keeps it.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let error = value.as_object()?;
+        let whole = |key: &str| {
+            number_of(error, key)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map_or(0, |value| value as usize)
+        };
+        Some(Self {
+            exception_type: text_of(error, "exceptionType"),
+            exception_message: text_of(error, "exceptionMessage"),
+            stack_trace: text_of(error, "stackTrace"),
+            status_message: text_of(error, "statusMessage"),
+            status_code: match error.get("statusCode") {
+                Some(Value::String(code)) => Some(code.clone()),
+                Some(Value::Number(code)) => Some(code.to_string()),
+                _ => None,
+            },
+            sample_matches: whole("sampleMatches"),
+            sample_size: whole("sampleSize"),
+        })
+    }
+}
+
+impl TraceInsightEvidence {
+    /// The evidence an insight keeps under `trace`, as its fix reads it back: none when it
+    /// names no kind of finding or no service (`TraceInsightFix.getEvidence`).
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let trace = value.as_object()?;
+        let kind = TraceInsightKind::parse(trace.get("kind")?.as_str()?)?;
+        let service_id = text_of(trace, "serviceId").filter(|id| !id.is_empty())?;
+        let list = |key: &str| trace.get(key).and_then(Value::as_array);
+        Some(Self {
+            service_id,
+            kind,
+            gap: trace
+                .get("gap")
+                .and_then(Value::as_str)
+                .and_then(TraceTracingGap::parse),
+            operation_name: text_of(trace, "operationName"),
+            window_start_time: text_of(trace, "windowStartTime").unwrap_or_default(),
+            window_end_time: text_of(trace, "windowEndTime").unwrap_or_default(),
+            span_count: number_of(trace, "spanCount").unwrap_or(0.0),
+            failed_span_count: number_of(trace, "failedSpanCount"),
+            p50_ms: number_of(trace, "p50Ms"),
+            p99_ms: number_of(trace, "p99Ms"),
+            sample_trace_id: text_of(trace, "sampleTraceId"),
+            sample_span_id: text_of(trace, "sampleSpanId"),
+            sample_duration_ms: number_of(trace, "sampleDurationMs"),
+            // A finding of a shape this server does not read is left out, not the evidence.
+            performance_findings: list("performanceFindings").map(|findings| {
+                findings
+                    .iter()
+                    .filter_map(|finding| serde_json::from_value(finding.clone()).ok())
+                    .collect()
+            }),
+            untraced_span_name: text_of(trace, "untracedSpanName"),
+            untraced_ms: number_of(trace, "untracedMs"),
+            error: trace.get("error").and_then(TraceInsightErrorEvidence::from_json),
+            top_operations: list("topOperations").map(|operations| {
+                operations
+                    .iter()
+                    .filter_map(|operation| {
+                        Some(TopOperation {
+                            name: operation.get("name")?.as_str()?.to_string(),
+                            span_count: operation
+                                .get("spanCount")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0),
+                        })
+                    })
+                    .collect()
+            }),
+            code_locations: list("codeLocations").cloned(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2487,5 +2903,230 @@ mod tests {
             slow_evidence().to_json()["performanceFindings"][0]["findingType"],
             json!("NPlusOneQuery")
         );
+    }
+
+    #[test]
+    fn what_oneuptime_asks_the_ai_about_a_slow_operation() {
+        let message = build_trace_fix_request_message(&slow_evidence(), "checkout", true);
+        assert_eq!(
+            message.split('\n').next(),
+            Some("Make GET /orders in checkout faster")
+        );
+        assert!(message.contains("OneUptime found this in the service's traces on its own."));
+        assert!(message.contains(
+            "Over the last hour its slowest requests took 2.4\u{a0}s (p99 of 1,234 requests)."
+        ));
+        assert!(message.contains("the same database query ran 40 times under GET /orders"));
+        assert!(message.contains("say why and change nothing"));
+
+        // A person's request is the same, without OneUptime's leave to change nothing.
+        let asked = build_trace_fix_request_message(&slow_evidence(), "checkout", false);
+        assert!(!asked.contains("on its own"));
+        assert!(!asked.contains("change nothing"));
+        assert!(asked.contains("Make GET /orders in checkout faster"));
+    }
+
+    #[test]
+    fn what_oneuptime_asks_the_ai_about_a_failing_operation() {
+        let message = build_trace_fix_request_message(&failing_evidence(), "checkout", true);
+        assert_eq!(
+            message.split('\n').next(),
+            Some("Fix why POST /checkout in checkout fails")
+        );
+        assert!(message.contains("Over the last hour 340 of its 2,800 requests failed (12%)."));
+        assert!(message.contains("4 of the 5 most recent failures failed with: TimeoutError: payment provider did not answer in <NUMBER> ms (status 503)."));
+        assert!(message.contains("rather than hide a real failure"));
+    }
+
+    #[test]
+    fn missing_tracing_asks_for_the_tracing_it_lacks_and_no_change_to_what_it_does() {
+        for gap in [
+            TraceTracingGap::NoChildSpans,
+            TraceTracingGap::UntracedTime,
+            TraceTracingGap::SilentFailures,
+        ] {
+            let mut evidence = failing_evidence();
+            evidence.error = None;
+            evidence.kind = TraceInsightKind::MissingTracing;
+            evidence.gap = Some(gap);
+            evidence.top_operations = Some(vec![TopOperation {
+                name: "GET /".to_string(),
+                span_count: 2000.0,
+            }]);
+            evidence.untraced_span_name = Some("POST /checkout".to_string());
+            evidence.untraced_ms = Some(900.0);
+            evidence.sample_duration_ms = Some(1000.0);
+            let message = build_trace_fix_request_message(&evidence, "checkout", true);
+            assert!(message.contains("Do not change what the code does"), "{gap:?}");
+            assert!(
+                message.contains("tracing is set up somewhere other than this repository"),
+                "{gap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_requests_first_line_is_its_title_in_code() {
+        assert_eq!(
+            trace_fix_request_title(&slow_evidence(), "checkout"),
+            "Make GET /orders in checkout faster"
+        );
+        let mut untraced = slow_evidence();
+        untraced.kind = TraceInsightKind::MissingTracing;
+        untraced.gap = Some(TraceTracingGap::UntracedTime);
+        assert_eq!(
+            trace_fix_request_title(&untraced, "checkout"),
+            "Add tracing inside GET /orders in checkout"
+        );
+        let mut silent = failing_evidence();
+        silent.kind = TraceInsightKind::MissingTracing;
+        silent.gap = Some(TraceTracingGap::SilentFailures);
+        assert_eq!(
+            trace_fix_request_title(&silent, "checkout"),
+            "Record why POST /checkout in checkout fails"
+        );
+        silent.gap = Some(TraceTracingGap::NoChildSpans);
+        assert_eq!(
+            trace_fix_request_title(&silent, "edge"),
+            "Add tracing inside edge's requests"
+        );
+        assert_eq!(
+            trace_fix_request_title(&silent, ""),
+            "Add tracing inside this service's requests"
+        );
+        let mut unnamed = slow_evidence();
+        unnamed.operation_name = None;
+        assert_eq!(
+            trace_fix_request_title(&unnamed, ""),
+            "Make this operation faster"
+        );
+    }
+
+    #[test]
+    fn the_problem_said_for_each_kind() {
+        let mut no_child_spans = TraceInsightEvidence::new(
+            SERVICE_A,
+            TraceInsightKind::MissingTracing,
+            window(),
+            2400.0,
+        );
+        no_child_spans.gap = Some(TraceTracingGap::NoChildSpans);
+        no_child_spans.top_operations = Some(vec![
+            TopOperation {
+                name: "GET /orders".to_string(),
+                span_count: 1200.0,
+            },
+            TopOperation {
+                name: "POST /checkout".to_string(),
+                span_count: 600.0,
+            },
+        ]);
+        assert_eq!(
+            describe_trace_problem(&no_child_spans),
+            "It sent 2,400 spans over the last hour, and every one was its trace's only span: nothing records what a request did inside it, so when a request is slow or fails, its trace cannot say why. Its busiest operations: GET /orders (1,200), POST /checkout (600)."
+        );
+        let mut untraced = slow_evidence();
+        untraced.kind = TraceInsightKind::MissingTracing;
+        untraced.gap = Some(TraceTracingGap::UntracedTime);
+        untraced.untraced_span_name = Some("GET /report".to_string());
+        untraced.untraced_ms = Some(2100.0);
+        untraced.sample_duration_ms = Some(2600.0);
+        assert_eq!(
+            describe_trace_problem(&untraced),
+            "In its slowest request over the last hour (2.6\u{a0}s), 2.1\u{a0}s was spent in GET /report itself, with no span under it to say where."
+        );
+        let mut silent = failing_evidence();
+        silent.kind = TraceInsightKind::MissingTracing;
+        silent.gap = Some(TraceTracingGap::SilentFailures);
+        assert_eq!(
+            describe_trace_problem(&silent),
+            "Over the last hour 340 of its 2,800 requests failed (12%), and none of the most recent failures recorded an error message or an exception, so nobody can tell why they fail."
+        );
+        // A slow operation read with no p99 and no pattern says nothing it did not read.
+        let mut bare = slow_evidence();
+        bare.p99_ms = None;
+        bare.performance_findings = None;
+        assert_eq!(describe_trace_problem(&bare), "");
+    }
+
+    #[test]
+    fn the_task_is_given_the_deterministic_evidence_in_plain_text() {
+        let mut slow = slow_evidence();
+        slow.code_locations = Some(vec![json!({
+            "filePath": "src/orders/list.ts",
+            "functionName": "listOrders",
+            "lineNumber": 42,
+        })]);
+        let note = build_trace_fix_evidence_note(&slow);
+        for expected in [
+            "Operation: GET /orders",
+            "Spans in the window: 1,234",
+            "p99: 2.4\u{a0}s",
+            "Sample trace: 4bf92f3577b34da6a3ce929d0e0e4736",
+            "Statement: SELECT * FROM orders WHERE id = ?",
+            "Code: src/orders/list.ts:42 (listOrders)",
+        ] {
+            assert!(note.contains(expected), "{expected}\n{note}");
+        }
+        assert!(note.starts_with("Operation: GET /orders\nWindow: 2026-10-24T08:00:00.000Z to "));
+
+        let mut failing = failing_evidence();
+        failing.error = Some(TraceInsightErrorEvidence {
+            exception_type: Some("TimeoutError".to_string()),
+            stack_trace: Some("    at charge (src/pay.ts:9)".to_string()),
+            sample_matches: 5,
+            sample_size: 5,
+            ..TraceInsightErrorEvidence::default()
+        });
+        let note = build_trace_fix_evidence_note(&failing);
+        assert!(note.contains("Failed spans: 340"));
+        assert!(note.contains("Error: TimeoutError"));
+        assert!(note.contains("Stack trace:\n    at charge (src/pay.ts:9)"));
+    }
+
+    #[test]
+    fn the_code_a_finding_names_as_a_stack_trace_the_repository_resolver_reads() {
+        assert_eq!(trace_insight_stack_trace(&slow_evidence()), None);
+        let mut failing = failing_evidence();
+        failing.code_locations = Some(vec![
+            json!({ "filePath": "src/pay.ts", "functionName": "charge", "lineNumber": 9 }),
+            json!({ "filePath": "src/cart.ts" }),
+        ]);
+        failing.error = Some(TraceInsightErrorEvidence {
+            stack_trace: Some("Error: x\n    at refund (src/refund.ts:3)".to_string()),
+            sample_matches: 1,
+            sample_size: 1,
+            ..TraceInsightErrorEvidence::default()
+        });
+        assert_eq!(
+            trace_insight_stack_trace(&failing).as_deref(),
+            Some("    at charge (src/pay.ts:9)\n    at (src/cart.ts:1)\nError: x\n    at refund (src/refund.ts:3)")
+        );
+    }
+
+    #[test]
+    fn the_evidence_an_insight_keeps_reads_back_as_it_was_written() {
+        let mut failing = failing_evidence();
+        failing.code_locations = Some(vec![json!({ "filePath": "src/pay.ts", "lineNumber": 9 })]);
+        failing.top_operations = Some(vec![TopOperation {
+            name: "GET /".to_string(),
+            span_count: 20.0,
+        }]);
+        for evidence in [slow_evidence(), failing] {
+            let read = TraceInsightEvidence::from_json(&evidence.to_json());
+            assert_eq!(read.as_ref(), Some(&evidence));
+        }
+        // No kind, or no service, is no evidence to fix by.
+        let mut written = slow_evidence().to_json();
+        if let Some(fields) = written.as_object_mut() {
+            fields.insert("kind".to_string(), json!("Sluggish"));
+        }
+        assert_eq!(TraceInsightEvidence::from_json(&written), None);
+        let mut written = slow_evidence().to_json();
+        if let Some(fields) = written.as_object_mut() {
+            fields.insert("serviceId".to_string(), json!(""));
+        }
+        assert_eq!(TraceInsightEvidence::from_json(&written), None);
+        assert_eq!(TraceInsightEvidence::from_json(&json!(null)), None);
     }
 }
