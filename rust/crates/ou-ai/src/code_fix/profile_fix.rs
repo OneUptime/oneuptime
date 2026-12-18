@@ -783,6 +783,7 @@ pub async fn create_fix_task(
         props: person,
         project_id,
         telemetry: fixes.telemetry().map(|reads| &**reads),
+        source_maps: Some(fixes.pool()),
     }
     .build(&[ContextInput::Profile(ProfileInput {
         service_id: request.service_id,
