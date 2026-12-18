@@ -1,3 +1,4 @@
+import DatabaseConfig from "../../../Server/DatabaseConfig";
 import {
   afterEach,
   beforeEach,
@@ -261,6 +262,8 @@ function expectNoSessionRefusal(
 }
 
 beforeEach(() => {
+  // No email domain is blocked here (Server/Utils/EmailDomainBlocklist).
+  jest.spyOn(DatabaseConfig, "getBlockedEmailDomains").mockResolvedValue("");
   jest.useFakeTimers({
     doNotFake: [
       "nextTick",

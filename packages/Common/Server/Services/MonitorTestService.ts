@@ -1,4 +1,8 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import TrialFeatureGate, {
+  getHeldBackMonitorUse,
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
 import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -75,6 +79,20 @@ export class Service extends ProjectReferencesService<MonitorTest> {
     createBy: CreateBy<MonitorTest>,
   ): Promise<OnCreate<MonitorTest>> {
     await super.onBeforeCreate(createBy);
+
+    // A test of a monitor held back from a trial without a card is held back too.
+    const heldBackFeature: TrialHeldBackFeature | null = getHeldBackMonitorUse({
+      monitorType: createBy.data.monitorType,
+      monitorSteps: createBy.data.monitorSteps,
+    });
+
+    if (heldBackFeature) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId || createBy.data.projectId,
+        feature: heldBackFeature,
+        props: createBy.props,
+      });
+    }
 
     await this.refuseTestPastProjectLimit(createBy);
 

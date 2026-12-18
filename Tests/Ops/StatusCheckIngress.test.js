@@ -1115,10 +1115,16 @@ describeRuntime("npm start's status check, against the real ingress", () => {
         ).toEqual([[pathname, bytes]]);
       }
 
-      // Elsewhere nginx's 1M stays, in the primary and the status-page server alike.
+      /*
+       * Elsewhere nginx's 1M stays, in the primary and the status-page server
+       * alike: a status page's own API takes no more. Not "/": a status page's
+       * domain takes no POST there at all, and answers it 404 whatever its size.
+       */
       const before = requestsSeen().length;
 
-      expect(await postTo(origin, "/", bytes)).toBe(413);
+      expect(await postTo(origin, "/status-page-api/size-check", bytes)).toBe(
+        413,
+      );
       expect(requestsSeen().slice(before)).toEqual([]);
     },
   );

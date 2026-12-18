@@ -3,7 +3,9 @@ import PromoCode from "../../Models/DatabaseModels/PromoCode";
 import SubscriptionPlan, {
   PlanType,
 } from "../../Types/Billing/SubscriptionPlan";
-import { SubscriptionStatusUtil } from "../../Types/Billing/SubscriptionStatus";
+import SubscriptionStatus, {
+  SubscriptionStatusUtil,
+} from "../../Types/Billing/SubscriptionStatus";
 import PaymentRequiredException from "../../Types/Exception/PaymentRequiredException";
 import ObjectID from "../../Types/ObjectID";
 import { getAllEnvVars } from "../EnvironmentConfig";
@@ -680,6 +682,90 @@ export class Service {
     });
 
     return true;
+  }
+
+  /*
+   * WHETHER A PROJECT PAYS, FOR THE FEATURES A TRIAL WITHOUT A CARD IS HELD
+   * BACK FROM (Server/Utils/Billing/TrialFeatureGate).
+   *
+   * True off OneUptime Cloud, and for a project that pays: a paid plan whose
+   * subscription is active, not trialing (by card or by invoice); a verified
+   * reseller agreement; a cloud marketplace purchase in force; or a payment
+   * method on file with the payment provider, on any plan. A trial, the Free
+   * plan and a project without a plan pay nothing until a card is on file.
+   *
+   * The card is answered from the one kept on the project while it is
+   * fresh, either way (KEPT_PAYMENT_METHOD_MAX_AGE_IN_MS,
+   * KEPT_NO_PAYMENT_METHOD_MAX_AGE_IN_MS): a card added on the billing page
+   * is kept at once, so a refusal kept for the hour never outlasts one.
+   * Otherwise the provider is asked, and its answer kept. A provider failure
+   * propagates: it is no answer either way.
+   */
+  public async paysForHeldBackFeatures(projectId: ObjectID): Promise<boolean> {
+    if (!BillingService.isBillingEnabled()) {
+      return true;
+    }
+
+    const project: Project | null = await this.findBillingSetup(projectId);
+
+    if (!project) {
+      return false;
+    }
+
+    if (
+      project.paymentProviderSubscriptionStatus === SubscriptionStatus.Active &&
+      project.paymentProviderPlanId
+    ) {
+      const plan: SubscriptionPlan | undefined =
+        SubscriptionPlan.getSubscriptionPlanById(
+          project.paymentProviderPlanId,
+          getAllEnvVars(),
+        );
+
+      if (plan && plan.getName() !== PlanType.Free) {
+        return true;
+      }
+    }
+
+    if (await this.hasResellerAgreement(projectId, project)) {
+      return true;
+    }
+
+    if (project.billingMarketplace) {
+      return SubscriptionStatusUtil.isSubscriptionActive(
+        project.paymentProviderSubscriptionStatus,
+      );
+    }
+
+    if (!project.paymentProviderCustomerId) {
+      return false;
+    }
+
+    const kept: KeptPaymentMethod = this.toKeptPaymentMethod(project);
+
+    const keptAnswer: boolean | undefined = this.getUsableKeptPaymentMethod(
+      kept,
+      "either",
+    );
+
+    if (keptAnswer !== undefined) {
+      return keptAnswer;
+    }
+
+    const readStartedAt: Date = new Date(Date.now());
+
+    const hasPaymentMethod: boolean = await BillingService.hasPaymentMethods(
+      project.paymentProviderCustomerId,
+    );
+
+    await this.keepPaymentMethod({
+      projectId: projectId,
+      hasPaymentMethod: hasPaymentMethod,
+      readStartedAt: readStartedAt,
+      kept: kept,
+    });
+
+    return hasPaymentMethod;
   }
 
   public async requirePayAsYouGo(

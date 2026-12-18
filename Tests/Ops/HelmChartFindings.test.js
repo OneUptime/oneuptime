@@ -110,6 +110,10 @@ const NOTES_WARNINGS = [
     "visitor-addresses-at-node",
   ],
   [
+    /^ACTION RECOMMENDED -- nginx\.trustedEdge\.enabled lets everyone in/m,
+    "trusted-edge-at-node",
+  ],
+  [
     /^ACTION RECOMMENDED -- the ClickHouse operator's own user/m,
     "altinity-operator-shipped-password",
   ],
@@ -247,6 +251,27 @@ const CASES = [
       },
     },
     "image-tag-floating",
+  ],
+  /*
+   * host only through a CDN, while the gateway's Service hands it every
+   * connection from a node's address: unset, as Kubernetes' default, and
+   * Cluster named, which silences the note on visitors at a node's address
+   * but not this one.
+   */
+  [
+    "host only through a CDN, behind a Service that names no policy",
+    { nginx: { trustedEdge: { enabled: true } } },
+    "trusted-edge-at-node",
+  ],
+  [
+    "host only through a CDN, behind a Service whose policy is Cluster",
+    {
+      nginx: {
+        trustedEdge: { enabled: true },
+        service: { externalTrafficPolicy: "Cluster" },
+      },
+    },
+    "trusted-edge-at-node",
   ],
   [
     "the ClickHouse operator with the password its chart ships",

@@ -334,6 +334,11 @@ auto_envsubst() {
       sed -i '/# BEGIN custom-domain-http-guard/,/# END custom-domain-http-guard/d' "$tmpfile"
     fi
 
+    # HOST only through a trusted edge: kept only for "true" (below).
+    if [ "${NGINX_TRUSTED_EDGE_ONLY}" != "true" ]; then
+      sed -i '/# BEGIN trusted-edge-only/,/# END trusted-edge-only/d' "$tmpfile"
+    fi
+
     echo "$ME: Running envsubst on $template to $output_path"
     envsubst "$defined_envs" < "$tmpfile" > "$output_path"
     rm -f "$tmpfile"
@@ -391,6 +396,73 @@ case "${HOST_WITHOUT_PORT_LOWER}" in
   localhost | ingress) export HOST_SERVER_NAME="" ;;
   *) export HOST_SERVER_NAME="${HOST_WITHOUT_PORT}" ;;
 esac
+
+# HOST ONLY THROUGH A TRUSTED EDGE
+#
+# A CDN such as Cloudflare in front of HOST guards it only while nobody can
+# go around it. The ingress's own address takes every connection, as status
+# pages and dashboards on custom domains point there directly, so a client
+# that connects to it and names HOST skips the CDN. With
+# NGINX_TRUSTED_EDGE_ONLY "true", the primary server - HOST, localhost and
+# ingress - answers 403 to a connection from anywhere but
+# NGINX_TRUSTED_EDGE_ADDRESSES (IP addresses and CIDR ranges, separated by
+# commas or spaces: the CDN's) and the private networks of this host and the
+# cluster, which the template's geo lists. The servers of custom domains and
+# the OTLP over gRPC port take every connection as before. Anything but
+# "true" leaves the rendered configuration as it is without the setting.
+#
+# The template decides by the address each connection reached the ingress
+# from, so the ingress has to see it: under Kubernetes' default
+# externalTrafficPolicy, Cluster, every visitor arrives from a node's
+# private address, and is let in.
+NGINX_TRUSTED_EDGE_GEO_ENTRIES=""
+
+if [ "${NGINX_TRUSTED_EDGE_ONLY}" = "true" ]; then
+  # No file name expansion of what the setting holds.
+  set -f
+  trusted_edge_seen=" "
+  trusted_edge_count=0
+  for edge_address in $(printf '%s' "${NGINX_TRUSTED_EDGE_ADDRESSES}" | tr ',' ' '); do
+    if ! is_address_or_range "${edge_address}"; then
+      echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ADDRESSES names \"${edge_address}\", which is no IP address or CIDR range, so it is left out." >&2
+      continue
+    fi
+
+    # Each once: nginx warns of a network a geo lists twice.
+    case "${trusted_edge_seen}" in
+      *" ${edge_address} "*) continue ;;
+    esac
+    trusted_edge_seen="${trusted_edge_seen}${edge_address} "
+    trusted_edge_count=$((trusted_edge_count + 1))
+
+    NGINX_TRUSTED_EDGE_GEO_ENTRIES="${NGINX_TRUSTED_EDGE_GEO_ENTRIES}    ${edge_address} 1;
+"
+  done
+  set +f
+
+  if [ "${trusted_edge_count}" -eq 0 ]; then
+    echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ONLY is true, but NGINX_TRUSTED_EDGE_ADDRESSES names no address or range, so ${HOST_WITHOUT_PORT:-HOST} answers only this host, the cluster and its private networks: everyone else gets 403." >&2
+  else
+    echo "$ME: ${HOST_WITHOUT_PORT:-HOST} answers 403 to a connection from anywhere but the ${trusted_edge_count} addresses and ranges of NGINX_TRUSTED_EDGE_ADDRESSES and the private networks of this host and the cluster (NGINX_TRUSTED_EDGE_ONLY). Status pages and dashboards on custom domains take every connection."
+  fi
+
+  # Behind a load balancer that sends the PROXY protocol, every connection
+  # comes from the load balancer, a private address, unless nginx takes the
+  # visitor's from the protocol (#12980).
+  if [ "${NGINX_PROXY_PROTOCOL}" = "true" ] && [ -z "${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}" ]; then
+    echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ONLY is true and the PROXY protocol is on, but NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address, so every connection is the load balancer's, which ${HOST_WITHOUT_PORT:-HOST} lets in. Set NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES to the load balancer's addresses." >&2
+  fi
+
+  # HOST localhost or ingress: the primary server answers those two names
+  # alone, which no CDN proxies, and people reach OneUptime at the default
+  # server, which the setting leaves as it is.
+  if [ -z "${HOST_SERVER_NAME}" ]; then
+    echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ONLY is true, but HOST is \"${HOST}\", which no CDN proxies, so it guards nothing. Set HOST to the name your CDN serves OneUptime at." >&2
+  fi
+fi
+
+# The trusted edge's lines of the template's geo, one for each address.
+export NGINX_TRUSTED_EDGE_GEO_ENTRIES="${NGINX_TRUSTED_EDGE_GEO_ENTRIES%?}"
 
 # Dedicated ingest tier defaults to the app backend when unset so Docker
 # Compose and single-tier Helm behave identically to a single upstream.

@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import DatabaseService from "./DatabaseService";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import {
@@ -8,6 +11,7 @@ import {
   validateProviderConfiguration,
 } from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import CallAndSmsProviderTypes, {
+  CALL_AND_SMS_PROVIDER_CATALOG,
   CallAndSmsProviderType,
 } from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import {
@@ -280,6 +284,19 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    /*
+     * A provider at a host the project names - a gateway, an HTTP template,
+     * SMPP, SNPP or SIP - is held back from a trial without a card
+     * (Utils/Billing/TrialFeatureGate). A cloud provider's account is not.
+     */
+    if (Service.isAtProjectHost(createBy.data.providerType)) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId || createBy.data.projectId,
+        feature: TrialHeldBackFeature.SmsAndCallProviders,
+        props: createBy.props,
+      });
+    }
+
     const providerError: string | null =
       CallAndSmsProviderTypes.getProviderTypeError(createBy.data.providerType);
 
@@ -511,6 +528,15 @@ export class Service extends DatabaseService<Model> {
     return { updateBy, carryForward: null };
   }
 
+  // Whether a provider of this type sends through a host the project names.
+  private static isAtProjectHost(providerType: unknown): boolean {
+    return (
+      CALL_AND_SMS_PROVIDER_CATALOG[
+        CallAndSmsProviderTypes.toProviderType(providerType)
+      ].category === "self-hosted"
+    );
+  }
+
   private async prepareProviderUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
@@ -532,6 +558,15 @@ export class Service extends DatabaseService<Model> {
             ? updateBy.data.providerType
             : row.providerType,
         );
+
+      // A provider at a host the project names: held back from a trial without a card.
+      if (Service.isAtProjectHost(effectiveProvider)) {
+        await TrialFeatureGate.assertMayUse({
+          projectId: updateBy.props.tenantId,
+          feature: TrialHeldBackFeature.SmsAndCallProviders,
+          props: updateBy.props,
+        });
+      }
       const effectiveUse: TwilioConfigUse = TwilioConfigUses.getUse(
         updateBy.data.usedFor !== undefined
           ? updateBy.data.usedFor

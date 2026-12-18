@@ -115,6 +115,19 @@ const InternalSettings: SettingGroupDefinition = {
       owner: SettingOwner.Internal,
     },
     {
+      name: "NGINX_TRUSTED_EDGE_ADDRESSES",
+      type: SettingType.String,
+      readBy: [SettingReader.Ingress],
+      owner: SettingOwner.Internal,
+    },
+    {
+      name: "NGINX_TRUSTED_EDGE_ONLY",
+      type: SettingType.Boolean,
+      isExact: true,
+      readBy: [SettingReader.Ingress],
+      owner: SettingOwner.Internal,
+    },
+    {
       name: "NODE_ENV",
       type: SettingType.String,
       defaultValue: "production",

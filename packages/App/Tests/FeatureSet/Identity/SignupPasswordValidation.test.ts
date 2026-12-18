@@ -99,6 +99,7 @@ jest.mock("Common/Server/DatabaseConfig", () => {
     __esModule: true,
     default: {
       shouldDisableSignup: jest.fn(),
+      getBlockedEmailDomains: jest.fn().mockResolvedValue(""),
       getHost: jest.fn().mockResolvedValue("localhost"),
       getHttpProtocol: jest.fn().mockResolvedValue("http://"),
     },

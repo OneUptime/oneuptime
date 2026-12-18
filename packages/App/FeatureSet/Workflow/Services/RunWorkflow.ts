@@ -1,4 +1,9 @@
 import { loadAllComponentMetadata } from "../Utils/ComponentMetadata";
+import TrialFeatureGate, {
+  getTrialHeldBackFeatureMessage,
+  TrialHeldBackFeature,
+  workflowGraphCallsOut,
+} from "Common/Server/Utils/Billing/TrialFeatureGate";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
@@ -699,9 +704,23 @@ export default class RunWorkflow {
    * again once the project is unblocked.
    */
   private async stopRunOfBlockedProject(runProps: RunProps): Promise<void> {
+    await this.stopRunBeforeStart(
+      runProps,
+      WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE,
+    );
+  }
+
+  /*
+   * A run that may not start: its log, if it has one, says why and the run
+   * ends in error. A scheduled firing with no log yet is skipped.
+   */
+  private async stopRunBeforeStart(
+    runProps: RunProps,
+    reason: string,
+  ): Promise<void> {
     if (!runProps.workflowLogId) {
       logger.debug(
-        "A scheduled run of a workflow whose project is blocked came due. Skipping it.",
+        `A scheduled run of a workflow came due and may not start: ${reason}`,
         this.getLogAttributes(),
       );
       return;
@@ -722,7 +741,7 @@ export default class RunWorkflow {
       this.logs = [existingLog.logs as string];
     }
 
-    this.log(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE);
+    this.log(reason);
 
     // A run asleep in a Sleep step is not woken again.
     await WorkflowLogService.updateColumnsByIdWithoutHooks({
@@ -1126,6 +1145,24 @@ export default class RunWorkflow {
         (await ProjectService.isProjectBlocked(workflow.projectId))
       ) {
         await this.stopRunOfBlockedProject(runProps);
+        return "cancelled";
+      }
+
+      /*
+       * A workflow with a step that runs code or calls out is held back from
+       * a trial without a card (TrialFeatureGate) - saved before that was
+       * asked, or queued before the card was removed. It does not start, and
+       * its log says what would let it.
+       */
+      if (
+        workflow.projectId &&
+        workflowGraphCallsOut(workflow.graph) &&
+        !(await TrialFeatureGate.mayUse(workflow.projectId))
+      ) {
+        await this.stopRunBeforeStart(
+          runProps,
+          getTrialHeldBackFeatureMessage(TrialHeldBackFeature.Workflows),
+        );
         return "cancelled";
       }
 

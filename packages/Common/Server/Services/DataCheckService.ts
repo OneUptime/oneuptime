@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ProjectReferencesService from "./ProjectReferencesService";
 import DataAssetService from "./DataAssetService";
 import DataStoreService from "./DataStoreService";
@@ -126,6 +129,13 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
 
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: createBy.props.tenantId || createBy.data.projectId,
+      feature: TrialHeldBackFeature.DataChecks,
+      props: createBy.props,
+    });
+
     if (
       createBy.data.checkType === DataCheckType.DbtTest &&
       !createBy.props.isRoot
@@ -198,6 +208,13 @@ export class Service extends ProjectReferencesService<Model> {
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
+
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: updateBy.props.tenantId,
+      feature: TrialHeldBackFeature.DataChecks,
+      props: updateBy.props,
+    });
 
     const data: JSONObject = updateBy.data as unknown as JSONObject;
     const isPerson: boolean = !updateBy.props.isRoot;

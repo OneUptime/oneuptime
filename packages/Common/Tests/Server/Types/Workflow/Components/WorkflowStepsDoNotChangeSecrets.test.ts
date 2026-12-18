@@ -11,6 +11,7 @@ import DataBiConnectionService from "../../../../../Server/Services/DataBiConnec
 import DatabaseService from "../../../../../Server/Services/DatabaseService";
 import MonitorSecretService from "../../../../../Server/Services/MonitorSecretService";
 import ProjectService from "../../../../../Server/Services/ProjectService";
+import TrialFeatureGate from "../../../../../Server/Utils/Billing/TrialFeatureGate";
 import RunbookVariableService from "../../../../../Server/Services/RunbookVariableService";
 import ThreatIntelFeedService from "../../../../../Server/Services/ThreatIntelFeedService";
 import DatabaseRequestType from "../../../../../Server/Types/BaseDatabase/DatabaseRequestType";
@@ -377,6 +378,8 @@ afterAll(() => {
 beforeEach(() => {
   // As on OneUptime Cloud, on a plan that sells runbook variables.
   setTestBillingEnabled(true);
+  // A project that pays: what a trial without a card is held back from is asked elsewhere.
+  getJestSpyOn(TrialFeatureGate, "mayUse").mockResolvedValue(true);
 
   getJestSpyOn(ProjectService, "getCurrentPlan").mockImplementation(
     (async () => {

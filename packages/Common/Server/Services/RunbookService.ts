@@ -1,4 +1,9 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import { JSONArray } from "../../Types/JSON";
+import TrialFeatureGate, {
+  runbookStepsRunCode,
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import RunbookLabelRuleEngineService from "./RunbookLabelRuleEngineService";
 import RunbookOwnerRuleEngineService from "./RunbookOwnerRuleEngineService";
 import Model from "../../Models/DatabaseModels/Runbook";
@@ -322,6 +327,19 @@ export class Service extends ProjectReferencesService<Model> {
     // Who may write a step that runs, before anything about the steps is read.
     Service.assertMayWriteStepsThatRun(createBy.data, createBy.props);
 
+    /*
+     * A runbook whose steps run code or call out (JavaScript, HTTP requests,
+     * Bash, SSH, kubectl) is held back from a trial without a card
+     * (Utils/Billing/TrialFeatureGate); a checklist of Manual steps is not.
+     */
+    if (runbookStepsRunCode(createBy.data.steps as JSONArray | undefined)) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId || createBy.data.projectId,
+        feature: TrialHeldBackFeature.Runbooks,
+        props: createBy.props,
+      });
+    }
+
     const secretRefusal: string | null = Service.getStepSecretFieldRefusal(
       createBy.data.steps,
     );
@@ -382,6 +400,19 @@ export class Service extends ProjectReferencesService<Model> {
   protected override async checkUpdateBeforeReferences(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    // As on create: steps that run code or call out are held back from a trial without a card.
+    if (
+      runbookStepsRunCode(
+        (updateBy.data as unknown as { steps?: JSONArray | undefined }).steps,
+      )
+    ) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: updateBy.props.tenantId,
+        feature: TrialHeldBackFeature.Runbooks,
+        props: updateBy.props,
+      });
+    }
+
     const secretRefusal: string | null = Service.getStepSecretFieldRefusal(
       (updateBy.data as unknown as Record<string, unknown>)["steps"],
     );

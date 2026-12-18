@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/DataSource";
 import CreateBy from "../Types/Database/CreateBy";
@@ -56,6 +59,13 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: createBy.props.tenantId || createBy.data.projectId,
+      feature: TrialHeldBackFeature.DataSources,
+      props: createBy.props,
+    });
+
     this.validateDataSourceShape({
       dataSourceType: createBy.data.dataSourceType,
       url: createBy.data.url,
@@ -68,6 +78,13 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: updateBy.props.tenantId,
+      feature: TrialHeldBackFeature.DataSources,
+      props: updateBy.props,
+    });
+
     /*
      * Only validate when the update touches the fields that participate in
      * shape validation. Changing the TYPE of an existing source without

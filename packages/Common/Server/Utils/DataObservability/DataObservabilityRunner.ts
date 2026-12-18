@@ -3,6 +3,7 @@ import {
   OBJECT_STORE_KINDS,
   readWatchedPaths,
 } from "../../../Types/DataObservability/StoragePaths";
+import TrialFeatureGate from "../Billing/TrialFeatureGate";
 import { createAwsObjectStoreReader } from "../DataSecurity/Cloud/Aws/AwsDataSecurityReader";
 import { createAzureBlobObjectStoreReader } from "../DataSecurity/Cloud/Azure/AzureDataSecurityReader";
 import { ObjectStoreReader } from "../DataSecurity/Cloud/DataSecurityCloudTypes";
@@ -269,6 +270,15 @@ export default class DataObservabilityRunner {
 
     // A probe's store is collected by its probe, and a Database Agent's by its agent (#11148).
     if (store.scanProbeId || store.tableHealthDatabaseServerId) {
+      return null;
+    }
+
+    /*
+     * Collecting here connects OneUptime's own workers to the store: held
+     * back from a trial without a card (TrialFeatureGate), for stores saved
+     * before that was asked too.
+     */
+    if (!(await TrialFeatureGate.mayUse(projectId))) {
       return null;
     }
 

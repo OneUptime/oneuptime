@@ -266,6 +266,16 @@ and cluster, so a GitOps tool sees no change.
   "fix" "If your load balancer passes visitors' addresses through (MetalLB, and the network load balancers of most clouds), set nginx.service.externalTrafficPolicy=Local and run helm upgrade, at a quiet time: until the load balancer's health check catches up, a node without a gateway pod refuses visitors. To keep things as they are, set it to Cluster."
 ) -}}
 {{- end -}}
+{{- /* ACTION RECOMMENDED -- nginx.trustedEdge.enabled lets everyone in: when NOTES.txt says so. */ -}}
+{{- if include "oneuptime.gateway.trustedEdgeAtNode" . -}}
+{{- $findings = append $findings (dict
+  "id" "trusted-edge-at-node"
+  "severity" "warn"
+  "setting" "nginx.service.externalTrafficPolicy"
+  "words" (printf "nginx.trustedEdge.enabled has the gateway answer host only to your CDN's addresses and the cluster's own private networks, and the %s-nginx Service hands it every connection from the address of the node it came through (externalTrafficPolicy Cluster), a private one: it lets everyone in, as if the setting were off." .Release.Name)
+  "fix" "If your load balancer passes visitors' addresses through (MetalLB, and the network load balancers of most clouds), set nginx.service.externalTrafficPolicy=Local and run helm upgrade, at a quiet time: until the load balancer's health check catches up, a node without a gateway pod refuses visitors. If it ends the connection itself, have it send the PROXY protocol and set nginx.proxyProtocol.enabled."
+) -}}
+{{- end -}}
 {{- /* ACTION RECOMMENDED -- the ClickHouse operator's own user still has the password its chart ships. */ -}}
 {{- if .Values.clickhouseOperator.altinity.enabled -}}
 {{- if eq (include "oneuptime.altinityOperator.password" .) (include "oneuptime.altinityOperator.shippedPassword" .) -}}

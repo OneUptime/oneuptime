@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import DatabaseConfig from "../DatabaseConfig";
 import ProjectReferencesService from "./ProjectReferencesService";
 import DataAssetLabelRuleEngineService from "./DataAssetLabelRuleEngineService";
@@ -33,6 +36,13 @@ export class Service extends ProjectReferencesService<DataAsset> {
     updateBy: UpdateBy<DataAsset>,
   ): Promise<OnUpdate<DataAsset>> {
     await super.onBeforeUpdate(updateBy);
+
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: updateBy.props.tenantId,
+      feature: TrialHeldBackFeature.DataAssets,
+      props: updateBy.props,
+    });
 
     const column: unknown = (updateBy.data as unknown as JSONObject)[
       "freshnessColumn"

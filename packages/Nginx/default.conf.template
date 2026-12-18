@@ -331,6 +331,47 @@ map "$host:$oneuptime_is_internal_client" $oneuptime_reject_internal_host_alias 
 }
 # END primary-internal-host-guard
 
+# BEGIN trusted-edge-only
+## HOST only through a trusted edge (NGINX_TRUSTED_EDGE_ONLY "true"), for an
+## install whose HOST a CDN such as Cloudflare proxies, while status pages and
+## dashboards on custom domains reach this ingress directly. The primary
+## server (HOST, localhost and ingress) answers 403 to a connection from
+## anywhere but the edge's addresses (NGINX_TRUSTED_EDGE_ADDRESSES, which
+## envsubst-on-templates.sh writes into the geo below) and the private
+## networks the cluster's own callers come from. The custom-domain servers
+## and the OTLP over gRPC port take every connection as before. Stripped by
+## the script unless the setting is "true".
+##
+## It decides by the address the connection reached this ingress from, never
+## by one a client writes in a header: $realip_remote_addr, the connection's
+## own address, which real_ip_header never rewrites. Behind a load balancer
+## that sends the PROXY protocol (#12980), every connection comes from the
+## load balancer itself, so it decides by the address the load balancer
+## accepted the connection from: $remote_addr, which nginx takes from the
+## PROXY protocol only on a connection from an address set_real_ip_from
+## trusts.
+map $proxy_protocol_addr $oneuptime_peer_address {
+    ""          $realip_remote_addr;
+    default     $remote_addr;
+}
+
+geo $oneuptime_peer_address $oneuptime_peer_trusted {
+    default         0;
+    # This host, the cluster and its private networks.
+    127.0.0.0/8     1;
+    10.0.0.0/8      1;
+    172.16.0.0/12   1;
+    192.168.0.0/16  1;
+    100.64.0.0/10   1;
+    169.254.0.0/16  1;
+    ::1/128         1;
+    fc00::/7        1;
+    fe80::/10       1;
+    # The trusted edge (NGINX_TRUSTED_EDGE_ADDRESSES).
+${NGINX_TRUSTED_EDGE_GEO_ENTRIES}
+}
+# END trusted-edge-only
+
 # Status Pages
 
 server {
@@ -1593,6 +1634,17 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # listen (#8023). localhost stays first, as it is $server_name, the Host
     # this server hands the app.
     server_name localhost ingress ${HOST_SERVER_NAME}; #All domains
+
+    # BEGIN trusted-edge-only
+    # HOST only through the trusted edge (NGINX_TRUSTED_EDGE_ONLY, at the
+    # top of this file): 403 to a connection from anywhere but the edge's
+    # addresses and the cluster's own, before any location. Status pages and
+    # dashboards on custom domains land in the default servers above, which
+    # keep taking everyone.
+    if ($oneuptime_peer_trusted = 0) {
+        return 403;
+    }
+    # END trusted-edge-only
 
     # BEGIN primary-internal-host-guard
     # Refuse external public clients spoofing Host: localhost or Host: ingress

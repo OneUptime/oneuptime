@@ -26,6 +26,7 @@ import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObje
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import AlertService from "Common/Server/Services/AlertService";
 import ProjectService from "Common/Server/Services/ProjectService";
+import TrialFeatureGate from "Common/Server/Utils/Billing/TrialFeatureGate";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
 import WorkflowService from "Common/Server/Services/WorkflowService";
 import logger from "Common/Server/Utils/Logger";
@@ -368,6 +369,8 @@ const ran: (result: RunResult) => Array<string> = (
 
 beforeEach(() => {
   jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
+  // A paying project: what a trial without a card is held back from is asked elsewhere (TrialFeatureGate.test.ts).
+  jest.spyOn(TrialFeatureGate, "mayUse").mockResolvedValue(true);
   jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
     plan: PlanType.Enterprise,
     isSubscriptionUnpaid: false,

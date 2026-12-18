@@ -1,3 +1,4 @@
+import DatabaseConfig from "../../../Server/DatabaseConfig";
 import {
   afterEach,
   beforeEach,
@@ -217,6 +218,8 @@ function minutesPass(minutes: number): void {
 }
 
 beforeEach(() => {
+  // No email domain is blocked here (Server/Utils/EmailDomainBlocklist).
+  jest.spyOn(DatabaseConfig, "getBlockedEmailDomains").mockResolvedValue("");
   jest.useFakeTimers({
     doNotFake: [
       "nextTick",

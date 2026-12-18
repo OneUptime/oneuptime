@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "فشل {{count}}: {{details}}",
   "{{count}} invalid lines": "سطور غير صالحة: {{count}}",
   "{{count}} invalid lines_one": "{{count}} سطر غير صالح",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "نطاقات البريد الإلكتروني المحظورة"
 }

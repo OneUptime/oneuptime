@@ -107,6 +107,20 @@ export default class DatabaseConfig {
     )) as boolean;
   }
 
+  /*
+   * The email domains a master admin keeps from signing up, as typed on
+   * Settings > Authentication (GlobalConfig.blockedEmailDomains). Empty when
+   * none are, or GlobalConfig is absent.
+   */
+  @CaptureSpan()
+  public static async getBlockedEmailDomains(): Promise<string> {
+    return (
+      ((await DatabaseConfig.getFromGlobalConfig("blockedEmailDomains", "")) as
+        | string
+        | null) || ""
+    );
+  }
+
   @CaptureSpan()
   public static async shouldDisableUserProjectCreation(): Promise<boolean> {
     /*

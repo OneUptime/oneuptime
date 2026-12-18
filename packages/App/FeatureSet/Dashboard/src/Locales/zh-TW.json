@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} 項失敗： {{details}}",
   "{{count}} invalid lines": "{{count}} 行無效",
   "{{count}} invalid lines_one": "{{count}} 行無效",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "已封鎖的電子郵件網域"
 }

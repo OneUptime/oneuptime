@@ -1,4 +1,8 @@
 import { WorkflowHostname } from "../EnvironmentConfig";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+  workflowGraphCallsOut,
+} from "../Utils/Billing/TrialFeatureGate";
 import ClusterKeyAuthorization from "../Middleware/ClusterKeyAuthorization";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -754,6 +758,16 @@ export class Service extends ProjectReferencesService<Model> {
     await super.onBeforeCreate(createBy);
 
     const data: Model = createBy.data;
+
+    // A step that runs code or calls out: held back from a trial without a card.
+    if (workflowGraphCallsOut(data.graph)) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId || data.projectId,
+        feature: TrialHeldBackFeature.Workflows,
+        props: createBy.props,
+      });
+    }
+
     const secret: string | null = Service.readWebhookSigningSecret(
       data.webhookSigningSecret,
     );
@@ -816,6 +830,15 @@ export class Service extends ProjectReferencesService<Model> {
       string,
       unknown
     >;
+
+    // A step that runs code or calls out: held back from a trial without a card.
+    if (workflowGraphCallsOut(data["graph"])) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: updateBy.props.tenantId,
+        feature: TrialHeldBackFeature.Workflows,
+        props: updateBy.props,
+      });
+    }
 
     const sentSecret: boolean = Object.prototype.hasOwnProperty.call(
       data,

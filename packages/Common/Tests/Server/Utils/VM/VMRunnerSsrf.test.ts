@@ -1,4 +1,5 @@
 import VMRunner from "../../../../Server/Utils/VM/VMRunner";
+import logger from "../../../../Server/Utils/Logger";
 import ReturnResult from "../../../../Types/IsolatedVM/ReturnResult";
 import {
   afterAll,
@@ -250,11 +251,24 @@ describe("VMRunner sandbox axios bridge — SSRF guard", () => {
       "lookup",
     ) as unknown as ValidationLookupSpy;
     lookupSpy.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    /*
+     * The sandbox is told only that the URL could not be reached, as of every
+     * name refused once resolved; why is logged
+     * (SSRFProtection.refuseResolvedHost).
+     */
+    const debugSpy: jest.Spied<typeof logger.debug> = jest
+      .spyOn(logger, "debug")
+      .mockImplementation((): void => {
+        return undefined;
+      });
 
     const message: string = await errorFromSandbox(
       `return await axios.get('http://oneuptime-clickhouse:9009/ping');`,
     );
-    expect(message).toMatch(REFUSAL);
+    expect(message).toBe("Request URL could not be reached.");
+    expect(debugSpy).toHaveBeenCalledWith(
+      "SSRFProtection: oneuptime-clickhouse is a single-label internal hostname.",
+    );
   });
 
   test("refuses KUBERNETES_SERVICE_HOST inside the sandbox even when private-network flags are enabled", async () => {

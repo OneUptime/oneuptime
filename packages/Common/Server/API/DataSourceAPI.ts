@@ -27,6 +27,9 @@ import ConnectorRegistry from "../Utils/DataSource/ConnectorRegistry";
 import logger from "../Utils/Logger";
 import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import ProductKey from "../../Types/Product/ProductKey";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import { ProjectMetricsDataSourceUtil } from "../../Types/DataSource/ProjectMetricsDataSource";
 import {
   ProjectMetricsQueryAnswer,
@@ -354,6 +357,18 @@ export default class DataSourceAPI extends BaseAPI<
         "Data source not found, or you do not have access to it.",
       );
     }
+
+    /*
+     * Testing or querying a data source connects to its host: held back from
+     * a trial without a card (Utils/Billing/TrialFeatureGate), for sources
+     * saved before that was asked too. The project's own metrics, answered
+     * without connecting anywhere, never come here.
+     */
+    await TrialFeatureGate.assertMayUse({
+      projectId: accessibleDataSource.projectId,
+      feature: TrialHeldBackFeature.DataSources,
+      props: props,
+    });
 
     return accessibleDataSource;
   }

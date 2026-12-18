@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}}개 실패: {{details}}",
   "{{count}} invalid lines": "잘못된 줄 {{count}}개",
   "{{count}} invalid lines_one": "잘못된 줄 {{count}}개",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "차단된 이메일 도메인"
 }

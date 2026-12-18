@@ -267,8 +267,15 @@ describe("a project asks for a bounded number of monitor tests", () => {
   });
 
   test("a create with no project to count against counts nothing", async () => {
+    /*
+     * Of a kind no trial is held back from: one that is held back needs a
+     * project to ask about (TrialFeatureGate), and is refused without one.
+     */
+    const monitorTest: MonitorTest = testOf(1);
+    monitorTest.monitorType = MonitorType.Website;
+
     await expect(
-      beforeCreate({ data: testOf(1), props: {} }),
+      beforeCreate({ data: monitorTest, props: {} }),
     ).resolves.toBeUndefined();
     expect(countBy).not.toHaveBeenCalled();
   });

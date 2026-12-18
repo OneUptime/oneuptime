@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "Ошибок ({{count}}): {{details}}",
   "{{count}} invalid lines": "Недопустимых строк: {{count}}",
   "{{count}} invalid lines_one": "{{count}} недопустимая строка",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "Заблокированные почтовые домены"
 }

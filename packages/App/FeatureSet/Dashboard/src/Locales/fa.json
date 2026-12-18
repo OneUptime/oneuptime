@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} مورد ناموفق: {{details}}",
   "{{count}} invalid lines": "{{count}} خط نامعتبر",
   "{{count}} invalid lines_one": "{{count}} خط نامعتبر",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده"
 }

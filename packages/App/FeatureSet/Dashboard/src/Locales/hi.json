@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} विफल: {{details}}",
   "{{count}} invalid lines": "{{count}} अमान्य पंक्तियां",
   "{{count}} invalid lines_one": "{{count}} अमान्य पंक्ति",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन"
 }

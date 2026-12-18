@@ -1,3 +1,4 @@
+import DatabaseConfig from "../../../Server/DatabaseConfig";
 import UserService from "../../../Server/Services/UserService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
@@ -5,7 +6,10 @@ import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import EmailChangeConfirmation from "../../../Server/Utils/EmailChange/EmailChangeConfirmation";
 import EmailAddressChangedNotice from "../../../Server/Utils/EmailChange/EmailAddressChangedNotice";
 import User from "../../../Models/DatabaseModels/User";
-import { DISPOSABLE_EMAIL_SIGN_UP_MESSAGE } from "../../../Types/Accounts/SignInMessages";
+import {
+  BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE,
+  DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+} from "../../../Types/Accounts/SignInMessages";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Email from "../../../Types/Email";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -124,6 +128,9 @@ beforeEach(() => {
   jest.spyOn(EmailAddressChangedNotice, "send").mockResolvedValue(true);
   jest.spyOn(TeamMemberService, "findBy").mockResolvedValue([] as never);
 
+  // No domain is blocked on Settings > Authentication, unless a test says.
+  jest.spyOn(DatabaseConfig, "getBlockedEmailDomains").mockResolvedValue("");
+
   stubs = {
     findBy: findBy,
     assertMayAsk: jest
@@ -234,5 +241,53 @@ describe("on a self-hosted server", () => {
     >;
 
     expect(String(data["newUnverifiedTemporaryEmail"])).toBe(DISPOSABLE_EMAIL);
+  });
+});
+
+/*
+ * NO SERVER KEEPS AN ACCOUNT AT A DOMAIN ITS MASTER ADMIN BLOCKED.
+ *
+ * Settings > Authentication's blocked email domains
+ * (Server/Utils/EmailDomainBlocklist) make no account, so none is moved to
+ * one either: on OneUptime Cloud and a self-hosted server alike.
+ */
+describe("at a domain the master admin blocked", () => {
+  test.each([
+    { billingEnabled: true, server: "OneUptime Cloud" },
+    { billingEnabled: false, server: "self-hosted" },
+  ])(
+    "a person's own new address there is refused, before anything is asked or held ($server)",
+    async ({ billingEnabled }: { billingEnabled: boolean }) => {
+      setTestBillingEnabled(billingEnabled);
+      jest
+        .spyOn(DatabaseConfig, "getBlockedEmailDomains")
+        .mockResolvedValue("junk-inbox.test\nblocked-mail.test");
+
+      const updateBy: UpdateBy<User> = update({
+        email: new Email("river@mail.blocked-mail.test"),
+      });
+
+      const refusal: unknown = await refusalOf(updateBy);
+
+      expect(refusal).toBeInstanceOf(BadDataException);
+      expect((refusal as BadDataException).message).toBe(
+        BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE,
+      );
+      expect(stubs.assertMayAsk).not.toHaveBeenCalled();
+      expect(stubs.sendForPendingChange).not.toHaveBeenCalled();
+    },
+  );
+
+  test("OneUptime's own write is not asked", async () => {
+    jest
+      .spyOn(DatabaseConfig, "getBlockedEmailDomains")
+      .mockResolvedValue("blocked-mail.test");
+
+    const updateBy: UpdateBy<User> = update(
+      { email: new Email("river@blocked-mail.test") },
+      { isRoot: true },
+    );
+
+    expect(await refusalOf(updateBy)).toBeNull();
   });
 });

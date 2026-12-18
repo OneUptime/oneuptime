@@ -169,3 +169,52 @@ jest.mock(
     return client;
   },
 );
+
+/*
+ * THE TRIAL HOLD-BACK LETS EVERY SUITE'S PROJECT THROUGH.
+ *
+ * test-setup.sh turns billing on for the whole suite (BILLING_ENABLED=true),
+ * so each route, service and job that a trial or Free project without a card
+ * is held back from (Server/Utils/Billing/TrialFeatureGate) would first read
+ * the suite's project from Postgres, which no unit suite has, and fail with
+ * "Database not connected" or refuse the call before what the suite tests
+ * ran. So in every suite the gate answers that the project pays, and reads
+ * nothing. A suite that needs another answer spies on mayUse; the gate's own
+ * suites (TrialFeatureGate, DataStoreTrialHeldBack) test the real gate with
+ * jest.unmock. The module is loaded only by a suite that reaches it.
+ */
+jest.mock("../Server/Utils/Billing/TrialFeatureGate", () => {
+  const gate: Record<string, unknown> = jest.requireActual(
+    "../Server/Utils/Billing/TrialFeatureGate",
+  ) as Record<string, unknown>;
+
+  const letThrough: (value: unknown) => unknown = (value: unknown): unknown => {
+    if (value) {
+      (value as { mayUse: unknown }).mayUse = async (): Promise<boolean> => {
+        return true;
+      };
+    }
+
+    return value;
+  };
+
+  /*
+   * The gate and the services it reads import each other, so a suite can
+   * reach the gate while its module is still loading, before it exports its
+   * class: the class is let through the moment the module exports it.
+   */
+  let gateClass: unknown = letThrough(gate["default"]);
+
+  Object.defineProperty(gate, "default", {
+    configurable: true,
+    enumerable: true,
+    get: (): unknown => {
+      return gateClass;
+    },
+    set: (value: unknown): void => {
+      gateClass = letThrough(value);
+    },
+  });
+
+  return gate;
+});

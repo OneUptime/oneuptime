@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} fallidos: {{details}}",
   "{{count}} invalid lines": "{{count}} líneas no válidas",
   "{{count}} invalid lines_one": "{{count}} línea no válida",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "Dominios de correo electrónico bloqueados"
 }

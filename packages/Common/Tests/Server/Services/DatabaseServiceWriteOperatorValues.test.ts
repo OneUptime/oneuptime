@@ -3,7 +3,6 @@ import CreateBy from "../../../Server/Types/Database/CreateBy";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import StartsWith from "../../../Types/BaseDatabase/StartsWith";
-import NotNull from "../../../Types/BaseDatabase/NotNull";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
@@ -30,8 +29,10 @@ import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
  * DatabaseService rejects such a write up front, before any hook or query runs.
  * JSON columns are exempt - they legitimately hold arbitrary objects.
  *
- * The first two tests document the deserialization behaviour, which is
- * unchanged; the last two pin the rejection and that ordinary writes still pass.
+ * The model refuses such a value as it reads a request body
+ * (DatabaseBaseModel._fromJSON), which the first two tests pin; the last two
+ * pin DatabaseService's own refusal of an operator put on a model directly,
+ * and that ordinary writes still pass.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -72,25 +73,39 @@ afterEach(() => {
 });
 
 describe("Query operators supplied as write values", () => {
-  test("request body value {_type:StartsWith} deserializes into a StartsWith on a text column", () => {
-    const body: JSONObject = {
+  const refusalOf: (body: JSONObject) => unknown = (
+    body: JSONObject,
+  ): unknown => {
+    try {
+      BaseModel.fromJSON<Probe>(body, Probe);
+    } catch (err: unknown) {
+      return err;
+    }
+
+    return null;
+  };
+
+  test("request body value {_type:StartsWith} on a text column is refused as the model is read", () => {
+    const refusal: unknown = refusalOf({
       key: { _type: "StartsWith", value: "a" } as unknown as JSONObject,
       name: "a probe",
-    };
+    });
 
-    const probe: Probe = BaseModel.fromJSON<Probe>(body, Probe) as Probe;
-
-    expect(probe.key).toBeInstanceOf(StartsWith);
-    expect((probe.key as unknown as StartsWith<string>).toString()).toBe("a");
+    expect(refusal).toBeInstanceOf(BadDataException);
+    expect((refusal as BadDataException).message).toBe(
+      "Invalid value for key. Query operators cannot be used as field values.",
+    );
   });
 
-  test("request body value {_type:NotNull} deserializes into a NotNull operator", () => {
-    const body: JSONObject = {
+  test("request body value {_type:NotNull} is refused as the model is read", () => {
+    const refusal: unknown = refusalOf({
       key: { _type: "NotNull" } as unknown as JSONObject,
-    };
+    });
 
-    const probe: Probe = BaseModel.fromJSON<Probe>(body, Probe) as Probe;
-    expect(probe.key).toBeInstanceOf(NotNull);
+    expect(refusal).toBeInstanceOf(BadDataException);
+    expect((refusal as BadDataException).message).toBe(
+      "Invalid value for key. Query operators cannot be used as field values.",
+    );
   });
 
   test("DatabaseService.create rejects an operator in write data before any lookup", async () => {

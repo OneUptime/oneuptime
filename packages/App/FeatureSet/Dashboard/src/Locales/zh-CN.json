@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} 项失败： {{details}}",
   "{{count}} invalid lines": "{{count}} 行无效",
   "{{count}} invalid lines_one": "{{count}} 行无效",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "已屏蔽的邮箱域名"
 }

@@ -70207,5 +70207,6 @@
   "{{count}} failed: {{details}}": "{{count}} 件失敗： {{details}}",
   "{{count}} invalid lines": "{{count}} 件の無効な行",
   "{{count}} invalid lines_one": "{{count}} 件の無効な行",
-  "°C": "°C"
+  "°C": "°C",
+  "Blocked Email Domains": "ブロックされたメールドメイン"
 }

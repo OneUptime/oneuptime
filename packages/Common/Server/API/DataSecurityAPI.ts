@@ -147,6 +147,9 @@ import {
 import Response from "../Utils/Response";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import ResourceDataSecurity from "../Utils/DataSecurity/ResourceDataSecurity";
 import DataSecurityButtons, {
@@ -954,6 +957,7 @@ export default class DataSecurityAPI extends BaseAPI<
 
         return {};
       },
+      { connectsToStore: true },
     );
 
     this.post(
@@ -981,6 +985,7 @@ export default class DataSecurityAPI extends BaseAPI<
 
         return {};
       },
+      { connectsToStore: true },
     );
 
     this.post(
@@ -1587,6 +1592,8 @@ export default class DataSecurityAPI extends BaseAPI<
     options: {
       // Starts a task in Code: asks OneUptime AI for a code change.
       startsCodeWork?: boolean | undefined;
+      // Has OneUptime's workers connect to a store: scan it or check it now.
+      connectsToStore?: boolean | undefined;
     } = {},
   ): void {
     this.router.post(
@@ -1620,6 +1627,20 @@ export default class DataSecurityAPI extends BaseAPI<
             errorMessage:
               "You do not have permission to do this in Data Security.",
           });
+
+          /*
+           * An action that has OneUptime's workers connect to a store - scan
+           * it or check it now - is held back from a trial without a card
+           * (Utils/Billing/TrialFeatureGate). Work on what OneUptime already
+           * holds, such as an issue's triage, is not.
+           */
+          if (options.connectsToStore) {
+            await TrialFeatureGate.assertMayUse({
+              projectId: projectId,
+              feature: TrialHeldBackFeature.DataSecurityScans,
+              props: props,
+            });
+          }
 
           const answer: JSONObject = await handler(projectId, req, props);
 

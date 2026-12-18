@@ -30,6 +30,9 @@ import Exception from "../../Types/Exception/Exception";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import logger from "../Utils/Logger";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 
 /*
  * The smallest possible tool: no arguments, one obvious reason to call it.
@@ -150,6 +153,19 @@ export default class LlmProviderAPI extends BaseAPI<
                 "LLM Provider configuration is incomplete. Please set the provider type.",
               ),
             );
+          }
+
+          /*
+           * A provider the project added is called at the host its members
+           * chose: held back from a trial without a card
+           * (Utils/Billing/TrialFeatureGate). OneUptime's own provider is not.
+           */
+          if (!LlmProviderService.isUnownedGlobalProvider(provider)) {
+            await TrialFeatureGate.assertMayUse({
+              projectId: provider.projectId || props.tenantId,
+              feature: TrialHeldBackFeature.LlmProviders,
+              props: props,
+            });
           }
 
           const llmProviderConfig: LLMProviderConfig = {

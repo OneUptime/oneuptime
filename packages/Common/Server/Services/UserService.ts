@@ -69,7 +69,7 @@ import TwoFactorWrongCodes from "../Utils/TwoFactorWrongCodes";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
 import NewPasswordRule from "../Utils/NewPasswordRule";
-import DisposableEmailDomain from "../Utils/DisposableEmailDomain";
+import EmailDomainBlocklist from "../Utils/EmailDomainBlocklist";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
 import FeedPersonName from "../Utils/Feed/FeedPersonName";
 import {
@@ -898,12 +898,13 @@ export class Service extends DatabaseService<Model> {
 
     /*
      * OneUptime Cloud keeps no account at a disposable email service
-     * (Utils/DisposableEmailDomain): an account's address is not changed to
-     * one, as no account signs up with one. OneUptime's own writes (root)
-     * are not asked.
+     * (Utils/DisposableEmailDomain), and no server one at a domain its
+     * master admin blocked (Utils/EmailDomainBlocklist): an account's
+     * address is not changed to one, as no account signs up with one.
+     * OneUptime's own writes (root) are not asked.
      */
     if (updateBy.data.email && !updateBy.props.isRoot) {
-      DisposableEmailDomain.assertAllowedForAccount(
+      await EmailDomainBlocklist.assertAllowedForAccount(
         updateBy.data.email as Email,
       );
     }

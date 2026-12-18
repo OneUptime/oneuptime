@@ -618,53 +618,50 @@ describe("RumSessionPinService.create permission gate", () => {
         });
       };
 
+    /*
+     * The model refuses a query operator as it reads the body
+     * (DatabaseBaseModel._fromJSON), so the service never runs: nothing is
+     * looked up and nothing is written.
+     */
+    const expectRefusedAsRead: (body: JSONObject) => void = (
+      body: JSONObject,
+    ): void => {
+      expect(() => {
+        return pinRequestFromBody(body, ingestKey());
+      }).toThrow(BadDataException);
+      expect(findOneBySpy).not.toHaveBeenCalled();
+      expect(insertSpy).not.toHaveBeenCalled();
+    };
+
     test("a query operator in sessionId is refused before the lookup", async () => {
       /*
        * Deserialized as a StartsWith, this would turn "is this recording
        * pinned" into a search across every pin in the project.
        */
-      await expectRefusedBeforeLookup(
-        pinRequestFromBody(
-          {
-            projectId: VICTIM_PROJECT_ID.toJSON(),
-            rumApplicationId: RUM_APPLICATION_ID.toJSON(),
-            sessionId: { _type: "StartsWith", value: "a" },
-          },
-          ingestKey(),
-        ),
-        BadDataException,
-      );
+      expectRefusedAsRead({
+        projectId: VICTIM_PROJECT_ID.toJSON(),
+        rumApplicationId: RUM_APPLICATION_ID.toJSON(),
+        sessionId: { _type: "StartsWith", value: "a" },
+      });
     });
 
     test("a query operator in rumApplicationId is refused before the lookup", async () => {
-      await expectRefusedBeforeLookup(
-        pinRequestFromBody(
-          {
-            projectId: VICTIM_PROJECT_ID.toJSON(),
-            rumApplicationId: { _type: "NotNull" },
-            sessionId: SESSION_ID,
-          },
-          ingestKey(),
-        ),
-        BadDataException,
-      );
+      expectRefusedAsRead({
+        projectId: VICTIM_PROJECT_ID.toJSON(),
+        rumApplicationId: { _type: "NotNull" },
+        sessionId: SESSION_ID,
+      });
     });
 
     test("a query operator in projectId is refused before the lookup", async () => {
-      await expectRefusedBeforeLookup(
-        pinRequestFromBody(
-          {
-            projectId: {
-              _type: "StartsWith",
-              value: VICTIM_PROJECT_ID.toString(),
-            },
-            rumApplicationId: RUM_APPLICATION_ID.toJSON(),
-            sessionId: SESSION_ID,
-          },
-          ingestKey(),
-        ),
-        BadDataException,
-      );
+      expectRefusedAsRead({
+        projectId: {
+          _type: "StartsWith",
+          value: VICTIM_PROJECT_ID.toString(),
+        },
+        rumApplicationId: RUM_APPLICATION_ID.toJSON(),
+        sessionId: SESSION_ID,
+      });
     });
 
     test("ids sent as plain UUID strings still work", async () => {
