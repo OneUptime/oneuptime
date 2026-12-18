@@ -69,6 +69,15 @@ pub const IDENTITY_STORE_UNAVAILABLE_MESSAGE: &str =
 /// (`DEFAULT_SESSION_IDLE_DAYS`, `PRIVATE_USER_SESSION_IDLE_DAYS`).
 pub const SESSION_IDLE_DAYS: i64 = 30;
 
+/// The longest "Sign readers out after" a status page may set, in hours (Node's
+/// `MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS`): a value outside 1 to this is no limit.
+const MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS: i64 = 24 * 365;
+
+/// Why a reader's session past its page's "Sign readers out after" is ended (Node's
+/// `STATUS_PAGE_SESSION_SIGN_IN_NO_LONGER_ACCEPTED_REASON`).
+pub const SIGN_IN_NO_LONGER_ACCEPTED_REASON: &str =
+    "Its sign-in is no longer accepted by the status page";
+
 /// Where an encrypted column's ciphertext starts (`ENCRYPTED_VALUE_PREFIX`):
 /// `Salted__`, as CryptoJS writes it, in base64.
 const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
@@ -648,6 +657,31 @@ const OIDC_COLUMNS: &str = r#""_id", "name", "description", "isEnabled", "discov
     "issuerURL", "clientId", "clientSecret", "scopes", "emailClaimName""#;
 
 impl PgIdentityStore {
+    /// When a status page reader's session ends by its page's "Sign readers out after" (Node's
+    /// `getPrivateUserSessionEndsAt`): its sign-in plus that many hours, or `None` for another
+    /// kind of page, a page with no limit, or a value outside what can be written.
+    async fn private_session_ends_at(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        signed_in_at: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, AuthError> {
+        let (PrivateResourceKind::StatusPage, Some(page)) = (kind, id_of(resource_id)) else {
+            return Ok(None);
+        };
+        let hours: Option<i64> = sqlx::query_scalar(
+            r#"SELECT "privateUserSessionLengthInHours"::bigint FROM "StatusPage" WHERE "_id" = $1"#,
+        )
+        .bind(page)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .flatten();
+        Ok(hours
+            .filter(|hours| (1..=MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS).contains(hours))
+            .map(|hours| signed_in_at + ChronoDuration::hours(hours)))
+    }
+
     /// The installation's stored SAML signing key, or `None` when no row is stored; a row that
     /// does not read, or whose certificate is not of its key, is refused rather than signed with
     /// (Node's `InstanceSamlSigningKeyService.readStoredKeyPair`).
@@ -3525,6 +3559,13 @@ impl IdentityStore for PgIdentityStore {
         };
         let tables = private_tables(kind);
         let refresh_token = Uuid::new_v4().to_string();
+        // A new session lives its 30 days, or until its page's "Sign readers out after" if
+        // that comes first (Node's `getRefreshTokenExpiryForPage`).
+        let now = Utc::now();
+        let mut expires_at = now + ChronoDuration::days(SESSION_IDLE_DAYS);
+        if let Some(ends_at) = self.private_session_ends_at(kind, resource_id, now).await? {
+            expires_at = expires_at.min(ends_at);
+        }
         let sql = format!(
             r#"INSERT INTO "{sessions}" ("_id", "projectId", "{owner}", "{session_user}",
                "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked",
@@ -3547,7 +3588,7 @@ impl IdentityStore for PgIdentityStore {
             .bind(resource)
             .bind(user)
             .bind(self.hash(&refresh_token))
-            .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
+            .bind(expires_at)
             .bind(SYSTEM_ACTOR)
             .bind(sso_uuid)
             .bind(oidc_uuid)
@@ -3652,6 +3693,21 @@ impl IdentityStore for PgIdentityStore {
             .await?;
             return Ok(None);
         }
+        // A status page's "Sign readers out after" counts from the sign-in: a session past it
+        // ends here rather than renew, and one within it is renewed no further than its end
+        // (Node's `doesSignInStillCount` and `capRefreshTokenExpiry`).
+        let mut expires_at = Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS);
+        let ends_at = self
+            .private_session_ends_at(kind, &existing.resource_id, existing.created_at)
+            .await?;
+        if let Some(ends_at) = ends_at {
+            if ends_at <= Utc::now() {
+                self.end_private_session(kind, &existing.id, SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+                    .await?;
+                return Ok(None);
+            }
+            expires_at = expires_at.min(ends_at);
+        }
 
         let renewed = Uuid::new_v4().to_string();
         let sql = format!(
@@ -3669,7 +3725,7 @@ impl IdentityStore for PgIdentityStore {
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(&renewed))
-            .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
+            .bind(expires_at)
             .bind(session_id)
             .fetch_optional(&self.pool)
             .await

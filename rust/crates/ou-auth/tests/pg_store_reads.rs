@@ -607,3 +607,71 @@ async fn the_installations_saml_signing_key_is_made_once_and_kept() -> TestResul
     );
     Ok(())
 }
+
+/// A status page's "Sign readers out after" (Node's `capRefreshTokenExpiry` and the refresh's
+/// `doesSignInStillCount`): a reader's session is made and renewed no further than its end, and
+/// one past it is ended rather than renewed.
+#[tokio::test]
+async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let kind = PrivateResourceKind::StatusPage;
+    let sp_id = Uuid::new_v4().to_string();
+    store.seed_private_resource(&page(kind, &sp_id)).await?;
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "privateUserSessionLengthInHours" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_id)?)
+    .execute(&pool)
+    .await?;
+    let reader = store
+        .upsert_private_user(PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: sp_id.clone(),
+            project_id: sp_id.clone(),
+            email: "reader@example.com".to_string(),
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let in_an_hour = chrono::Utc::now() + chrono::Duration::minutes(61);
+    let session = store
+        .create_private_session(kind, &sp_id, &reader.id)
+        .await?;
+    assert!(session.expires_at <= in_an_hour, "{}", session.expires_at);
+    let renewed = store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .ok_or("renewed")?;
+    assert!(renewed.expires_at <= in_an_hour, "{}", renewed.expires_at);
+
+    // Signed in two hours ago: past the page's hour, so it ends instead of renewing.
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession" SET "createdAt" = now() - interval '2 hours'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .execute(&pool)
+    .await?;
+    assert!(store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .is_none());
+    let (revoked, reason): (bool, Option<String>) = sqlx::query_as(
+        r#"SELECT "isRevoked", "revokedReason" FROM "StatusPagePrivateUserSession" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert!(revoked);
+    assert_eq!(
+        reason.as_deref(),
+        Some(ou_auth::pg_store::SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+    );
+    Ok(())
+}
