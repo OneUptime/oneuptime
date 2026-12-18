@@ -292,6 +292,34 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
 
 const SOCKET_PATH_REFUSAL: &str = "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.";
 
+/// The query parameters sqlx reads as a certificate or a key, from a file on the machine that
+/// connects. On a probe that machine is the customer's own; on OneUptime's servers it is
+/// OneUptime's, so here each is refused before the driver connects.
+const POSTGRES_FILE_PARAMETERS: &[&str] = &[
+    "sslrootcert",
+    "ssl-root-cert",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+];
+
+const POSTGRES_FILE_REFUSAL: &str = "sslrootcert, sslcert and sslkey name files on the machine that connects, so OneUptime's servers cannot use them. Use sslmode=verify-full to check the server against public certificate authorities, or connect it through a probe.";
+
+const MYSQL_FILE_PARAMETERS: &[&str] = &[
+    "sslca", "ssl-ca", "sslcert", "ssl-cert", "sslkey", "ssl-key",
+];
+
+const MYSQL_FILE_REFUSAL: &str = "ssl-ca, ssl-cert and ssl-key name files on the machine that connects, so OneUptime's servers cannot use them. Use ssl-mode=VERIFY_IDENTITY to check the server against public certificate authorities, or connect it through a probe.";
+
+/// Whether a connection string sets any of these parameters, in any case: the driver reads each
+/// as it connects.
+fn names_any(url: &url::Url, names: &[&str]) -> bool {
+    url.query_pairs()
+        .any(|(key, _)| names.iter().any(|name| key.eq_ignore_ascii_case(name)))
+}
+
 /// The query parameters of a connection string that name where its driver connects: each of them,
 /// repeated or not, since the driver takes the last.
 fn named_hosts(url: &url::Url, names: &[&str]) -> Vec<String> {
@@ -312,6 +340,9 @@ pub fn database_connection_hosts(
         "postgresql" | "redshift" => {
             let hosts = if value.contains("://") {
                 let url = url::Url::parse(value).map_err(|e| e.to_string())?;
+                if names_any(&url, POSTGRES_FILE_PARAMETERS) {
+                    return Err(POSTGRES_FILE_REFUSAL.to_string());
+                }
                 // The driver connects to hostaddr, whatever host says, and to the URL's own host
                 // only when no host is named after it.
                 let mut hosts = named_hosts(&url, &["hostaddr"]);
@@ -350,6 +381,9 @@ pub fn database_connection_hosts(
                 _ => value.to_string(),
             };
             let url = url::Url::parse(&normalized).map_err(|e| e.to_string())?;
+            if names_any(&url, MYSQL_FILE_PARAMETERS) {
+                return Err(MYSQL_FILE_REFUSAL.to_string());
+            }
             // The driver reads a socket's path from the query, as Node's read every parameter.
             if !named_hosts(&url, &["socket", "socketPath"]).is_empty() {
                 return Err(SOCKET_PATH_REFUSAL.to_string());
@@ -612,6 +646,78 @@ mod tests {
                 "y.example.com".to_string(),
                 "x.example.com".to_string()
             ])
+        );
+    }
+
+    #[test]
+    fn certificate_files_a_connection_string_names_are_refused_before_the_driver_connects() {
+        for connection_string in [
+            "postgres://u:p@db.example.com/shop?sslmode=verify-full&sslrootcert=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?ssl-root-cert=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?ssl-ca=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?sslcert=/no/such/client.crt&sslkey=/no/such/client.key",
+            "postgres://u:p@db.example.com/shop?ssl%72ootcert=/no/such/root.crt",
+            "postgres://u:p@db.example.com/shop?SSLKEY=/no/such/client.key",
+            "  postgres://u:p@db.example.com/shop?ssl-key=/no/such/client.key  ",
+        ] {
+            for engine in ["postgresql", "redshift"] {
+                assert_eq!(
+                    database_connection_hosts(engine, connection_string),
+                    Err(POSTGRES_FILE_REFUSAL.to_string()),
+                    "{connection_string}"
+                );
+            }
+        }
+        for connection_string in [
+            "mysql://u:p@db.example.com/app?ssl-ca=/no/such/ca.pem",
+            "mysql://u:p@db.example.com/app?sslca=/no/such/ca.pem",
+            "mariadb://u:p@db.example.com/app?ssl-cert=/no/such/client.pem&ssl-key=/no/such/client.key",
+            "mysql://u:p@db.example.com/app?SSLKEY=/no/such/client.key",
+        ] {
+            assert_eq!(
+                database_connection_hosts("mysql", connection_string),
+                Err(MYSQL_FILE_REFUSAL.to_string()),
+                "{connection_string}"
+            );
+        }
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@db.example.com/shop?sslmode=verify-full"
+            ),
+            Ok(vec!["db.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "mysql",
+                "mysql://u:p@db.example.com/app?ssl-mode=VERIFY_IDENTITY"
+            ),
+            Ok(vec!["db.example.com".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_certificate_file_is_refused_before_any_host_is_looked_up() {
+        let guard = EgressDatabaseHostGuard {
+            block_private_addresses: true,
+        };
+        assert_eq!(
+            database_connection_refusal(
+                &guard,
+                "postgresql",
+                "postgres://u:p@db.example.com/shop?sslrootcert=/no/such/root.crt"
+            )
+            .await,
+            Some(POSTGRES_FILE_REFUSAL.to_string())
+        );
+        assert_eq!(
+            database_connection_refusal(
+                &guard,
+                "mysql",
+                "mysql://u:p@db.example.com/app?ssl-ca=/no/such/ca.pem"
+            )
+            .await,
+            Some(MYSQL_FILE_REFUSAL.to_string())
         );
     }
 

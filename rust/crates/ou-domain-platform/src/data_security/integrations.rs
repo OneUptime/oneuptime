@@ -11,20 +11,21 @@
 //!   ([`super::issue_alerts`]), and declares an incident (off by default), which its own people
 //!   close;
 //! - every new issue is emailed to its store's owners (on by default): the issue and its
-//!   severity, never a sample.
+//!   severity, never a sample. While OneUptime AI works on new issues, the email waits for its
+//!   analysis - at most ten minutes - and carries each analyzed issue's verdict and shortest
+//!   path, each owner reading only what they may read ([`super::ai::owner_notice`]);
+//! - OneUptime AI works on every new and reopened issue, as the project's Data Security AI rules
+//!   say, while its AI switches are on ([`super::ai::engine`]): one queued job per issue.
 //!
 //! Each is best effort: an issue is already open and on its timeline, so an integration that
 //! fails is logged and skipped, never retried into a second case or a second page.
-//!
-//! Node also had OneUptime AI work on each new issue, and held the owners' email for its
-//! analysis. Nothing here works on them yet (`DataSecurity:AiEvaluateIssue` in
-//! `ou_workers::not_ported`), so the email goes at once, without one, and says nothing of AI.
 
 use super::feed::{issue_link, store_link, write_issue_line, IssueLine, BLUE_500, RED_500};
 use super::issue_alerts::issue_fingerprint;
-use super::jobs::{queue_exposure_assessment, HeldOwnerNotice};
+use super::jobs::{
+    queue_ai_evaluation, queue_exposure_assessment, queue_owner_notice, HeldOwnerNotice,
+};
 use super::kinds::data_store_entity_value;
-use super::reconciler::status;
 use super::risk::{Sensitivity, Severity};
 use super::settings::Settings;
 use crate::security_case_ingest::{record_detections, SecurityDetectionSignal};
@@ -32,7 +33,8 @@ use crate::security_event_alerting::{
     open_deduped_records_with_outcomes, resolve_severity_id, AlertableMatch, SecurityRecordKind,
 };
 use crate::security_signals::entities::SecurityEntity;
-use chrono::Utc;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_database_agent::js::utf16_prefix;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -170,9 +172,83 @@ pub async fn on_issues_opened(
             .await;
         }
     }
+    // Nothing opened, nothing to read: the project's switches are left alone.
+    let is_ai_working = !issues.is_empty() && is_automatic_ai_on(&deps.pool, project_id).await;
     if settings.notify_owners {
-        notify_owners(deps, project_id, issues).await;
+        // While OneUptime AI works on new issues, the owners' email waits for its analysis, so
+        // it carries it; with it off, the email goes now, as it always did.
+        if is_ai_working {
+            hold_owner_notices(deps, project_id, issues).await;
+        } else {
+            notify_owners(deps, project_id, issues, false, None).await;
+        }
     }
+    if is_ai_working {
+        queue_ai_work(&deps.pool, project_id, issues).await;
+    }
+}
+
+/// `isAutomaticAiOn`: whether OneUptime AI works on the project's new issues on its own - Enable
+/// AI on, and "Work on new Data Security issues" on. A read that fails is off, and the issues
+/// open and their owners hear of them either way.
+pub async fn is_automatic_ai_on(pool: &PgPool, project_id: Uuid) -> bool {
+    // Enable AI, and "Work on new Data Security issues", of a project that is there.
+    type Switches = Option<(Option<bool>, Option<bool>)>;
+    let switches: Result<Switches, sqlx::Error> = sqlx::query_as(
+        r#"SELECT "enableAi", "enableAutomaticDataSecurityAi" FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await;
+    match switches {
+        Ok(switches) => switches.is_some_and(|(enable_ai, automatic)| {
+            enable_ai != Some(false) && automatic == Some(true)
+        }),
+        Err(error) => {
+            tracing::error!("DataSecurity: could not read whether OneUptime AI works on the new issues of project {project_id}: {error}");
+            false
+        }
+    }
+}
+
+/// `holdOwnerNotices`: each store's owners' email, held while OneUptime AI works on its new
+/// issues - one queued job per store, which waits for the work and then sends. One that cannot
+/// be queued is sent now, without the analysis.
+async fn hold_owner_notices(deps: &ExecutorDeps, project_id: Uuid, issues: &[OpenedOnStore]) {
+    // What the longest wait is counted from, as the notice carries it: to the millisecond.
+    let now = Utc::now();
+    let opened_at = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
+    let mut by_store: BTreeMap<Uuid, Vec<&OpenedOnStore>> = BTreeMap::new();
+    for issue in issues {
+        by_store.entry(issue.data_store_id).or_default().push(issue);
+    }
+    for (data_store_id, store_issues) in by_store {
+        let notice = HeldOwnerNotice {
+            project_id,
+            data_store_id,
+            issue_ids: store_issues.iter().map(|issue| issue.issue_id).collect(),
+            opened_at,
+            attempt: 1,
+        };
+        if !queue_owner_notice(&deps.pool, &notice).await {
+            let store_issues: Vec<OpenedOnStore> = store_issues.into_iter().cloned().collect();
+            notify_owners(deps, project_id, &store_issues, true, None).await;
+        }
+    }
+}
+
+/// `queueAiWork`: OneUptime AI works on every issue that opened, or opened again, as the
+/// project's Data Security AI rules say - each issue its own job.
+async fn queue_ai_work(pool: &PgPool, project_id: Uuid, issues: &[OpenedOnStore]) {
+    for issue in issues {
+        queue_ai_evaluation(pool, project_id, issue.issue_id).await;
+    }
+}
+
+/// `getDataSecurityAiLinkInDashboard`: Data Security → AI in the Dashboard, for a project.
+pub fn ai_link(dashboard: &DashboardUrl, project_id: Uuid) -> String {
+    dashboard.add_route(&format!("/{project_id}/data-security/ai"))
 }
 
 /// `openSecurityCases`: each Critical issue's detection in its store's case, the case linked on
@@ -501,9 +577,26 @@ fn notice_subject(store_name: &str, issue_count: usize) -> String {
     format!("Data Security: {issues} on {store_name}")
 }
 
+/// What OneUptime AI's analysis of an issue adds to one owner's email
+/// (`OwnerNoticeAnalysisLines`): its lines, or none - no analysis, or nothing of it the owner
+/// may read.
+#[async_trait]
+pub trait OwnerNoticeAnalysisLines: Send {
+    /// The lines `owner` reads under `issue`.
+    async fn lines(&mut self, owner: &StoreOwner, issue: &OpenedOnStore) -> Vec<MarkdownText>;
+}
+
 /// `buildOwnerNoticeMarkdown`: the store, how sensitive it is, each new issue's severity and
-/// title, and the way to the store - the store's name as text, never as Markdown.
-fn notice_markdown(issues: &[&OpenedOnStore], link: &str) -> MarkdownText {
+/// title, and the way to the store - the store's name as text, never as Markdown. Under an issue
+/// OneUptime AI analyzed, the lines of its analysis the reader may read (`analysis_lines`, by
+/// the issue's place); and, while OneUptime AI works on the project's new issues, where what it
+/// proposes waits (`ai_link`).
+fn notice_markdown(
+    issues: &[&OpenedOnStore],
+    link: &str,
+    analysis_lines: &[Vec<MarkdownText>],
+    ai_link: Option<&str>,
+) -> MarkdownText {
     let Some(first) = issues.first() else {
         return FeedMarkdown::template(&[""], &[]);
     };
@@ -535,14 +628,21 @@ fn notice_markdown(issues: &[&OpenedOnStore], link: &str) -> MarkdownText {
     };
     let lines: Vec<MarkdownText> = issues
         .iter()
-        .map(|issue| {
-            FeedMarkdown::template(
+        .enumerate()
+        .map(|(index, issue)| {
+            let headline = FeedMarkdown::template(
                 &["**", "**: ", ""],
                 &[
                     MarkdownArg::Text(issue.severity.as_str()),
                     MarkdownArg::Text(&issue.title),
                 ],
-            )
+            );
+            let mut parts = vec![MarkdownArg::Markdown(&headline)];
+            if let Some(under) = analysis_lines.get(index) {
+                parts.extend(under.iter().map(MarkdownArg::Markdown));
+            }
+            // Each line under its issue: a hard break, then the bullet's indent.
+            FeedMarkdown::join(&parts, "  \n  ")
         })
         .collect();
     let lines: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
@@ -554,28 +654,44 @@ fn notice_markdown(issues: &[&OpenedOnStore], link: &str) -> MarkdownText {
         ],
         &[MarkdownArg::Text(link)],
     );
-    FeedMarkdown::join(
-        &[
-            MarkdownArg::Markdown(&opening),
-            MarkdownArg::Markdown(&list),
-            MarkdownArg::Markdown(&closing),
-        ],
-        "\n\n",
-    )
+    let ai = ai_link.map(|ai_link| {
+        FeedMarkdown::template(
+            &[
+                "OneUptime AI looks at new issues as your AI rules allow. Anything it proposes waits for you on [Data Security → AI](",
+                "), and anything it does is on the issue's timeline.",
+            ],
+            &[MarkdownArg::Text(ai_link)],
+        )
+    });
+    let mut parts = vec![
+        MarkdownArg::Markdown(&opening),
+        MarkdownArg::Markdown(&list),
+        MarkdownArg::Markdown(&closing),
+    ];
+    if let Some(ai) = &ai {
+        parts.push(MarkdownArg::Markdown(ai));
+    }
+    FeedMarkdown::join(&parts, "\n\n")
 }
 
-/// `notifyOwners`: emails each store's owners about its new issues, one email per owner, and
-/// says on each issue's timeline how many were. Returns how many emails went.
+/// `notifyOwners`: emails each store's owners about its new issues, one email per owner - the
+/// same for all of them, or, with `analysis_lines` (a notice held for OneUptime AI's analysis),
+/// each owner's own, with the lines of the analysis they may read under each issue - and says on
+/// each issue's timeline how many were. While OneUptime AI works on new issues
+/// (`is_ai_working`), it says where what AI proposes waits. Returns how many emails went.
 pub async fn notify_owners(
     deps: &ExecutorDeps,
     project_id: Uuid,
     issues: &[OpenedOnStore],
+    is_ai_working: bool,
+    mut analysis_lines: Option<&mut (dyn OwnerNoticeAnalysisLines + '_)>,
 ) -> usize {
     let mut by_store: BTreeMap<Uuid, Vec<&OpenedOnStore>> = BTreeMap::new();
     for issue in issues {
         by_store.entry(issue.data_store_id).or_default().push(issue);
     }
     let dashboard = dashboard_of(deps);
+    let ai_link = is_ai_working.then(|| ai_link(&dashboard, project_id));
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
     let mut sent = 0;
     for (store_id, store_issues) in by_store {
@@ -597,11 +713,25 @@ pub async fn notify_owners(
                 .map_or("", |issue| issue.data_store_name.as_str()),
             store_issues.len(),
         );
+        let link = store_link(&dashboard, project_id, store_id);
         // The template places the message as HTML: written from Markdown, never as it is.
-        let message = render_email_markdown(
-            notice_markdown(&store_issues, &store_link(&dashboard, project_id, store_id)).as_str(),
-        );
+        let message_with = |analysis: &[Vec<MarkdownText>]| {
+            render_email_markdown(
+                notice_markdown(&store_issues, &link, analysis, ai_link.as_deref()).as_str(),
+            )
+        };
+        let shared_message = message_with(&[]);
         for owner in &owners {
+            let message = match analysis_lines.as_deref_mut() {
+                Some(lines_of) => {
+                    let mut analysis = Vec::with_capacity(store_issues.len());
+                    for issue in &store_issues {
+                        analysis.push(lines_of.lines(owner, issue).await);
+                    }
+                    message_with(&analysis)
+                }
+                None => shared_message.clone(),
+            };
             let vars = Map::from_iter([
                 ("subject".to_string(), json!(subject)),
                 ("message".to_string(), json!(message)),
@@ -669,79 +799,6 @@ pub async fn notify_owners(
     sent
 }
 
-/// An issue of a held notice, with its store, as its email names them.
-#[derive(Debug)]
-struct NoticeIssue {
-    id: Uuid,
-    check_id: String,
-    title: String,
-    severity: String,
-    store_name: String,
-    store_key: String,
-    sensitivity: Option<String>,
-}
-
-impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for NoticeIssue {
-    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
-        use sqlx::Row as _;
-        Ok(Self {
-            id: row.try_get("_id")?,
-            check_id: row.try_get("checkId")?,
-            title: row.try_get("title")?,
-            severity: row.try_get("severity")?,
-            store_name: row.try_get("storeName")?,
-            store_key: row.try_get("storeKey")?,
-            sensitivity: row.try_get("sensitivity")?,
-        })
-    }
-}
-
-/// `DataSecurityOwnerNotice.send`: a notice held for OneUptime AI's analysis - one a Node server
-/// queued - sent about the issues still open, without one. Returns how many emails went.
-pub async fn send_held_notice(
-    deps: &ExecutorDeps,
-    notice: &HeldOwnerNotice,
-) -> Result<usize, sqlx::Error> {
-    let issues: Vec<NoticeIssue> = sqlx::query_as(
-        r#"SELECT issue."_id", issue."checkId", issue."title", issue."severity",
-                  store."name" AS "storeName", store."storeKey",
-                  COALESCE(NULLIF(store."sensitivityOverride", ''), store."sensitivity") AS "sensitivity"
-           FROM "DataSecurityIssue" issue
-           JOIN "DataStore" store ON store."_id" = issue."dataStoreId" AND store."deletedAt" IS NULL
-           WHERE issue."projectId" = $1 AND issue."dataStoreId" = $2 AND issue."_id" = ANY($3)
-             AND issue."status" = $4 AND issue."isOwnerNotified" = false
-             AND issue."deletedAt" IS NULL
-           ORDER BY issue."riskScore" DESC, issue."_id""#,
-    )
-    .bind(notice.project_id)
-    .bind(notice.data_store_id)
-    .bind(&notice.issue_ids)
-    .bind(status::OPEN)
-    .fetch_all(&deps.pool)
-    .await?;
-    let opened: Vec<OpenedOnStore> = issues
-        .into_iter()
-        .map(|issue| OpenedOnStore {
-            issue_id: issue.id,
-            check_id: issue.check_id,
-            title: issue.title,
-            severity: Severity::parse(&issue.severity).unwrap_or(Severity::Low),
-            data_store_id: notice.data_store_id,
-            data_store_name: issue.store_name,
-            data_store_key: issue.store_key,
-            sensitivity: issue
-                .sensitivity
-                .as_deref()
-                .and_then(Sensitivity::parse)
-                .unwrap_or_default(),
-            cloud_resource_id: None,
-            database_server_id: None,
-            service_id: None,
-        })
-        .collect();
-    Ok(notify_owners(deps, notice.project_id, &opened).await)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,14 +823,16 @@ mod tests {
     fn the_owners_email_names_the_store_as_text_and_each_issue() {
         let first = issue("Anyone on the internet can read it", Severity::Critical);
         let second = issue("Nobody owns this sensitive store", Severity::Medium);
-        let one = notice_markdown(&[&first], "https://x/store");
+        let one = notice_markdown(&[&first], "https://x/store", &[], None);
         assert_eq!(
             one.as_str(),
             "**customers \\*prod\\*** (Restricted data), which you own, has a new Data Security issue:\n\n- **Critical**: Anyone on the internet can read it\n\n[Open the store](https://x/store) to see each issue and how to fix it."
         );
-        assert!(notice_markdown(&[&first, &second], "https://x/store")
-            .as_str()
-            .contains("has 2 new Data Security issues:"));
+        assert!(
+            notice_markdown(&[&first, &second], "https://x/store", &[], None)
+                .as_str()
+                .contains("has 2 new Data Security issues:")
+        );
         assert_eq!(
             notice_subject("orders", 1),
             "Data Security: 1 new issue on orders"
@@ -781,6 +840,23 @@ mod tests {
         assert_eq!(
             notice_subject("orders", 3),
             "Data Security: 3 new issues on orders"
+        );
+    }
+
+    #[test]
+    fn under_each_issue_its_analysis_and_after_them_where_ai_proposals_wait() {
+        let first = issue("Anyone on the internet can read it", Severity::Critical);
+        let second = issue("Nobody owns this sensitive store", Severity::Medium);
+        let analysis = vec![vec![
+            FeedMarkdown::template(&["OneUptime AI: **", "**."], &[MarkdownArg::Text("Real")]),
+            FeedMarkdown::template(
+                &["Shortest path to fixed: ", ""],
+                &[MarkdownArg::Text("Block *public* access.")],
+            ),
+        ]];
+        assert_eq!(
+            notice_markdown(&[&first, &second], "https://x/store", &analysis, Some("https://x/ai")).as_str(),
+            "**customers \\*prod\\*** (Restricted data), which you own, has 2 new Data Security issues:\n\n- **Critical**: Anyone on the internet can read it  \n  OneUptime AI: **Real**.  \n  Shortest path to fixed: Block \\*public\\* access.\n- **Medium**: Nobody owns this sensitive store\n\n[Open the store](https://x/store) to see each issue and how to fix it.\n\nOneUptime AI looks at new issues as your AI rules allow. Anything it proposes waits for you on [Data Security → AI](https://x/ai), and anything it does is on the issue's timeline."
         );
     }
 

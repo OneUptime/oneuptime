@@ -1,0 +1,114 @@
+//! The one way a Data Security feature asks OneUptime AI (Node's
+//! `Server/Utils/AI/DataSecurity/DataSecurityAiCall.ts` at `9d77202ce4e`).
+//!
+//! Every model call of Data Security is made here, and only from a prompt [`super::input`] made
+//! ([`Prompt`]), so what every call keeps and where it runs is decided once:
+//!
+//! - nothing of what it sent or got is kept in the AI Logs, which every Project Member and Viewer
+//!   reads while Data Security's records are the Security roles' - nor a provider's error, which
+//!   can quote the prompt - nor on its span in OneUptime's own telemetry. Its AI Logs row says
+//!   which feature called which model, its tokens and its cost;
+//! - its feature label is the feature's ([`Feature::label`]): a call cannot be filed under
+//!   another feature;
+//! - it runs on the provider the AI rule for the work picked, when the project may use it, else
+//!   the project's own, else the server's global one;
+//! - the project's AI switch, credits and daily limits stop it as they stop every AI call.
+
+use super::input::{is_valid_uuid, Prompt};
+use ou_ai::governance::AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE;
+use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_db_pg::DbError;
+use uuid::Uuid;
+
+/// A Data Security feature that calls a model itself (`DataSecurityAiFeature`, the ones this
+/// server runs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// OneUptime AI's analysis of an issue that opened (`AnalyzeIssue`).
+    AnalyzeIssue,
+}
+
+impl Feature {
+    /// The AI Logs label its calls are filed under (`DATA_SECURITY_AI_CALL_LABELS`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AnalyzeIssue => AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+        }
+    }
+
+    /// Whether its call is short and bounded and runs on the provider's fast model
+    /// (`DATA_SECURITY_FAST_MODEL_FEATURES`).
+    pub const fn uses_fast_model(self) -> bool {
+        match self {
+            Self::AnalyzeIssue => false,
+        }
+    }
+}
+
+/// One call (`DataSecurityAiCallRequest`).
+#[derive(Debug, Clone)]
+pub struct CallRequest<'a> {
+    /// The project.
+    pub project_id: Uuid,
+    /// The person who asked, when a person did.
+    pub user_id: Option<Uuid>,
+    /// The feature that asks.
+    pub feature: Feature,
+    /// What it asks.
+    pub prompt: &'a Prompt,
+    /// The most the answer may be.
+    pub max_tokens: u32,
+    /// How it is sampled.
+    pub temperature: Option<f64>,
+    /// The call's own messages and bounds win over a provider's additional parameters: for work
+    /// no person started.
+    pub protect_request_parameters: bool,
+    /// The LLM provider the AI rule for this work picked, as the rule holds it: an empty or
+    /// unusable pick uses the project's provider.
+    pub rule_picked_provider_id: &'a str,
+}
+
+/// The provider a rule picked, when it names one (`readLlmProviderId`).
+pub fn picked_provider(picked: &str) -> Option<Uuid> {
+    let picked = picked.trim();
+    if !is_valid_uuid(picked) {
+        return None;
+    }
+    Uuid::parse_str(picked).ok()
+}
+
+/// `DataSecurityAiCall.ask`.
+pub async fn ask(llm: &dyn ProjectLlm, call: CallRequest<'_>) -> Result<AiLogResponse, DbError> {
+    let mut request = AiLogRequest::new(
+        call.project_id,
+        call.feature.label(),
+        call.prompt.messages(),
+    );
+    request.user_id = call.user_id;
+    request.llm_provider_id = picked_provider(call.rule_picked_provider_id);
+    request.store_content_previews = false;
+    request.store_error_details = false;
+    request.record_content_in_telemetry = Some(false);
+    request.use_fast_model = call.feature.uses_fast_model();
+    request.max_tokens = Some(call.max_tokens);
+    request.temperature = call.temperature;
+    request.protect_request_parameters = call.protect_request_parameters;
+    llm.execute_with_logging(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_picks_a_provider_only_by_its_id() {
+        let id = Uuid::new_v4();
+        assert_eq!(picked_provider(&format!(" {id} ")), Some(id));
+        assert_eq!(picked_provider(""), None);
+        assert_eq!(picked_provider("the fast one"), None);
+        assert_eq!(
+            Feature::AnalyzeIssue.label(),
+            "AI Data Security Issue Analysis"
+        );
+    }
+}

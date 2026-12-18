@@ -622,6 +622,21 @@ pub enum OtlpMetricData {
 }
 
 impl OtlpMetricData {
+    /// The points that each hold one number; none for a distribution.
+    pub fn number_points(&self) -> &[NumberDataPoint] {
+        match self {
+            Self::Gauge(points)
+            | Self::Sum {
+                data_points: points,
+                ..
+            } => points,
+            Self::Empty
+            | Self::Histogram { .. }
+            | Self::ExponentialHistogram { .. }
+            | Self::Summary(_) => &[],
+        }
+    }
+
     /// When each of its points was taken, in nanoseconds since the epoch; 0 for one that does
     /// not say.
     pub fn times_unix_nano(&self) -> Vec<u64> {
