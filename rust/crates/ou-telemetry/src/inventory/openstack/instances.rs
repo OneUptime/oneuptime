@@ -147,7 +147,7 @@ fn clean_names(value: Option<&Value>) -> Option<Vec<String>> {
 }
 
 /// `OpenStackInstanceMetricSource`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Source {
     Libvirt,
     Ceilometer,
