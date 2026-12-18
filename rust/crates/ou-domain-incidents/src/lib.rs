@@ -3,6 +3,7 @@
 //! Skip/Cover Overrides, Escalation Chain Execution, Mobile App On-Call Contract).
 
 pub mod ai_activity;
+pub mod ai_outcomes_data_security;
 pub mod call_keypad;
 pub mod call_transcripts;
 pub mod custom_channel_actions;

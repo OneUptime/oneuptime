@@ -157,7 +157,7 @@ async fn read_severities(
         r#"SELECT "_id"::text AS "id", "name", "isArchived"
            FROM "{table}"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
            LIMIT $2"#
     )))
     .bind(project)
