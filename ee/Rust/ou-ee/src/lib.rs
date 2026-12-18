@@ -66,6 +66,7 @@ mod stripe_calls;
 pub mod team_compliance;
 pub mod vercel_marketplace_api;
 pub mod vercel_marketplace_billing;
+pub mod vercel_marketplace_monitors;
 pub mod vercel_marketplace_provider;
 pub mod workers;
 
