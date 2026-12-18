@@ -31,7 +31,8 @@ pub struct OtlpAttribute {
 }
 
 impl OtlpAttribute {
-    fn to_json(&self) -> Value {
+    /// As OTLP/JSON writes it: `{"key": ..., "value": ...}`.
+    pub fn to_json(&self) -> Value {
         json!({ "key": self.key, "value": self.value })
     }
 }

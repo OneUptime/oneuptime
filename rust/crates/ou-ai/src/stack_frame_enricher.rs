@@ -19,6 +19,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use futures::stream::StreamExt;
+
 use ou_telemetry::source_maps::{
     can_resolve, clean_source_path, normalize_path, resolve_frames_for_service, MinifiedStackFrame,
     ResolveStackTraceResult, ResolvedStackFrame, SourceCodeSnippet,
@@ -165,6 +167,52 @@ pub async fn enrich(
             unresolved(true)
         }
     }
+}
+
+/// How many of a batch's traces are resolved at once (`DEFAULT_BATCH_CONCURRENCY`).
+pub const BATCH_CONCURRENCY: usize = 4;
+/// How long a whole batch may take (`DEFAULT_BATCH_TIMEOUT_MS`).
+pub const BATCH_TIMEOUT: Duration = Duration::from_millis(5_000);
+
+/// Each of `inputs` resolved as [`enrich`] resolves it (`enrichBatch`), [`BATCH_CONCURRENCY`]
+/// at a time and all of them within [`BATCH_TIMEOUT`]: one the time runs out on is told as it
+/// was reported. In `inputs`' order.
+pub async fn enrich_batch(
+    pool: Option<&PgPool>,
+    inputs: &[EnrichInput<'_>],
+    max_bytes: usize,
+) -> Vec<EnrichedStackTrace> {
+    let deadline = tokio::time::Instant::now() + BATCH_TIMEOUT;
+    let resolves: Vec<_> = inputs
+        .iter()
+        .map(|input| enrich_by(pool, *input, max_bytes, deadline))
+        .collect();
+    futures::stream::iter(resolves)
+        .buffered(BATCH_CONCURRENCY)
+        .collect()
+        .await
+}
+
+/// `input` resolved as [`enrich`] resolves it, by `deadline`: past it, as it was reported.
+async fn enrich_by(
+    pool: Option<&PgPool>,
+    input: EnrichInput<'_>,
+    max_bytes: usize,
+    deadline: tokio::time::Instant,
+) -> EnrichedStackTrace {
+    tokio::time::timeout_at(deadline, enrich(pool, input, max_bytes))
+        .await
+        .unwrap_or_else(|_| reported(input.stack_trace, true))
+}
+
+/// `stack_trace` told as it was reported, resolved through no map.
+fn reported(stack_trace: &str, timed_out: bool) -> EnrichedStackTrace {
+    let raw_stack_trace = utf16_prefix(stack_trace, MAX_STACK_TRACE_INPUT_LENGTH);
+    EnrichedStackTrace::unresolved(
+        raw_stack_trace,
+        &parse_stack_trace_frames(raw_stack_trace),
+        timed_out,
+    )
 }
 
 /// The first release whose maps resolve a frame, or the one whose maps came closest
@@ -546,6 +594,54 @@ mod tests {
     use super::*;
 
     const BUNDLE: &str = "https://app.example.com/assets/main.abc123.js";
+
+    #[tokio::test]
+    async fn a_batch_is_told_in_its_order_as_reported_when_nothing_resolves_it() {
+        let project_id = Uuid::new_v4();
+        let traces = [
+            "TypeError: a\n    at e (https://app.example.com/assets/main.abc123.js:1:48219)",
+            "Error: b\n    at run (/app/src/b.ts:2:3)",
+            "",
+        ];
+        let inputs: Vec<EnrichInput<'_>> = traces
+            .iter()
+            .map(|stack_trace| EnrichInput {
+                project_id,
+                service_id: None,
+                service_version: Some("1.0.0"),
+                fallback_service_version: None,
+                stack_trace,
+                include_snippets: false,
+            })
+            .collect();
+        let told = enrich_batch(None, &inputs, 1024).await;
+        assert_eq!(told.len(), traces.len());
+        for (told, trace) in told.iter().zip(traces) {
+            assert!(!told.is_resolved());
+            assert!(!told.timed_out);
+            assert_eq!(
+                told.enriched_stack_trace,
+                enrich(
+                    None,
+                    EnrichInput {
+                        project_id,
+                        service_id: None,
+                        service_version: None,
+                        fallback_service_version: None,
+                        stack_trace: trace,
+                        include_snippets: false,
+                    },
+                    1024
+                )
+                .await
+                .enriched_stack_trace
+            );
+        }
+        assert!(enrich_batch(None, &[], 1024).await.is_empty());
+        let timed_out = reported(traces[1], true);
+        assert!(timed_out.timed_out && !timed_out.is_resolved());
+        assert_eq!(timed_out.frames.len(), 1);
+    }
 
     fn minified(
         file_name: &str,

@@ -301,7 +301,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, and Google Vertex AI accounts' usage and cost into telemetry; an Amazon Bedrock, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
+        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -426,7 +426,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), NeuVector's open no case and add no risk, a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
@@ -456,7 +456,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, declare an incident (not yet linked to the hosts, clusters and services the case names), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), data store owners, status page announcements, runbooks, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, status page announcements, runbooks, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",

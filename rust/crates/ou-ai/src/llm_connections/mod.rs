@@ -3,7 +3,8 @@
 //!
 //! Ported so far: OpenAI and Anthropic organizations, read with an admin key, the Azure
 //! OpenAI and Microsoft Foundry resources of an Azure subscription, read as an app
-//! registration, and a Google Cloud project's Vertex AI models, read as a service account. "Test connection" (`POST /llm-observability-connection/test`) reads the last
+//! registration, a Google Cloud project's Vertex AI models, read as a service account, and
+//! Amazon Bedrock in an AWS account's Regions, read with an access key. "Test connection" (`POST /llm-observability-connection/test`) reads the last
 //! [`test_results::LLM_CONNECTION_TEST_DAYS`] days through the guarded connector transport and
 //! stores nothing; a read ([`read`]) keeps the usage as daily metrics. The other providers'
 //! connectors are not ported yet (#14466).
@@ -12,11 +13,12 @@
 //! - [`http`]: one request to a provider's API (`LlmProviderHttp`).
 //! - [`usage`]: what a read brings in, the bill shared among the usage (`LlmCostAllocation`).
 //! - [`test_results`]: what a test answers (`LlmConnectorTestResults`).
-//! - [`openai`], [`anthropic`], [`azure`], [`vertex`]: the connectors' clients and readers;
-//!   [`entra`] the Microsoft sign-in.
+//! - [`openai`], [`anthropic`], [`azure`], [`vertex`], [`bedrock`]: the connectors' clients and
+//!   readers; [`entra`] the Microsoft sign-in.
 
 pub mod anthropic;
 pub mod azure;
+pub mod bedrock;
 pub mod entra;
 pub mod error;
 pub mod http;
@@ -65,6 +67,8 @@ pub enum TestedProvider {
     AzureOpenAi,
     /// The Vertex AI models of a Google Cloud project (`LlmConnectionProvider.GoogleVertexAI`).
     GoogleVertexAi,
+    /// Amazon Bedrock in an AWS account's Regions (`LlmConnectionProvider.AwsBedrock`).
+    AwsBedrock,
 }
 
 /// The admin key OpenAI and Anthropic read with (`secretFields` of `LlmConnectionCatalog`).
@@ -130,6 +134,30 @@ const VERTEX_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
     required: true,
 }];
 
+/// The access key and the Regions an Amazon Bedrock connection reads.
+const BEDROCK_CONFIG_FIELDS: [ConnectorField; 2] = [
+    ConnectorField {
+        key: "accessKeyId",
+        title: "Access key ID",
+        kind: FieldKind::Text,
+        required: true,
+    },
+    ConnectorField {
+        key: "regions",
+        title: "Regions",
+        kind: FieldKind::Text,
+        required: true,
+    },
+];
+
+/// The access key's secret.
+const BEDROCK_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
+    key: "secretAccessKey",
+    title: "Secret access key",
+    kind: FieldKind::Password,
+    required: true,
+}];
+
 impl TestedProvider {
     /// The provider `value` names, among those this server tests.
     pub fn of(value: &str) -> Option<Self> {
@@ -138,6 +166,7 @@ impl TestedProvider {
             "anthropic" => Some(Self::Anthropic),
             "azure-openai" => Some(Self::AzureOpenAi),
             "google-vertex-ai" => Some(Self::GoogleVertexAi),
+            "aws-bedrock" => Some(Self::AwsBedrock),
             _ => None,
         }
     }
@@ -149,6 +178,7 @@ impl TestedProvider {
             Self::Anthropic => "anthropic",
             Self::AzureOpenAi => "azure-openai",
             Self::GoogleVertexAi => "google-vertex-ai",
+            Self::AwsBedrock => "aws-bedrock",
         }
     }
 
@@ -159,6 +189,7 @@ impl TestedProvider {
             Self::Anthropic => "Anthropic",
             Self::AzureOpenAi => "Azure OpenAI and Microsoft Foundry",
             Self::GoogleVertexAi => "Google Vertex AI",
+            Self::AwsBedrock => "Amazon Bedrock",
         }
     }
 
@@ -168,6 +199,7 @@ impl TestedProvider {
             Self::OpenAi | Self::Anthropic => &[],
             Self::AzureOpenAi => &AZURE_CONFIG_FIELDS,
             Self::GoogleVertexAi => &VERTEX_CONFIG_FIELDS,
+            Self::AwsBedrock => &BEDROCK_CONFIG_FIELDS,
         }
     }
 
@@ -177,12 +209,16 @@ impl TestedProvider {
             Self::OpenAi | Self::Anthropic => &ADMIN_KEY_FIELDS,
             Self::AzureOpenAi => &AZURE_SECRET_FIELDS,
             Self::GoogleVertexAi => &VERTEX_SECRET_FIELDS,
+            Self::AwsBedrock => &BEDROCK_SECRET_FIELDS,
         }
     }
 
     /// Whether OneUptime prices its tokens, the provider naming no cost (`costIsEstimated`).
     pub const fn cost_is_estimated(self) -> bool {
-        matches!(self, Self::AzureOpenAi | Self::GoogleVertexAi)
+        matches!(
+            self,
+            Self::AzureOpenAi | Self::GoogleVertexAi | Self::AwsBedrock
+        )
     }
 }
 
@@ -288,6 +324,7 @@ pub(crate) fn validate_connector_settings(settings: &Settings) -> Result<(), Str
         TestedProvider::Anthropic => anthropic::validate_admin_key(&settings.admin_key()),
         TestedProvider::AzureOpenAi => azure::validate(settings),
         TestedProvider::GoogleVertexAi => vertex::validate(settings),
+        TestedProvider::AwsBedrock => bedrock::validate(settings),
     }
 }
 
@@ -400,6 +437,15 @@ pub async fn test_connection(
                 end_day: end,
             };
             vertex::fetch_usage(&mut client, window, now)
+                .await
+                .map(|fetched| (fetched.records, None))
+        }
+        TestedProvider::AwsBedrock => {
+            let window = usage::UsageWindow {
+                start_day: start,
+                end_day: end,
+            };
+            bedrock::fetch_usage(transport, settings, window, timeout, now)
                 .await
                 .map(|fetched| (fetched.records, None))
         }

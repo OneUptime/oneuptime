@@ -1,6 +1,6 @@
 //! A Git server on this machine that answers as GitLab's v4 API, Forgejo's and Gitea's v1
-//! API, and Git's smart HTTP do - to the tokens the tests name, refusing any other - and
-//! keeps what it was asked.
+//! API, an Azure DevOps Server's Git REST API, and Git's smart HTTP do - to the tokens the
+//! tests name, refusing any other - and keeps what it was asked.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -291,6 +291,14 @@ async fn answer(
             ("GET", "/projects/101/merge_requests/8") => {
                 json_answer(StatusCode::OK, json!({"iid": 8, "state": "opened"}))
             }
+            ("GET", "/projects/101/repository/files/src%2Fa.ts")
+                if query.contains("ref=develop&") =>
+            {
+                json_answer(
+                    StatusCode::OK,
+                    json!({"file_path": "src/a.ts", "encoding": "base64", "content": STANDARD.encode("export const a = 1;\n")}),
+                )
+            }
             ("GET", "/projects/101/merge_requests") => json_answer(
                 StatusCode::OK,
                 Value::Array(
@@ -367,6 +375,14 @@ async fn answer(
                 StatusCode::OK,
                 json!({"number": 12, "state": "open", "merged": false}),
             ),
+            ("GET", "/repos/ada/app/contents/jobs/run.go")
+                if query.contains("ref=release%2F1&") =>
+            {
+                json_answer(
+                    StatusCode::OK,
+                    json!({"type": "file", "path": "jobs/run.go", "encoding": "base64", "content": STANDARD.encode("package jobs\n")}),
+                )
+            }
             ("GET", "/repos/ada/app/pulls") => json_answer(
                 StatusCode::OK,
                 Value::Array(
@@ -381,6 +397,30 @@ async fn answer(
                 json!({"message": "The target couldn't be found."}),
             ),
         };
+    }
+
+    // An Azure DevOps Server's repository `checkout` in its project `Shop`: one file in it.
+    if path == "/tfs/DefaultCollection/Shop/_apis/git/repositories/checkout/items" {
+        let expected = format!(
+            "Basic {}",
+            STANDARD.encode(format!("ada:{}", git_password()))
+        );
+        if header(&headers, "authorization") != expected {
+            return json_answer(StatusCode::UNAUTHORIZED, json!({"message": "Unauthorized"}));
+        }
+        if query.contains("path=%2Fsrc%2FProgram.cs&")
+            && query.contains("versionDescriptor.version=develop&")
+            && query.contains("includeContent=true&")
+        {
+            return json_answer(
+                StatusCode::OK,
+                json!({"gitObjectType": "blob", "path": "/src/Program.cs", "content": "class Program {}\n"}),
+            );
+        }
+        return json_answer(
+            StatusCode::NOT_FOUND,
+            json!({"message": "TF401174: The item could not be found in the repository 'checkout'."}),
+        );
     }
 
     if path == "/team/app.git/info/refs" {

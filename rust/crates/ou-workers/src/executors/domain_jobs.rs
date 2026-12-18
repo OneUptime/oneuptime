@@ -661,41 +661,6 @@ pub async fn run_data_security_job(
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
 
     match job_name {
-        "DataSecurity:ScanDueStores" => {
-            let stores: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                r#"UPDATE "DataStore"
-                   SET "nextContentScanAt" = $2,
-                       "contentScanStatus" = 'Queued',
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "DataStore"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND COALESCE("isContentScanEnabled", FALSE) = TRUE
-                         AND ("nextContentScanAt" IS NULL OR "nextContentScanAt" <= $1)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )
-                   RETURNING "_id", "projectId""#,
-            )
-            .bind(now)
-            .bind(now + ChronoDuration::hours(24))
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            for (store_id, project_id) in &stores {
-                let _ = enqueue_named_one_off(
-                    &deps.pool,
-                    "Worker",
-                    "DataSecurity:ScanStore",
-                    json!({ "dataStoreId": store_id, "projectId": project_id }),
-                    &format!("datasec:scan-store:{store_id}:{bucket}"),
-                )
-                .await;
-            }
-            Ok(u64::try_from(stores.len()).unwrap_or(0))
-        }
         "DataSecurity:ScanTelemetry"
         | "DataSecurity:ProposeStoreOwners"
         | "DataSecurity:DraftRecordsOfProcessing" => {
@@ -775,28 +740,6 @@ pub async fn run_data_security_job(
             )
             .bind(now)
             .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        "DataSecurity:ScanStore" => {
-            let Some(store_id) = data
-                .get("dataStoreId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
-                return Ok(0);
-            };
-            let res = sqlx::query(
-                r#"UPDATE "DataStore"
-                   SET "contentScannedAt" = $2,
-                       "contentScanStatus" = 'Completed',
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(store_id)
-            .bind(now)
             .execute(&deps.pool)
             .await
             .map_err(failed)?;
