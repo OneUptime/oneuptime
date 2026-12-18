@@ -50,6 +50,55 @@ pub fn convert_to_plain_text(markdown: &str) -> String {
     out.trim().to_string()
 }
 
+/// The first `count` paragraphs of `markdown` as plain text, each on one line: its headings, its
+/// list items and what it quotes are paragraphs too. Code blocks, tables and blocks of HTML are
+/// passed over.
+pub fn first_paragraphs(markdown: &str, count: usize) -> Vec<String> {
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut passed_over = 0usize;
+    let mut end_line = |line: &mut String| {
+        let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.clear();
+        if !words.is_empty() {
+            paragraphs.push(words);
+        }
+        paragraphs.len() >= count
+    };
+    for event in Parser::new_ext(markdown, options) {
+        let ends_line = match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
+                passed_over += 1;
+                true
+            }
+            Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) => {
+                passed_over = passed_over.saturating_sub(1);
+                false
+            }
+            _ if passed_over > 0 => false,
+            Event::Text(words) | Event::Code(words) => {
+                line.push_str(&words);
+                false
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                line.push(' ');
+                false
+            }
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::List(_))
+            | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => true,
+            _ => false,
+        };
+        if ends_line && end_line(&mut line) {
+            break;
+        }
+    }
+    end_line(&mut line);
+    paragraphs.truncate(count);
+    paragraphs
+}
+
 /// A block of HTML's text: each `<...>` tag left out, what lies between kept.
 fn without_tags(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
@@ -100,6 +149,21 @@ mod tests {
         );
         assert_eq!(convert_to_plain_text("- one\n- two"), "one\ntwo");
         assert_eq!(convert_to_plain_text("![chart](x.png) up"), "chart up");
+    }
+
+    #[test]
+    fn the_first_paragraphs_are_read_whatever_holds_them() {
+        assert_eq!(
+            first_paragraphs("#### 🚨 Created:\n\n**Checkout**\nis down\n\nmore", 2),
+            ["🚨 Created:", "Checkout is down"]
+        );
+        assert_eq!(first_paragraphs("- one\n- two\n- three", 2), ["one", "two"]);
+        assert_eq!(first_paragraphs("> quoted `code`", 2), ["quoted code"]);
+        assert_eq!(
+            first_paragraphs("```\npanic\n```\n\n| a |\n| - |\n| b |\n\nafter", 1),
+            ["after"]
+        );
+        assert!(first_paragraphs(" \n", 2).is_empty());
     }
 
     #[test]
