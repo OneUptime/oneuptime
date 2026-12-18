@@ -51,7 +51,7 @@ impl Platform {
         )?;
         // What a route makes as its caller - a data product's monitor and SLO - starts as the
         // server's own hooks start it: a new monitor in the project's operational status.
-        hooks.register("Monitor", Arc::new(resource_defaults::MonitorHooks))?;
+        hooks.register("Monitor", Arc::new(resource_defaults::MonitorHooks::default()))?;
         hooks.register(
             "ServiceLevelObjective",
             Arc::new(resource_defaults::ServiceLevelObjectiveHooks),
