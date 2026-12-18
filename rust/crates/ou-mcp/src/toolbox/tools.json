@@ -91,6 +91,45 @@
     }
   },
   {
+    "name": "query_feature_flag_impact",
+    "title": "Query Feature Flag Impact",
+    "description": "Compare error rate, p99 latency, and exception rate across OTel feature_flag.* variants to detect flag-induced regressions.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "flagKey": {
+          "type": "string",
+          "description": "Feature flag key."
+        },
+        "onlyRegressions": {
+          "type": "boolean",
+          "description": "Only regressed flags."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "log_histogram",
     "title": "Log Volume Histogram",
     "description": "Get time-bucketed log counts split by severity to spot error spikes and onset timestamps.",
@@ -798,6 +837,28 @@
           "description": "Max items per source."
         }
       },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_change_details",
+    "title": "Get Change Details",
+    "description": "Inspect one change event by changeId (from recent_changes), including shipped commits, PRs, and touched files.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "changeId": {
+          "type": "string",
+          "description": "The change's id (changeId in recent_changes)."
+        }
+      },
+      "required": [
+        "changeId"
+      ],
       "additionalProperties": false
     }
   },

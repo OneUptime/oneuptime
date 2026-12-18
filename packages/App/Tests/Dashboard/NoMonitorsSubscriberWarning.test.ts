@@ -518,22 +518,24 @@ describe("picking status pages without a monitor is still caught, under the pick
   });
 
   test("the Rust server reads statusPageIds for status-page audience scoping", () => {
-    const rustStatusPages: string = fs.readFileSync(
+    // The route useSubscriberAudience posts the picked pages to.
+    const incidentsApi: string = fs.readFileSync(
       path.join(
         PACKAGES,
         "..",
         "rust",
         "crates",
-        "ou-domain-platform",
+        "ou-domain-incidents",
         "src",
-        "status_pages_forms.rs",
+        "incidents_api.rs",
       ),
       "utf8",
     );
 
-    expect(rustStatusPages).toContain(
-      'extract_string_array(&body, "statusPageIds")',
+    expect(incidentsApi).toContain('"/incident/subscriber-audience",');
+    expect(incidentsApi).toContain('body_map.get("statusPageIds"),');
+    expect(incidentsApi).toContain(
+      "target_status_page_ids.extend(status_page_ids);",
     );
-    expect(rustStatusPages).toContain("status_page_ids");
   });
 });

@@ -149,6 +149,57 @@ pub async fn service_account_email(run: &CloudCommandRun) -> Result<String, Clou
     Ok(email)
 }
 
+/// A token of the write service account for one change, asked for with the agent's own token
+/// (`generateGcpWriteToken`): never kept, lasting the 15 minutes a change needs.
+pub async fn generate_gcp_write_token(
+    run: &CloudCommandRun,
+    own_token: &str,
+    service_account: &str,
+) -> Result<String, CloudError> {
+    let response = run
+        .send(CloudSend {
+            method: CloudHttpMethod::Post,
+            url: format!(
+                "{IAM_CREDENTIALS_API}/projects/-/serviceAccounts/{service_account}:generateAccessToken"
+            ),
+            headers: vec![
+                ("Authorization".to_string(), format!("Bearer {own_token}")),
+                ("Accept".to_string(), "application/json".to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("User-Agent".to_string(), run.runtime.user_agent.clone()),
+            ],
+            body: Some(format!(
+                "{{\"scope\":[\"{GCP_CLOUD_PLATFORM_SCOPE}\"],\"lifetime\":\"{GCP_WRITE_TOKEN_LIFETIME_SECONDS}s\"}}"
+            )),
+        })
+        .await
+        .map_err(|error| CloudError::Failed(format!("IAM did not answer ({})", error.message)))?;
+    match response.status {
+        403 => Err(CloudError::Failed(format!(
+            "Google Cloud refused to let the agent's own service account act as {service_account} (HTTP 403: {}): the setup command grants it Service Account Token Creator (roles/iam.serviceAccountTokenCreator) on that account alone. Run the setup command again.",
+            describe_google_error(&response)
+        ))),
+        404 => Err(CloudError::Failed(format!(
+            "the write service account {service_account} does not exist (HTTP 404). Run the setup command again, which makes it."
+        ))),
+        200 => {
+            let object = parse_json_object(&response);
+            read_string(object.as_ref(), "accessToken")
+                .filter(|token| is_header_safe(token))
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    CloudError::Failed(format!(
+                        "IAM answered without a token of {service_account}"
+                    ))
+                })
+        }
+        status => Err(CloudError::Failed(format!(
+            "IAM answered HTTP {status}: {}",
+            describe_google_error(&response)
+        ))),
+    }
+}
+
 /// Whether the agent's own account may ask for a token of the write account, asked of IAM
 /// without asking for one (`canActAsGcpServiceAccount`; testIamPermissions needs no permission
 /// of its own). Never fails: the answer says why not.

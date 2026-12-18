@@ -41,11 +41,11 @@ impl ChangeFacts<'_> {
         })
     }
 
-    fn version(&self) -> Option<String> {
+    pub(super) fn version(&self) -> Option<String> {
         self.first(&["service.version", "version", "release", "app.version"])
     }
 
-    fn previous_version(&self) -> Option<String> {
+    pub(super) fn previous_version(&self) -> Option<String> {
         self.first(&[
             "oneuptime.change.previous_version",
             "previous_version",
@@ -53,7 +53,7 @@ impl ChangeFacts<'_> {
         ])
     }
 
-    fn environment(&self) -> Option<String> {
+    pub(super) fn environment(&self) -> Option<String> {
         self.first(&[
             "deployment.environment.name",
             "deployment.environment",
@@ -62,7 +62,7 @@ impl ChangeFacts<'_> {
         ])
     }
 
-    fn commit(&self) -> Option<String> {
+    pub(super) fn commit(&self) -> Option<String> {
         self.first(&[
             "vcs.ref.head.revision",
             "vcs.repository.ref.revision",
@@ -76,11 +76,28 @@ impl ChangeFacts<'_> {
         ])
     }
 
-    fn branch(&self) -> Option<String> {
+    pub(super) fn branch(&self) -> Option<String> {
         self.first(&["vcs.ref.head.name", "vcs.repository.ref.name", "branch"])
     }
 
-    fn pull_request(&self) -> Option<String> {
+    /// The repository's address (`CHANGE_EVENT_FIELD_KEYS.repositoryUrl`).
+    pub(super) fn repository_url(&self) -> Option<String> {
+        self.first(&[
+            "vcs.repository.url.full",
+            "repository.url",
+            "repository_url",
+            "repositoryUrl",
+            "repository",
+            "repo",
+        ])
+    }
+
+    /// The fact OneUptime writes under `name` alone.
+    pub(super) fn one(&self, name: &str) -> Option<String> {
+        self.first(&[name])
+    }
+
+    pub(super) fn pull_request(&self) -> Option<String> {
         self.first(&[
             "vcs.change.id",
             "vcs.repository.change.id",
@@ -165,7 +182,7 @@ pub(super) fn short_commit(sha: &str) -> &str {
 }
 
 /// Where a change event came from, as a reader is told (`describeChangeEventSource`).
-fn describe_source(source: &str) -> &str {
+pub(super) fn describe_source(source: &str) -> &str {
     match source {
         "api" => "the change-events API",
         "service-version" => "a new service.version in telemetry",
@@ -292,7 +309,10 @@ async fn change_events(
 }
 
 /// The names of the services `events` are of, by id, of those the caller may read.
-async fn service_names(read: Reader<'_>, events: &[Map<String, Value>]) -> HashMap<String, String> {
+pub(super) async fn service_names(
+    read: Reader<'_>,
+    events: &[Map<String, Value>],
+) -> HashMap<String, String> {
     let ids: HashSet<String> = events
         .iter()
         .filter_map(|event| text(event, "primaryEntityId"))

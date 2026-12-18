@@ -21,6 +21,7 @@ use ou_notifications::{
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -209,7 +210,11 @@ async fn smpp_v34_live_tcp_bind_submit_unbind_exchange() -> TestResult {
     assert_eq!(res.provider, TelephonyProviderKind::Smpp);
     assert_eq!(res.external_id.as_deref(), Some("smpp-msg-42"));
     assert_eq!(res.status_code, 200);
-    let _ = server_task.await;
+    // The session stays bound for the account's next message, and for its receipts, until
+    // it is let go: then it unbinds.
+    assert_eq!(ou_notifications::smpp_session::active_session_count(), 1);
+    ou_notifications::smpp_session::close_all().await;
+    tokio::time::timeout(Duration::from_secs(5), server_task).await??;
     Ok(())
 }
 
