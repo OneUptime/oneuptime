@@ -257,6 +257,10 @@ pub async fn start_with_auth(
         Arc::clone(&app_cache),
     );
     let db_config = composition.database.config();
+    let key_secrets = KeySecrets::new(
+        db_config.encryption_secret,
+        db_config.previous_encryption_secret,
+    );
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
@@ -264,7 +268,8 @@ pub async fn start_with_auth(
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
-    .with_cache(Arc::clone(&cache));
+    .with_cache(Arc::clone(&cache))
+    .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
     }
@@ -294,10 +299,6 @@ pub async fn start_with_auth(
         receiving_coverage: ReceivingCoverage::new(pool.clone()),
         cache: Some(Arc::clone(&cache)),
     });
-    let key_secrets = KeySecrets::new(
-        db_config.encryption_secret,
-        db_config.previous_encryption_secret,
-    );
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
@@ -2055,6 +2056,20 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
             let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
             let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
             let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
+            // What the check carries of the secrets it ran with is hidden before its criteria
+            // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
+            if let (Some(project_id), Some(monitor_steps)) = (project_id, monitor_steps.as_ref()) {
+                response = self
+                    .evaluator
+                    .hide_monitor_test_secret_values(
+                        project_id,
+                        monitor_id,
+                        monitor_steps,
+                        &response,
+                    )
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            }
             if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
                 project_id,
                 monitor_type.filter(|t| !t.trim().is_empty()),

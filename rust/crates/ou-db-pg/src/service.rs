@@ -5007,8 +5007,27 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountResult, DbError> {
-        let mut count_by = CountBy::new(query, props.clone());
-        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);
+        self.count_with(
+            table,
+            CountBy::new(query, props.clone()),
+            up_to,
+            include_deleted,
+        )
+        .await
+    }
+
+    /// Node's `countBy`: `count_by`, as a `CountBy` asks it - held, beside the caller's
+    /// permissions and the table's own privacy filters, to what it is narrowed by
+    /// (`CountBy::narrowed_by`), as `find_with` holds a read. A count beside a read narrowed so
+    /// counts what the read reaches.
+    pub async fn count_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        mut count_by: CountBy,
+        up_to: Option<u64>,
+        include_deleted: bool,
+    ) -> Result<CountResult, DbError> {
+        let privacy = service_narrowing(table.table_name, &count_by.props, ServiceRequest::Count);
         count_by.narrowed_by.extend(privacy);
         let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
         let props = &count_by.props;

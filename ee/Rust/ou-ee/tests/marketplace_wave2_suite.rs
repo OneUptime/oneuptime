@@ -1486,7 +1486,8 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         StatusCode::UNAUTHORIZED
     );
 
-    // Claim completion with empty JSON object `{}` (falls back to session project) and DB storage error -> 500.
+    // Claim completion with an empty JSON object `{}` names no project and links none; a DB
+    // storage error -> 500.
     let mut state_empty_obj = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state_empty_obj.purchase_resolver =
         Arc::new(StaticResolver("aws-purchase-empty-obj".to_string()));
@@ -1517,7 +1518,7 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
 
     let mut state_err = PgCloudMarketplaceState::from_env(store.clone(), &env);
@@ -1641,6 +1642,11 @@ async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
     let buyer_hdr = ids.session_of(&buyer_id.to_string(), false)?;
     let proj_eligible = Uuid::new_v4();
     let proj_linked = Uuid::new_v4();
+    // The buyer owns both: only how the linked one is billed keeps it from the purchase.
+    for pid in [proj_eligible, proj_linked] {
+        let project = ids.known_project(&pid.to_string());
+        ids.grant(&buyer_id.to_string(), project, &["ProjectOwner"])?;
+    }
     for (pid, name, slug, mp) in [
         (proj_eligible, "Eligible Project", "eligible-proj", None),
         (proj_linked, "Linked Project", "linked-proj", Some("AWS")),
@@ -1837,9 +1843,8 @@ async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
     let projs = details["projects"].as_array().ok_or("projects array")?;
     assert_eq!(projs.len(), 2);
     assert!(projs.iter().any(|p| p["isEligible"] == json!(true)));
-    assert!(projs
-        .iter()
-        .any(|p| p["isEligible"] == json!(false) && p["refusal"] == json!("already-marketplace")));
+    assert!(projs.iter().any(|p| p["isEligible"] == json!(false)
+        && p["refusal"] == json!("already_billed_by_marketplace")));
 
     // The Node.js server's names for the push token's service account and
     // audience are read too, and an audience left unset is the push
@@ -1888,5 +1893,237 @@ async fn pg_marketplace_adapters_lifecycle_and_azure_confirm() -> TestResult {
         (None, None)
     );
 
+    Ok(())
+}
+
+/// A project of the claim test: its name, the marketplace that bills it, whether the reseller
+/// sold it, whether it is blocked, and the buyer's permissions there (`None`: no member).
+type ClaimProject<'a> = (&'a str, Option<&'a str>, bool, bool, Option<&'a [&'a str]>);
+
+/// A purchase is linked only to a project the buyer may move over, as Node's
+/// `MarketplacePurchaseClaim` decided: one of theirs, not blocked, not billed by a
+/// marketplace or a reseller already, and chosen by its owner or somebody who manages its
+/// billing. The purchase page lists the same refusals, and a request that names no
+/// project links none.
+#[tokio::test]
+async fn a_purchase_is_linked_only_to_a_project_its_buyer_may_move_over() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = PgMarketplaceStore::new(pool.clone());
+    let ids = Identities::new();
+    let buyer_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'claims@buyer.test', 'claims-buyer')"#)
+        .bind(buyer_id)
+        .execute(&pool)
+        .await?;
+    let buyer = ids.session_of(&buyer_id.to_string(), false)?;
+    let reseller_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Reseller" (_id, version, "resellerId", name, description, username, password) VALUES ($1, 1, 'claims-r', 'R', 'Reseller', 'u', 'p')"#)
+        .bind(reseller_id)
+        .execute(&pool)
+        .await?;
+
+    let projects: [ClaimProject<'_>; 7] = [
+        ("A Owned", None, false, false, Some(&["ProjectOwner"])),
+        (
+            "B Billing",
+            None,
+            false,
+            false,
+            Some(&["ManageProjectBilling"]),
+        ),
+        ("C Member", None, false, false, Some(&["ProjectAdmin"])),
+        ("D Resold", None, true, false, Some(&["ProjectOwner"])),
+        (
+            "E Elsewhere",
+            Some("Azure"),
+            false,
+            false,
+            Some(&["ProjectOwner"]),
+        ),
+        ("F Blocked", None, false, true, Some(&["ProjectOwner"])),
+        ("G Stranger", None, false, false, None),
+    ];
+    let mut ids_of = HashMap::new();
+    for (name, billed_by, is_resold, is_blocked, held) in projects {
+        let pid = Uuid::new_v4();
+        ids_of.insert(name, pid);
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug, "billingMarketplace", "resellerId", "isBlocked", "paymentProviderSubscriptionStatus")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'canceled')"#,
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(format!("claims-{}", pid.simple()))
+        .bind(billed_by)
+        .bind(is_resold.then_some(reseller_id))
+        .bind(is_blocked)
+        .execute(&pool)
+        .await?;
+        let Some(held) = held else {
+            continue;
+        };
+        let team_id = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Team', $3)"#)
+            .bind(team_id)
+            .bind(pid)
+            .bind(format!("claims-team-{}", team_id.simple()))
+            .execute(&pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "teamId", "projectId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
+            .bind(Uuid::new_v4())
+            .bind(team_id)
+            .bind(pid)
+            .bind(buyer_id)
+            .execute(&pool)
+            .await?;
+        let project = ids.known_project(&pid.to_string());
+        ids.grant(&buyer_id.to_string(), project, held)?;
+    }
+    let pid = |name: &str| ids_of.get(name).copied().ok_or("project");
+
+    let env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("HOST", "oneuptime.test"),
+        ("HTTP_PROTOCOL", "https"),
+    ]);
+    let state = Arc::new(PgCloudMarketplaceState::from_env(store.clone(), &env));
+    let app = build_pg_cloud_marketplace_api_router(state, ids.auth());
+    let token = store
+        .record_claim(
+            CloudMarketplaceKind::Aws,
+            &ResolvedMarketplacePurchase::new("aws-claims-purchase"),
+        )
+        .await?;
+    let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}={token}");
+    let cookie: Header = ("cookie", Box::leak(cookie.into_boxed_str()));
+
+    // The purchase page lists the buyer's projects that are not blocked, each with why it
+    // cannot take the purchase, in the values the page reads.
+    let (status, _, details) = send(
+        &app,
+        "POST",
+        "/marketplace/purchase/details",
+        &[buyer, cookie],
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let listed: Vec<(String, Value, Value)> = details["projects"]
+        .as_array()
+        .ok_or("projects")?
+        .iter()
+        .map(|p| {
+            let name = p["name"].as_str().unwrap_or_default().to_string();
+            (name, p["isEligible"].clone(), p["refusal"].clone())
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("A Owned".to_string(), json!(true), Value::Null),
+            ("B Billing".to_string(), json!(true), Value::Null),
+            (
+                "C Member".to_string(),
+                json!(false),
+                json!("not_billing_manager")
+            ),
+            (
+                "D Resold".to_string(),
+                json!(false),
+                json!("bought_from_reseller")
+            ),
+            (
+                "E Elsewhere".to_string(),
+                json!(false),
+                json!("already_billed_by_marketplace")
+            ),
+        ]
+    );
+
+    let complete = |body: Option<Value>, extra: Option<Header>| {
+        let app = app.clone();
+        async move {
+            let mut headers = vec![buyer, cookie];
+            headers.extend(extra);
+            let body = body.map(|b| b.to_string().into_bytes());
+            send(
+                &app,
+                "POST",
+                "/marketplace/purchase/complete",
+                &headers,
+                body,
+                Some("application/json"),
+            )
+            .await
+        }
+    };
+    let not_a_member = "You are not a member of this project.";
+    let refusals = [
+        ("C Member", "Only the Project Owners, or people who manage its billing, can change how it is billed."),
+        ("D Resold", "This project was bought from a OneUptime reseller, which bills it."),
+        ("E Elsewhere", "This project is already billed through a cloud marketplace purchase."),
+        ("F Blocked", not_a_member),
+        ("G Stranger", not_a_member),
+    ];
+    for (name, words) in refusals {
+        let (status, _, body) =
+            complete(Some(json!({ "projectId": pid(name)?.to_string() })), None).await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::BAD_REQUEST, json!({ "error": words })),
+            "{name}"
+        );
+    }
+    // A request that names neither a project nor a new one links none, not even the project it
+    // is sent for.
+    let owned = Box::leak(pid("A Owned")?.to_string().into_boxed_str());
+    for body in [None, Some(json!({}))] {
+        let (status, _, answer) = complete(body, Some(("tenantid", owned))).await?;
+        assert_eq!(
+            (status, answer),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "Choose a project for this purchase, or name a new one." })
+            )
+        );
+    }
+    let billed: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT name, "billingMarketplace", "paymentProviderSubscriptionStatus" FROM "Project" ORDER BY name"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        billed.iter().all(|(name, by, status)| {
+            by.as_deref() == (name == "E Elsewhere").then_some("Azure")
+                && status.as_deref() == Some("canceled")
+        }),
+        "{billed:?}"
+    );
+    let linked: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'aws-claims-purchase' AND "linkedAt" IS NULL"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(linked, None);
+
+    // Somebody who manages the project's billing links it.
+    let billing = pid("B Billing")?;
+    let (status, _, body) =
+        complete(Some(json!({ "projectId": billing.to_string() })), None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["projectId"], json!(billing.to_string()));
+    let now_billed: (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "billingMarketplace", "paymentProviderSubscriptionStatus" FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(billing)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        now_billed,
+        (Some("AWS".to_string()), Some("active".to_string()))
+    );
     Ok(())
 }
