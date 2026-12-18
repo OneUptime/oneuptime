@@ -9,9 +9,10 @@
 use serde_json::{json, Value};
 
 use super::conversation::{
-    read_pull_request, ConversationRepository, PullRequestDetails, RepositoryPermission,
+    read_pull_request, read_pull_request_file, ConversationRepository, PullRequestDetails,
+    PullRequestFile, RepositoryPermission, FILES_PER_PAGE,
 };
-use super::{encode, GitHubApp, GITHUB_API_VERSION};
+use super::{encode, GitHubApp, ReviewComment, GITHUB_API_VERSION};
 
 /// The permissions of the token a conversation is written with (Node's conversation
 /// token, less the contents it never reads here): GitHub routes a pull request's
@@ -447,6 +448,178 @@ impl ConversationWriter<'_> {
                 false
             }
         }
+    }
+}
+
+/// A comment the App wrote, as GitHub answered it (`GitHubIssueComment`): its id and its page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenComment {
+    pub comment_id: i64,
+    pub html_url: String,
+}
+
+/// A comment as GitHub answered one it wrote; an answer naming no comment is none.
+fn read_written_comment(comment: &Value) -> Result<WrittenComment, ReplyError> {
+    let comment_id = comment
+        .get("id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| {
+            ReplyError::Failed("GitHub did not say which comment it wrote.".to_string())
+        })?;
+    Ok(WrittenComment {
+        comment_id,
+        html_url: comment
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// Whether anyone on the internet can read a repository, as GitHub answers it
+/// (`readIsPublic`): `visibility` says public, private or internal; older answers carry only
+/// `private`. None when it says neither.
+pub fn read_is_public(repository: &Value) -> Option<bool> {
+    match repository
+        .get("visibility")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase()
+        .as_str()
+    {
+        "public" => Some(true),
+        "private" | "internal" => Some(false),
+        _ => repository
+            .get("private")
+            .and_then(Value::as_bool)
+            .map(|is_private| !is_private),
+    }
+}
+
+impl ConversationWriter<'_> {
+    /// Posts `body` as a comment on the issue or pull request `number` (`createIssueComment`),
+    /// answering the comment with its page.
+    pub async fn post_comment(
+        &self,
+        number: i64,
+        body: &str,
+    ) -> Result<WrittenComment, ReplyError> {
+        let comment = self
+            .write(
+                reqwest::Method::POST,
+                &format!("/issues/{number}/comments"),
+                &json!({ "body": body }),
+                "OneUptime asked GitHub to post a comment, and",
+            )
+            .await?;
+        read_written_comment(&comment)
+    }
+
+    /// Replaces the text of the App's own comment `comment_id` (`updateIssueComment`),
+    /// answering it with its page.
+    pub async fn edit_comment(
+        &self,
+        comment_id: i64,
+        body: &str,
+    ) -> Result<WrittenComment, ReplyError> {
+        let comment = self
+            .write(
+                reqwest::Method::PATCH,
+                &format!("/issues/comments/{comment_id}"),
+                &json!({ "body": body }),
+                "OneUptime asked GitHub to edit its comment, and",
+            )
+            .await?;
+        read_written_comment(&comment)
+    }
+
+    /// The first `max_files` files the pull request `number` changes (`listPullRequestFiles`).
+    pub async fn pull_request_files(
+        &self,
+        number: i64,
+        max_files: usize,
+    ) -> Result<Vec<PullRequestFile>, ReplyError> {
+        let mut files: Vec<PullRequestFile> = Vec::new();
+        let mut page = 1;
+        while files.len() < max_files {
+            let answered = self
+                .read(
+                    &format!("/pulls/{number}/files?per_page={FILES_PER_PAGE}&page={page}"),
+                    &format!("OneUptime asked GitHub for the files of pull request #{number}, and"),
+                )
+                .await?;
+            let page_files = answered.as_array().cloned().unwrap_or_default();
+            files.extend(page_files.iter().map(read_pull_request_file));
+            if page_files.len() < FILES_PER_PAGE {
+                break;
+            }
+            page += 1;
+        }
+        files.truncate(max_files);
+        Ok(files)
+    }
+
+    /// Whether anyone on the internet can read the repository (`isRepositoryPublic`): none
+    /// when GitHub could not say, which a caller deciding what to post reads as public.
+    pub async fn is_repository_public(&self) -> Option<bool> {
+        match self
+            .read(
+                "",
+                "OneUptime asked GitHub whether the repository is public, and",
+            )
+            .await
+        {
+            Ok(repository) => read_is_public(&repository),
+            Err(error) => {
+                tracing::debug!("Could not read whether a GitHub repository is public: {error}");
+                None
+            }
+        }
+    }
+
+    /// A review whose comments are all it is for (`createPullRequestReview` with
+    /// `isOnlyItsComments`): each comment on its line of the pull request `number` at
+    /// `commit_sha`, a comment only. It is never posted without them: GitHub refusing one
+    /// (422) refuses the review. Answers where it is read.
+    pub async fn create_review_of_lines(
+        &self,
+        number: i64,
+        commit_sha: &str,
+        body: &str,
+        comments: &[ReviewComment],
+    ) -> Result<String, ReplyError> {
+        let mut review = json!({
+            "body": body,
+            "event": "COMMENT",
+            "comments": comments
+                .iter()
+                .map(|comment| json!({
+                    "path": comment.path,
+                    "line": comment.line,
+                    "side": "RIGHT",
+                    "body": comment.body,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        if !commit_sha.is_empty() {
+            if let Some(fields) = review.as_object_mut() {
+                fields.insert("commit_id".to_string(), json!(commit_sha));
+            }
+        }
+        let answer = self
+            .write(
+                reqwest::Method::POST,
+                &format!("/pulls/{number}/reviews"),
+                &review,
+                "OneUptime asked GitHub to post the suggested changes, and",
+            )
+            .await?;
+        Ok(answer
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
     }
 }
 

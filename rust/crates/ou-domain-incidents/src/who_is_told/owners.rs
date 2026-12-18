@@ -186,7 +186,8 @@ pub struct OwnersReached {
     team_names: HashMap<String, String>,
     project_teams: HashMap<String, bool>,
     device_owners: HashMap<String, OwnerIdLists>,
-    monitor_owners: HashMap<String, OwnerIdLists>,
+    /// Each resource's owners, by its source and lower-cased id.
+    resource_owners: HashMap<(InheritSource, String), OwnerIdLists>,
 }
 
 impl OwnersReached {
@@ -374,28 +375,49 @@ impl OwnersReached {
         Ok(owners)
     }
 
-    /// Who owns a monitor, read once (`InheritedOwnersCache`'s `monitors`): every row of its
-    /// owner tables.
-    pub async fn monitor_owners(
+    /// Who owns one resource a record is about, read once (`InheritedOwnersCache`): every row
+    /// of its owner tables, of whichever project.
+    pub async fn resource_owners(
         &mut self,
         pool: &PgPool,
-        monitor: &str,
+        source: InheritSource,
+        resource: &str,
     ) -> Result<OwnerIdLists, DomainError> {
-        let key = monitor.trim().to_lowercase();
-        if let Some(known) = self.monitor_owners.get(&key) {
+        let key = (source, resource.trim().to_lowercase());
+        if let Some(known) = self.resource_owners.get(&key) {
             return Ok(known.clone());
         }
-        let owners = match Uuid::parse_str(&key) {
+        let (users, teams, column) = owner_tables(source);
+        let owners = match Uuid::parse_str(&key.1) {
             Ok(id) => OwnerIdLists {
-                user_ids: owner_rows(pool, "MonitorOwnerUser", "monitorId", "userId", id, None)
-                    .await?,
-                team_ids: owner_rows(pool, "MonitorOwnerTeam", "monitorId", "teamId", id, None)
-                    .await?,
+                user_ids: owner_rows(pool, users, column, "userId", id, None).await?,
+                team_ids: owner_rows(pool, teams, column, "teamId", id, None).await?,
             },
             Err(_) => OwnerIdLists::default(),
         };
-        self.monitor_owners.insert(key, owners.clone());
+        self.resource_owners.insert(key, owners.clone());
         Ok(owners)
+    }
+
+    /// Who owns any of a source's resources (`InheritedOwnersCache.read`): their owners
+    /// together, in the resources' order, each once.
+    pub async fn owners_of(
+        &mut self,
+        pool: &PgPool,
+        source: InheritSource,
+        resources: &[String],
+    ) -> Result<OwnerIdLists, DomainError> {
+        let mut user_ids: Vec<String> = Vec::new();
+        let mut team_ids: Vec<String> = Vec::new();
+        for resource in resources {
+            let owners = self.resource_owners(pool, source, resource).await?;
+            user_ids.extend(owners.user_ids);
+            team_ids.extend(owners.team_ids);
+        }
+        Ok(OwnerIdLists {
+            user_ids: exact_once(user_ids),
+            team_ids: exact_once(team_ids),
+        })
     }
 
     /// A team of the project's name, as read; empty for a person, and another project's team.
@@ -404,6 +426,27 @@ impl OwnersReached {
             .get(&id.to_lowercase())
             .cloned()
             .unwrap_or_default()
+    }
+}
+
+/// A source's owner tables of people and of teams, and the column they name a resource by
+/// (`ownerTables`).
+fn owner_tables(source: InheritSource) -> (&'static str, &'static str, &'static str) {
+    match source {
+        InheritSource::Monitors => ("MonitorOwnerUser", "MonitorOwnerTeam", "monitorId"),
+        InheritSource::Hosts => ("HostOwnerUser", "HostOwnerTeam", "hostId"),
+        InheritSource::KubernetesClusters => (
+            "KubernetesClusterOwnerUser",
+            "KubernetesClusterOwnerTeam",
+            "kubernetesClusterId",
+        ),
+        InheritSource::DockerHosts => {
+            ("DockerHostOwnerUser", "DockerHostOwnerTeam", "dockerHostId")
+        }
+        InheritSource::PodmanHosts => {
+            ("PodmanHostOwnerUser", "PodmanHostOwnerTeam", "podmanHostId")
+        }
+        InheritSource::Services => ("ServiceOwnerUser", "ServiceOwnerTeam", "serviceId"),
     }
 }
 

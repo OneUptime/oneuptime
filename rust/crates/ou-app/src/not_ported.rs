@@ -124,15 +124,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/record",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -232,7 +223,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.",
+        answer: "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/telemetry-ai/fix",
         ],
@@ -354,10 +345,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reverting or retrying a fix that did not work in production is not served by this OneUptime server yet.",
+        answer: "Retrying a fix that did not work in production is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-agent-task-pull-request/retry-regressed-fix",
-            "POST /api/ai-agent-task-pull-request/revert-pull-request",
         ],
         issue: 14464,
     },
@@ -424,10 +414,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "DataSecurityIssuePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
+        missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
     },
     NotPortedHook {
         table: "DatabaseServer",
@@ -465,13 +455,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
-        table: "Monitor",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Wrote a new monitor's first status in its feed in Node's words, and posted it in the Slack, Microsoft Teams, Mattermost and Matrix channels its notification rules open, right after its \"Monitor Created\" message.",
-    },
-    NotPortedHook {
         table: "OpenStackCloud",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -491,6 +474,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 15134,
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "SecurityBlock",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

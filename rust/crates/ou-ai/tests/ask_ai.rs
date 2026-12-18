@@ -57,6 +57,8 @@ enum Reply {
     Fail(&'static str),
     /// Calls a tool with these arguments (JSON).
     Call(&'static str, &'static str),
+    /// Calls these tools, each with its arguments (JSON), in one answer: one plan.
+    Calls(Vec<(&'static str, &'static str)>),
 }
 
 /// The project's AI service, as the turn reaches it: records every call and answers from a
@@ -167,17 +169,32 @@ impl ProjectLlm for ScriptedProjectLlm {
             Reply::Call(tool, arguments) => Ok(logged(
                 &request,
                 "",
-                Some(vec![LLMToolCall {
-                    id: format!("call-{tool}"),
-                    name: tool.to_string(),
-                    arguments: serde_json::from_str::<Value>(arguments)
-                        .ok()
-                        .and_then(|value| value.as_object().cloned())
-                        .unwrap_or_default(),
-                    arguments_parse_error: None,
-                }]),
+                Some(vec![scripted_call(tool, arguments)]),
+            )),
+            Reply::Calls(calls) => Ok(logged(
+                &request,
+                "",
+                Some(
+                    calls
+                        .into_iter()
+                        .map(|(tool, arguments)| scripted_call(tool, arguments))
+                        .collect(),
+                ),
             )),
         }
+    }
+}
+
+/// A call of `tool` the scripted model makes, with these arguments (JSON).
+fn scripted_call(tool: &str, arguments: &str) -> LLMToolCall {
+    LLMToolCall {
+        id: format!("call-{tool}"),
+        name: tool.to_string(),
+        arguments: serde_json::from_str::<Value>(arguments)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default(),
+        arguments_parse_error: None,
     }
 }
 
@@ -387,7 +404,8 @@ async fn fixture_with(
             None,
         )),
         ExternalMcpSettings::default(),
-    );
+    )
+    .with_dashboard_url("https://oneuptime.example/dashboard");
     if let Some(starting_value) = server_products {
         state = state.with_server_products(ServerProducts::new(
             Arc::clone(&service),
@@ -1657,6 +1675,645 @@ async fn a_website_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
         told.contains("Created the Website monitor \"example.com\""),
         "{told}"
     );
+    Ok(())
+}
+
+/// What a person asks to have a port watched.
+fn watch_port(permission_mode: &str) -> Value {
+    json!({
+        "content": "Monitor port 5432 on db.internal.",
+        "permissionMode": permission_mode,
+        "language": "en"
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_monitor_is_set_up_once_its_card_is_approved() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call(
+                "set_up_monitor",
+                r#"{"kind":"port","address":"db.internal","port":5432,"monitorId":"smuggled"}"#,
+            ),
+            Reply::Answer("Port 5432 on db.internal is monitored now [C1]."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let (operational, offline, _) = f.seed_monitor_statuses().await?;
+    // Auto-run: a setup action still waits for the person's approval.
+    let asked = f.ask(watch_port("AutoRun")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    assert!(offered_to_model(&f.llm).contains(&"set_up_monitor".to_string()));
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let action = &actions[0];
+    assert_eq!(action["toolName"], "set_up_monitor");
+    assert_eq!(action["status"], "Pending");
+    assert_eq!(
+        action["title"],
+        "Set up port monitor \"db.internal:5432 Port\""
+    );
+    assert_eq!(
+        action["words"]["title"],
+        json!({
+            "template": "Set up {{kind}} monitor {{monitor}}",
+            "values": { "kind": "port", "monitor": "\"db.internal:5432 Port\"" }
+        })
+    );
+    // The schema's arguments, the name and the interval written out.
+    assert_eq!(
+        action["arguments"],
+        json!({
+            "kind": "port",
+            "address": "db.internal",
+            "port": 5432,
+            "name": "db.internal:5432 Port",
+            "checkEveryMinutes": 5
+        })
+    );
+    assert_eq!(
+        action["description"],
+        "Checks TCP port 5432 on db.internal."
+    );
+    assert!(f.monitors().await?.is_empty());
+
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "decisions": [{ "toolCallId": action["id"], "approved": true }],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let monitor = sqlx::query(
+        r#"SELECT "_id", "name", "monitorType", "monitoringInterval", "monitorSteps",
+                  "createdByUserId", "currentMonitorStatusId"
+             FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    let monitor_id: Uuid = monitor.try_get("_id")?;
+    assert_eq!(
+        monitor.try_get::<String, _>("name")?,
+        "db.internal:5432 Port"
+    );
+    assert_eq!(monitor.try_get::<String, _>("monitorType")?, "Port");
+    assert_eq!(
+        monitor.try_get::<String, _>("monitoringInterval")?,
+        "*/5 * * * *"
+    );
+    assert_eq!(
+        monitor.try_get::<Option<Uuid>, _>("createdByUserId")?,
+        Some(f.asker)
+    );
+    assert_eq!(
+        monitor.try_get::<Option<Uuid>, _>("currentMonitorStatusId")?,
+        Some(operational)
+    );
+    let steps: Value = monitor.try_get("monitorSteps")?;
+    let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+    assert_eq!(
+        step["monitorDestination"],
+        json!({ "_type": "Hostname", "value": "db.internal" })
+    );
+    assert_eq!(
+        step["monitorDestinationPort"],
+        json!({ "_type": "Port", "value": 5432 })
+    );
+    let offline_criteria =
+        &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    assert_eq!(offline_criteria["monitorStatusId"], offline.to_string());
+    assert_eq!(
+        offline_criteria["incidents"][0]["title"],
+        "db.internal:5432 Port is offline"
+    );
+    // What the model was told, and the chip under the answer that opens the monitor.
+    let (_, actions, citations) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(actions[0]["status"], "Executed");
+    let told = f
+        .llm
+        .calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .last()
+        .and_then(|call| call.messages.last())
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(
+        told.contains(&format!(
+            "Created port monitor \"db.internal:5432 Port\" (id: {monitor_id}), checked every 5 minute(s)."
+        )),
+        "{told}"
+    );
+    assert!(
+        citations.to_string().contains(&monitor_id.to_string()),
+        "{citations}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_metric_monitor_of_a_service_opens_an_incident_past_its_threshold() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call(
+                "set_up_monitor",
+                r#"{"kind":"metric","metricName":"http.server.request.duration","threshold":"0.5","operator":"GREATER_THAN_OR_EQUAL","service":"checkout","openIncident":true}"#,
+            ),
+            Reply::Answer("Checkout's latency is watched now [C1]."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let (operational, offline, _) = f.seed_monitor_statuses().await?;
+    let service: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" ("version", "projectId", "name", "slug")
+           VALUES (1, $1, 'Checkout', $2) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(format!("checkout-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.pool)
+    .await?;
+    let asked = f.ask(watch_port("AskForApproval")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let action = &actions[0];
+    // The service is found without case, and named as the project names it.
+    assert_eq!(
+        action["title"],
+        "Set up metric monitor \"Checkout (http.server.request.duration) Metric Monitor\""
+    );
+    assert_eq!(
+        action["description"],
+        "Watches metric http.server.request.duration and alerts when it crosses the threshold."
+    );
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "approved": true,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let (name, monitor_type, steps): (String, String, Value) = sqlx::query_as(
+        r#"SELECT "name", "monitorType", "monitorSteps" FROM "Monitor"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        name,
+        "Checkout (http.server.request.duration) Metric Monitor"
+    );
+    assert_eq!(monitor_type, "Metrics");
+    let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+    assert_eq!(
+        step["metricMonitor"]["telemetryServiceIds"],
+        json!([{ "_type": "ObjectID", "value": service.to_string() }])
+    );
+    assert_eq!(
+        step["metricMonitor"]["metricViewConfig"]["queryConfigs"][0]["metricQueryData"]
+            ["filterData"]["metricName"],
+        "http.server.request.duration"
+    );
+    let criteria = &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"];
+    let breached = &criteria[0]["value"];
+    assert_eq!(breached["monitorStatusId"], offline.to_string());
+    assert_eq!(
+        breached["filters"][0],
+        json!({
+            "checkOn": "Metric Value",
+            "filterType": "Greater Than Or Equal To",
+            "value": 0.5,
+            "metricMonitorOptions": { "metricAggregationType": "Any Value", "metricAlias": "a" }
+        })
+    );
+    assert_eq!(breached["createIncidents"], true);
+    assert_eq!(breached["createAlerts"], false);
+    assert_eq!(
+        breached["incidents"][0]["description"],
+        "http.server.request.duration crossed threshold 0.5."
+    );
+    let healthy = &criteria[1]["value"];
+    assert_eq!(healthy["monitorStatusId"], operational.to_string());
+    assert_eq!(healthy["filters"][0]["filterType"], "Less Than");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_website_monitor_and_its_slo_are_one_plan_approved_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            // The SLO first, as the model asked: the plan still makes the monitor before it.
+            Reply::Calls(vec![
+                (
+                    "set_up_slo",
+                    r#"{"monitors":["https://example.com/"],"targetPercentage":99.5}"#,
+                ),
+                ("set_up_website_monitoring", r#"{"address":"example.com"}"#),
+            ]),
+            Reply::Answer("example.com is monitored, with a 99.5% SLO [C1]."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    f.seed_monitor_statuses().await?;
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let slo_card = actions
+        .as_array()
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["toolName"] == "set_up_slo")
+        })
+        .cloned()
+        .ok_or("the SLO's card")?;
+    // The monitor the same plan sets up is measured: it does not exist yet.
+    assert_eq!(slo_card["status"], "Pending");
+    assert_eq!(
+        slo_card["title"],
+        "Create SLO \"example.com Availability SLO\""
+    );
+    assert_eq!(
+        slo_card["description"],
+        "Target: 99.5% over a rolling 30-day window. Measures uptime of \"example.com\"."
+    );
+    assert_eq!(
+        slo_card["words"]["description"][0],
+        json!({
+            "template": "Target: {{target}} over a rolling {{days}}-day window.",
+            "values": { "target": { "figure": 99.5, "isPercent": true }, "days": 30 }
+        })
+    );
+    assert_eq!(
+        slo_card["arguments"],
+        json!({
+            "monitors": ["https://example.com/"],
+            "targetPercentage": 99.5,
+            "name": "example.com Availability SLO",
+            "windowDays": 30
+        })
+    );
+
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "approved": true,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    let slo = sqlx::query(
+        r#"SELECT "_id", "name", "sliType", "targetPercentage", "windowType", "windowDays",
+                  "multiMonitorMode", "isEnabled", "createdByUserId"
+             FROM "ServiceLevelObjective" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    let slo_id: Uuid = slo.try_get("_id")?;
+    assert_eq!(
+        slo.try_get::<String, _>("name")?,
+        "example.com Availability SLO"
+    );
+    assert_eq!(slo.try_get::<String, _>("sliType")?, "Monitor Uptime");
+    assert_eq!(slo.try_get::<String, _>("windowType")?, "Rolling");
+    assert_eq!(slo.try_get::<i32, _>("windowDays")?, 30);
+    assert_eq!(
+        slo.try_get::<String, _>("multiMonitorMode")?,
+        "Any Monitor Down"
+    );
+    assert!(slo.try_get::<bool, _>("isEnabled")?);
+    assert_eq!(
+        slo.try_get::<Option<Uuid>, _>("createdByUserId")?,
+        Some(f.asker)
+    );
+    let measured: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "monitorId" FROM "ServiceLevelObjectiveMonitor" WHERE "serviceLevelObjectiveId" = $1"#,
+    )
+    .bind(slo_id)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(measured, vec![monitor]);
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let statuses: Vec<(String, String)> = actions
+        .as_array()
+        .map(|actions| {
+            actions
+                .iter()
+                .map(|action| {
+                    (
+                        action["toolName"].as_str().unwrap_or_default().to_string(),
+                        action["status"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        statuses,
+        vec![
+            ("set_up_slo".to_string(), "Executed".to_string()),
+            (
+                "set_up_website_monitoring".to_string(),
+                "Executed".to_string()
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_latency_slo_measures_the_services_it_names() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call(
+                "set_up_slo",
+                r#"{"services":["checkout","Payments"],"latencyThresholdMs":300,"windowDays":"7"}"#,
+            ),
+            Reply::Answer("Checkout's latency SLO is set up [C1]."),
+            Reply::Call(
+                "set_up_slo",
+                r#"{"sliType":"request_latency","services":["checkout"]}"#,
+            ),
+            Reply::Answer("It needs a threshold."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let service: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" ("version", "projectId", "name", "slug")
+           VALUES (1, $1, 'Checkout', $2) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(format!("checkout-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.pool)
+    .await?;
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    // A latency threshold says what it measures; a service it cannot find is left out.
+    assert_eq!(
+        actions[0]["description"],
+        "Target: 99.9% over a rolling 7-day window. Measures requests for \"Checkout\". Requests within 300 ms count as good."
+    );
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "approved": true,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let (slo_id, name, sli_type, latency): (Uuid, String, String, Option<i32>) = sqlx::query_as(
+        r#"SELECT "_id", "name", "sliType", "latencyThresholdInMilliseconds"
+             FROM "ServiceLevelObjective" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(name, "Checkout Latency SLO");
+    assert_eq!(sli_type, "Request Latency");
+    assert_eq!(latency, Some(300));
+    let measured: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "serviceId" FROM "ServiceLevelObjectiveService" WHERE "serviceLevelObjectiveId" = $1"#,
+    )
+    .bind(slo_id)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(measured, vec![service]);
+
+    // Without a threshold, a latency SLO is not proposed.
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(actions, json!([]));
+    let told = f
+        .llm
+        .calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .last()
+        .and_then(|call| call.messages.last())
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(
+        told.contains("Nothing proposed: a Request Latency SLO needs latencyThresholdMs"),
+        "{told}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_page_is_published_with_the_monitor_its_plan_sets_up() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Calls(vec![
+                (
+                    "publish_status_page",
+                    r#"{"monitors":["https://example.com","nowhere"]}"#,
+                ),
+                ("set_up_website_monitoring", r#"{"address":"example.com"}"#),
+            ]),
+            Reply::Answer("Your status page is published [C1]."),
+            Reply::Call("publish_status_page", r#"{"monitors":["nowhere"]}"#),
+            Reply::Answer("There is nothing to show."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    f.seed_monitor_statuses().await?;
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let card = actions
+        .as_array()
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["toolName"] == "publish_status_page")
+        })
+        .cloned()
+        .ok_or("the status page's card")?;
+    // Named after the project, it shows the monitor the same plan sets up.
+    assert_eq!(card["title"], "Publish status page \"Ask AI Status\"");
+    assert_eq!(
+        card["description"],
+        "It is public as soon as it is created: anyone with its link sees the status of the monitors it shows. It shows \"example.com\" (new). Not in this project, so not shown: \"nowhere\"."
+    );
+    assert_eq!(card["arguments"]["name"], "Ask AI Status");
+
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "approved": true,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    let (page, name, created_by): (Uuid, String, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "_id", "name", "createdByUserId" FROM "StatusPage"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(name, "Ask AI Status");
+    assert_eq!(created_by, Some(f.asker));
+    let resource = sqlx::query(
+        r#"SELECT "monitorId", "displayName", "showCurrentStatus", "showUptimePercent",
+                  "showStatusHistoryChart"
+             FROM "StatusPageResource" WHERE "statusPageId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(page)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        resource.try_get::<Option<Uuid>, _>("monitorId")?,
+        Some(monitor)
+    );
+    assert_eq!(resource.try_get::<String, _>("displayName")?, "example.com");
+    assert!(resource.try_get::<bool, _>("showCurrentStatus")?);
+    assert!(resource.try_get::<bool, _>("showUptimePercent")?);
+    assert!(resource.try_get::<bool, _>("showStatusHistoryChart")?);
+    let told = f
+        .llm
+        .calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .last()
+        .map(|call| {
+            call.messages
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    assert!(
+        told.contains(&format!(
+            "Published the status page \"Ask AI Status\" at https://oneuptime.example/status-page/{page}. It is public: anyone with its link sees the status, uptime and history of \"example.com\". Not found, so not shown: nowhere."
+        )),
+        "{told}"
+    );
+
+    // Nothing to show: no card, and nothing made.
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(actions, json!([]));
+    let pages: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(pages, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_monitor_that_cannot_be_set_up_is_said_before_any_card() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Call(
+                "set_up_monitor",
+                r#"{"kind":"port","address":"db.internal"}"#,
+            ),
+            Reply::Answer("Which port?"),
+            Reply::Call(
+                "set_up_monitor",
+                r#"{"kind":"log","service":"checkout","logSeverity":"error"}"#,
+            ),
+            Reply::Answer("No such service."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    f.seed_monitor_statuses().await?;
+    let last_told = |f: &Fixture| {
+        f.llm
+            .calls_of(OBSERVABILITY_CHAT_FEATURE)
+            .last()
+            .and_then(|call| call.messages.last())
+            .map(|message| message.content.clone())
+            .unwrap_or_default()
+    };
+    for told in [
+        "Nothing proposed: a Port monitor needs a TCP port number between 1 and 65535",
+        "Nothing proposed: no telemetry service named \"checkout\" was found in this project.",
+    ] {
+        let asked = f.ask(watch_port("AskForApproval")).await?;
+        assert_eq!(f.finished(asked.run).await?, "Completed");
+        let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+        assert_eq!(actions, json!([]));
+        let said = last_told(&f);
+        assert!(said.contains(told), "{said}");
+    }
+    assert!(f.monitors().await?.is_empty());
     Ok(())
 }
 

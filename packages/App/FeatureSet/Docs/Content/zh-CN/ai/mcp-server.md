@@ -394,7 +394,7 @@ Every other tool this page names works.
 
 **`oneuptime_whoami`** 工具返回您的凭据所属的项目（其 ID 和名称）。对于已登录的客户端，它还会说明以谁的身份登录以及是否可以进行更改。这是代理了解自身处境的理想首次调用，并且由于创建工具会从凭据中获取 `projectId`，代理永远不必传递项目 ID。
 
-**`get_setup_health`** 工具会检查项目中配置错误或缺失的项（未配置值班策略的监视器、未验证的通知方式、离线探测器、无监视器的状态页），并返回每项发现的建议修复方法。它不会更改任何内容。 It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
+**`get_setup_health`** 工具会检查项目中配置错误或缺失的项（未配置值班策略的监视器、未验证的通知方式、离线探测器、无监视器的状态页），并返回每项发现的建议修复方法。它不会更改任何内容。 It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key.
 
 **`oneuptime_call_read_tool`** 工具可运行通过 `oneuptime_list_resources` 发现的任何项目只读工具（例如 `list_security_events`、`get_runbook` 或 `get_data_table_lineage`），即使它未直接列在默认的 `core` 工具集中。传入 `tool` 以及可选的 `arguments` 对象即可。它不会修改任何内容并会拒绝写入工具；要调用 `core` 之外的写入工具，请使用 `?toolsets=all` 或对应领域工具集连接。
 

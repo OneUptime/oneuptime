@@ -2063,6 +2063,16 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        match &self.postgres {
+            Some(store) => store.hold_blocklist_feed_to_protections(feed).await,
+            None => self.memory.hold_blocklist_feed_to_protections(feed).await,
+        }
+    }
+
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
         match &self.postgres {
             Some(store) => store.upsert_blocklist_feed(record).await,

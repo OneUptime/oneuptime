@@ -8,15 +8,19 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::Router;
+use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -445,4 +449,77 @@ impl MailTransport for RecordingMailTransport {
         sent.push(message.clone());
         Ok(Some(format!("message-{}", sent.len())))
     }
+}
+
+/// The ledger OneUptime Health > Delivery reads, installed as the one this process counts what
+/// it sends in (#14868), under keys of this test's own in the Valkey every test shares. Once a
+/// process: nextest runs each test in a process of its own.
+pub struct OwnLedger {
+    valkey: Arc<ValkeyCacheBackend>,
+    ledger: DeliveryLedger,
+}
+
+impl OwnLedger {
+    /// `None` without a Valkey to count in (`OU_TEST_VALKEY_URL`).
+    pub async fn install() -> Result<Option<Self>, BoxError> {
+        let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+            return Ok(None);
+        };
+        let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+        let prefix = format!("ou-notifications-test:{}:", Uuid::new_v4());
+        let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+        ou_delivery_ledger::install(ledger.clone());
+        Ok(Some(Self { valkey, ledger }))
+    }
+
+    /// What was counted, once `at_least` counts are in (within five seconds) and a moment
+    /// passed in which another would have come: a count is never waited for. This test's keys
+    /// are taken out after.
+    pub async fn counted(&self, at_least: u64) -> Result<LedgerRead, BoxError> {
+        for _ in 0..50 {
+            let read = self.ledger.read(Utc::now()).await?;
+            if read.hours.iter().map(|count| count.count).sum::<u64>() >= at_least {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let read = self.ledger.read(Utc::now()).await;
+        self.take_out().await?;
+        Ok(read?)
+    }
+
+    async fn take_out(&self) -> Result<(), BoxError> {
+        let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        for hour in [hour - HOUR_MS, hour] {
+            self.valkey.delete(&self.ledger.minutes_key(hour)).await?;
+            self.valkey.delete(&self.ledger.hours_key(hour)).await?;
+        }
+        for channel in ou_delivery_ledger::NOTIFICATION_DELIVERY_CHANNELS {
+            for config in DeliveryConfig::ALL {
+                let key = self.ledger.failed_projects_key(channel, config);
+                self.valkey.delete(&key).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Each count of the last 24 hours, as its field and how many: `sms|project|0|sent|`.
+pub fn counted_fields(read: &LedgerRead) -> Vec<(String, u64)> {
+    let mut fields: Vec<(String, u64)> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
+    fields.sort();
+    fields
+}
+
+/// How many projects' messages failed on `channel` with `config` in the last 24 hours.
+pub fn failed_projects(read: &LedgerRead, channel: DeliveryChannel, config: DeliveryConfig) -> u64 {
+    read.projects
+        .iter()
+        .find(|projects| projects.channel == channel && projects.config == config)
+        .map_or(0, |projects| projects.last_day)
 }

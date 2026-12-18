@@ -248,7 +248,7 @@ impl CodeHostCommitReader for GitHubCommitReader {
 /// connection.
 #[derive(Debug)]
 pub struct ConnectionCommitReader {
-    api: Mutex<CodeHostConnectionApi>,
+    api: Arc<Mutex<CodeHostConnectionApi>>,
     provider: CodeRepositoryType,
 }
 
@@ -257,8 +257,14 @@ impl ConnectionCommitReader {
     pub fn new(api: CodeHostConnectionApi) -> Self {
         Self {
             provider: api.kind,
-            api: Mutex::new(api),
+            api: Arc::new(Mutex::new(api)),
         }
+    }
+
+    /// The history of `api`'s repository on `provider`, read through a connection another
+    /// reader of the repository shares - a production review's host - one read at a time.
+    pub fn shared(api: Arc<Mutex<CodeHostConnectionApi>>, provider: CodeRepositoryType) -> Self {
+        Self { api, provider }
     }
 
     /// The repository's host: GitLab or Forgejo (which reads Gitea too).

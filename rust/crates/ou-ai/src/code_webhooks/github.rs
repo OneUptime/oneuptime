@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
 use ou_code_host::ci_status::CodeHostCiSummary;
 use ou_code_host::github::app::conversation::{is_bot_login, ConversationRepository};
 use ou_code_host::github::app::pull_request_sync::read_pull_request_merge;
@@ -309,30 +310,7 @@ impl CodeWebhooks {
     /// answering a mention.
     pub async fn app_slug(&self) -> Option<String> {
         let app = self.github_app.as_deref()?;
-        match self.cache.get(APP_SLUG_CACHE_KEY).await {
-            Ok(Some(slug)) if !slug.is_empty() => return Some(slug),
-            Ok(_) => {}
-            Err(error) => {
-                tracing::debug!("Could not read the cached GitHub App slug: {error}");
-            }
-        }
-        match app.read_slug().await {
-            Ok(Some(slug)) => {
-                if let Err(error) = self
-                    .cache
-                    .set(APP_SLUG_CACHE_KEY, slug.clone(), APP_SLUG_CACHED_FOR)
-                    .await
-                {
-                    tracing::debug!("Could not cache the GitHub App slug: {error}");
-                }
-                return Some(slug);
-            }
-            Ok(None) => {}
-            Err(error) => tracing::debug!(
-                "Could not resolve the GitHub App slug from GitHub, falling back to GITHUB_APP_NAME: {error}"
-            ),
-        }
-        self.github_app_name.as_deref().and_then(slugify_app_name)
+        read_app_slug(app, self.cache.as_ref(), self.github_app_name.as_deref()).await
     }
 
     /// The repository row a delivery's repository belongs to: connected through the
@@ -1188,6 +1166,39 @@ impl CodeWebhooks {
             }
         }
     }
+}
+
+/// What people type after the "@" to address the App `app` (`getAppSlug`): as GitHub says it,
+/// kept in `cache` for a day, or the slug of `github_app_name` (`GITHUB_APP_NAME`) when GitHub
+/// cannot be asked. A cache that cannot be reached never stops it.
+pub async fn read_app_slug(
+    app: &GitHubApp,
+    cache: &dyn CacheBackend,
+    github_app_name: Option<&str>,
+) -> Option<String> {
+    match cache.get(APP_SLUG_CACHE_KEY).await {
+        Ok(Some(slug)) if !slug.is_empty() => return Some(slug),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!("Could not read the cached GitHub App slug: {error}");
+        }
+    }
+    match app.read_slug().await {
+        Ok(Some(slug)) => {
+            if let Err(error) = cache
+                .set(APP_SLUG_CACHE_KEY, slug.clone(), APP_SLUG_CACHED_FOR)
+                .await
+            {
+                tracing::debug!("Could not cache the GitHub App slug: {error}");
+            }
+            return Some(slug);
+        }
+        Ok(None) => {}
+        Err(error) => tracing::debug!(
+            "Could not resolve the GitHub App slug from GitHub, falling back to GITHUB_APP_NAME: {error}"
+        ),
+    }
+    github_app_name.and_then(slugify_app_name)
 }
 
 #[cfg(test)]

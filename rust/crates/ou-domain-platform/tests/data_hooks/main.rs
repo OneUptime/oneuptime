@@ -6,6 +6,7 @@
 
 mod bi_connection;
 mod data_assets;
+mod data_security_issue_pull_requests;
 mod data_security_issues;
 mod data_security_records;
 mod data_security_rules;
