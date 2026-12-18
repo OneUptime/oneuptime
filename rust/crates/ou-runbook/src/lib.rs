@@ -5,6 +5,8 @@
 
 mod agent_posture;
 pub mod code_agent;
+pub mod code_agent_context;
+pub mod code_agent_retry;
 pub mod code_agent_tools;
 pub mod code_fix_git;
 pub mod code_fix_log;
@@ -37,23 +39,24 @@ use ou_kubectl_policy::js_json;
 pub use ou_kubectl_policy::{kubectl_policy, kubectl_write_scope};
 
 pub use code_agent::{
-    build_repair_prompt, code_fix_command_environment, compact_messages, fingerprint_text,
+    agent_loop_result_key, build_repair_prompt, code_fix_command_environment, fingerprint_text,
     is_runner_own_env_name, is_same_server_redirect, memory_brief_section, run_build_verification,
     task_id_prefix, verification_commands, without_runner_own_environment, AgentLoopDetector,
     AgentLoopToolCall, AgentLoopVerdict, BuildVerificationReport, CodeAgentError,
     CodeAgentRunOutcome, CodeAgentServer, CodeAgentWorkspaceGuard, CodeFixBackendClient,
     CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus, FixVerificationStatus,
-    InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, PullRequestMetadata, RecordPullRequestRequest, ReproductionPhaseState,
-    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
-    SandboxNetworkPolicy, SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec,
-    TestWeakeningFinding, TestWeakeningGuard, VerificationFailure, VerificationOutcome,
-    WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
-    MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB,
-    MAX_VERIFICATION_REPAIR_ATTEMPTS, MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB,
-    MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB, NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY,
-    NO_COMMANDS_VERIFICATION_SUMMARY, RUNNER_CODE_FIX_CAPABILITIES,
-    RUNNER_CODE_FIX_CAPABILITIES_FIELD, RUNNER_SANDBOX_HOST_INFO_KEY,
+    InHouseCodeAgent, LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall,
+    LlmToolDefinition, ModelCallFailure, OpenPullRequestRequest, PullRequestMetadata,
+    RecordPullRequestRequest, ReproductionPhaseState, ReproductionStateMachine,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
+    SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec, TestWeakeningFinding,
+    TestWeakeningGuard, VerificationFailure, VerificationOutcome, WorkspaceTarget,
+    WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
+    KEEP_RUN_ALIVE_INTERVAL, MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT,
+    MAX_SANDBOX_TMPFS_SIZE_MB, MAX_VERIFICATION_REPAIR_ATTEMPTS, MIN_SANDBOX_CPUS,
+    MIN_SANDBOX_MEMORY_MB, MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB,
+    NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY, NO_COMMANDS_VERIFICATION_SUMMARY,
+    RUNNER_CODE_FIX_CAPABILITIES, RUNNER_CODE_FIX_CAPABILITIES_FIELD, RUNNER_SANDBOX_HOST_INFO_KEY,
     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, VERIFICATION_COMMAND_TIMEOUT, WORKSPACE_TOOL_NAMES,
 };
 pub use code_agent_tools::{
@@ -139,8 +142,8 @@ pub use server_api::{
     ServerSecurityConfig, TelemetryIngestKeyRecord, WrongComponentKeyLimit,
     DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER,
     MAX_INGEST_DECOMPRESSED_BODY_BYTES, RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE,
-    RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS, RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
-    SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
+    RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE, RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
+    RUNBOOK_WEBHOOK_RUNS_PER_MINUTE, SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
 pub use ssh_step::{
     host_key_mismatch_message, host_key_type_mismatch_message, read_pinned_ssh_host_keys,

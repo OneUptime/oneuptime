@@ -299,14 +299,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
     ),
     partial(
-        "InstanceHealth:WeeklyHealthDigest",
-        14998,
-        "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
-    ),
-    partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads OpenAI, Anthropic and Azure OpenAI and Microsoft Foundry accounts' usage and cost into telemetry; an Amazon Bedrock, Google Vertex AI, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
+        "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -431,7 +426,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), NeuVector's open no case and add no risk, a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
+        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told, and none is stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
@@ -481,7 +476,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
         14440,
-        "Builds the service map's edges and finds the database servers services call from their spans; Node also found the message queues services use, with their edges.",
+        "Builds the service map's edges and finds the database servers and message queues services use; Node keyed and described the edges' database and remote service nodes as ServiceDependencyDiscovery does (db.system.name, db.namespace, peer.service), where the edges here key them their own way.",
     ),
     not_run(
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
