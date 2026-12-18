@@ -37,6 +37,9 @@
 //!   by the project's rules as Node's engines give them ([`label_owner_rules`],
 //!   [`rule_criteria`]), and a probe's stores made due at once ([`probe_stores`]).
 //! - `DataSecurityIssue`: [`data_security_issue`].
+//! - `SecurityEventDestination`, `SecurityEventConnection`: [`security_event_destination`],
+//!   [`security_event_connection`], the addresses their forms name held to what the server may
+//!   reach ([`egress`]).
 //! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`:
 //!   [`security_record_hooks`].
 //! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
@@ -64,6 +67,7 @@ pub mod data_store;
 pub mod data_store_finding;
 pub mod detection_rule;
 pub mod detection_rule_exception;
+pub mod egress;
 pub mod label_owner_rules;
 pub mod network_address_block;
 pub mod probe_stores;
@@ -85,6 +89,8 @@ pub mod security_case_pull_request;
 pub mod security_case_step_checks;
 pub mod security_case_task;
 pub mod security_entity_criticality;
+pub mod security_event_connection;
+pub mod security_event_destination;
 pub mod security_hunt;
 pub mod security_log_source;
 pub mod security_protected_entity;
@@ -122,6 +128,8 @@ use security_case_note::SecurityCaseNoteHooks;
 use security_case_pull_request::SecurityCasePullRequestHooks;
 use security_case_task::SecurityCaseTaskHooks;
 use security_entity_criticality::SecurityEntityCriticalityHooks;
+use security_event_connection::SecurityEventConnectionHooks;
+use security_event_destination::SecurityEventDestinationHooks;
 use security_hunt::SecurityHuntHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
@@ -181,6 +189,14 @@ pub fn register_model_hooks(
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
+    )?;
+    registry.register(
+        "SecurityEventDestination",
+        Arc::new(SecurityEventDestinationHooks::default()),
+    )?;
+    registry.register(
+        "SecurityEventConnection",
+        Arc::new(SecurityEventConnectionHooks::new(deps.clone())),
     )?;
     registry.register_additional(
         "SecurityCase",
