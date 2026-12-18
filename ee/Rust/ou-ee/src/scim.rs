@@ -799,7 +799,7 @@ fn strip_prefix_ignoring_ascii_case<'a>(text: &'a str, word: &str) -> Option<&'a
 
 /// A user id as the group handlers compare them (`toComparableUserId`): an
 /// identity provider may echo one back in another case.
-fn comparable_user_id(id: &str) -> String {
+pub(crate) fn comparable_user_id(id: &str) -> String {
     js_trim(id).to_lowercase()
 }
 
@@ -2105,6 +2105,22 @@ pub(crate) fn unanswered_user_filter(
     (!answered).then_some("OneUptime filters users by userName, externalId and id.")
 }
 
+/// Why a group filter is not answered, or `None` when it is: OneUptime filters
+/// groups by `displayName`, `id`, and `members` - or `members.value`, or
+/// `members[value eq "..."]` (`GROUP_FILTER_ATTRIBUTES`). Any other filter is
+/// invalid, never "every group": an identity provider takes the single group
+/// that matches as its own.
+pub(crate) fn unanswered_group_filter(terms: &[ScimFilterTerm]) -> Option<&'static str> {
+    let is_answered = |term: &ScimFilterTerm| match term.sub_attribute.as_deref() {
+        None => {
+            ["displayname", "id", "members", "members.value"].contains(&term.attribute.as_str())
+        }
+        Some(part) => term.attribute == "members" && part == "value",
+    };
+    let answered = terms.iter().all(is_answered);
+    (!answered).then_some("OneUptime filters groups by displayName, id and members.")
+}
+
 /// Whether `user` meets one answered equality (`matchesUserFilter`): the text
 /// compared is a string as written, or a number or boolean as JSON writes it.
 /// The users kept here have no external id, so an `externalId` equality, the
@@ -3275,13 +3291,18 @@ fn apply_scim_user_attribute(
     }
 }
 
-/// Applies a SCIM `PUT` or `PATCH` payload onto stored `scimAttributes` (`#14489` #3).
+/// What a `PUT` - the whole person: what it leaves out is gone - or a `PATCH` makes of the
+/// attributes the connection has of them (`readScimUserResource`, `applyScimUserPatch`). A
+/// `PATCH` with no `Operations` sends attributes to replace.
 pub(crate) fn merge_scim_user_attributes(
     existing: &Map<String, Value>,
     body: &Value,
     is_put: bool,
 ) -> Map<String, Value> {
-    let mut attrs = existing.clone();
+    let mut attrs = match is_put {
+        true => Map::new(),
+        false => existing.clone(),
+    };
     if is_put {
         for key in [
             "userName",
@@ -3316,6 +3337,10 @@ pub(crate) fn merge_scim_user_attributes(
             } else {
                 apply_scim_user_attribute(&mut attrs, path, val, is_remove);
             }
+        }
+    } else {
+        for (key, value) in body.as_object().into_iter().flatten() {
+            apply_scim_user_attribute(&mut attrs, key, Some(value), false);
         }
     }
     attrs

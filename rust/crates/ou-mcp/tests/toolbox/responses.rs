@@ -13,7 +13,7 @@ use crate::harness::{
 };
 
 /// Ids by what they are of, so a test names what it means.
-fn id(name: &str) -> String {
+pub(crate) fn id(name: &str) -> String {
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&Sha256::digest(name.as_bytes())[..16]);
     uuid::Builder::from_random_bytes(bytes)
@@ -145,7 +145,7 @@ async fn open(
 }
 
 /// Project A's incidents and alerts, a private incident among them, and project B's own.
-async fn seeded(
+pub(crate) async fn seeded(
     pool: &PgPool,
     client: ou_db_ch::ClickHouseClient,
 ) -> Result<Mcp, Box<dyn std::error::Error>> {

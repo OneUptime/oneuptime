@@ -11,6 +11,7 @@ pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod encrypted_json;
 pub mod grant_ceiling;
+pub mod heap_future;
 pub mod hooks;
 pub mod instance_change_events;
 mod kept_columns;
@@ -35,10 +36,12 @@ pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;
 pub mod relation_id;
+pub mod release;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
 pub mod session;
+pub mod session_audit;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
@@ -73,6 +76,7 @@ pub use project_references::{
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
+pub use release::rust_schema_migrations;
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
     run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,

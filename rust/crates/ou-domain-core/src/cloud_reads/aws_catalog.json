@@ -1,0 +1,2313 @@
+{
+ "defaultPeriodSeconds": 300,
+ "keyMetrics": [
+  {
+   "namespace": "AWS/EC2",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "NetworkIn",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "NetworkOut",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "StatusCheckFailed",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "CPUCreditBalance",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "burstable"
+    },
+    {
+     "metricName": "EBSReadBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "EBSWriteBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/EBS",
+   "metrics": [
+    {
+     "metricName": "VolumeReadOps",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "VolumeWriteOps",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "VolumeQueueLength",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "VolumeReadBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "VolumeWriteBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "BurstBalance",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "tier"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ELB",
+   "metrics": [
+    {
+     "metricName": "RequestCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "Latency",
+     "statistic": "Average",
+     "unit": "Seconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "HTTPCode_Backend_5XX",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "UnHealthyHostCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "HealthyHostCount",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "HTTPCode_ELB_5XX",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "SurgeQueueLength",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "SpilloverCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ApplicationELB",
+   "metrics": [
+    {
+     "metricName": "RequestCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "TargetResponseTime",
+     "statistic": "Average",
+     "unit": "Seconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "HTTPCode_Target_5XX_Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "HTTPCode_ELB_5XX_Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "HTTPCode_Target_4XX_Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "RejectedConnectionCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "TargetConnectionErrorCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "ActiveConnectionCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "ProcessedBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/NetworkELB",
+   "metrics": [
+    {
+     "metricName": "ActiveFlowCount",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "NewFlowCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ProcessedBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "TCP_Client_Reset_Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "TCP_Target_Reset_Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "TCP_ELB_Reset_Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "PortAllocationErrorCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/NATGateway",
+   "metrics": [
+    {
+     "metricName": "ActiveConnectionCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "BytesOutToDestination",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ErrorPortAllocation",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "PacketsDropCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "BytesInFromDestination",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ConnectionAttemptCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "IdleTimeoutCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/VPN",
+   "metrics": [
+    {
+     "metricName": "TunnelState",
+     "statistic": "Maximum",
+     "unit": "None",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "TunnelDataIn",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "TunnelDataOut",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/TransitGateway",
+   "metrics": [
+    {
+     "metricName": "BytesIn",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "BytesOut",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "PacketDropCountBlackhole",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "PacketDropCountNoRoute",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/DX",
+   "metrics": [
+    {
+     "metricName": "ConnectionState",
+     "statistic": "Minimum",
+     "unit": "None",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ConnectionBpsEgress",
+     "statistic": "Average",
+     "unit": "Bits/Second",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "ConnectionBpsIngress",
+     "statistic": "Average",
+     "unit": "Bits/Second",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "ConnectionErrorCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/CloudFront",
+   "onlyRegion": "us-east-1",
+   "metrics": [
+    {
+     "metricName": "Requests",
+     "statistic": "Sum",
+     "unit": "None",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "4xxErrorRate",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "5xxErrorRate",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "BytesDownloaded",
+     "statistic": "Sum",
+     "unit": "None",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "TotalErrorRate",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "BytesUploaded",
+     "statistic": "Sum",
+     "unit": "None",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Route53",
+   "onlyRegion": "us-east-1",
+   "metrics": [
+    {
+     "metricName": "HealthCheckStatus",
+     "statistic": "Minimum",
+     "unit": "None",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "HealthCheckPercentageHealthy",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "kind"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/S3",
+   "metrics": [
+    {
+     "metricName": "BucketSizeBytes",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 86400,
+     "streamedSince": null
+    },
+    {
+     "metricName": "NumberOfObjects",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 86400,
+     "streamedSince": null
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/EFS",
+   "metrics": [
+    {
+     "metricName": "ClientConnections",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "PercentIOLimit",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "tier"
+    },
+    {
+     "metricName": "BurstCreditBalance",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DataReadIOBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DataWriteIOBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/FSx",
+   "metrics": [
+    {
+     "metricName": "DataReadBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DataWriteBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DataReadOperations",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DataWriteOperations",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "FreeStorageCapacity",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ECS",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "MemoryUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "CPUReservation",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind",
+     "onlyTypes": [
+      "AWS::ECS::Cluster"
+     ]
+    },
+    {
+     "metricName": "MemoryReservation",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind",
+     "onlyTypes": [
+      "AWS::ECS::Cluster"
+     ]
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Lambda",
+   "metrics": [
+    {
+     "metricName": "Invocations",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "Errors",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "Duration",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "Throttles",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ConcurrentExecutions",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "IteratorAge",
+     "statistic": "Maximum",
+     "unit": "Milliseconds",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "DeadLetterErrors",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/States",
+   "metrics": [
+    {
+     "metricName": "ExecutionsStarted",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ExecutionsFailed",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ExecutionTime",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ExecutionsSucceeded",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ExecutionsTimedOut",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ExecutionsAborted",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ExecutionThrottled",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/RDS",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "DatabaseConnections",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "FreeStorageSpace",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "FreeableMemory",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ReadLatency",
+     "statistic": "Average",
+     "unit": "Seconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "WriteLatency",
+     "statistic": "Average",
+     "unit": "Seconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ReadIOPS",
+     "statistic": "Average",
+     "unit": "Count/Second",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "WriteIOPS",
+     "statistic": "Average",
+     "unit": "Count/Second",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DiskQueueDepth",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "NetworkReceiveThroughput",
+     "statistic": "Average",
+     "unit": "Bytes/Second",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "NetworkTransmitThroughput",
+     "statistic": "Average",
+     "unit": "Bytes/Second",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ReplicaLag",
+     "statistic": "Maximum",
+     "unit": "Seconds",
+     "group": "replication",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "replica"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/DocDB",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "DatabaseConnections",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "FreeableMemory",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ReadLatency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "WriteLatency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DBInstanceReplicaLag",
+     "statistic": "Maximum",
+     "unit": "Milliseconds",
+     "group": "replication",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "replica"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Neptune",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "FreeableMemory",
+     "statistic": "Average",
+     "unit": "Bytes",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "MainRequestQueuePendingRequests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "TotalServerErrorsPerSec",
+     "statistic": "Average",
+     "unit": "Count/Second",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "TotalClientErrorsPerSec",
+     "statistic": "Average",
+     "unit": "Count/Second",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "ClusterReplicaLag",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "replication",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/DynamoDB",
+   "metrics": [
+    {
+     "metricName": "ConsumedReadCapacityUnits",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ConsumedWriteCapacityUnits",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ReadThrottleEvents",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "WriteThrottleEvents",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ProvisionedReadCapacityUnits",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ProvisionedWriteCapacityUnits",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ElastiCache",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "CurrConnections",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "Evictions",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "cache",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "DatabaseMemoryUsagePercentage",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "EngineCPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "CacheHits",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "cache",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "CacheMisses",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "cache",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "ReplicationLag",
+     "statistic": "Maximum",
+     "unit": "Seconds",
+     "group": "replication",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "replica"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/MemoryDB",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "EngineCPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DatabaseMemoryUsagePercentage",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "CurrConnections",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "Evictions",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "cache",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Redshift",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "PercentageDiskSpaceUsed",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "DatabaseConnections",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "HealthStatus",
+     "statistic": "Minimum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ReadLatency",
+     "statistic": "Average",
+     "unit": "Seconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "WriteLatency",
+     "statistic": "Average",
+     "unit": "Seconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ES",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "FreeStorageSpace",
+     "statistic": "Minimum",
+     "unit": "Megabytes",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ClusterStatus.red",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ClusterStatus.yellow",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ClusterIndexWritesBlocked",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "5xx",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "SearchLatency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "IndexingLatency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "JVMMemoryPressure",
+     "statistic": "Maximum",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/SQS",
+   "metrics": [
+    {
+     "metricName": "ApproximateNumberOfMessagesVisible",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ApproximateAgeOfOldestMessage",
+     "statistic": "Maximum",
+     "unit": "Seconds",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "NumberOfMessagesSent",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "ApproximateNumberOfMessagesNotVisible",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "NumberOfMessagesDeleted",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/SNS",
+   "metrics": [
+    {
+     "metricName": "NumberOfMessagesPublished",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "NumberOfNotificationsFailed",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "NumberOfNotificationsDelivered",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Kinesis",
+   "metrics": [
+    {
+     "metricName": "IncomingRecords",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "GetRecords.IteratorAgeMilliseconds",
+     "statistic": "Maximum",
+     "unit": "Milliseconds",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "IncomingBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "WriteProvisionedThroughputExceeded",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ReadProvisionedThroughputExceeded",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Firehose",
+   "metrics": [
+    {
+     "metricName": "IncomingRecords",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "DeliveryToS3.Success",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "IncomingBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "ThrottledRecords",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "DeliveryToS3.DataFreshness",
+     "statistic": "Maximum",
+     "unit": "Seconds",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ApiGateway",
+   "metrics": [
+    {
+     "metricName": "Count",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "5XXError",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyTypes": [
+      "AWS::ApiGateway::RestApi"
+     ]
+    },
+    {
+     "metricName": "Latency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "4XXError",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyTypes": [
+      "AWS::ApiGateway::RestApi"
+     ]
+    },
+    {
+     "metricName": "IntegrationLatency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "5xx",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind",
+     "onlyTypes": [
+      "AWS::ApiGatewayV2::Api"
+     ]
+    },
+    {
+     "metricName": "4xx",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind",
+     "onlyTypes": [
+      "AWS::ApiGatewayV2::Api"
+     ]
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Events",
+   "metrics": [
+    {
+     "metricName": "Invocations",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "FailedInvocations",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "TriggeredRules",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ThrottledRules",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "DeadLetterInvocations",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/AmazonMQ",
+   "probeMetricNames": [
+    "CpuUtilization",
+    "SystemCpuUtilization"
+   ],
+   "metrics": [
+    {
+     "metricName": "CpuUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 1,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "SystemCpuUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "MessageCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "ConnectionCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "HeapUsage",
+     "statistic": "Maximum",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "StorePercentUsage",
+     "statistic": "Maximum",
+     "unit": "Percent",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    },
+    {
+     "metricName": "CurrentConnectionsCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "kind"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Kafka",
+   "metrics": [
+    {
+     "metricName": "ActiveControllerCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 1
+    },
+    {
+     "metricName": "OfflinePartitionsCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "UnderReplicatedPartitions",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "replication",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "KafkaDataLogsDiskUsed",
+     "statistic": "Maximum",
+     "unit": "Percent",
+     "group": "storage",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "CpuUser",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/WAFV2",
+   "probeMetricNames": [
+    "AllowedRequests",
+    "BlockedRequests"
+   ],
+   "metrics": [
+    {
+     "metricName": "AllowedRequests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "BlockedRequests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "CountedRequests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "CaptchaRequests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "ChallengeRequests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/NetworkFirewall",
+   "metrics": [
+    {
+     "metricName": "ReceivedPackets",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyDimensionValues": {
+      "Engine": [
+       "Stateless",
+       "System"
+      ]
+     },
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "DroppedPackets",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "OtherDroppedPackets",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "InvalidDroppedPackets",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/AppRunner",
+   "metrics": [
+    {
+     "metricName": "CPUUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "Requests",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "5xxStatusResponses",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "4xxStatusResponses",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "RequestLatency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "MemoryUtilization",
+     "statistic": "Average",
+     "unit": "Percent",
+     "group": "memory",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ActiveInstances",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/AutoScaling",
+   "metrics": [
+    {
+     "metricName": "GroupInServiceInstances",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "GroupDesiredCapacity",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "GroupPendingInstances",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "GroupTerminatingInstances",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/GlobalAccelerator",
+   "onlyRegion": "us-west-2",
+   "metrics": [
+    {
+     "metricName": "HealthyEndpointCount",
+     "statistic": "Minimum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "UnhealthyEndpointCount",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "NewFlowCount",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "connections",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "ProcessedBytesIn",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    },
+    {
+     "metricName": "ProcessedBytesOut",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "network",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "non-zero"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Cognito",
+   "probeMetricNames": [
+    "SignInSuccesses",
+    "TokenRefreshSuccesses",
+    "SignUpSuccesses"
+   ],
+   "metrics": [
+    {
+     "metricName": "SignInSuccesses",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "SignInThrottles",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "TokenRefreshSuccesses",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "TokenRefreshThrottles",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "SignUpSuccesses",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "SignUpThrottles",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/ElasticBeanstalk",
+   "metrics": [
+    {
+     "metricName": "EnvironmentHealth",
+     "statistic": "Maximum",
+     "unit": "None",
+     "group": "availability",
+     "periodSeconds": 300,
+     "streamedSince": 2,
+     "onlyWhen": "setup"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/AppSync",
+   "metrics": [
+    {
+     "metricName": "Latency",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "5XXError",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "4XXError",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/SageMaker",
+   "metrics": [
+    {
+     "metricName": "Invocations",
+     "statistic": "Sum",
+     "unit": "None",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "Invocation5XXErrors",
+     "statistic": "Sum",
+     "unit": "None",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "Invocation4XXErrors",
+     "statistic": "Sum",
+     "unit": "None",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    },
+    {
+     "metricName": "ModelLatency",
+     "statistic": "Average",
+     "unit": "Microseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 2
+    }
+   ]
+  },
+  {
+   "namespace": "Glue",
+   "metrics": [
+    {
+     "metricName": "glue.driver.aggregate.numCompletedTasks",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "glue.driver.aggregate.numFailedTasks",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "glue.driver.aggregate.numKilledTasks",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "errors",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "glue.driver.aggregate.recordsRead",
+     "statistic": "Sum",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "glue.driver.aggregate.bytesRead",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "glue.driver.ExecutorAllocationManager.executors.numberAllExecutors",
+     "statistic": "Average",
+     "unit": "Count",
+     "group": "compute",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "glue.driver.ExecutorAllocationManager.executors.numberMaxNeededExecutors",
+     "statistic": "Maximum",
+     "unit": "Count",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/Athena",
+   "probeMetricNames": [
+    "ProcessedBytes",
+    "TotalExecutionTime"
+   ],
+   "metrics": [
+    {
+     "metricName": "ProcessedBytes",
+     "statistic": "Sum",
+     "unit": "Bytes",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "TotalExecutionTime",
+     "statistic": "SampleCount",
+     "unit": "Count",
+     "group": "traffic",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "EngineExecutionTime",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "latency",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    },
+    {
+     "metricName": "QueryQueueTime",
+     "statistic": "Average",
+     "unit": "Milliseconds",
+     "group": "backlog",
+     "periodSeconds": 300,
+     "streamedSince": 3,
+     "onlyWhen": "setup"
+    }
+   ]
+  },
+  {
+   "namespace": "AWS/CertificateManager",
+   "isListedWhenQuiet": true,
+   "metrics": [
+    {
+     "metricName": "DaysToExpiry",
+     "statistic": "Minimum",
+     "unit": "None",
+     "group": "availability",
+     "periodSeconds": 3600,
+     "streamedSince": null
+    }
+   ]
+  }
+ ]
+}

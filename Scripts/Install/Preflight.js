@@ -83,9 +83,9 @@ const { postgresDataFindings } = require("./PostgresDataVersion");
  *   - Memory and disk: what Docker has, against what OneUptime needs, and a
  *     data root on a small disk while a larger one is mounted
  *     (Scripts/Install/DataDisk.js says why). On a server with less than
- *     16 GB, or with the scale overlay, each service's memory limit is sized
- *     to it and written into config.env where config.env has none
- *     (Scripts/Install/MemoryBudget.js says why and how). Below 8 GB, on a
+ *     16 GB, or with the scale overlay, the datastores' and probe-1's memory
+ *     limits are sized to it and written into config.env where config.env has
+ *     none (Scripts/Install/MemoryBudget.js says why and how). Below 8 GB, on a
  *     terminal, the low-RAM profile is offered, and the answer written to
  *     config.env (Scripts/Install/LowRamProfile.js says why).
  *   - Ports: every port the stack publishes, as Compose renders it (overrides

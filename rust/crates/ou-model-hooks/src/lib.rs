@@ -72,6 +72,7 @@ pub mod required_tags;
 pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod resource_feeds;
+pub mod resource_rules;
 pub mod rule_criteria;
 pub mod rule_matching;
 pub mod rule_patterns;
@@ -103,6 +104,7 @@ pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
+pub mod user_session;
 pub mod user_totp_auth;
 pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
@@ -156,6 +158,12 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "UserSession",
+            Arc::new(user_session::UserSessionHooks::new(
+                deps.access_changes.clone(),
+            )),
         ),
         (
             account_writes::USER_TABLE,
@@ -525,6 +533,7 @@ mod tests {
             "RecommendationDismissal",
             // Core hooks
             "ApiKey",
+            "UserSession",
             "ApiKeyPermission",
             "GlobalConfig",
             "Runner",

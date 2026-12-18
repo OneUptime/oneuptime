@@ -20,6 +20,10 @@
 //! A fix OneUptime started (from an exception, a trace, an investigation...) is asked again
 //! with the context it started with ([`super::fix_retry`]). A reply to such a task is a
 //! request.
+//!
+//! A path outside Code may start a task as the fix of a problem - the Profiler's "Fix with AI"
+//! on a slow function ([`start_task`]): it is written only while no fix of that problem is on
+//! its way.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,6 +55,7 @@ use super::{
     answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
     wire, CodeTaskApiState,
 };
+use crate::code_fix::on_its_way::{FixesOnTheirWay, Problem, RunFacts};
 use crate::code_fix::task_number::next_task_number;
 
 /// `CODE_TASK_BUSY_MESSAGE`.
@@ -289,6 +294,8 @@ struct NewTurn<'a> {
     task_id: Option<Uuid>,
     request: Value,
     title: Option<&'a str>,
+    /// The AI insight the person asked from, when they did.
+    ai_insight_id: Option<Uuid>,
 }
 
 /// What makes a task's turns (`CodeTaskRuns`): the project's runs, written as the server.
@@ -418,8 +425,9 @@ impl TaskRuns<'_> {
             "INSERT INTO \"AIRun\" (\"_id\", \"version\", \"projectId\", \"runType\", \
              \"codeFixTaskType\", \"status\", \"userId\", \"codeRepositoryId\", \"codeTaskId\", \
              \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
-             \"carriedAlertIds\", \"createdAt\", \"updatedAt\") VALUES ($1, 1, $2, '{CODE_FIX}', \
-             'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, now(), now())"
+             \"carriedAlertIds\", \"triggeredByAiInsightId\", \"createdAt\", \"updatedAt\") \
+             VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, \
+             $10, $11, now(), now())"
         )))
         .bind(id)
         .bind(self.project_id)
@@ -431,6 +439,7 @@ impl TaskRuns<'_> {
         .bind(task_number)
         .bind(list(&incidents))
         .bind(list(&alerts))
+        .bind(turn.ai_insight_id)
         .execute(&self.state.pool)
         .await
         .map_err(failed)?;
@@ -465,6 +474,7 @@ impl TaskRuns<'_> {
                 task_id: Some(task.id),
                 request,
                 title: None,
+                ai_insight_id: None,
             })
             .await
         }
@@ -628,6 +638,65 @@ impl TaskRuns<'_> {
     }
 }
 
+/// A task a path outside Code starts as the fix of a problem (`CodeTaskRuns.start`'s data).
+pub(crate) struct StartedTask<'a> {
+    /// Who asked.
+    pub(crate) user_id: Option<Uuid>,
+    /// The repository it works in.
+    pub(crate) repository_id: Uuid,
+    /// What AI is asked, as [`read_message`] reads it.
+    pub(crate) message: &'a str,
+    /// The context it carries, built as the person may read it.
+    pub(crate) context: Vec<Value>,
+    /// The AI insight the person asked from, when they did.
+    pub(crate) ai_insight_id: Option<Uuid>,
+    /// The problems it is a fix of that no column of it names (`holdsTo`).
+    pub(crate) holds_to: &'a [Problem],
+}
+
+/// `CodeTaskRuns.start`: a new task - its first turn - written only while no fix of a problem it
+/// is a fix of is on its way (`CodeFixOnItsWay.createHeldTo`): those it holds to, and the insight
+/// it was asked from. Decided under the project's lock of fixes, kept until the run is written,
+/// so of two asked at the same moment one starts. Its id.
+pub(crate) async fn start_task(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    started: StartedTask<'_>,
+) -> Result<Uuid, DbError> {
+    let mut problems = started.holds_to.to_vec();
+    problems.extend(
+        RunFacts {
+            code_fix_task_type: Some(CodeFixTaskType::CodeRequest.as_str()),
+            ai_insight_id: started.ai_insight_id,
+            ..RunFacts::default()
+        }
+        .problems(),
+    );
+    let held = match problems.is_empty() {
+        true => None,
+        false => Some(FixesOnTheirWay::hold(&state.pool, project_id).await?),
+    };
+    if let Some(held) = &held {
+        for problem in &problems {
+            held.refuse_second_of(problem, false).await?;
+        }
+    }
+    let title = title_from_message(started.message);
+    let created = TaskRuns { state, project_id }
+        .create(NewTurn {
+            user_id: started.user_id,
+            repository_id: started.repository_id,
+            task_id: None,
+            request: json!({ "message": started.message, "context": started.context }),
+            title: Some(&title),
+            ai_insight_id: started.ai_insight_id,
+        })
+        .await;
+    // Written, or refused: the next fix asked in the project is decided now.
+    drop(held);
+    created
+}
+
 /// The caller's id, as turns name who asked.
 fn user_of(props: &InteractionProps) -> Option<Uuid> {
     props
@@ -686,9 +755,47 @@ async fn read_context(
         props,
         project_id,
         telemetry: state.telemetry.as_deref(),
+        source_maps: Some(state.pool()),
     }
     .build(&inputs)
     .await
+}
+
+/// A task in Code another page starts for `props` in the repository `repository_id`, asking
+/// `message` (`CodeTaskRuns.start`, after `CodeTaskAccess.getReadableRepository` and
+/// `CodeTaskGate.assertCanStart`): the task's id, and the repository's full name.
+pub(crate) async fn start_for(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    message: &str,
+) -> Result<(Uuid, String), DbError> {
+    let repository = state
+        .access(props, project_id)
+        .get_readable_repository(repository_id)
+        .await?;
+    assert_can_start(state, props, project_id, &repository).await?;
+    // Held to what a typed request is: not empty, not over the limit (`readMessage`).
+    let message = read_message(Some(&Value::String(message.to_string())))?;
+    let title = title_from_message(&message);
+    let runs = TaskRuns { state, project_id };
+    let task_id = runs
+        .create(NewTurn {
+            user_id: user_of(props),
+            repository_id: repository.id,
+            task_id: None,
+            request: json!({ "message": message, "context": [] }),
+            title: Some(&title),
+            ai_insight_id: None,
+        })
+        .await?;
+    let full_name = ou_code_host::declared_code::repository_full_name(
+        repository.name.as_deref().unwrap_or_default(),
+        repository.organization_name.as_deref().unwrap_or_default(),
+        repository.repository_name.as_deref().unwrap_or_default(),
+    );
+    Ok((task_id, full_name))
 }
 
 /// `POST /code-task/create` (`createTask`): ask AI something in a repository - a new task.
@@ -736,6 +843,7 @@ pub(crate) async fn create(
                 task_id: None,
                 request,
                 title: Some(&title),
+                ai_insight_id: None,
             })
             .await?;
         Ok(json!({ "taskId": task_id.to_string() }))

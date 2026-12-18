@@ -82,6 +82,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          # The newest 26.x, not whichever one the runner has cached:
+          # UpdateNpmCli.test.js runs Scripts/Docker/UpdateNpmCli.js on this
+          # Node.js, and the script refuses a 26.x before 26.15.1
+          # (CVE-2026-143945).
+          check-latest: true
           # Restores ~/.npm so the npm install below resolves from cache
           # instead of re-downloading the tree from the registry every run.
           cache: npm

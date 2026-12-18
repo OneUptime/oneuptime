@@ -8,10 +8,12 @@
 //!
 //! - **a filter on it reaches only the records it is read on** ([`query_narrowing`], Node's
 //!   `BasePermission.addRecordScopeToQuery` and `AccessControlPermission.getLabelGrantsForQuery`,
-//!   of the columns a query compares), and so does a count grouped by it (Node's `aggregateBy`,
-//!   of the columns it reads);
+//!   of the columns a query compares), and so does a count grouped by a column read on the records
+//!   of some labels (Node's `aggregateBy`, of the columns it reads);
 //! - **a list is not put in its order** ([`sort_refusal`], Node's `OwnedScopePermission
-//!   .checkSortOnColumnsKeptToOwners` and `AccessControlPermission.checkSortOnColumnsKeptToLabels`).
+//!   .checkSortOnColumnsKeptToOwners` and `AccessControlPermission.checkSortOnColumnsKeptToLabels`),
+//!   and **a count is not grouped by a column read only on the records the caller or their teams
+//!   own** ([`group_refusal`], Node's `DatabaseService.countByGroup`).
 //!
 //! A column is kept so only where the read reaches further than the column: none of a table without
 //! labels (for labels) or without owners (for owners), none where every record the read reaches is
@@ -220,6 +222,14 @@ fn kept_to_owners_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor
     )
 }
 
+/// Node's `OwnedScopePermission.getColumnKeptToOwnersGroupRefusal`.
+fn kept_to_owners_group_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> String {
+    let (title, plural) = (title_of(column), table.plural_name);
+    format!(
+        "Your access lets you read the {title} only of the {plural} you or your teams own, so you cannot count {plural} by it."
+    )
+}
+
 /// Node's `AccessControlPermission.checkSortOnColumnsKeptToLabels` refusal.
 fn kept_to_labels_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> String {
     let (title, plural) = (title_of(column), table.plural_name);
@@ -256,6 +266,25 @@ pub(crate) fn sort_refusal(
         .iter()
         .find(|column| kept_to_labels(table, column, props, held).is_some())
         .map(|column| kept_to_labels_refusal(table, column))
+}
+
+/// Why a count of `table` may not be grouped by `columns`: the first of them the caller reads only on
+/// the records they or their teams own, whose groups would say what it holds on every other record
+/// (Node's `DatabaseService.countByGroup`). A column read on fewer records by labels narrows the
+/// count to those records instead ([`query_narrowing`]). `None` when no column grouped by is kept so.
+pub(crate) fn group_refusal<'a>(
+    table: &PgTableDescriptor,
+    columns: impl IntoIterator<Item = &'a PgColumnDescriptor>,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<String> {
+    if props.is_root || props.is_master_admin {
+        return None;
+    }
+    columns
+        .into_iter()
+        .find(|column| kept_to_owners(table, column, props, held).is_some())
+        .map(|column| kept_to_owners_group_refusal(table, column))
 }
 
 /// The columns of its own record a query compares (Node's `QueryColumnsCompared.getColumns`),
@@ -496,6 +525,67 @@ mod tests {
             Some(
                 "Your access lets you read the Incoming Email Custom Address only of the Monitors you or your teams own, so you cannot sort or filter Monitors by it."
             )
+        );
+        Ok(())
+    }
+
+    fn group_refusal_of(rows: Vec<UserPermission>, column: &str) -> TestResult<Option<String>> {
+        let props = caller(rows);
+        let table = monitor()?;
+        let column = find_column(table, column).ok_or("no such column")?;
+        Ok(group_refusal(table, [column], &props, &held(&props)))
+    }
+
+    #[test]
+    fn a_count_grouped_by_a_column_read_only_on_owned_records_is_refused() -> TestResult {
+        // Read only on the monitors the caller's team owns: groups by it would say what it holds
+        // on every other monitor.
+        let refusal = group_refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                owned("EditProjectMonitor", TEAM),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "Your access lets you read the Incoming Email Custom Address only of the Monitors you or your teams own, so you cannot count Monitors by it."
+            )
+        );
+        // Read on the monitors of some labels: the count is narrowed to those instead.
+        let on_labels = group_refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(on_labels, None);
+        // Read on every monitor, or a column everybody reading monitors reads: counted.
+        let everywhere = group_refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                UserPermission::allow("EditProjectMonitor"),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(everywhere, None);
+        let by_type = group_refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                owned("EditProjectMonitor", TEAM),
+            ],
+            "monitorType",
+        )?;
+        assert_eq!(by_type, None);
+        // The server and a server admin read everything.
+        let mut root = caller(vec![owned("EditProjectMonitor", TEAM)]);
+        root.is_root = true;
+        let address = find_column(monitor()?, ADDRESS).ok_or("no such column")?;
+        assert_eq!(
+            group_refusal(monitor()?, [address], &root, &held(&root)),
+            None
         );
         Ok(())
     }

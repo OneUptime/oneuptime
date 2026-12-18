@@ -1,0 +1,625 @@
+//! The databases: listed, suggested, connected, changed, removed and deleted.
+
+use crate::common::TestResult;
+use crate::support::{refused, Platform};
+use axum::http::StatusCode;
+use ou_db_pg::trial_features::TrialFeatureGate;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+const CONNECTION: &str = "postgres://reader:secret@orders.example.com:5432/app";
+
+fn ids(stores: &Value) -> Vec<&str> {
+    stores["stores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|store| store["dataStoreId"].as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("TelemetryAdmin").await?;
+
+    // Connected with a connection string: a store Data Security lists as found here, its content
+    // scans off, its collection queued.
+    let connected = platform
+        .ask(
+            &ada,
+            "/stores/connect",
+            json!({ "name": " Orders ", "kind": "PostgreSQL", "connectionString": CONNECTION }),
+        )
+        .await?;
+    let store = connected["dataStoreId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(platform.take_collections().await?, vec![store.clone()]);
+    let kept = platform
+        .read(
+            r#"SELECT "name", "provider", "discoveredFrom", "isContentScanEnabled",
+                      "isTableHealthEnabled", "connectionString" LIKE '%secret%' AS "isPlain"
+               FROM "DataStore" WHERE "projectId" = '{project}'"#,
+        )
+        .await?;
+    assert_eq!(
+        kept,
+        vec![json!({
+            "name": "Orders", "provider": "self-managed", "discoveredFrom": "Data Observability",
+            "isContentScanEnabled": false, "isTableHealthEnabled": true, "isPlain": false
+        })]
+    );
+
+    // Listed, with how its collections go; never its connection string.
+    platform
+        .run(&[
+            &format!(
+                r#"UPDATE "DataStore" SET "tableHealthStatus" = 'Collected',
+                     "tableHealthCollectedAt" = '2026-12-17T10:00:00Z',
+                     "tableHealthAttemptedAt" = '2026-12-17T10:00:05Z', "tableHealthAssetCount" = 2
+                   WHERE "_id" = '{store}'"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "assetKey", "name", "lateAt")
+                   VALUES (1, '{{project}}', '{store}', 'public.orders', 'orders', now() - interval '1 hour'),
+                          (1, '{{project}}', '{store}', 'public.refunds', 'refunds', now() + interval '1 hour')"#
+            ),
+        ])
+        .await?;
+    let listed = platform.ask(&ada, "/stores", json!({})).await?;
+    assert_eq!(
+        listed,
+        json!({ "stores": [{
+            "dataStoreId": store, "name": "Orders", "kind": "PostgreSQL",
+            "isTableHealthEnabled": true, "collector": "OneUptime", "probeName": null,
+            "status": "Collected", "message": null, "collectedAt": "2026-12-17T10:00:00.000Z",
+            "attemptedAt": "2026-12-17T10:00:05.000Z", "assetCount": 2, "lateAssetCount": 1,
+            "alertMonitorCount": 0, "skippedTables": []
+        }] })
+    );
+
+    // Its settings say how it is reached and what else uses it.
+    let settings = platform
+        .ask(&ada, &format!("/stores/{store}/settings"), json!({}))
+        .await?;
+    assert_eq!(settings["connection"]["collector"], "OneUptime");
+    assert_eq!(settings["connection"]["hasConnectionString"], true);
+    assert_eq!(settings["uses"]["tableCount"], 2);
+    assert_eq!(settings["uses"]["foundFrom"], "Data Observability");
+    assert_eq!(settings["isDataSecurityRelyingOnIt"], false);
+    assert_eq!(settings["canEdit"], true);
+    assert_eq!(settings["deleteRefusal"], Value::Null);
+    assert!(!settings.to_string().contains("secret"), "{settings}");
+
+    // Not watched, then watched again and due at once.
+    platform
+        .ask(
+            &ada,
+            &format!("/stores/{store}/watch"),
+            json!({ "isWatched": false }),
+        )
+        .await?;
+    let due = format!(
+        r#"SELECT "isTableHealthEnabled" AS "on", "nextTableHealthCollectionAt" <= now() AS "due"
+           FROM "DataStore" WHERE "_id" = '{store}'"#
+    );
+    platform
+        .run(&[&format!(
+            r#"UPDATE "DataStore" SET "nextTableHealthCollectionAt" = now() + interval '1 day',
+                 "tableHealthSkippedTables" = '{{"tables": []}}' WHERE "_id" = '{store}'"#
+        )])
+        .await?;
+    assert_eq!(
+        platform.read(&due).await?,
+        vec![json!({ "on": false, "due": false })]
+    );
+    platform
+        .ask(
+            &ada,
+            &format!("/stores/{store}/watch"),
+            json!({ "isWatched": true }),
+        )
+        .await?;
+    assert_eq!(
+        platform.read(&due).await?,
+        vec![json!({ "on": true, "due": true })]
+    );
+
+    // Collect Now queues its collection, and forgets what the database refused.
+    let asked = platform
+        .ask(&ada, &format!("/stores/{store}/collect-now"), json!({}))
+        .await?;
+    assert!(asked["requestedAt"].is_string(), "{asked}");
+    assert_eq!(platform.take_collections().await?, vec![store.clone()]);
+    assert_eq!(
+        platform
+            .read(&format!(
+                r#"SELECT "tableHealthSkippedTables" AS "skipped" FROM "DataStore" WHERE "_id" = '{store}'"#
+            ))
+            .await?,
+        vec![json!({ "skipped": null })]
+    );
+
+    // Renamed in both products.
+    platform
+        .ask(
+            &ada,
+            &format!("/stores/{store}/update"),
+            json!({ "name": "Orders, EU" }),
+        )
+        .await?;
+    // Removed: its tables go, and the store and its connection stay Data Security's.
+    platform
+        .ask(&ada, &format!("/stores/{store}/remove"), json!({}))
+        .await?;
+    assert_eq!(
+        platform
+            .read(&format!(
+                r#"SELECT s."name", s."isTableHealthEnabled", s."tableHealthStatus",
+                          s."tableHealthRemovedAt" IS NOT NULL AS "isRemoved",
+                          s."connectionString" IS NOT NULL AS "isReachable",
+                          (SELECT COUNT(*) FROM "DataAsset" a WHERE a."dataStoreId" = s."_id") AS "tables"
+                   FROM "DataStore" s WHERE s."_id" = '{store}'"#
+            ))
+            .await?,
+        vec![json!({
+            "name": "Orders, EU", "isTableHealthEnabled": false, "tableHealthStatus": null,
+            "isRemoved": true, "isReachable": true, "tables": 0
+        })]
+    );
+    assert!(ids(&platform.ask(&ada, "/stores", json!({})).await?).is_empty());
+    let (status, gone) = platform
+        .post(&ada, &format!("/stores/{store}/settings"), json!({}))
+        .await?;
+    assert_eq!(
+        (status, gone),
+        (StatusCode::BAD_REQUEST, refused("Database not found."))
+    );
+
+    // Offered again, with the connection string Data Security kept.
+    let suggested = platform.ask(&ada, "/stores/suggestions", json!({})).await?;
+    assert_eq!(
+        suggested["suggestions"],
+        json!([{
+            "id": store, "dataStoreId": store, "name": "Orders, EU", "kind": "PostgreSQL",
+            "origin": "Removed", "hasSavedConnection": true, "databaseServerId": null,
+            "connectionExample": null
+        }])
+    );
+    // Connected again without giving it: it is back.
+    let again = platform
+        .ask(
+            &ada,
+            "/stores/connect",
+            json!({ "name": "Orders", "kind": "PostgreSQL", "dataStoreId": store }),
+        )
+        .await?;
+    assert_eq!(again, json!({ "dataStoreId": store }));
+    assert_eq!(
+        ids(&platform.ask(&ada, "/stores", json!({})).await?),
+        vec![store.as_str()]
+    );
+
+    // Data Security holds nothing of it, so Data Observability deletes it.
+    platform
+        .ask(&ada, &format!("/stores/{store}/delete"), json!({}))
+        .await?;
+    assert!(platform
+        .read(r#"SELECT 1 AS "one" FROM "DataStore" WHERE "projectId" = '{project}'"#)
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_security_keeps_what_it_relies_on() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let telemetry = platform.member("TelemetryAdmin").await?;
+    let owner = platform.member("ProjectOwner").await?;
+    let store = Uuid::new_v4();
+    // Found by Data Security, which samples its content with the connection.
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                        "discoveredFrom", "connectionString", "isContentScanEnabled")
+               VALUES ('{store}', 1, '{{project}}', 'Orders', 'traced:postgresql:db:app',
+                       'PostgreSQL', 'Service map', 'kept', true)"#
+        )])
+        .await?;
+    let settings = platform
+        .ask(&telemetry, &format!("/stores/{store}/settings"), json!({}))
+        .await?;
+    assert_eq!(settings["isDataSecurityRelyingOnIt"], true);
+    assert_eq!(settings["uses"]["isContentScanned"], true);
+    assert_eq!(settings["connectionRefusal"], "DataSecuritySamplesIt");
+    assert_eq!(settings["deleteRefusal"], "DataSecurityReliesOnIt");
+
+    let change =
+        json!({ "connection": { "collector": "OneUptime", "connectionString": CONNECTION } });
+    let (status, answer) = platform
+        .post(
+            &telemetry,
+            &format!("/stores/{store}/update"),
+            change.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Data Security samples this database's content"),
+        "{answer}"
+    );
+    let (status, answer) = platform
+        .post(&telemetry, &format!("/stores/{store}/delete"), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Data Security relies on this database"),
+        "{answer}"
+    );
+    let kept = format!(
+        r#"SELECT "connectionString" = 'kept' AS "isKept" FROM "DataStore" WHERE "_id" = '{store}'"#
+    );
+    assert_eq!(platform.read(&kept).await?, vec![json!({ "isKept": true })]);
+
+    // Whoever may edit Data Security's stores changes it, and may delete it.
+    platform
+        .ask(&owner, &format!("/stores/{store}/update"), change)
+        .await?;
+    assert_eq!(
+        platform.read(&kept).await?,
+        vec![json!({ "isKept": false })]
+    );
+    assert_eq!(platform.take_collections().await?, vec![store.to_string()]);
+    platform
+        .ask(&owner, &format!("/stores/{store}/delete"), json!({}))
+        .await?;
+    assert!(platform.read(&kept).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectAdmin").await?;
+    let (server, probe, global) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DatabaseServer" ("_id", "version", "projectId", "name", "slug",
+                                                 "databaseIdentifier", "dbSystem")
+                   VALUES ('{server}', 1, '{{project}}', 'orders-db', 'orders-db', 'orders-db', 'postgresql')"#
+            ),
+            &format!(
+                r#"INSERT INTO "ResourceAiAgent" ("version", "projectId", "resourceType", "resourceId",
+                                                  "agentVersion", "connectionStatus", "lastAliveAt", "posture")
+                   VALUES (1, '{{project}}', 'DatabaseServer', '{server}', '18.8.0', 'connected', now(),
+                           '{{"dataObservability": {{"isOn": true, "workVersion": 2, "engine": "postgresql", "runsChecks": true, "runsCustomSql": true}}}}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe")
+                   VALUES ('{probe}', 1, '{{project}}', 'Office', 'office', 'k1', '1.0.0', false),
+                          ('{global}', 1, NULL, 'Everywhere', 'everywhere', 'k2', '1.0.0', true)"#
+            ),
+        ])
+        .await?;
+    assert_eq!(
+        platform.ask(&ada, "/database-agents", json!({})).await?,
+        json!({ "agents": [{
+            "databaseServerId": server.to_string(), "name": "orders-db", "engine": "postgresql",
+            "kind": "PostgreSQL", "state": "Ready", "agentVersion": "18.8.0", "runsCustomSql": true
+        }] })
+    );
+
+    for (body, why) in [
+        (
+            json!({ "name": "Orders", "kind": "PostgreSQL" }),
+            "Give a connection string, choose a probe",
+        ),
+        (
+            json!({ "name": " ", "kind": "PostgreSQL" }),
+            "Give the database a name.",
+        ),
+        (
+            json!({ "name": "Cache", "kind": "Redis" }),
+            "Choose one of: PostgreSQL, MySQL",
+        ),
+        (
+            json!({ "name": "Orders", "kind": "PostgreSQL", "databaseServerId": server }),
+            "Name the database on that server the agent reads",
+        ),
+        (
+            json!({ "name": "Orders", "kind": "MySQL", "databaseServerId": server, "databaseName": "app" }),
+            "That Database Agent reads another engine",
+        ),
+        (
+            json!({ "name": "Orders", "kind": "Snowflake", "databaseServerId": server }),
+            "A Database Agent reads PostgreSQL and MySQL databases",
+        ),
+        (
+            json!({ "name": "Orders", "kind": "PostgreSQL", "probeId": global, "probeConnectionVariable": "ORDERS_DB" }),
+            "Choose one of this project's own probes",
+        ),
+        (
+            json!({ "name": "Orders", "kind": "PostgreSQL", "probeId": probe, "probeConnectionVariable": "PROBE_KEY" }),
+            "Name the probe's environment variable",
+        ),
+    ] {
+        let (status, answer) = platform.post(&ada, "/stores/connect", body.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(why),
+            "{body}: {answer}"
+        );
+    }
+
+    let through_agent = platform
+        .ask(
+            &ada,
+            "/stores/connect",
+            json!({ "name": "Orders", "kind": "PostgreSQL", "databaseServerId": server, "databaseName": " app " }),
+        )
+        .await?;
+    let store = through_agent["dataStoreId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    // The agent picks it up at its next poll: no worker is asked.
+    assert!(platform.take_collections().await?.is_empty());
+    let listed = platform.ask(&ada, "/stores", json!({})).await?;
+    assert_eq!(listed["stores"][0]["collector"], "DatabaseAgent");
+    assert_eq!(listed["stores"][0]["databaseServerName"], "orders-db");
+    assert_eq!(listed["stores"][0]["agentState"], "Ready");
+
+    // A probe reads it instead.
+    platform
+        .ask(
+            &ada,
+            &format!("/stores/{store}/update"),
+            json!({ "connection": { "collector": "Probe", "probeId": probe, "probeConnectionVariable": " ORDERS_DB " } }),
+        )
+        .await?;
+    let settings = platform
+        .ask(&ada, &format!("/stores/{store}/settings"), json!({}))
+        .await?;
+    assert_eq!(
+        settings["connection"],
+        json!({
+            "collector": "Probe", "hasConnectionString": false,
+            "probe": { "id": probe.to_string(), "name": "Office" },
+            "probeConnectionVariable": "ORDERS_DB", "databaseServer": null, "databaseName": null,
+            "agentState": null
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn who_may_read_and_who_may_connect() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let viewer = platform.member("TelemetryViewer").await?;
+    let nobody = platform.member("ReadSecurityCase").await?;
+    let store = Uuid::new_v4();
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "connectionString")
+               VALUES ('{store}', 1, '{{project}}', 'Orders', 'manual:1', 'PostgreSQL', 'kept')"#
+        )])
+        .await?;
+    assert_eq!(
+        ids(&platform.ask(&viewer, "/stores", json!({})).await?),
+        vec![store.to_string().as_str()]
+    );
+    let settings = platform
+        .ask(&viewer, &format!("/stores/{store}/settings"), json!({}))
+        .await?;
+    assert_eq!(settings["canEdit"], false);
+    assert_eq!(settings["deleteRefusal"], "NotPermitted");
+    for (caller, path) in [
+        (&viewer, "/stores/connect".to_string()),
+        (&viewer, format!("/stores/{store}/update")),
+        (&viewer, format!("/stores/{store}/remove")),
+        (&viewer, format!("/stores/{store}/delete")),
+        (&viewer, format!("/stores/{store}/watch")),
+        (&viewer, format!("/stores/{store}/collect-now")),
+        (&nobody, "/stores".to_string()),
+        (&nobody, "/stores/suggestions".to_string()),
+        (&nobody, "/database-agents".to_string()),
+    ] {
+        let (status, answer) = platform.post(caller, &path, json!({})).await?;
+        assert_eq!(
+            (status, answer),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                refused("You do not have permission to do this in Data Observability.")
+            ),
+            "{path}"
+        );
+    }
+    // Another project's store is not found.
+    let other = Uuid::new_v4();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{other}', 1, 'Other', 'other')"#
+            ),
+            &format!(r#"UPDATE "DataStore" SET "projectId" = '{other}' WHERE "_id" = '{store}'"#),
+        ])
+        .await?;
+    let (status, answer) = platform
+        .post(&viewer, &format!("/stores/{store}/settings"), json!({}))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Database not found."))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_bucket_is_watched_by_the_paths_named_of_it() -> TestResult {
+    let Some((_clickhouse, client)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let Some(platform) = Platform::start(Some(client)).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectAdmin").await?;
+    let bucket = Uuid::new_v4();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "isTableHealthEnabled")
+                   VALUES ('{bucket}', 1, '{{project}}', 'exports', 'cloud:aws:exports', 'AWS S3 Bucket', false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "assetKey", "name")
+                   VALUES (1, '{{project}}', '{bucket}', 'daily/', 'daily/')"#
+            ),
+        ])
+        .await?;
+    let saved = platform
+        .ask(
+            &ada,
+            &format!("/storage-paths/{bucket}"),
+            json!({ "watchedPaths": "/daily/\n\ndaily/\nraw" }),
+        )
+        .await?;
+    assert_eq!(saved, json!({ "watchedPaths": "daily/\nraw" }));
+    assert_eq!(
+        platform.ask(&ada, "/storage-paths", json!({})).await?,
+        json!({ "stores": [{
+            "dataStoreId": bucket.to_string(), "name": "exports", "kind": "AWS S3 Bucket",
+            "watchedPaths": "daily/\nraw", "status": null, "message": null, "collectedAt": null
+        }] })
+    );
+    // With no paths left its tables are called dropped, not left to go late.
+    let saved = platform
+        .ask(
+            &ada,
+            &format!("/storage-paths/{bucket}"),
+            json!({ "watchedPaths": " " }),
+        )
+        .await?;
+    assert_eq!(saved, json!({ "watchedPaths": null }));
+    assert_eq!(
+        platform
+            .read(&format!(
+                r#"SELECT "isDropped" FROM "DataAsset" WHERE "dataStoreId" = '{bucket}'"#
+            ))
+            .await?,
+        vec![json!({ "isDropped": true })]
+    );
+    let (status, answer) = platform
+        .post(
+            &ada,
+            &format!("/storage-paths/{}", Uuid::new_v4()),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Bucket not found."))
+    );
+    Ok(())
+}
+
+/// OneUptime Cloud's gate for a project on a trial with no card on file: held back.
+#[derive(Debug)]
+struct NoCardOnFile;
+
+#[async_trait::async_trait]
+impl TrialFeatureGate for NoCardOnFile {
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    async fn may_use(&self, _project_id: &str) -> Result<bool, ou_db_pg::DbError> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn a_trial_without_a_card_reads_its_databases_but_connects_and_collects_nothing() -> TestResult
+{
+    let Some(platform) = Platform::start_with_gate(None, std::sync::Arc::new(NoCardOnFile)).await?
+    else {
+        return Ok(());
+    };
+    let ada = platform.member("TelemetryAdmin").await?;
+    let store = Uuid::new_v4();
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                 "provider", "isTableHealthEnabled", "isContentScanEnabled", "connectionString")
+               VALUES ('{store}', 1, '{{project}}', 'Orders', 'manual:orders', 'PostgreSQL',
+                 'self-managed', true, true, 'kept-encrypted')"#
+        )])
+        .await?;
+
+    // What the project has is still read.
+    let listed = platform.ask(&ada, "/stores", json!({})).await?;
+    assert_eq!(ids(&listed), vec![store.to_string().as_str()]);
+
+    // Connecting another, changing what is watched and having OneUptime connect now are refused
+    // with what to do, and nothing is written or queued.
+    for (path, body) in [
+        (
+            "/stores/connect".to_string(),
+            json!({ "name": "Refunds", "kind": "PostgreSQL", "connectionString": CONNECTION }),
+        ),
+        (
+            format!("/stores/{store}/watch"),
+            json!({ "isWatched": false }),
+        ),
+        (format!("/stores/{store}/collect-now"), json!({})),
+    ] {
+        let (status, answer) = platform.post(&ada, &path, body).await?;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{path}: {answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("Add a payment method")),
+            "{path}: {answer}"
+        );
+    }
+    // Nor is its content scanned now.
+    let sam = platform.member("SecurityAdmin").await?;
+    let (status, answer) = platform
+        .post_api(&sam, &format!("/data-store/{store}/scan-now"), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{answer}");
+    assert!(platform.take_collections().await?.is_empty());
+    assert!(platform
+        .take_jobs("DataSecurity:ScanStore")
+        .await?
+        .is_empty());
+    assert_eq!(
+        platform
+            .read(
+                r#"SELECT COUNT(*) AS "stores", bool_and("isTableHealthEnabled") AS "watched"
+                   FROM "DataStore" WHERE "projectId" = '{project}'"#
+            )
+            .await?,
+        vec![json!({ "stores": 1, "watched": true })]
+    );
+    Ok(())
+}

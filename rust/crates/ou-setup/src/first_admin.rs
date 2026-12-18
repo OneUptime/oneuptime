@@ -8,11 +8,12 @@
 
 use crate::error_text;
 use crate::password_rule::password_validation_error;
+use ou_auth::first_admin::FIRST_ACCOUNT_LOCK_SQL;
 use ou_cache::{DistributedLock, LockLease};
 use ou_config::setup::FirstAdminSettings;
 use ou_db_pg::Slug;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -92,8 +93,8 @@ pub struct FirstAdminStep<'a> {
     pub secret: &'a str,
     /// Where people sign in.
     pub accounts_url: &'a str,
-    /// The lock other processes' sign-ups take, when the server has one
-    /// (Valkey); without one, nothing else creates accounts meanwhile.
+    /// The lock a Node server's sign-ups take, when the server has one
+    /// (Valkey). This server's take [`FIRST_ACCOUNT_LOCK_SQL`], as this does.
     pub election: Option<&'a dyn DistributedLock>,
     /// The server's setup token, when this process knows it (Node's
     /// `FirstAdminSetupToken.isKnown`): every app and worker process does, as
@@ -116,11 +117,11 @@ impl std::fmt::Debug for FirstAdminStep<'_> {
 }
 
 /// How many rows `table` holds, soft-deleted ones aside (`countBy`).
-async fn count(pool: &PgPool, table: &str) -> Result<i64, sqlx::Error> {
+async fn count(executor: impl PgExecutor<'_>, table: &str) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM \"{table}\" WHERE \"deletedAt\" IS NULL"
     )))
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
 }
 
@@ -295,10 +296,17 @@ async fn elect(
     password: &str,
     salt: &str,
 ) -> Result<bool, String> {
-    if count(pool, "User").await.map_err(error_text)? != 0 {
+    let mut election = pool.begin().await.map_err(error_text)?;
+    sqlx::query(FIRST_ACCOUNT_LOCK_SQL)
+        .execute(&mut *election)
+        .await
+        .map_err(error_text)?;
+    let accounts = count(&mut *election, "User").await;
+    if accounts.map_err(error_text)? != 0 {
         return Ok(false);
     }
-    if count(pool, "Project").await.map_err(error_text)? != 0 {
+    let projects = count(&mut *election, "Project").await;
+    if projects.map_err(error_text)? != 0 {
         tracing::warn!("Refusing to grant Master Admin to a new signup: the User table is empty but this instance already has projects. Grant Master Admin explicitly instead.");
         return Ok(false);
     }
@@ -314,9 +322,10 @@ async fn elect(
     .bind(Slug::get_slug(&settings.name, Some(MAX_SLUG_LENGTH)))
     .bind(password)
     .bind(salt)
-    .execute(pool)
+    .execute(&mut *election)
     .await
     .map_err(error_text)?;
+    election.commit().await.map_err(error_text)?;
     Ok(true)
 }
 

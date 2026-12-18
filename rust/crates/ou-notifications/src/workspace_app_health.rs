@@ -15,8 +15,12 @@
 //! and never says the app works.
 //!
 //! The entry is written whole, in Node's shape, with no hooks and without
-//! touching `updatedAt`; the server setup checklist and OneUptime Health read
-//! it.
+//! touching `updatedAt`. Where the app stands is read from it and the
+//! settings (`getMicrosoftTeamsStatus`, [`microsoft_teams_status`]): the
+//! Outage Notifications tell master admins when it stops working. This
+//! release learns only what Entra answers the server's own check, not the
+//! bot's posts nor the tokens Teams sends it (#14707), so the status it reads
+//! leaves those out ([`MicrosoftTeamsAppHealthEntry::as_learned_here`]).
 
 use aws_lc_rs::hmac as lc_hmac;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -504,6 +508,268 @@ impl MicrosoftTeamsAppSettings {
             &self.fingerprint(),
             Some(&self.incoming_fingerprint()),
         )
+    }
+
+    /// Each setting of the app, by its variable's name, and whether it is
+    /// set: a value that is not only spaces
+    /// (`WorkspaceAppHealthStatus.getSettings`).
+    pub fn settings(&self) -> [WorkspaceAppSetting; 3] {
+        let of = |name: &'static str, value: &Option<String>| WorkspaceAppSetting {
+            name,
+            is_set: value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+        };
+        [
+            of(MICROSOFT_TEAMS_APP_SETTING_NAMES[0], &self.client_id),
+            of(MICROSOFT_TEAMS_APP_SETTING_NAMES[1], &self.client_secret),
+            of(MICROSOFT_TEAMS_APP_SETTING_NAMES[2], &self.tenant_id),
+        ]
+    }
+
+    /// Where the app stands, from its entry as stored, as far as this release
+    /// learns it ([`MicrosoftTeamsAppHealthEntry::as_learned_here`]).
+    pub fn status_learned_here(&self, stored: Option<&Value>) -> WorkspaceAppStatus {
+        microsoft_teams_status(
+            &self.settings(),
+            &self.current_entry(stored).as_learned_here(),
+            self.client_id.as_deref(),
+        )
+    }
+}
+
+/// The Slack and Microsoft Teams apps a server runs with (`WorkspaceApp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceApp {
+    Slack,
+    MicrosoftTeams,
+}
+
+impl WorkspaceApp {
+    /// The app's own name (`WORKSPACE_APP_TITLES`).
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Slack => "Slack",
+            Self::MicrosoftTeams => "Microsoft Teams",
+        }
+    }
+}
+
+/// Where an app stands (`WorkspaceAppState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceAppState {
+    /// None of its settings is set.
+    NotSetUp,
+    /// Set, and nothing has shown yet whether it works with these settings.
+    Untested,
+    Working,
+    /// Set, and it does not work: why is in its failures.
+    Failing,
+}
+
+/// A setting of an app, by its variable's name, and whether it is set
+/// (`WorkspaceAppSetting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceAppSetting {
+    pub name: &'static str,
+    pub is_set: bool,
+}
+
+/// One thing wrong with an app (`WorkspaceAppFailure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceAppFailure {
+    pub problem: WorkspaceAppProblem,
+    /// Since when, as Node writes a date: none for a setting that is not set.
+    pub since: Option<String>,
+    /// The provider's own code: AADSTS7000222, "403 BotNotRegistered".
+    pub code: Option<String>,
+    /// Entra's first sentence, for a refusal OneUptime has no words for.
+    pub error: Option<String>,
+    /// The settings that are not set, by their variables' names, joined.
+    pub setting: Option<String>,
+    /// The app ID the server runs with, beside the one Teams' tokens are for
+    /// (#13057): never a secret.
+    pub app_id: Option<String>,
+}
+
+impl WorkspaceAppFailure {
+    fn of(problem: WorkspaceAppProblem, since: Option<String>, code: Option<String>) -> Self {
+        Self {
+            problem,
+            since,
+            code,
+            error: None,
+            setting: None,
+            app_id: None,
+        }
+    }
+}
+
+/// An app, where it stands (`WorkspaceAppStatus`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceAppStatus {
+    pub app: WorkspaceApp,
+    pub state: WorkspaceAppState,
+    pub failures: Vec<WorkspaceAppFailure>,
+    /// When it last worked: a token Entra gave, a request Slack sent accepted.
+    pub last_worked_at: Option<String>,
+    /// Teams: when the server last checked the app, and why it could not.
+    pub last_checked_at: Option<String>,
+    pub check_problem: Option<String>,
+}
+
+impl WorkspaceAppStatus {
+    /// The first of its failures that is no setting left unset
+    /// (`WorkspaceAppAlerts.getOutageFailure`).
+    pub fn outage_failure(&self) -> Option<&WorkspaceAppFailure> {
+        self.failures
+            .iter()
+            .find(|failure| failure.problem != WorkspaceAppProblem::SettingMissing)
+    }
+}
+
+/// How many refused tokens from Teams, at least, say the bot's settings do
+/// not match its Azure Bot (`MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT`).
+pub const MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT: i64 = 3;
+
+impl MicrosoftTeamsAppHealthEntry {
+    /// Whether the tokens Teams sends say the bot's settings do not match
+    /// its Azure Bot (`isMicrosoftTeamsIncomingRefused`): three refused at
+    /// least, and none accepted since the first.
+    pub fn is_incoming_refused(&self) -> bool {
+        self.incoming_refused_since.is_some()
+            && self.incoming_problem.is_some()
+            && self.incoming_refused_count >= MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT
+    }
+
+    /// The entry as far as this release learns it (#14707): what Microsoft
+    /// Entra ID answers the server's own check (`MicrosoftTeams:CheckApp`),
+    /// without the Bot Framework's refusals of the bot's posts and the
+    /// refusals of the tokens Teams sends the bot. Nothing here notes a post
+    /// or a token yet, so what a Node release noted of them would never end.
+    pub fn as_learned_here(&self) -> Self {
+        Self {
+            bot_refused_since: None,
+            last_bot_refused_at: None,
+            bot_refusal: None,
+            ..self.clone()
+        }
+        .without_incoming_refusals()
+    }
+}
+
+/// The settings of an app that are not set while another is, by name
+/// (`getMissingSetting`): whether any is set, and those that are not, joined.
+fn missing_setting(settings: &[WorkspaceAppSetting]) -> (bool, Option<String>) {
+    let is_any_set = settings.iter().any(|setting| setting.is_set);
+    let missing: Vec<&str> = settings
+        .iter()
+        .filter(|setting| !setting.is_set)
+        .map(|setting| setting.name)
+        .collect();
+    let missing = (is_any_set && !missing.is_empty()).then(|| missing.join(", "));
+    (is_any_set, missing)
+}
+
+/// Where the Teams app stands (`getMicrosoftTeamsStatus`): not set up while
+/// none of its settings is; failing while one is not, while Entra refuses
+/// its sign-in, while the Bot Framework refuses its posts (#13054), or while
+/// the bot refuses the tokens Teams sends (#13057); working once Entra
+/// signed it in with these settings - unless the server's last check, made
+/// since, could not ask, which leaves it not checked. `entry` is as
+/// [`current_microsoft_teams_entry`] gives it; `client_id` is
+/// `MICROSOFT_TEAMS_APP_CLIENT_ID`, said beside the app ID Teams' tokens are
+/// for.
+pub fn microsoft_teams_status(
+    settings: &[WorkspaceAppSetting],
+    entry: &MicrosoftTeamsAppHealthEntry,
+    client_id: Option<&str>,
+) -> WorkspaceAppStatus {
+    let status = |failures: Vec<WorkspaceAppFailure>, is_untested: bool| {
+        let state = if !failures.is_empty() {
+            WorkspaceAppState::Failing
+        } else if entry.last_signed_in_at.is_some() && !is_untested {
+            WorkspaceAppState::Working
+        } else {
+            WorkspaceAppState::Untested
+        };
+        WorkspaceAppStatus {
+            app: WorkspaceApp::MicrosoftTeams,
+            state,
+            failures,
+            last_worked_at: entry.last_signed_in_at.clone(),
+            last_checked_at: None,
+            check_problem: None,
+        }
+    };
+    let (is_any_set, missing) = missing_setting(settings);
+    if !is_any_set {
+        return WorkspaceAppStatus {
+            app: WorkspaceApp::MicrosoftTeams,
+            state: WorkspaceAppState::NotSetUp,
+            failures: Vec::new(),
+            last_worked_at: None,
+            last_checked_at: None,
+            check_problem: None,
+        };
+    }
+    if let Some(missing) = missing {
+        return status(
+            vec![WorkspaceAppFailure {
+                setting: Some(missing),
+                ..WorkspaceAppFailure::of(WorkspaceAppProblem::SettingMissing, None, None)
+            }],
+            false,
+        );
+    }
+
+    let mut failures = Vec::new();
+    if entry.failing_since.is_some() {
+        failures.push(WorkspaceAppFailure {
+            error: entry
+                .error_description
+                .clone()
+                .or_else(|| entry.error_code.clone()),
+            ..WorkspaceAppFailure::of(
+                entry.problem.unwrap_or(WorkspaceAppProblem::SignInRefused),
+                entry.failing_since.clone(),
+                entry.error_code.clone(),
+            )
+        });
+    }
+    if entry.bot_refused_since.is_some() {
+        failures.push(WorkspaceAppFailure::of(
+            WorkspaceAppProblem::BotRefused,
+            entry.bot_refused_since.clone(),
+            entry.bot_refusal.clone(),
+        ));
+    }
+    if let Some(problem) = entry
+        .incoming_problem
+        .filter(|_| entry.is_incoming_refused())
+    {
+        failures.push(WorkspaceAppFailure {
+            app_id: (problem == WorkspaceAppProblem::BotAppIdMismatch)
+                .then(|| client_id.and_then(read_text))
+                .flatten(),
+            ..WorkspaceAppFailure::of(
+                problem,
+                entry.incoming_refused_since.clone(),
+                entry.incoming_refusal.clone(),
+            )
+        });
+    }
+
+    // A check that could not ask, made since Entra last signed the app in.
+    let is_check_newer = entry.check_problem.is_some()
+        && parse_date(entry.last_checked_at.as_deref()).is_some_and(|checked| {
+            parse_date(entry.last_signed_in_at.as_deref())
+                .is_none_or(|signed_in| signed_in < checked)
+        });
+    WorkspaceAppStatus {
+        last_checked_at: entry.last_checked_at.clone(),
+        check_problem: entry.check_problem.clone().filter(|_| is_check_newer),
+        ..status(failures, is_check_newer)
     }
 }
 
@@ -1002,5 +1268,227 @@ mod tests {
         assert_eq!(current.incoming_refused_count, 3);
         let moved = current_microsoft_teams_entry(&entry, "new", Some("moved"));
         assert_eq!(moved.incoming_refused_count, 0);
+    }
+
+    fn teams_settings(
+        client_id: &str,
+        client_secret: &str,
+        tenant_id: &str,
+    ) -> MicrosoftTeamsAppSettings {
+        let set = |value: &str| (!value.is_empty()).then(|| value.to_string());
+        MicrosoftTeamsAppSettings {
+            client_id: set(client_id),
+            client_secret: set(client_secret),
+            tenant_id: set(tenant_id),
+            ..MicrosoftTeamsAppSettings::default()
+        }
+    }
+
+    fn teams_status(
+        settings: &MicrosoftTeamsAppSettings,
+        entry: &MicrosoftTeamsAppHealthEntry,
+    ) -> WorkspaceAppStatus {
+        microsoft_teams_status(&settings.settings(), entry, settings.client_id.as_deref())
+    }
+
+    #[test]
+    fn the_teams_app_is_not_set_up_or_set_up_in_part_by_its_settings() {
+        let entry = MicrosoftTeamsAppHealthEntry {
+            last_signed_in_at: Some(iso(at(0))),
+            ..MicrosoftTeamsAppHealthEntry::default()
+        };
+        let none = teams_status(&teams_settings("", " ", ""), &entry);
+        assert_eq!(none.state, WorkspaceAppState::NotSetUp);
+        assert_eq!(none.app, WorkspaceApp::MicrosoftTeams);
+        assert!(none.failures.is_empty());
+        assert_eq!(none.last_worked_at, None);
+
+        // A value of spaces is no setting.
+        let part = teams_status(&teams_settings("app", " ", ""), &entry);
+        assert_eq!(part.state, WorkspaceAppState::Failing);
+        assert_eq!(part.failures.len(), 1);
+        assert_eq!(
+            part.failures[0].problem,
+            WorkspaceAppProblem::SettingMissing
+        );
+        assert_eq!(
+            part.failures[0].setting.as_deref(),
+            Some("MICROSOFT_TEAMS_APP_CLIENT_SECRET, MICROSOFT_TEAMS_APP_TENANT_ID")
+        );
+        assert_eq!(
+            part.last_worked_at.as_deref(),
+            Some("2026-12-16T12:00:00.000Z")
+        );
+        assert_eq!(part.outage_failure(), None);
+    }
+
+    #[test]
+    fn the_teams_app_works_once_entra_signed_it_in_unless_a_later_check_could_not_ask() {
+        let settings = teams_settings("app", "secret", "tenant");
+        let mut entry = MicrosoftTeamsAppHealthEntry::default();
+        assert_eq!(
+            teams_status(&settings, &entry).state,
+            WorkspaceAppState::Untested
+        );
+
+        entry.last_signed_in_at = Some(iso(at(0)));
+        let working = teams_status(&settings, &entry);
+        assert_eq!(working.state, WorkspaceAppState::Working);
+        assert_eq!(
+            working.last_worked_at.as_deref(),
+            Some("2026-12-16T12:00:00.000Z")
+        );
+
+        // A check that could not ask, before the sign-in: still working.
+        entry.last_checked_at = Some(iso(at(-1)));
+        entry.check_problem = Some("connect ETIMEDOUT".to_string());
+        let older = teams_status(&settings, &entry);
+        assert_eq!(older.state, WorkspaceAppState::Working);
+        assert_eq!(older.check_problem, None);
+        assert_eq!(
+            older.last_checked_at.as_deref(),
+            Some("2026-12-16T11:00:00.000Z")
+        );
+
+        // Since the sign-in: not checked, and why.
+        entry.last_checked_at = Some(iso(at(1)));
+        let newer = teams_status(&settings, &entry);
+        assert_eq!(newer.state, WorkspaceAppState::Untested);
+        assert_eq!(newer.check_problem.as_deref(), Some("connect ETIMEDOUT"));
+    }
+
+    #[test]
+    fn the_teams_app_fails_while_entra_its_bot_or_teams_tokens_refuse_it() {
+        let settings = teams_settings("app-id", "secret", "tenant");
+        let mut entry = MicrosoftTeamsAppHealthEntry {
+            last_signed_in_at: Some(iso(at(-48))),
+            failing_since: Some(iso(at(-2))),
+            last_failed_at: Some(iso(at(0))),
+            problem: Some(WorkspaceAppProblem::SecretExpired),
+            error_code: Some("AADSTS7000222".to_string()),
+            error_description: Some(
+                "AADSTS7000222: The provided client secret keys are expired.".to_string(),
+            ),
+            ..MicrosoftTeamsAppHealthEntry::default()
+        };
+        let failing = teams_status(&settings, &entry);
+        assert_eq!(failing.state, WorkspaceAppState::Failing);
+        assert_eq!(
+            failing.failures,
+            vec![WorkspaceAppFailure {
+                problem: WorkspaceAppProblem::SecretExpired,
+                since: Some("2026-12-16T10:00:00.000Z".to_string()),
+                code: Some("AADSTS7000222".to_string()),
+                error: Some(
+                    "AADSTS7000222: The provided client secret keys are expired.".to_string()
+                ),
+                setting: None,
+                app_id: None,
+            }]
+        );
+        assert_eq!(
+            failing.outage_failure().map(|failure| failure.problem),
+            Some(WorkspaceAppProblem::SecretExpired)
+        );
+
+        // A refusal with no problem kept, nor words: sign-in refused, in its code.
+        entry.problem = None;
+        entry.error_description = None;
+        let refused = teams_status(&settings, &entry);
+        assert_eq!(
+            refused.failures[0].problem,
+            WorkspaceAppProblem::SignInRefused
+        );
+        assert_eq!(refused.failures[0].error.as_deref(), Some("AADSTS7000222"));
+
+        // The Bot Framework refusing the bot, and Teams' tokens for another app
+        // ID, three at least: each a failure, with the app ID the server runs with.
+        entry.failing_since = None;
+        entry.bot_refused_since = Some(iso(at(-1)));
+        entry.bot_refusal = Some("403 BotNotRegistered".to_string());
+        entry.incoming_refused_since = Some(iso(at(-3)));
+        entry.last_incoming_refused_at = Some(iso(at(0)));
+        entry.incoming_problem = Some(WorkspaceAppProblem::BotAppIdMismatch);
+        entry.incoming_refusal = Some("other-app".to_string());
+        entry.incoming_refused_count = 2;
+        let two = teams_status(&settings, &entry);
+        assert_eq!(
+            two.failures
+                .iter()
+                .map(|failure| failure.problem)
+                .collect::<Vec<_>>(),
+            vec![WorkspaceAppProblem::BotRefused]
+        );
+        assert_eq!(
+            two.failures[0].code.as_deref(),
+            Some("403 BotNotRegistered")
+        );
+        entry.incoming_refused_count = 3;
+        let three = teams_status(&settings, &entry);
+        assert_eq!(three.failures.len(), 2);
+        assert_eq!(
+            three.failures[1].problem,
+            WorkspaceAppProblem::BotAppIdMismatch
+        );
+        assert_eq!(three.failures[1].app_id.as_deref(), Some("app-id"));
+        assert_eq!(three.failures[1].code.as_deref(), Some("other-app"));
+        entry.incoming_problem = Some(WorkspaceAppProblem::BotCloudMismatch);
+        assert_eq!(teams_status(&settings, &entry).failures[1].app_id, None);
+
+        // This release learns neither the bot's posts nor Teams' tokens: what
+        // a Node release noted of them is not read.
+        let learned = entry.as_learned_here();
+        assert_eq!(learned.bot_refused_since, None);
+        assert_eq!(learned.bot_refusal, None);
+        assert_eq!(learned.incoming_refused_since, None);
+        assert_eq!(learned.incoming_refused_count, 0);
+        assert_eq!(learned.last_signed_in_at, entry.last_signed_in_at);
+        assert_eq!(
+            teams_status(&settings, &learned).state,
+            WorkspaceAppState::Working
+        );
+    }
+
+    #[test]
+    fn the_status_learned_here_reads_the_entry_of_the_settings_now() {
+        let settings = MicrosoftTeamsAppSettings {
+            encryption_secret: Some("key".to_string()),
+            ..teams_settings("app", "secret", "tenant")
+        };
+        let stored = json!({
+            "fingerprint": settings.fingerprint(),
+            "lastSignedInAt": "2026-12-14T12:00:00.000Z",
+            "failingSince": "2026-12-16T10:00:00.000Z",
+            "lastFailedAt": "2026-12-16T12:00:00.000Z",
+            "problem": "secret-expired",
+            "errorCode": "AADSTS7000222",
+            "botRefusedSince": "2026-12-16T11:00:00.000Z",
+            "botRefusal": "401 Unauthorized",
+        });
+        let status = settings.status_learned_here(Some(&stored));
+        assert_eq!(status.state, WorkspaceAppState::Failing);
+        assert_eq!(
+            status
+                .failures
+                .iter()
+                .map(|failure| failure.problem)
+                .collect::<Vec<_>>(),
+            vec![WorkspaceAppProblem::SecretExpired]
+        );
+        // Learned with another secret: nothing known.
+        let moved = MicrosoftTeamsAppSettings {
+            client_secret: Some("new".to_string()),
+            ..settings.clone()
+        };
+        assert_eq!(
+            moved.status_learned_here(Some(&stored)).state,
+            WorkspaceAppState::Untested
+        );
+        assert_eq!(
+            teams_settings("", "", "")
+                .status_learned_here(Some(&stored))
+                .state,
+            WorkspaceAppState::NotSetUp
+        );
     }
 }

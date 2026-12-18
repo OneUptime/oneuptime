@@ -73,7 +73,7 @@ pub use domain_steps::{
 pub use engine::NoopOAuth2Refresher;
 pub use engine::{
     enqueue_workflow_run, running_workflow_stale_threshold_ms, EnqueuedWorkflowRun,
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
     TimeoutJobsSweeper, TimeoutSweepReport, WorkflowEngine, WorkflowEngineConfig,
     WorkflowEngineParts, WorkflowQueue, WorkflowStore, MIN_RUNNING_STALE_TIMEOUT_MS,
     SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE, WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,

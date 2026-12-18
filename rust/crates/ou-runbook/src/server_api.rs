@@ -19,7 +19,8 @@ use crate::kubectl_policy::js_trim;
 use crate::linked_records::{Linked, LinkedRecords};
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key, sha256_hex,
-    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
+    AiAgentTable, CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
+    DATABASE_SERVER_RESOURCE_TYPE,
 };
 use crate::variables::{
     get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
@@ -89,6 +90,31 @@ pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 /// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
 pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
+/// When a Kubernetes AI agent refused because its cluster's previous in-cluster Runner is online
+/// tries again (`KUBERNETES_AI_AGENT_REGISTRATION_RETRY_AFTER_SECONDS`): it clears within seconds
+/// on a helm upgrade.
+pub const LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS: u64 = 20;
+/// How long a Runner's last heartbeat keeps it online (`RunnerLiveStatus`'s alive window,
+/// `RUNNER_ALIVE_WINDOW_IN_MINUTES`).
+const RUNNER_ALIVE_WINDOW_SECONDS: i64 = 5 * 60;
+/// The requests a minute a server key makes to a registration route when its owner set none
+/// (`DEFAULT_IDENTITY_REGISTRATION_REQUESTS_PER_MINUTE`): a registration is a handful of calls in
+/// an agent's life, so a key hammering it is abuse, not traffic. A limit set on the key wins.
+pub const DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE: u64 = 30;
+/// What a key past its requests a minute is told (`TelemetryIngest`'s `TooManyRequestsException`).
+const INGESTION_KEY_LIMIT_MESSAGE: &str =
+    "Too many telemetry requests for this ingestion key. Please retry later.";
+/// The most AI agents of one kind a project holds, and the most of them made in an hour
+/// (`MAX_KUBERNETES_AI_AGENTS_PER_PROJECT`, `MAX_RESOURCE_AI_AGENTS_PER_PROJECT`,
+/// `MAX_NEW_*_AI_AGENTS_PER_PROJECT_PER_HOUR`): a registration takes only an ingestion key, which
+/// every collector and CI job holds, so the rows it makes are bounded like anything else a key
+/// can create.
+pub const MAX_AI_AGENTS_PER_PROJECT: i64 = 250;
+/// See [`MAX_AI_AGENTS_PER_PROJECT`].
+pub const MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR: i64 = 30;
+/// After how many days without a word a resource AI agent makes room for a new one once the
+/// project is at its cap (`RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS`).
+pub const RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS: i64 = 7;
 
 /// What an operator route answers a caller with no credentials (Node's
 /// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
@@ -953,6 +979,25 @@ impl RunbookServerState {
                 {
                     return Err(json_error(StatusCode::UNPROCESSABLE_ENTITY, &refusal));
                 }
+                // The key's requests a minute (`getEffectiveRequestsPerMinuteLimit`): its own
+                // limit, else a registration route's default.
+                let limit = key
+                    .requests_per_minute_limit
+                    .and_then(|limit| u64::try_from(limit).ok())
+                    .filter(|limit| *limit > 0)
+                    .unwrap_or(DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE);
+                if let Some(key_id) = key.id {
+                    if let Err(retry_after) = self
+                        .consume_registration_budget(key_id, limit, Utc::now())
+                        .await
+                    {
+                        return Err(json_error_with_retry_after(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            json!({ "message": INGESTION_KEY_LIMIT_MESSAGE }),
+                            retry_after,
+                        ));
+                    }
+                }
                 return Ok((key.project_id, None));
             }
         }
@@ -1043,36 +1088,72 @@ impl RunbookServerState {
         Ok(self.engine.get_execution(id))
     }
 
-    /// Reads a Runner from PostgreSQL (if configured), falling back to memory.
+    /// Reads a Runner from PostgreSQL (if configured), falling back to memory only while
+    /// PostgreSQL cannot be read: a Runner PostgreSQL no longer holds - deleted - is forgotten
+    /// here too, so its key stops working at once on every server process.
     async fn load_runner(&self, runner_id: Uuid) -> Option<RegisteredRunner> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(runner)) = store.get_runner(runner_id).await {
-                self.runners.write().insert(runner.id, runner.clone());
-                return Some(runner);
+            match store.get_runner(runner_id).await {
+                Ok(Some(runner)) => {
+                    self.runners.write().insert(runner.id, runner.clone());
+                    return Some(runner);
+                }
+                Ok(None) => {
+                    self.runners.write().remove(&runner_id);
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "a Runner could not be read: its last read is used");
+                }
             }
         }
         self.runners.read().get(&runner_id).cloned()
     }
 
-    /// Reads a Kubernetes AI agent from PostgreSQL (if configured), falling back to memory.
+    /// Reads a Kubernetes AI agent from PostgreSQL (if configured), falling back to memory only
+    /// while PostgreSQL cannot be read: an agent PostgreSQL no longer holds - deleted - is
+    /// forgotten here too, so its key stops working at once on every server process (Node's
+    /// `KubernetesAiAgentService.invalidateAuthCache`). An edited agent is read as it now is.
     async fn load_k8s_ai_agent(&self, agent_id: Uuid) -> Option<RegisteredKubernetesAiAgent> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(agent)) = store.get_kubernetes_ai_agent(agent_id).await {
-                self.k8s_ai_agents.write().insert(agent.id, agent.clone());
-                return Some(agent);
+            match store.get_kubernetes_ai_agent(agent_id).await {
+                Ok(Some(agent)) => {
+                    self.k8s_ai_agents.write().insert(agent.id, agent.clone());
+                    return Some(agent);
+                }
+                Ok(None) => {
+                    self.k8s_ai_agents.write().remove(&agent_id);
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "a Kubernetes AI agent could not be read: its last read is used");
+                }
             }
         }
         self.k8s_ai_agents.read().get(&agent_id).cloned()
     }
 
-    /// Reads a Resource AI agent from PostgreSQL (if configured), falling back to memory.
+    /// Reads a Resource AI agent from PostgreSQL (if configured), falling back to memory only
+    /// while PostgreSQL cannot be read: an agent PostgreSQL no longer holds - deleted - is
+    /// forgotten here too, so its credentials stop working at once on every server process
+    /// (Node's `ResourceAiAgentService`, which dropped its cached credentials). An edited agent
+    /// is read as it now is.
     async fn load_resource_ai_agent(&self, agent_id: Uuid) -> Option<RegisteredResourceAiAgent> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(agent)) = store.get_resource_ai_agent(agent_id).await {
-                self.resource_ai_agents
-                    .write()
-                    .insert(agent.id, agent.clone());
-                return Some(agent);
+            match store.get_resource_ai_agent(agent_id).await {
+                Ok(Some(agent)) => {
+                    self.resource_ai_agents
+                        .write()
+                        .insert(agent.id, agent.clone());
+                    return Some(agent);
+                }
+                Ok(None) => {
+                    self.resource_ai_agents.write().remove(&agent_id);
+                    return None;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "a Resource AI agent could not be read: its last read is used");
+                }
             }
         }
         self.resource_ai_agents.read().get(&agent_id).cloned()
@@ -1104,6 +1185,38 @@ impl RunbookServerState {
             }
         }
         self.webhook_limiter.try_consume(bucket, limit, now)
+    }
+
+    /// Counts one request of the ingestion key `key_id` to a registration route this minute
+    /// against `limit` (`TelemetryIngestionKeyRateLimiter.consume`): past it, the seconds left
+    /// in the minute. Counted in the shared `RateLimitStore` when there is one, so every replica
+    /// counts together; in this process otherwise.
+    async fn consume_registration_budget(
+        &self,
+        key_id: Uuid,
+        limit: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), u64> {
+        let bucket = format!("ingestion-key-registration:{key_id}");
+        if let Some(ref store) = self.rate_limit_store {
+            let now_ms = store.now_ms();
+            let window = window_index_for(now_ms, 60);
+            let key = format!("{}{bucket}:{window}", self.rate_limit_prefix);
+            match store
+                .increment_by(&key, 1, 60 * RATE_LIMIT_TTL_MULTIPLIER)
+                .await
+            {
+                Ok(count) if count > limit => {
+                    return Err(seconds_until_window_end(now_ms, 60).max(1));
+                }
+                Ok(_) => return Ok(()),
+                Err(err) => {
+                    tracing::warn!("Registration rate-limit store unavailable, falling back to this process's count: {err}");
+                }
+            }
+        }
+        self.webhook_limiter
+            .try_consume(&bucket, usize::try_from(limit).unwrap_or(usize::MAX), now)
     }
 
     /// Checks whether a component-key bucket is currently locked out (checking shared
@@ -3889,6 +4002,154 @@ fn valid_k8s_ai_agent_cluster_name(body: &Value) -> Result<&str, Response> {
     Ok(cluster_name)
 }
 
+/// Whether a Runner is online now (`KubernetesClusterAiAccessService.isRunnerOnline`): it
+/// heartbeated within the alive window and has not signed off since.
+fn is_runner_online(
+    last_alive: Option<DateTime<Utc>>,
+    status: RunnerConnectionStatus,
+    now: DateTime<Utc>,
+) -> bool {
+    let heard_lately = last_alive.is_some_and(|at| {
+        now.signed_duration_since(at) < ChronoDuration::seconds(RUNNER_ALIVE_WINDOW_SECONDS)
+    });
+    heard_lately && status != RunnerConnectionStatus::Disconnected
+}
+
+/// Refuses a Kubernetes AI agent's registration while its cluster's previous in-cluster Runner -
+/// the kubernetes-agent chart's ai-runner, which this agent replaces - is online
+/// (`KubernetesAiAgentService.assertLegacyRunnerIsNotOnline`): during a helm upgrade the old pod
+/// stops within seconds of the new one starting, so the agent is only asked to wait, and an
+/// ingestion key alone never takes a cluster away from a Runner that is still working. A lookup
+/// that fails refuses too: the agent retries.
+async fn assert_legacy_runner_is_not_online(
+    store: &PgRunbookStore,
+    project_id: Uuid,
+    cluster_name: &str,
+) -> Result<(), Response> {
+    let runner = store
+        .find_kubernetes_agent_runner(project_id, cluster_name)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                project_id = %project_id,
+                cluster = %cluster_name,
+                error = %err,
+                "failed to look up the previous in-cluster Runner of a Kubernetes AI agent's cluster"
+            );
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to load Kubernetes AI agent registration.",
+            )
+        })?;
+    let Some(runner) = runner else {
+        return Ok(());
+    };
+    if !is_runner_online(runner.last_alive, runner.connection_status, Utc::now()) {
+        return Ok(());
+    }
+    tracing::info!(
+        project_id = %project_id,
+        cluster = %cluster_name,
+        runner_id = %runner.id,
+        "asked a Kubernetes AI agent to wait: its cluster's previous in-cluster Runner is still online"
+    );
+    Err(json_error_with_retry_after(
+        StatusCode::FORBIDDEN,
+        json!({
+            "message": format!(
+                "The previous in-cluster Runner of cluster \"{cluster_name}\" is still online. This is normal for a few seconds during a helm upgrade, and the agent retries on its own. If it lasts, remove the old ai-runner pod."
+            ),
+            "reason": "legacy_runner_online",
+            "retryAfterSeconds": LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS,
+        }),
+        LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS,
+    ))
+}
+
+/// Refuses a new agent row of `table` once the project holds [`MAX_AI_AGENTS_PER_PROJECT`] of
+/// them, or [`MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR`] were made in the last hour
+/// (`assertAgentMayBeCreated`): a 403 that says which, `agent_cap_reached`. At its cap, a
+/// project's resource AI agents not heard from in [`RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS`] make
+/// room first; removing them is best-effort.
+async fn assert_agent_may_be_created(
+    store: &PgRunbookStore,
+    table: AiAgentTable,
+    project_id: Uuid,
+    named: &str,
+) -> Result<(), Response> {
+    let failed = |err: PgRunbookStoreError| {
+        tracing::error!(
+            project_id = %project_id,
+            agent = %named,
+            error = %err,
+            "failed to count a project's AI agents before registering a new one"
+        );
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to save AI agent registration.",
+        )
+    };
+    let hour_ago = Utc::now() - ChronoDuration::hours(1);
+    let (mut total, mut last_hour) = store
+        .count_ai_agents(table, project_id, hour_ago)
+        .await
+        .map_err(failed)?;
+    if table == AiAgentTable::Resource && total >= MAX_AI_AGENTS_PER_PROJECT {
+        let silent_since = Utc::now() - ChronoDuration::days(RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS);
+        match store
+            .reclaim_resource_ai_agents_silent_since(project_id, silent_since)
+            .await
+        {
+            Ok(0) => {}
+            Ok(removed) => {
+                tracing::info!(
+                    project_id = %project_id,
+                    removed,
+                    "removed resource AI agents not heard from in {RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS} days, to make room for a new one"
+                );
+                (total, last_hour) = store
+                    .count_ai_agents(table, project_id, hour_ago)
+                    .await
+                    .map_err(failed)?;
+            }
+            Err(err) => tracing::error!(
+                project_id = %project_id,
+                error = %err,
+                "could not remove the long-offline resource AI agents of a project"
+            ),
+        }
+    }
+    let (kind, room) = match table {
+        AiAgentTable::Kubernetes => (
+            "Kubernetes AI agents",
+            "Delete the clusters you no longer use under Kubernetes; the agent then connects on its next retry.".to_string(),
+        ),
+        AiAgentTable::Resource => (
+            "resource AI agents",
+            format!("An agent not heard from in {RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS} days makes room for a new one; to make room now, delete the resources you no longer use in OneUptime. The agent connects on its next retry."),
+        ),
+    };
+    let refused = |message: String| {
+        tracing::warn!(project_id = %project_id, agent = %named, "refused to create an AI agent: {message}");
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "message": message, "reason": "agent_cap_reached" })),
+        )
+            .into_response()
+    };
+    if total >= MAX_AI_AGENTS_PER_PROJECT {
+        return Err(refused(format!(
+            "This project already has {total} {kind}, which is its limit ({MAX_AI_AGENTS_PER_PROJECT}). {room}"
+        )));
+    }
+    if last_hour >= MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR {
+        return Err(refused(format!(
+            "{last_hour} {kind} connected to this project in the last hour, which is its limit ({MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR}). The agent connects on a later retry."
+        )));
+    }
+    Ok(())
+}
+
 async fn handle_k8s_ai_register(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
@@ -3920,6 +4181,14 @@ async fn handle_k8s_ai_register(
         .filter(|version| !version.is_empty())
         .map(ToOwned::to_owned);
     let now = Utc::now();
+
+    if let Some(ref store) = state.pg_store {
+        if let Err(refusal) =
+            assert_legacy_runner_is_not_online(store, project_id, cluster_name).await
+        {
+            return refusal;
+        }
+    }
 
     // PostgreSQL-first read so restarts/other replicas always observe authoritative liveness (#14471).
     let mut existing = if let Some(ref store) = state.pg_store {
@@ -4007,6 +4276,14 @@ async fn handle_k8s_ai_register(
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_id);
     }
 
+    if let Some(ref store) = state.pg_store {
+        let named = format!("cluster \"{cluster_name}\"");
+        if let Err(refusal) =
+            assert_agent_may_be_created(store, AiAgentTable::Kubernetes, project_id, &named).await
+        {
+            return refusal;
+        }
+    }
     let agent_id = Uuid::new_v4();
     let agent_key = generate_webhook_secret_key();
     let created = RegisteredKubernetesAiAgent {
@@ -4577,6 +4854,14 @@ async fn register_resource_ai_agent_inner(
         return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
     }
 
+    if let Some(ref store) = state.pg_store {
+        let named = format!("{resource_type} \"{resource_identifier}\"");
+        if let Err(refusal) =
+            assert_agent_may_be_created(store, AiAgentTable::Resource, project_id, &named).await
+        {
+            return refusal;
+        }
+    }
     let agent_id = Uuid::new_v4();
     let agent_key = generate_webhook_secret_key();
     let created = RegisteredResourceAiAgent {

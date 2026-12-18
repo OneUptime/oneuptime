@@ -370,8 +370,14 @@ async fn a_held_notice_is_sent_about_the_issues_still_open() -> TestResult {
     let sent = h.mailbox.sent();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].1, "Data Security: 1 new issue on invoices");
-    // Told once: the same notice again finds nothing to say.
-    h.job("DataSecurity:NotifyOwners", notice).await?;
+    // A notice of issues no longer open has nothing to say.
+    h.run(&[r#"UPDATE "DataSecurityIssue" SET "status" = 'Resolved'"#])
+        .await?;
+    let said = h.job("DataSecurity:NotifyOwners", notice).await?;
+    assert_eq!(
+        said,
+        format!("The owners' email of store {store} has nothing to send")
+    );
     assert_eq!(h.mailbox.sent().len(), 1);
     Ok(())
 }

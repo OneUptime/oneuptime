@@ -74,7 +74,7 @@ fn emailed_token(
         .into_iter()
         .rev()
         .find_map(|mail| mail.link.filter(|link| link.contains(page)))
-        .ok_or("no such email")?;
+        .ok_or_else(|| format!("no email links to {page}"))?;
     Ok(link.rsplit('/').next().unwrap_or_default().to_string())
 }
 
@@ -179,6 +179,27 @@ impl TestApp {
             sp_saml_key,
             secret,
         })
+    }
+
+    /// Sets the server's email up: a server whose email is known not to be set up refuses
+    /// every emailed link, as Node's did.
+    fn sends_email(&self) {
+        self.store
+            .set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".to_string()),
+                smtp_host: Some("smtp.example.com".to_string()),
+                smtp_port: Some(587),
+                smtp_from_email: Some("noreply@example.com".to_string()),
+                smtp_from_name: Some("OneUptime".to_string()),
+                ..Default::default()
+            }));
+    }
+
+    /// Waits for the work routes do once they have answered: a link written and emailed.
+    async fn settled(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let done = self.state.after_answer.wait();
+        tokio::time::timeout(std::time::Duration::from_secs(30), done).await?;
+        Ok(())
     }
 
     async fn send(
@@ -750,6 +771,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    app.sends_email();
     let (st, _, fp) = app
         .post_json(
             "/api/identity/forgot-password",
@@ -760,6 +782,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fp, json!({}));
     // The token goes to the inbox only; the test reads it from the email.
+    app.settled().await?;
     let reset_tok = emailed_token(&app.mailer, "/accounts/reset-password/")?;
     let (st, _, _) = app
         .post_json(
@@ -779,6 +802,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ml, json!({}));
+    app.settled().await?;
     let ml_tok = emailed_token(&app.mailer, "/accounts/magic-link-login/")?;
     let (st, _, ml_login) = app
         .post_json(
@@ -2015,6 +2039,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    app.sends_email();
     let (st, _, sp_fp) = app
         .post_json(
             "/status-page/forgot-password",
@@ -2024,6 +2049,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_fp, json!({}));
+    app.settled().await?;
     let sp_reset_tok = emailed_private_reset_token(&app.mailer)?;
     let (st, _, _) = app
         .post_json(
@@ -2042,6 +2068,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_ml, json!({}));
+    app.settled().await?;
     let sp_ml_tok = emailed_token(&app.mailer, "/magic-link-login/")?;
     let (st, _, _) = app
         .post_json(
@@ -2113,6 +2140,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fp, json!({}));
+        app.settled().await?;
         let reset_tok = emailed_private_reset_token(&app.mailer)?;
         let kept = app.store.find_private_user_by_email(kind, res_id, email);
         let kept = kept.await?.and_then(|u| u.reset_password_token);
@@ -2943,6 +2971,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(ans, json!({ "invitation": null }));
 
     // Unknown emails on forgot-password / send-magic-link, invalid reset/verify tokens
+    app.sends_email();
     let (st, _, _) = app
         .post_json(
             "/api/identity/forgot-password",
@@ -4084,7 +4113,10 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 8. App with NO saml_signing_key returns 404 on /saml-signing-certificate and 503 on SLO
+    // 8. An app with no configured key signs with the installation's own, made and kept in the
+    //    database by the first server that needs it (Node's `InstanceSamlSigningKeyService`):
+    //    on PostgreSQL the certificate is served and the SLO route signs; a store that keeps
+    //    none still answers 404 and 503.
     let mut no_key_cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, &app.secret);
     no_key_cfg.saml_signing_key = None;
     let no_key_state = Arc::new(IdentityAppState::new(
@@ -4102,7 +4134,14 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let keeps_a_key = app.store.postgres().is_some();
+    if keeps_a_key {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let certificate = resp.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8(certificate.to_vec())?.contains("BEGIN CERTIFICATE"));
+    } else {
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
     let resp2 = no_key_router
         .oneshot(
             Request::builder()
@@ -4110,7 +4149,12 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp2.status() == StatusCode::SERVICE_UNAVAILABLE,
+        !keeps_a_key,
+        "{}",
+        resp2.status()
+    );
 
     Ok(())
 }

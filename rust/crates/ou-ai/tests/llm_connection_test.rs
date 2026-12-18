@@ -1,0 +1,1078 @@
+//! "Test connection" of an AI provider account (`POST /llm-observability-connection/test`,
+//! Node's `OpenAIConnector.testConnection` and `AnthropicConnector.testConnection`) against a
+//! fake provider API: the requests each makes - key, version, window, grouping, pages - and the
+//! answer the dashboard reads (`LlmConnectionTestResult`), first of the connectors, then of the
+//! route over PostgreSQL with the bodies the Connect page sends (`LlmConnectApi.ts`). Then the
+//! reads (`LlmConnectionPullRunner`, `LlmProviderUsageWriter`, `LlmConnectionScheduler`): an
+//! account's usage kept as daily metrics in ClickHouse, exactly, read again without writing it
+//! twice, a failed read recorded in the provider's words, and "Read now" and the schedule
+//! queueing one read per connection.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::{DateTime, Utc};
+use http_body_util::BodyExt as _;
+use ou_ai::llm_connections::read::{
+    enqueue_due_reads, read_connection, ReadStatus, ReadStores, LLM_CONNECTION_PULL_JOB,
+};
+use ou_ai::llm_connections::test_results::TestStatus;
+use ou_ai::llm_connections::writer::{
+    LLM_PROVIDER_COST_METRIC_NAME, LLM_PROVIDER_REQUESTS_METRIC_NAME,
+    LLM_PROVIDER_TOKENS_METRIC_NAME,
+};
+use ou_ai::llm_connections::{merge_secrets, test_connection, validate_settings, TestedProvider};
+use ou_ai::store::PgAiPipelinesStore;
+use ou_ai::{
+    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger,
+    LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
+    LlmType,
+};
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_security_connectors::testing::{answer, path_of, query_of, FakeApi};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+fn now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-18T05:00:00Z")
+        .map(|at| at.with_timezone(&Utc))
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_openai_admin_key_reads_a_week_of_usage_and_cost() -> Result<(), String> {
+    let api = FakeApi::new(|request, before| {
+        let page = query_of(request, "page").unwrap_or_default();
+        Ok(match path_of(request).as_str() {
+            "/v1/organization/usage/completions" if page.is_empty() => answer(
+                200,
+                &json!({
+                    "data": [{ "start_time": 1_797_465_600, "results": [
+                        { "model": "gpt-4o", "project_id": "proj_1", "api_key_id": "key_1",
+                          "user_id": "user_1", "input_tokens": 1000, "output_tokens": 200,
+                          "num_model_requests": 3 }
+                    ]}],
+                    "has_more": true,
+                    "next_page": "page_2"
+                }),
+            ),
+            "/v1/organization/usage/completions" => answer(
+                200,
+                &json!({
+                    "data": [{ "start_time": 1_797_552_000, "results": [
+                        { "model": "gpt-4o-mini", "project_id": "proj_1", "api_key_id": "key_2",
+                          "user_id": "user_2", "input_tokens": 10, "output_tokens": 5,
+                          "num_model_requests": 1 }
+                    ]}],
+                    "has_more": false
+                }),
+            ),
+            "/v1/organization/costs" => answer(
+                200,
+                &json!({
+                    "data": [{ "start_time": 1_797_465_600, "results": [
+                        { "project_id": "proj_1", "line_item": "gpt-4o, output",
+                          "amount": { "value": 1.5, "currency": "usd" } }
+                    ]}],
+                    "has_more": false
+                }),
+            ),
+            other => answer(404, &json!({ "error": format!("{other} after {before}") })),
+        })
+    });
+    let settings = validate_settings(
+        TestedProvider::OpenAi,
+        Map::new(),
+        object(json!({ "adminKey": "sk-admin-0123456789abcdefghij" })),
+        true,
+    )?;
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Pass, "{result:?}");
+    let counts = result.counts.clone().unwrap_or_default();
+    assert_eq!(counts.days, 7);
+    assert_eq!(counts.models, 2);
+    assert_eq!(counts.people, 2);
+    assert_eq!(counts.api_keys, 2);
+    assert_eq!(counts.projects, 1);
+    assert_eq!(counts.input_tokens, 1010.0);
+    assert_eq!(counts.requests, 4.0);
+    assert_eq!(counts.cost_usd, 1.5);
+
+    let requests = api.requests();
+    assert_eq!(requests.len(), 3);
+    let first = &requests[0];
+    assert_eq!(
+        first.header_value("Authorization"),
+        Some("Bearer sk-admin-0123456789abcdefghij")
+    );
+    // The last 7 UTC days, today included: start inclusive, end exclusive.
+    assert_eq!(query_of(first, "start_time").as_deref(), Some("1797033600"));
+    assert_eq!(query_of(first, "end_time").as_deref(), Some("1797638400"));
+    assert_eq!(query_of(first, "bucket_width").as_deref(), Some("1d"));
+    assert_eq!(query_of(&requests[1], "page").as_deref(), Some("page_2"));
+    assert_eq!(path_of(&requests[2]), "/v1/organization/costs");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_anthropic_admin_key_with_no_usage_is_a_warning() -> Result<(), String> {
+    let api = FakeApi::new(|_, _| Ok(answer(200, &json!({ "data": [], "has_more": false }))));
+    let settings = validate_settings(
+        TestedProvider::Anthropic,
+        Map::new(),
+        object(json!({ "adminKey": "sk-ant-admin01-0123456789abcdefghij" })),
+        true,
+    )?;
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Warn);
+    assert_eq!(
+        result.message,
+        "Connected, but there is no usage in the last 7 days. Usage will show up as soon as there is some."
+    );
+    let requests = api.requests();
+    assert_eq!(
+        requests.iter().map(path_of).collect::<Vec<_>>(),
+        vec![
+            "/v1/organizations/usage_report/messages".to_string(),
+            "/v1/organizations/cost_report".to_string()
+        ]
+    );
+    assert_eq!(
+        requests[0].header_value("x-api-key"),
+        Some("sk-ant-admin01-0123456789abcdefghij")
+    );
+    assert_eq!(
+        requests[0].header_value("anthropic-version"),
+        Some("2023-06-01")
+    );
+    assert_eq!(
+        query_of(&requests[0], "starting_at").as_deref(),
+        Some("2026-12-12T00:00:00.000Z")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_key_fails_and_never_says_the_key() -> Result<(), String> {
+    let api = FakeApi::new(|_, _| {
+        Ok(answer(
+            401,
+            &json!({ "error": { "message": "Incorrect API key provided: sk-admin-0123456789abcdefghij" } }),
+        ))
+    });
+    let settings = validate_settings(
+        TestedProvider::OpenAi,
+        Map::new(),
+        object(json!({ "adminKey": "sk-admin-0123456789abcdefghij" })),
+        true,
+    )?;
+    let result = test_connection(&settings, api.as_ref(), now(), None).await;
+    assert_eq!(result.status, TestStatus::Fail);
+    let json = serde_json::to_value(&result).map_err(|error| error.to_string())?;
+    assert_eq!(json["failureKind"], json!("authentication"));
+    assert!(!json.to_string().contains("0123456789abcdefghij"), "{json}");
+    Ok(())
+}
+
+#[test]
+fn settings_are_checked_as_a_save_checks_them() {
+    assert_eq!(
+        validate_settings(
+            TestedProvider::OpenAi,
+            Map::new(),
+            object(json!({ "adminKey": "sk-proj-abc" })),
+            true
+        )
+        .err()
+        .as_deref(),
+        Some("This is a project API key. Reading usage and costs needs an OpenAI admin key, which starts with sk-admin-.")
+    );
+    assert!(validate_settings(TestedProvider::OpenAi, Map::new(), Map::new(), true).is_err());
+    assert!(validate_settings(
+        TestedProvider::Anthropic,
+        object(json!({ "region": "eu" })),
+        object(json!({ "adminKey": "sk-ant-admin01-abc" })),
+        true
+    )
+    .is_err());
+    // A credential left empty keeps the stored one; null takes it away.
+    let stored = object(json!({ "adminKey": "sk-admin-stored" }));
+    assert_eq!(
+        merge_secrets(
+            TestedProvider::OpenAi,
+            &stored,
+            &object(json!({ "adminKey": "" }))
+        ),
+        Ok(stored.clone())
+    );
+    assert_eq!(
+        merge_secrets(
+            TestedProvider::OpenAi,
+            &stored,
+            &object(json!({ "adminKey": null }))
+        ),
+        Ok(Map::new())
+    );
+    assert!(merge_secrets(
+        TestedProvider::OpenAi,
+        &stored,
+        &object(json!({ "typo": null }))
+    )
+    .is_err());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The route, over PostgreSQL.
+// ---------------------------------------------------------------------------------------------
+
+type RouteResult = Result<(), Box<dyn std::error::Error>>;
+
+const SECRET: &str = "llm-connection-test-secret";
+const OPENAI_KEY: &str = "sk-admin-route0123456789abcdefghij";
+const REFUSED_KEY: &str = "sk-admin-refused0123456789abcdefgh";
+const STORED_KEY: &str = "sk-ant-admin01-stored0123456789abcdefghij";
+const NEW_KEY: &str = "sk-ant-admin01-typed0123456789abcdefghij";
+
+/// No model is asked by a connection test.
+#[derive(Debug)]
+struct NoModel;
+
+#[async_trait]
+impl LlmCompletionBackend for NoModel {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(LlmError::InvalidConfig(
+            "a connection test asks no model".to_string(),
+        ))
+    }
+}
+
+struct Route {
+    _db: ou_testkit::TestPgDatabase,
+    pool: PgPool,
+    service: Arc<PgService>,
+    app: axum::Router,
+    api: Arc<FakeApi>,
+    project_a: Uuid,
+    project_b: Uuid,
+    owner_a: String,
+    owner_b: String,
+}
+
+/// A provider that answers each report with one day of usage and its cost, and refuses
+/// [`REFUSED_KEY`] as OpenAI refuses a key.
+fn provider_api() -> Arc<FakeApi> {
+    FakeApi::new(|request, _| {
+        if request.header_value("Authorization") == Some(format!("Bearer {REFUSED_KEY}").as_str()) {
+            return Ok(answer(
+                401,
+                &json!({ "error": { "message": format!("Incorrect API key provided: {REFUSED_KEY}") } }),
+            ));
+        }
+        Ok(match path_of(request).as_str() {
+            "/v1/organization/usage/completions" => answer(
+                200,
+                &json!({ "data": [{ "start_time": 1_797_465_600, "results": [
+                    { "model": "gpt-4o", "project_id": "proj_1", "api_key_id": "key_1",
+                      "user_id": "user_1", "input_tokens": 1000, "output_tokens": 200,
+                      "num_model_requests": 3 }
+                ]}], "has_more": false }),
+            ),
+            "/v1/organization/costs" => answer(
+                200,
+                &json!({ "data": [{ "start_time": 1_797_465_600, "results": [
+                    { "project_id": "proj_1", "line_item": "gpt-4o, output",
+                      "amount": { "value": 0.75, "currency": "usd" } }
+                ]}], "has_more": false }),
+            ),
+            "/v1/organizations/usage_report/messages" => answer(
+                200,
+                &json!({ "data": [{ "starting_at": "2026-12-15T00:00:00Z", "results": [
+                    { "model": "claude-opus-5-5", "workspace_id": null, "api_key_id": "apikey_1",
+                      "account_id": "user_1", "uncached_input_tokens": 400,
+                      "output_tokens": 100 }
+                ]}], "has_more": false }),
+            ),
+            "/v1/organizations/cost_report" => answer(
+                200,
+                &json!({ "data": [{ "starting_at": "2026-12-15T00:00:00Z", "results": [
+                    { "workspace_id": null, "cost_type": "tokens", "token_type": "output_tokens",
+                      "model": "claude-opus-5-5", "amount": "250", "currency": "USD" }
+                ]}], "has_more": false }),
+            ),
+            other => answer(404, &json!({ "error": format!("no {other}") })),
+        })
+    })
+}
+
+fn member_of(resolver: &InMemoryAuthResolver, project: Uuid, permission: &str) -> String {
+    let user_id = Uuid::new_v4().to_string();
+    resolver.set_user_tenant_permissions(
+        user_id.clone(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow(permission)],
+        },
+        vec![],
+    );
+    resolver
+        .sign_user_jwt(&UserSessionClaims {
+            user_id,
+            session_id: Some(format!("sess-{project}-{permission}")),
+            is_master_admin: false,
+            exp: Some(Utc::now().timestamp() + 3600),
+        })
+        .unwrap_or_default()
+}
+
+async fn seed_project(pool: &PgPool) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+           VALUES ($1, 1, 'Shop', $2, true)"#,
+    )
+    .bind(project_id)
+    .bind(format!("llm-connection-{project_id}"))
+    .execute(pool)
+    .await?;
+    Ok(project_id)
+}
+
+/// The server's AI routes on a fresh database, LLM Observability on unless `server_products`
+/// names what stays on (`SERVER_PRODUCTS`).
+async fn route(server_products: Option<&str>) -> Result<Option<Route>, Box<dyn std::error::Error>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    let project_a = seed_project(&pool).await?;
+    let project_b = seed_project(&pool).await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "llm-connection-encryption-secret".to_string(),
+            hooks: PgHookRegistry::new(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    for project in [project_a, project_b] {
+        resolver.add_project(ProjectAuthState {
+            project_id: project.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let owner_a = member_of(&resolver, project_a, "ProjectOwner");
+    let owner_b = member_of(&resolver, project_b, "ProjectAdmin");
+    let api = provider_api();
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let mut state = AiState::with_pipeline_store(
+        LLMProviderConfig {
+            llm_type: LlmType::OpenAI,
+            api_key: Some("sk-model-key".to_string()),
+            base_url: Some("https://api.openai.com/v1".to_string()),
+            model_name: Some("gpt-4o-mini".to_string()),
+            is_global_provider: false,
+            request_timeout_in_seconds: None,
+            azure_api_version: None,
+        },
+        billing,
+        Arc::new(NoModel),
+        Arc::new(PgAiPipelinesStore::with_service(
+            pool.clone(),
+            Arc::clone(&service),
+        )),
+    )
+    .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
+    .with_llm_connector_transport(
+        Arc::clone(&api) as Arc<dyn ou_security_connectors::ConnectorTransport>
+    );
+    if let Some(on) = server_products {
+        state = state.with_server_products(ServerProducts::new(Arc::clone(&service), on, false));
+    }
+    Ok(Some(Route {
+        _db: db,
+        pool,
+        service,
+        app: build_app_pipelines_router(Arc::new(state)),
+        api,
+        project_a,
+        project_b,
+        owner_a,
+        owner_b,
+    }))
+}
+
+/// A connection saved as the API saves it: its credentials as JSON text, encrypted at rest.
+async fn save_connection(
+    route: &Route,
+    provider: &str,
+    secrets: Value,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection")
+        .ok_or("no LlmObservabilityConnection table")?;
+    let created = route
+        .service
+        .create(
+            table,
+            object(json!({
+                "projectId": route.project_a.to_string(),
+                "name": format!("{provider} connection"),
+                "provider": provider,
+                "config": {},
+                "secrets": secrets.to_string(),
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let id = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("the created connection has no id")?;
+    Ok(Uuid::parse_str(id)?)
+}
+
+async fn post_test(
+    route: &Route,
+    project: Uuid,
+    bearer: &str,
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/llm-observability-connection/test")
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("projectid", project.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let response = route.app.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+fn keys_sent(route: &Route, header_name: &str) -> Vec<String> {
+    route
+        .api
+        .requests()
+        .iter()
+        .filter_map(|request| request.header_value(header_name).map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_connect_page_tests_unsaved_settings_and_saved_connections() -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+
+    // Settings never saved: the provider is asked with the key typed in.
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "provider": "openai", "config": {}, "secrets": { "adminKey": OPENAI_KEY } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["provider"], json!("openai"));
+    assert_eq!(result["status"], json!("pass"), "{result}");
+    assert_eq!(result["counts"]["days"], json!(7));
+    assert_eq!(result["counts"]["inputTokens"], json!(1000.0));
+    assert_eq!(result["counts"]["requests"], json!(3.0));
+    assert_eq!(result["counts"]["costUsd"], json!(0.75));
+    assert_eq!(
+        route.api.requests().iter().map(path_of).collect::<Vec<_>>(),
+        vec![
+            "/v1/organization/usage/completions".to_string(),
+            "/v1/organization/costs".to_string()
+        ]
+    );
+    assert_eq!(
+        keys_sent(&route, "Authorization"),
+        vec![
+            format!("Bearer {OPENAI_KEY}"),
+            format!("Bearer {OPENAI_KEY}")
+        ]
+    );
+
+    // A saved connection: its credentials are encrypted at rest and read back to test with.
+    let saved = save_connection(&route, "anthropic", json!({ "adminKey": STORED_KEY })).await?;
+    let at_rest: String = sqlx::query_scalar(
+        r#"SELECT "secrets" FROM "LlmObservabilityConnection" WHERE "_id" = $1"#,
+    )
+    .bind(saved)
+    .fetch_one(&route.pool)
+    .await?;
+    assert!(
+        !at_rest.contains(STORED_KEY),
+        "stored in plaintext: {at_rest}"
+    );
+    // A credential the edit form leaves empty keeps the stored one.
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "connectionId": saved.to_string(), "config": {}, "secrets": { "adminKey": "" } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["provider"], json!("anthropic"));
+    assert_eq!(result["status"], json!("pass"), "{result}");
+    assert_eq!(result["counts"]["inputTokens"], json!(400.0));
+    assert_eq!(result["counts"]["costUsd"], json!(2.5));
+    assert_eq!(
+        keys_sent(&route, "x-api-key"),
+        vec![STORED_KEY.to_string(), STORED_KEY.to_string()]
+    );
+
+    // The edit form's unsaved key is tested over the stored one.
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "connectionId": saved.to_string(), "secrets": { "adminKey": NEW_KEY } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        keys_sent(&route, "x-api-key").last().map(String::as_str),
+        Some(NEW_KEY)
+    );
+
+    // A refused key fails the test, says why, and never says the key.
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "provider": "openai", "config": {}, "secrets": { "adminKey": REFUSED_KEY } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], json!("fail"));
+    assert_eq!(result["failureKind"], json!("authentication"));
+    assert!(
+        result["message"].as_str().is_some_and(|message| {
+            message.starts_with("OpenAI completions usage request failed with HTTP 401")
+        }),
+        "{result}"
+    );
+    assert!(
+        !result.to_string().contains("refused0123456789"),
+        "{result}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_connection_is_tested_only_in_its_project_and_by_a_ported_connector() -> RouteResult
+{
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    let anthropic = save_connection(&route, "anthropic", json!({ "adminKey": STORED_KEY })).await?;
+    let cursor = save_connection(
+        &route,
+        "cursor",
+        json!({ "apiKey": "crsr_0123456789abcdefghij" }),
+    )
+    .await?;
+
+    // Another project's admin cannot test it, and is not told whether it exists.
+    let (status, result) = post_test(
+        &route,
+        route.project_b,
+        &route.owner_b,
+        json!({ "connectionId": anthropic.to_string() }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
+    assert_eq!(
+        result["message"],
+        json!("You are not authorized to access this project's data.")
+    );
+    let (status, unknown) = post_test(
+        &route,
+        route.project_b,
+        &route.owner_b,
+        json!({ "connectionId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(
+        (status, &unknown["message"]),
+        (StatusCode::FORBIDDEN, &result["message"])
+    );
+
+    // A provider whose connector is not ported here is not tested, and says so.
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "connectionId": cursor.to_string() }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+    assert_eq!(
+        result["message"],
+        json!("Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked.")
+    );
+    assert!(route.api.requests().is_empty(), "nobody is asked");
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_connection_is_tested_while_llm_observability_is_switched_off() -> RouteResult {
+    let Some(route) = route(Some("incidents")).await? else {
+        return Ok(());
+    };
+    let (status, result) = post_test(
+        &route,
+        route.project_a,
+        &route.owner_a,
+        json!({ "provider": "openai", "config": {}, "secrets": { "adminKey": OPENAI_KEY } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
+    assert!(
+        result["message"].as_str().is_some_and(
+            |message| message.starts_with("LLM Observability is switched off on this server.")
+        ),
+        "{result}"
+    );
+    assert!(route.api.requests().is_empty(), "nobody is asked");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reads: an account's usage kept as daily metrics, exactly, and "Read now".
+// ---------------------------------------------------------------------------------------------
+
+/// An OpenAI organization whose day of usage a test sets, with the names of its project, its
+/// person and its key.
+fn openai_account(input_tokens: Arc<Mutex<f64>>) -> Arc<FakeApi> {
+    FakeApi::new(move |request, _| {
+        let today = Utc::now()
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .map(|at| at.and_utc().timestamp())
+            .unwrap_or(0);
+        Ok(match path_of(request).as_str() {
+            "/v1/organization/usage/completions" => answer(
+                200,
+                &json!({ "data": [{ "start_time": today, "results": [
+                    { "model": "gpt-4o", "project_id": "proj_1", "api_key_id": "key_1",
+                      "user_id": "user_1", "input_tokens": *input_tokens.lock(),
+                      "output_tokens": 200, "num_model_requests": 3 }
+                ]}], "has_more": false }),
+            ),
+            "/v1/organization/usage/embeddings" => {
+                answer(200, &json!({ "data": [], "has_more": false }))
+            }
+            "/v1/organization/costs" => answer(
+                200,
+                &json!({ "data": [{ "start_time": today, "results": [
+                    { "project_id": "proj_1", "line_item": "gpt-4o, output",
+                      "amount": { "value": 0.75, "currency": "usd" } }
+                ]}], "has_more": false }),
+            ),
+            "/v1/organization/projects" => answer(
+                200,
+                &json!({ "data": [{ "id": "proj_1", "name": "Shop" }], "has_more": false }),
+            ),
+            "/v1/organization/users" => answer(
+                200,
+                &json!({ "data": [{ "id": "user_1", "email": "ada@example.com" }], "has_more": false }),
+            ),
+            "/v1/organization/projects/proj_1/api_keys" => answer(
+                200,
+                &json!({ "data": [{ "id": "key_1", "name": "ci",
+                                    "owner": { "user": { "email": "grace@example.com" } } }],
+                         "has_more": false }),
+            ),
+            other => answer(404, &json!({ "error": format!("no {other}") })),
+        })
+    })
+}
+
+/// What the connection's metric points add up to, by metric and series.
+async fn stored_metrics(
+    clickhouse: &ou_db_ch::ClickHouseClient,
+    connection_id: Uuid,
+) -> Result<Vec<(String, String, String, String, f64)>, Box<dyn std::error::Error>> {
+    let mut statement = ou_db_ch::Statement::new();
+    statement.push_sql(
+        "SELECT name, attributes['gen_ai.token.type'] AS tokenType, attributes['user.email'] AS person, attributes['oneuptime.llm.provider.project'] AS project, sum(value) AS total FROM MetricItemV3 WHERE attributes['oneuptime.llm.connection.id'] = ",
+    );
+    statement.push_param(ou_db_ch::ChParamType::String, connection_id.to_string());
+    statement.push_sql(" GROUP BY name, tokenType, person, project ORDER BY name, tokenType");
+    let rows = clickhouse
+        .query_statement_json_values(&statement, &ou_db_ch::QuerySettings::default())
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+            let total = match &row["total"] {
+                Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+                Value::String(text) => text.parse().unwrap_or(f64::NAN),
+                _ => f64::NAN,
+            };
+            (
+                text("name"),
+                text("tokenType"),
+                text("person"),
+                text("project"),
+                total,
+            )
+        })
+        .collect())
+}
+
+async fn connection_row(pool: &PgPool, id: Uuid) -> Result<Value, Box<dyn std::error::Error>> {
+    let row: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                  'lastPulledAt', "lastPulledAt", 'lastSuccessfulPullAt', "lastSuccessfulPullAt",
+                  'lastError', "lastError", 'lastPullResult', "lastPullResult",
+                  'pullState', "pullState", 'nextPullAt', "nextPullAt", 'serviceId', "serviceId")
+             FROM "LlmObservabilityConnection" WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
+#[tokio::test]
+async fn an_openai_account_is_read_into_daily_metrics_and_read_again_exactly() -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, clickhouse)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3"]).await?
+    else {
+        return Ok(());
+    };
+    let input = Arc::new(Mutex::new(1000.0));
+    let api = openai_account(Arc::clone(&input));
+    let connection = save_connection(&route, "openai", json!({ "adminKey": OPENAI_KEY })).await?;
+    let stores = ReadStores {
+        pool: &route.pool,
+        service: route.service.as_ref(),
+        clickhouse: Some(&clickhouse),
+        valkey: None,
+        transport: api.as_ref(),
+        telemetry_ingestion_disabled: false,
+    };
+    let now = Utc::now();
+
+    let outcome = read_connection(&stores, connection, now).await;
+    assert_eq!(outcome.status, ReadStatus::Success, "{outcome:?}");
+    let row = connection_row(&route.pool, connection).await?;
+    assert_eq!(row["lastError"], Value::Null, "{row}");
+    assert!(row["lastSuccessfulPullAt"].is_string(), "{row}");
+    let result = &row["lastPullResult"];
+    assert_eq!(result["status"], json!("success"), "{row}");
+    assert_eq!(result["kind"], json!("usage"));
+    // The first read: 30 days, today included.
+    assert_eq!(result["days"], json!(30));
+    assert_eq!(result["inputTokens"], json!(1000.0));
+    assert_eq!(result["outputTokens"], json!(200.0));
+    assert_eq!(result["requests"], json!(3.0));
+    assert_eq!(result["costUsd"], json!(0.75));
+    assert_eq!(result["warnings"], json!([]));
+    assert_eq!(result["daysWithUsage"], json!(1));
+    let today = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|at| at.and_utc());
+    let today_iso = today.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    assert_eq!(row["pullState"]["cursor"].as_str(), today_iso.as_deref());
+    // Its own telemetry service, named after it.
+    let service_id = row["serviceId"].as_str().map(Uuid::parse_str).transpose()?;
+    let service_name: Option<String> =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Service" WHERE "_id" = $1"#)
+            .bind(service_id)
+            .fetch_optional(&route.pool)
+            .await?;
+    assert_eq!(service_name.as_deref(), Some("openai connection"));
+    // The window asked for, and the names read.
+    let asked = api.requests();
+    let first = asked
+        .iter()
+        .find(|request| path_of(request) == "/v1/organization/usage/completions")
+        .ok_or("no usage request")?;
+    let window_start = today.map(|at| (at - chrono::Duration::days(29)).timestamp().to_string());
+    assert_eq!(query_of(first, "start_time"), window_start);
+
+    let metrics = stored_metrics(&clickhouse, connection).await?;
+    let find = |name: &str, token_type: &str| {
+        metrics
+            .iter()
+            .find(|metric| metric.0 == name && metric.1 == token_type)
+            .cloned()
+    };
+    assert_eq!(
+        find(LLM_PROVIDER_TOKENS_METRIC_NAME, "input"),
+        Some((
+            LLM_PROVIDER_TOKENS_METRIC_NAME.to_string(),
+            "input".to_string(),
+            "ada@example.com".to_string(),
+            "Shop".to_string(),
+            1000.0
+        ))
+    );
+    assert_eq!(
+        find(LLM_PROVIDER_COST_METRIC_NAME, "").map(|metric| metric.4),
+        Some(0.75)
+    );
+    assert_eq!(
+        find(LLM_PROVIDER_REQUESTS_METRIC_NAME, "").map(|metric| metric.4),
+        Some(3.0)
+    );
+    let registered: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "MetricType" WHERE "name" LIKE 'oneuptime.llm.provider.%'"#,
+    )
+    .fetch_one(&route.pool)
+    .await?;
+    assert_eq!(registered, 3);
+
+    // Read again later: today grew; only the difference is written, and the sum is the figure.
+    *input.lock() = 1500.0;
+    let outcome = read_connection(&stores, connection, Utc::now()).await;
+    assert_eq!(outcome.status, ReadStatus::Success, "{outcome:?}");
+    assert_eq!(outcome.result["pointsWritten"], json!(1));
+    // A later read reads the last days again, not the month.
+    assert_eq!(outcome.result["days"], json!(3));
+    let metrics = stored_metrics(&clickhouse, connection).await?;
+    let input_total = metrics
+        .iter()
+        .find(|metric| metric.0 == LLM_PROVIDER_TOKENS_METRIC_NAME && metric.1 == "input")
+        .map(|metric| metric.4);
+    assert_eq!(input_total, Some(1500.0));
+    // Nothing changed: nothing is written.
+    let outcome = read_connection(&stores, connection, Utc::now()).await;
+    assert_eq!(outcome.result["pointsWritten"], json!(0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_that_fails_says_why_and_a_provider_not_ported_says_nothing_was_imported(
+) -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    let refused = save_connection(&route, "openai", json!({ "adminKey": REFUSED_KEY })).await?;
+    let cursor = save_connection(
+        &route,
+        "cursor",
+        json!({ "apiKey": "crsr_0123456789abcdefghij" }),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "LlmObservabilityConnection"
+              SET "lastPullResult" = '{"readSince": "2026-11-01T00:00:00.000Z", "costUsd": 4}'::jsonb,
+                  "pullState" = '{"cursor": "2026-12-01T00:00:00.000Z"}'::jsonb
+            WHERE "_id" = $1"#,
+    )
+    .bind(refused)
+    .execute(&route.pool)
+    .await?;
+    let stores = ReadStores {
+        pool: &route.pool,
+        service: route.service.as_ref(),
+        clickhouse: None,
+        valkey: None,
+        transport: route.api.as_ref(),
+        telemetry_ingestion_disabled: false,
+    };
+    let now = Utc::now();
+
+    // The key is refused: a failed read, in the provider's words, the key nowhere; what was
+    // covered is kept, the cursor stays, and the next read waits an hour.
+    let outcome = read_connection(&stores, refused, now).await;
+    assert_eq!(outcome.status, ReadStatus::Failed);
+    let row = connection_row(&route.pool, refused).await?;
+    assert!(
+        row["lastError"].as_str().is_some_and(|error| {
+            error.starts_with("OpenAI completions usage request failed with HTTP 401")
+        }),
+        "{row}"
+    );
+    assert!(!row.to_string().contains("refused0123456789"), "{row}");
+    assert_eq!(
+        row["lastPullResult"],
+        json!({
+            "readSince": "2026-11-01T00:00:00.000Z",
+            "status": "failed",
+            "failureKind": "authentication",
+            "durationMs": row["lastPullResult"]["durationMs"],
+            "finishedAt": row["lastPullResult"]["finishedAt"],
+        })
+    );
+    assert_eq!(
+        row["pullState"],
+        json!({ "cursor": "2026-12-01T00:00:00.000Z" })
+    );
+    assert_eq!(row["lastSuccessfulPullAt"], Value::Null);
+    let next: chrono::DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "nextPullAt" FROM "LlmObservabilityConnection" WHERE "_id" = $1"#,
+    )
+    .bind(refused)
+    .fetch_one(&route.pool)
+    .await?;
+    assert!(
+        (next - (now + chrono::Duration::minutes(60)))
+            .num_seconds()
+            .abs()
+            < 2
+    );
+
+    // A provider whose connector is not ported is asked nothing, and says so.
+    let before = route.api.requests().len();
+    let outcome = read_connection(&stores, cursor, now).await;
+    assert_eq!(outcome.status, ReadStatus::Failed);
+    assert_eq!(
+        outcome.error.as_deref(),
+        Some("Reading Cursor connections is not available on this server yet, so nothing was imported.")
+    );
+    assert_eq!(route.api.requests().len(), before);
+
+    // A connection that is turned off is not read.
+    sqlx::query(r#"UPDATE "LlmObservabilityConnection" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(refused)
+        .execute(&route.pool)
+        .await?;
+    assert_eq!(
+        read_connection(&stores, refused, now).await.status,
+        ReadStatus::Skipped
+    );
+
+    // A plan without telemetry reads nothing, and is tried again a day later.
+    let plan = ReadStores {
+        telemetry_ingestion_disabled: true,
+        ..stores
+    };
+    let outcome = read_connection(&plan, cursor, now).await;
+    assert_eq!(outcome.status, ReadStatus::Skipped);
+    Ok(())
+}
+
+async fn post_read_now(
+    route: &Route,
+    project: Uuid,
+    bearer: &str,
+    connection: Uuid,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/llm-observability-connection/{connection}/read-now"
+        ))
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("projectid", project.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))?;
+    let response = route.app.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+async fn queued_reads(pool: &PgPool) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'Worker' AND "status" = 'queued'
+            ORDER BY "id""#,
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn read_now_and_the_schedule_queue_one_read_per_connection() -> RouteResult {
+    let Some(route) = route(None).await? else {
+        return Ok(());
+    };
+    ou_jobs::PgJobQueue::new(route.pool.clone())
+        .ensure_schema()
+        .await?;
+    let enabled = save_connection(&route, "anthropic", json!({ "adminKey": STORED_KEY })).await?;
+    let off = save_connection(&route, "openai", json!({ "adminKey": OPENAI_KEY })).await?;
+    sqlx::query(r#"UPDATE "LlmObservabilityConnection" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(off)
+        .execute(&route.pool)
+        .await?;
+
+    // "Read now" queues the connection's read; twice is still one waiting read.
+    for _ in 0..2 {
+        let (status, body) =
+            post_read_now(&route, route.project_a, &route.owner_a, enabled).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({ "queued": true }));
+    }
+    assert_eq!(
+        queued_reads(&route.pool).await?,
+        vec![
+            json!({ "jobName": LLM_CONNECTION_PULL_JOB, "data": { "connectionId": enabled.to_string() } })
+        ]
+    );
+    let (status, body) = post_read_now(&route, route.project_a, &route.owner_a, off).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        json!("This connection is turned off. Turn it on to read it.")
+    );
+    let (status, body) = post_read_now(&route, route.project_b, &route.owner_b, enabled).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The schedule claims what is due once: the enabled connection, whose read waits already,
+    // and its next read is moved on; the one turned off is not read.
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&route.pool)
+        .await?;
+    let now = Utc::now();
+    let never = || false;
+    assert_eq!(enqueue_due_reads(&route.pool, now, &never).await?, 1);
+    assert_eq!(enqueue_due_reads(&route.pool, now, &never).await?, 0);
+    assert_eq!(queued_reads(&route.pool).await?.len(), 1);
+    let next: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "nextPullAt" FROM "LlmObservabilityConnection" WHERE "_id" = $1"#,
+    )
+    .bind(enabled)
+    .fetch_one(&route.pool)
+    .await?;
+    assert!(
+        next.is_some_and(|next| (next - (now + chrono::Duration::minutes(15)))
+            .num_seconds()
+            .abs()
+            < 2)
+    );
+    Ok(())
+}

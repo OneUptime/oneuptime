@@ -4,6 +4,8 @@
 
 mod aws_security_hub;
 mod cloudflare;
+mod crowdsec;
+mod crowdsec_scenarios;
 mod crowdstrike_falcon;
 mod google_secops;
 mod google_workspace;
