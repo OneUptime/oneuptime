@@ -1412,9 +1412,7 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
             | "DataSecurity:ReadConnection"
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:ScanProjectTelemetry"
-            | "DataObservability:SyncBiDashboards"
-            | "DataObservability:DiscoverTableUsageForProjects"
-            | "DataObservability:DiscoverTableUsage" => Ok(JobExecutionResult {
+            | "DataObservability:SyncBiDashboards" => Ok(JobExecutionResult {
                 records_processed: 0,
                 summary: format!(
                     "{}: no server-side external connector rows eligible; no cursors or timestamps fabricated",

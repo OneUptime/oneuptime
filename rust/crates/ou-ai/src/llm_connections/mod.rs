@@ -18,8 +18,10 @@ pub mod anthropic;
 pub mod error;
 pub mod http;
 pub mod openai;
+pub mod read;
 pub mod test_results;
 pub mod usage;
+pub mod writer;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +30,8 @@ use chrono::{DateTime, Utc};
 use ou_security_connectors::catalog::{ConnectorField, FieldKind};
 use ou_security_connectors::settings::validate_fields;
 use ou_security_connectors::transport::GuardedTransport;
-use ou_security_connectors::ConnectorTransport;
+/// What a connector asks a provider through (`LlmConnectorTransport`).
+pub use ou_security_connectors::ConnectorTransport;
 use serde_json::{Map, Value};
 
 use test_results::{from_error, from_usage, TestFailure, TestResult, LLM_CONNECTION_TEST_DAYS};
@@ -123,7 +126,7 @@ impl Settings {
     }
 
     /// The admin key, trimmed (`readSetting(secrets, "adminKey")`).
-    fn admin_key(&self) -> String {
+    pub(crate) fn admin_key(&self) -> String {
         self.secrets
             .get("adminKey")
             .and_then(Value::as_str)
@@ -163,7 +166,7 @@ pub fn validate_settings(
 }
 
 /// The connector's own rules (`validateSettings` of the connector): an admin key of its kind.
-fn validate_connector_settings(settings: &Settings) -> Result<(), String> {
+pub(crate) fn validate_connector_settings(settings: &Settings) -> Result<(), String> {
     match settings.provider {
         TestedProvider::OpenAi => openai::validate_admin_key(&settings.admin_key()),
         TestedProvider::Anthropic => anthropic::validate_admin_key(&settings.admin_key()),

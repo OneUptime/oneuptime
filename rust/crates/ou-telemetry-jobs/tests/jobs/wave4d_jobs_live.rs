@@ -504,7 +504,8 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     a_person_s_restore_and_archive_stand(&pool, &reg, pid).await?;
     apps_that_sent_nothing_for_a_month_go(&pool, pid).await?;
 
-    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d, preserves `'manual'`!
+    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d and still named
+    //    as discovery named it, preserves `'manual'`!
     let mq_trace_id = Uuid::new_v4();
     let mq_manual_id = Uuid::new_v4();
     sqlx::query(
@@ -513,7 +514,7 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
                "name", "slug", "queueIdentifier", "messagingSystem", "destinationName",
                "discoverySource", "lastSeenAt", "isArchived"
            ) VALUES
-               ($1, NOW(), NOW(), 1, $3, 'orders-topic', 'orders-topic', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
+               ($1, NOW(), NOW(), 1, $3, 'orders', 'orders', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
                ($2, NOW(), NOW(), 1, $3, 'manual-topic', 'manual-topic', 'kafka:manual', 'kafka', 'manual', 'manual', $4, FALSE)"#,
     )
     .bind(mq_trace_id)

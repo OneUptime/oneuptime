@@ -364,7 +364,7 @@ tests:
           pattern: '(?m)^io-threads 2$'
 
   # ---------------------------------------------------------------------------
-  # 3. scale: large & petabyte (ingest tier, high Postgres/CH caches, NODE_MAX_HEAP_MB)
+  # 3. scale: large & petabyte (ingest tier, high Postgres/CH caches)
   # ---------------------------------------------------------------------------
   - it: enables dedicated ingest tier and scales Postgres/PgBouncer/ClickHouse under scale=large
     templates:
@@ -439,7 +439,8 @@ tests:
           path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
           value: 1Ti
 
-  - it: lifts NODE_MAX_HEAP_MB above 8096 on 16Gi pods and scales datastores under scale=petabyte
+  # The services run no Node.js, so a 16Gi pod gets no heap ceiling to lift (#14756).
+  - it: gives 16Gi pods no Node.js heap, and scales datastores under scale=petabyte
     templates:
       - templates/app.yaml
       - templates/worker.yaml
@@ -460,20 +461,20 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
-        contains:
+        notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: NODE_MAX_HEAP_MB
-            value: "12288"
+          any: true
       - template: templates/worker.yaml
         documentSelector:
           path: kind
           value: Deployment
-        contains:
+        notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: NODE_MAX_HEAP_MB
-            value: "12288"
+          any: true
       - template: templates/pgbouncer.yaml
         documentSelector:
           path: kind
@@ -626,7 +627,7 @@ tests:
   # ---------------------------------------------------------------------------
   # 4. Explicit user overrides ALWAYS beat scale:
   # ---------------------------------------------------------------------------
-  - it: lets explicit per-service replicaCount, resources, autoscaling, ingest.enabled, and nodeMaxHeapMb override scale
+  - it: lets explicit per-service replicaCount, resources, autoscaling and ingest.enabled override scale
     templates:
       - templates/app.yaml
       - templates/ingest.yaml
@@ -637,7 +638,6 @@ tests:
       app.autoscaling.enabled: false
       app.replicaCount: 7
       app.resources.limits.memory: 12Gi
-      app.nodeMaxHeapMb: 9500
       postgresOperator.cnpg.enabled: true
       postgresOperator.cnpg.parameters.shared_buffers: "4GB"
     asserts:
@@ -665,15 +665,6 @@ tests:
         equal:
           path: spec.template.spec.containers[0].resources.requests.memory
           value: 6Gi
-      - template: templates/app.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: NODE_MAX_HEAP_MB
-            value: "9500"
       - template: templates/postgresql-cnpg-cluster.yaml
         equal:
           path: spec.postgresql.parameters.shared_buffers

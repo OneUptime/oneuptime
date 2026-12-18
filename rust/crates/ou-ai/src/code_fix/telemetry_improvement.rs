@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::on_its_way::{find_turn_on_its_way, Problem};
 use super::start_gate::{repository_choices, Refusals, ResolutionFacts};
-use super::subject_run::{enqueue, has_connected_repository, SubjectRun};
+use super::subject_run::{enqueue, has_connected_repository, is_ai_enabled, SubjectRun};
 use super::suggested_fixes::SuggestedFixes;
 use super::suggestion::{code_fix_offer, Offer, OfferInput};
 use crate::governance::AI_DISABLED_MESSAGE;
@@ -113,18 +113,6 @@ async fn service_of_project(
     .await
     .map_err(failed)?;
     Ok(name.map(|name| name.unwrap_or_default()))
-}
-
-/// Whether the project has AI on.
-async fn is_ai_enabled(pool: &PgPool, project_id: Uuid) -> Result<bool, DbError> {
-    let on: Option<bool> = sqlx::query_scalar(
-        r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
-    Ok(on == Some(true))
 }
 
 /// The context an improvement carries (`buildTaskContext`): the service.

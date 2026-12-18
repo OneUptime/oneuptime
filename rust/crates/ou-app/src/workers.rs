@@ -32,6 +32,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
+use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
 use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
@@ -39,6 +40,7 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::PgService;
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
@@ -370,6 +372,12 @@ pub async fn start_with_auth(
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
     ou_domain_security::register_executors(&mut executors, &deps);
+    // OneUptime AI's work on Data Security's issues, asked through the project's AI.
+    ou_domain_platform::data_security::ai::executor::register_executors(
+        &mut executors,
+        &deps,
+        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+    );
     register_wave4_executors(
         &mut executors,
         pool.clone(),
@@ -430,6 +438,17 @@ pub async fn start_with_auth(
     for warning in &egress_warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    // The projects' AI provider accounts are read through the same guard (#14466).
+    let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
+        pool: pool.clone(),
+        service: composition.database.service(),
+        clickhouse: composition.datastores.clickhouse.clone(),
+        valkey: composition.datastores.cache.clone(),
+        transport: ou_ai::llm_connections::guarded_transport(block_private, &env.app_version()),
+        telemetry_ingestion_disabled: crate::ingest::telemetry_ingestion_disabled(env),
+    });
+    executors.register_job(LLM_CONNECTION_PULL_DUE_JOB, Arc::clone(&llm_reads));
+    executors.register_job(LLM_CONNECTION_PULL_JOB, llm_reads);
     let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
     // started on another host, in its conversation, as the connection's account.
@@ -687,7 +706,15 @@ fn executor_deps_watching(
         composition.datastores.postgres.clone(),
     )))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
-    .with_trial_gate(composition.database.trial_gate());
+    .with_trial_gate(composition.database.trial_gate())
+    // What a cloud connection's read reads of its cloud's metrics goes through the process's
+    // own ingest where it runs Telemetry (#14927).
+    .with_telemetry_importer(Arc::new(
+        crate::telemetry_import::ServerTelemetryImporter::new(
+            composition.otlp_service(),
+            crate::probes::ClickHouseInserts::new(composition.datastores.clickhouse.clone()),
+        ),
+    ));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
@@ -1154,6 +1181,93 @@ impl DomainJobExecutor for AiInsightScanExecutor {
         Ok(JobExecutionResult {
             records_processed: summary.created + summary.refreshed,
             summary: text,
+        })
+    }
+}
+
+/// `LlmObservability:PullDueConnections` and `LlmObservability:PullConnection`: the reads of the
+/// projects' AI provider accounts (`ou_ai::llm_connections::read`, Node's
+/// `LlmConnectionScheduler` and `LlmConnectionPullRunner`), in place of `ou-workers`', which
+/// cannot reach `ou-ai`'s connectors.
+#[derive(Clone)]
+pub struct LlmConnectionReadsExecutor {
+    /// The database.
+    pub pool: PgPool,
+    /// The model service credentials are decrypted, and telemetry services made, through.
+    pub service: Arc<PgService>,
+    /// The metric table's database.
+    pub clickhouse: ClickHouseClient,
+    /// The shared cache the metric catalog's fences are kept in.
+    pub valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
+    /// What providers are asked through: the egress guard.
+    pub transport: Arc<dyn ou_ai::llm_connections::ConnectorTransport>,
+    /// Whether the installation turned telemetry ingestion off.
+    pub telemetry_ingestion_disabled: bool,
+}
+
+impl std::fmt::Debug for LlmConnectionReadsExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConnectionReadsExecutor")
+            .field(
+                "telemetry_ingestion_disabled",
+                &self.telemetry_ingestion_disabled,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for LlmConnectionReadsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if spec.name == LLM_CONNECTION_PULL_DUE_JOB {
+            let deadline = ctx.deadline.clone();
+            let out_of_time = move || deadline.has_passed();
+            let queued = ou_ai::llm_connections::read::enqueue_due_reads(
+                &self.pool,
+                Utc::now(),
+                &out_of_time,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+            return Ok(JobExecutionResult {
+                records_processed: queued,
+                summary: format!("{}: queued {queued} AI connection read(s)", spec.name),
+            });
+        }
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let connection_id = ["connectionId", "llmObservabilityConnectionId"]
+            .iter()
+            .find_map(|key| data.get(*key).and_then(Value::as_str))
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .ok_or_else(|| {
+                HandlerError::Failed(format!("{} names no connection to read", spec.name))
+            })?;
+        let stores = ou_ai::llm_connections::read::ReadStores {
+            pool: &self.pool,
+            service: self.service.as_ref(),
+            clickhouse: Some(&self.clickhouse),
+            valkey: self.valkey.as_deref(),
+            transport: self.transport.as_ref(),
+            telemetry_ingestion_disabled: self.telemetry_ingestion_disabled,
+        };
+        let outcome =
+            ou_ai::llm_connections::read::read_connection(&stores, connection_id, Utc::now()).await;
+        Ok(JobExecutionResult {
+            records_processed: u64::from(
+                outcome.status == ou_ai::llm_connections::read::ReadStatus::Success,
+            ),
+            summary: match outcome.error {
+                Some(error) => format!(
+                    "{}: {connection_id} {}: {error}",
+                    spec.name,
+                    outcome.status.as_str()
+                ),
+                None => format!("{}: {connection_id} {}", spec.name, outcome.status.as_str()),
+            },
         })
     }
 }

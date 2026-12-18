@@ -5,6 +5,7 @@
 AIRTABLE_API_KEY	Nothing in OneUptime uses Airtable.
 AIRTABLE_BASE_ID	Nothing in OneUptime uses Airtable.
 AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT	OneUptime keeps no recordings of AI investigations, so there is nothing to sample.
+APP_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 AUDIT_LOG_WRITE_IN_QUEUE	OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.
 AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES	OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.
 AVERAGE_LOG_ROW_SIZE_IN_BYTES	OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set.
@@ -25,6 +26,7 @@ CLICKHOUSE_READ_PORT	Nothing in this release of OneUptime reads it.
 CLICKHOUSE_READ_USER	Nothing in this release of OneUptime reads it.
 CLICKHOUSE_READ_USERNAME	Nothing in this release of OneUptime reads it.
 COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE	OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690).
+CRITICAL_WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 DATABASE_QUERY_TIMEOUT_MS	OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
 DATABASE_READ_REPLICA_PASSWORD	Nothing in this release of OneUptime reads it.
@@ -36,14 +38,18 @@ ERROR_STACK_TRACE_LIMIT	OneUptime's server is written in Rust, and the scripts i
 EXIT_ON_UNCAUGHT_EXCEPTION	OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again.
 EXIT_ON_UNHANDLED_REJECTION	OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on.
 FLUENT_LOGS_CONCURRENCY	Nothing in OneUptime read it.
+GLOBAL_PROBE_1_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
+GLOBAL_PROBE_2_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
+GLOBAL_RUNNER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 INBOUND_EMAIL_PROVIDER	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
+INGRESS_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET	OneUptime does not create message queues from the spans it receives yet (#14440).
 MESSAGE_QUEUE_MIN_SPANS	OneUptime does not create message queues from the spans it receives yet (#14440).
 MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS	OneUptime does not space out the writes of an unchanged probe result yet (#14693).
@@ -109,6 +115,7 @@ TELEMETRY_WRITER_MAX_BODY_BYTES	Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_MAX_INFLIGHT_BYTES	Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS	Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_NDJSON	Nothing in this release of OneUptime reads it.
+TELEMETRY_WRITER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 TELEMETRY_WRITER_REQUEST_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_URL	Nothing in this release of OneUptime reads it.
 VALKEY_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
@@ -127,9 +134,11 @@ WATCHED_TABLES_INCLUDED_PER_PROJECT	OneUptime does not price or limit watched ta
 WATCHED_TABLE_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
 WATCHED_TABLE_VOLUME_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
 WATCHED_TABLE_VOLUME_THRESHOLD	OneUptime does not price or limit watched tables yet (#14516).
+WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 WORKFLOW_QUOTA_CACHE_TTL_SECONDS	OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).
 analytics.googleAnalytics.existingSecret.name	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 analytics.googleAnalytics.measurementProtocolApiSecret	OneUptime does not send billing conversions to Google Analytics yet (#14695).
+app.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 app.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 app.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
 app.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6
@@ -143,6 +152,7 @@ billing.watchedTables.includedPerProject	OneUptime does not price or limit watch
 billing.watchedTables.pricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	1
 billing.watchedTables.volumePricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	0.25
 billing.watchedTables.volumeThreshold	OneUptime does not price or limit watched tables yet (#14516).	1000
+criticalWorker.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 externalValkey.queue.database	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 externalValkey.queue.existingSecret.name	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
@@ -155,17 +165,23 @@ externalValkey.queue.sentinel.masterName	OneUptime keeps its queues in PostgreSQ
 externalValkey.queue.sentinel.nodes	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	false	[]
 externalValkey.queue.sentinel.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 externalValkey.queue.username	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+globalRunner.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
+home.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 incomingRequests.maxPendingMegabytesPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 incomingRequests.maxPendingRequestsPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 incomingRequests.maxRequestsPerJob	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
+ingest.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
+nginx.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 notifications.webhooks.slack.onAiFeedback	OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691).
 notifications.webhooks.slack.onCreateProject	OneUptime does not post new projects to this Slack webhook yet (#14691).
 notifications.webhooks.slack.onCreateUser	OneUptime does not post new users to this Slack webhook yet (#14691).
 notifications.webhooks.slack.onDeleteProject	OneUptime does not post deleted projects to this Slack webhook yet (#14691).
 openSourceDeployment.webhookUrl	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
+probes.*.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 sessionReplay.inlineStagingMaxBytes	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.	65536
 sessionReplay.workerConcurrency	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.	20
+telemetryWriter.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 telemetryWriter.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
 telemetryWriter.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6
@@ -176,6 +192,7 @@ valkey.queue.auth.existingSecret.name	OneUptime keeps its queues in PostgreSQL, 
 valkey.queue.auth.password	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 valkey.queue.enabled	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
 valkey.queue.master.persistence.size	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
+worker.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 worker.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 worker.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
 worker.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6

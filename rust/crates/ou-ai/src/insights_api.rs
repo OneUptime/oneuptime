@@ -9,8 +9,8 @@
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
 //!   OpenAI or Anthropic organization's admin key reads its last days of usage and cost
 //!   ([`crate::llm_connections`]); a test of another provider is refused, naming it.
-//! - `POST /llm-observability-connection/{id}/read-now`: no read of an AI connection runs on this
-//!   server yet, so a read is refused, after the caller is checked as Node checks them.
+//! - `POST /llm-observability-connection/{id}/read-now`: a read of the connection is queued now
+//!   ([`crate::llm_connections::read`]), after the caller is checked as Node checks them.
 //!
 //! Both refuse while LLM Observability is switched off on the server
 //! (`ServerProductRoutes.refuseWhileOff(ProductKey.Llm)`).
@@ -82,8 +82,9 @@ pub const LLM_CONNECTION_INVALID_ID_MESSAGE: &str = "A valid connection ID is re
 pub const LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE: &str =
     "Provider must be one of the AI providers and AI tools OneUptime can connect to.";
 
-/// What `/llm-observability-connection/{id}/read-now` answers on this server.
-pub const LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE: &str = "Reading AI connections is not served by this OneUptime server yet. No read was queued and nothing was imported.";
+/// A read-now of a connection that is turned off (`LlmObservabilityConnectionAPI`).
+pub const LLM_CONNECTION_TURNED_OFF_MESSAGE: &str =
+    "This connection is turned off. Turn it on to read it.";
 
 /// A request made by someone other than a signed-in user (`CommonAPI.assertAuthenticatedUser`).
 const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
@@ -939,9 +940,9 @@ pub(crate) async fn llm_observability_connection_test(
     Ok(Json(serde_json::to_value(result).unwrap_or(Value::Null)))
 }
 
-/// `POST /llm-observability-connection/{id}/read-now`: no AI provider connector runs on this
-/// server, so after the caller and the id are checked the read is refused (`400`); nothing is
-/// queued.
+/// `POST /llm-observability-connection/{id}/read-now` (`LlmObservabilityConnectionAPI`): a read
+/// of the connection, queued now, when the caller may read it in their project and it is
+/// turned on. Answers `{ queued: true }`.
 pub(crate) async fn llm_observability_connection_read_now(
     State(state): State<Arc<AiState>>,
     Path(connection_id): Path<String>,
@@ -951,15 +952,46 @@ pub(crate) async fn llm_observability_connection_read_now(
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     refuse_while_llm_observability_off(&state).await?;
-    authorize_llm_connection_operator(caller.as_ref(), &body)?;
-    if Uuid::parse_str(connection_id.trim()).is_err() {
+    let project_id = authorize_llm_connection_operator(caller.as_ref(), &body)?;
+    let Ok(connection_id) = Uuid::parse_str(connection_id.trim()) else {
         return Err(AiError::BadData(
             LLM_CONNECTION_INVALID_ID_MESSAGE.to_string(),
         ));
+    };
+    let service = state
+        .pipeline_store
+        .pg_service()
+        .ok_or_else(|| AiError::Internal("This server cannot read AI connections.".to_string()))?;
+    let pool = state.pipeline_store.pg_pool().cloned().ok_or_else(|| {
+        AiError::Internal("This server cannot queue a read of an AI connection.".to_string())
+    })?;
+    let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
+        AiError::Internal("No table is named LlmObservabilityConnection.".to_string())
+    })?;
+    let not_theirs = || AiError::Forbidden(NOT_A_PROJECT_MEMBER_MESSAGE.to_string());
+    let project_id = project_id.ok_or_else(not_theirs)?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(connection_id.to_string()));
+    query.insert("projectId".to_string(), json!(project_id));
+    let select: Map<String, Value> = ["_id", "projectId", "isEnabled"]
+        .into_iter()
+        .map(|column| (column.to_string(), json!(true)))
+        .collect();
+    let reader = caller.unwrap_or_else(InteractionProps::root);
+    let found = service
+        .find_by(table, query, Some(&select), None, 0, 1, &reader, false)
+        .await
+        .map_err(AiError::from)?;
+    let connection = found.rows.into_iter().next().ok_or_else(not_theirs)?;
+    if connection.get("isEnabled").and_then(Value::as_bool) != Some(true) {
+        return Err(AiError::BadData(
+            LLM_CONNECTION_TURNED_OFF_MESSAGE.to_string(),
+        ));
     }
-    Err(AiError::BadData(
-        LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE.to_string(),
-    ))
+    crate::llm_connections::read::enqueue_read(&pool, connection_id)
+        .await
+        .map_err(AiError::Internal)?;
+    Ok(Json(json!({ "queued": true })))
 }
 
 #[cfg(test)]

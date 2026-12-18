@@ -1796,6 +1796,10 @@ pub struct TelemetryState {
     /// The most files one multipart dSYM upload may carry
     /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
     pub upload_max_files_per_request: usize,
+    /// What a request that names one of the project's connections hands its alerts to: the
+    /// app's security connections (`PushedConnectionAlerts`). `None` keeps them as the project's
+    /// events.
+    pub pushed_alerts: Option<Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1852,6 +1856,7 @@ impl TelemetryState {
             budget_gate: None,
             pg_pool: None,
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            pushed_alerts: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1893,6 +1898,7 @@ impl TelemetryState {
             budget_gate: None,
             pg_pool: Some(pool),
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
+            pushed_alerts: None,
         }
     }
 
@@ -1907,6 +1913,16 @@ impl TelemetryState {
                 PgSecondaryFeedStore::new(pool).with_data_pipeline_first_seen(first_seen),
             ));
         }
+        self
+    }
+
+    /// Hands the alerts of a request that names one of the project's connections to
+    /// `pushed_alerts`: the app's security connections, in production.
+    pub fn with_pushed_connection_alerts(
+        mut self,
+        pushed_alerts: Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>,
+    ) -> Self {
+        self.pushed_alerts = Some(pushed_alerts);
         self
     }
 

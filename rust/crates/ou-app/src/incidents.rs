@@ -153,7 +153,12 @@ pub fn router(
         DashboardUrl::from_env(context.env),
     )
     .with_run_messages(run_messages.clone());
-    let dispatcher = Arc::new(dispatcher.with_paging_feed(paging_feed.clone()));
+    // The person a page reaches joins the channels of the record it pages for.
+    let dispatcher = Arc::new(
+        dispatcher
+            .with_paging_feed(paging_feed.clone())
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+    );
     let oncall_store = Arc::new(
         PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
             .with_paging_feed(paging_feed),

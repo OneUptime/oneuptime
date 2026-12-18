@@ -43,6 +43,8 @@ pub mod pg_license;
 pub mod pg_marketplace;
 pub mod pg_scim;
 pub mod scim;
+mod scim_people;
+mod scim_routes;
 pub mod self_hosted_billing;
 pub mod server;
 pub mod session_length;

@@ -14,6 +14,7 @@
 //! - [`teams_on_call`]: who is on call, mentioned in a new Microsoft Teams channel.
 //! - [`topic`], [`topic_text`]: the channels' topic.
 //! - [`log`]: Notification Logs.
+//! - [`rule_test`]: "Test Rule" of a rule, with no record.
 
 pub(crate) mod card;
 pub(crate) mod card_lines;
@@ -32,6 +33,7 @@ pub(crate) mod post;
 pub(crate) mod reads;
 pub(crate) mod record;
 pub(crate) mod rule;
+pub(crate) mod rule_test;
 pub(crate) mod teams_on_call;
 pub(crate) mod topic;
 pub(crate) mod topic_text;
