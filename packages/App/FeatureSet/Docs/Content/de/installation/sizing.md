@@ -90,7 +90,7 @@ Bei vielen Replikaten von App, Worker und Sonde können die Datenbankverbindunge
 
 ## Valkey – Cache, Warteschlangen und Sitzungen
 
-Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten Fork von Redis 7.2, als Cache, Arbeitswarteschlange und Sitzungsspeicher. Jeder Server mit Redis-Protokoll kann es ersetzen, und die Dimensionierung unten gilt in beiden Fällen. Es ist **speichergebunden**, und die Persistenz ist **standardmäßig aus**: Es ist keine maßgebliche Datenquelle und lässt sich neu aufbauen. Dimensionieren Sie es nach Warteschlangentiefe und gleichzeitigen Sitzungen; 2–8 GB Arbeitsspeicher reichen für die meisten Installationen. Das Chart gibt ihm ein Speicher-Limit von 4 Gi und begrenzt seine Daten auf 75 % davon, 3 GiB (`valkey.maxmemory`), ab denen es Schreibvorgänge ablehnt. Seine Verdrängungsrichtlinie ist `noeviction`, also beobachten Sie seinen Arbeitsspeicher, wenn sich Warteschlangen unter anhaltender Last stauen. Mit einem `scale`-Profil ab `medium` betreibt eine neue Installation zusätzlich ein zweites Valkey nur für die Warteschlangen (`valkey.queue`), auf einem Volume, sodass ein Neustart die wartende Arbeit behält. Es bekommt dieselben Ressourcen wie der Cache, sofern Sie ihm keine eigenen geben, und `valkey.queue.enabled` entscheidet, ob es läuft.
+Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten Fork von Redis 7.2, als Cache, Arbeitswarteschlange und Sitzungsspeicher. Jeder Server mit Redis-Protokoll kann es ersetzen, und die Dimensionierung unten gilt in beiden Fällen. Es ist **speichergebunden**, und die Persistenz ist **standardmäßig aus**: Es ist keine maßgebliche Datenquelle und lässt sich neu aufbauen. Dimensionieren Sie es nach Warteschlangentiefe und gleichzeitigen Sitzungen; 2–8 GB Arbeitsspeicher reichen für die meisten Installationen. Das Chart gibt ihm ein Speicher-Limit von 4 Gi und begrenzt seine Daten auf 75 % davon, 3 GiB (`valkey.maxmemory`), ab denen es Schreibvorgänge ablehnt. Seine Verdrängungsrichtlinie ist `noeviction`, also beobachten Sie seinen Arbeitsspeicher, wenn sich Warteschlangen unter anhaltender Last stauen.
 
 ## Rechenleistung der Anwendung
 
@@ -164,18 +164,16 @@ Ermitteln Sie, wie viel Telemetrie Sie pro Tag senden und wie lange Sie sie aufb
 | --- | --- | --- | --- | --- | --- | --- |
 | Bis 7 GB | 15 Tage | `small` | 50Gi, vom Profil | 25Gi, vom Profil | 2,0 CPUs, 4,1 GiB | `docker-compose.yml` |
 | Bis 7 GB | 30 Tage | `small` | 100Gi | 25Gi, vom Profil | 2,0 CPUs, 4,1 GiB | `docker-compose.yml` |
-| Bis 30 GB | 15 Tage | `medium` | 200Gi, vom Profil | 100Gi, vom Profil | 10,4 CPUs, 21,3 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
-| Bis 30 GB | 30 Tage | `medium` | 400Gi | 100Gi, vom Profil | 10,4 CPUs, 21,3 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
-| Bis 30 GB | 90 Tage | `medium` | 1200Gi | 100Gi, vom Profil | 10,4 CPUs, 21,3 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
-| Bis 100 GB | 30 Tage | `large` | 1Ti auf jedem von 2 Shards, vom Profil | 500Gi, vom Profil | 45,5 CPUs, 148,0 GiB | Keines |
-| Bis 100 GB | 90 Tage | `large` | 2Ti auf jedem von 2 Shards | 500Gi, vom Profil | 45,5 CPUs, 148,0 GiB | Keines |
-| Bis 400 GB | 90 Tage | `petabyte` | 4Ti auf jedem von 4 Shards, vom Profil | 2Ti, vom Profil | 121,4 CPUs, 381,0 GiB | Keines |
+| Bis 30 GB | 15 Tage | `medium` | 200Gi, vom Profil | 100Gi, vom Profil | 10,2 CPUs, 20,3 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
+| Bis 30 GB | 30 Tage | `medium` | 400Gi | 100Gi, vom Profil | 10,2 CPUs, 20,3 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
+| Bis 30 GB | 90 Tage | `medium` | 1200Gi | 100Gi, vom Profil | 10,2 CPUs, 20,3 GiB | `docker-compose.yml` und `docker-compose.scale.yml` |
+| Bis 100 GB | 30 Tage | `large` | 1Ti auf jedem von 2 Shards, vom Profil | 500Gi, vom Profil | 44,5 CPUs, 132,0 GiB | Keines |
+| Bis 100 GB | 90 Tage | `large` | 2Ti auf jedem von 2 Shards | 500Gi, vom Profil | 44,5 CPUs, 132,0 GiB | Keines |
+| Bis 400 GB | 90 Tage | `petabyte` | 4Ti auf jedem von 4 Shards, vom Profil | 2Ti, vom Profil | 119,4 CPUs, 349,0 GiB | Keines |
 
 Die Volumes von ClickHouse stammen aus der [Speicherformel](#speicherformel), nicht aus einer gemessenen Installation: Beobachten Sie Ihren eigenen Datenträger und passen Sie an, wie [Messen, bevor Sie sich festlegen](#messen-bevor-sie-sich-festlegen) sagt. Die Zeilen `large` und `petabyte` brauchen bei einer neuen Installation `highAvailability: true`: Damit läuft ClickHouse auf dem Altinity-Operator, mit den Shards des Profils und zwei Replikaten von jedem. Deren Volumes gelten je Replikat, gesetzt als `clickhouseOperator.altinity.persistence.size`, und die von PostgreSQL als `postgresOperator.cnpg.persistence.size`.
 
 Die Anforderungen sind das, was die Pods von OneUptime und die eingebauten Datenbanken bei ihrer geringsten Zahl an Pods anfordern, bevor das Autoscaling welche hinzufügt. Mit `highAvailability` betreiben die Operatoren die Datenbanken in mehr Pods, von denen jeder seine eigenen Ressourcen anfordert: drei PostgreSQL-Instanzen, zwei Replikate jedes ClickHouse-Shards und drei ClickHouse-Keeper-Knoten. Docker Compose führt alles auf einem Server aus und reicht daher bis `medium`, mit den Dateien, die die Zeile nennt (siehe [Docker Compose](/docs/installation/docker-compose)).
-
-Das sind die Anforderungen einer neuen Installation, ab `medium` mit dem Warteschlangen-Valkey (`valkey.queue`). `helm upgrade` auf ein Profil fügt einer Installation, die ohne ihn läuft, keinen hinzu, sofern `valkey.queue.enabled` es nicht sagt, und eine solche Installation fordert 10,2 CPUs, 20,3 GiB bei `medium`, 44,5 CPUs, 132,0 GiB bei `large` und 119,4 CPUs, 349,0 GiB bei `petabyte` an.
 
 Ein Profil dimensioniert nur neue Volumes. Für eine Installation, die ihre Volumes schon hat, setzen Sie die größere Größe und führen `helm upgrade` aus: Das Chart vergrößert jedes Volume an Ort und Stelle, wo seine Storage-Klasse das erlaubt.
 
@@ -189,7 +187,7 @@ Die eingebauten Datenspeicher des Charts laufen standardmäßig als **Einzelinst
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` betreibt es auf dem mitgelieferten [CloudNativePG](https://cloudnative-pg.io)-Operator (`postgresOperator.cnpg.enabled`) mit **3 Instanzen** (`postgresOperator.cnpg.instances`): ein Primärserver und zwei Hot Standbys, mit automatischem Failover. |
 | **ClickHouse** | `highAvailability: true` betreibt es auf dem mitgelieferten [Altinity](https://github.com/Altinity/clickhouse-operator)-Operator (`clickhouseOperator.altinity.enabled`) mit **2 oder mehr Replikaten pro Shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Sein mitgelieferter ClickHouse Keeper läuft mit **3 Knoten** für das Quorum. Fügen Sie Shards hinzu (`shardsCount`), sobald Festplatte oder Arbeitsspeicher eines Knotens die Grenze sind. |
-| **Valkey** | `highAvailability: true` gibt den Warteschlangen ein eigenes Valkey auf einem Volume, aber das Chart repliziert Valkey nicht: Der Cache bleibt ein **einzelner Pod**. Für einen Cache mit Failover richten Sie OneUptime auf ein eigenes Redis oder Valkey mit Sentinel (`externalValkey.sentinel`) oder auf den primären Endpunkt eines verwalteten Dienstes (`externalValkey`), keinen im Cluster-Modus. |
+| **Valkey** | Das Chart repliziert Valkey nicht: Der Cache bleibt ein **einzelner Pod**. Für einen Cache mit Failover richten Sie OneUptime auf ein eigenes Redis oder Valkey mit Sentinel (`externalValkey.sentinel`) oder auf den primären Endpunkt eines verwalteten Dienstes (`externalValkey`), keinen im Cluster-Modus. |
 
 > [!WARNING]
 > `highAvailability: true` verschiebt keine Daten. Bei einer bestehenden Installation bleiben die Einzelinstanz-Datenbanken, wo sie sind, und die Installationshinweise geben das Upgrade aus, das jede davon auf ihren Operator verschiebt, wie es die Anleitungen des Charts beschreiben – für [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) und für [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Einen der Operatoren selbst einzuschalten, würde eine neue, leere Datenbank starten, daher verweigert das Chart das, bis die Daten verschoben sind.

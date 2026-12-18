@@ -18,6 +18,7 @@ pub mod heartbeat;
 pub mod iot;
 pub mod js;
 pub mod kubernetes;
+pub mod openstack;
 pub mod proxmox;
 pub mod proxmox_native;
 pub mod received_names;
@@ -189,7 +190,17 @@ pub struct MetricInventoryBatch {
     storage_arrays: storage_array::StorageArrayInventory,
     xcp_ng: xcp_ng::XcpNgInventory,
     iot: iot::IoTInventory,
+    openstack: openstack::OpenStackInventory,
     cloud_instances: cloud_instances::CloudInstanceInventory,
+}
+
+/// What writing the inventories worked out that is stored as metrics too.
+#[derive(Debug, Default)]
+pub struct WorkedOutMetrics {
+    /// How fast the vCenters' machines swap.
+    pub swap_rates: Vec<vmware::SwapRate>,
+    /// How many instances the large OpenStack clouds hold, by status and by project.
+    pub openstack_summaries: Vec<ResourceMetrics>,
 }
 
 /// What `map` holds for `id`, empty at first.
@@ -270,6 +281,7 @@ impl MetricInventoryBatch {
         let proxmox_cluster = infra_ids.get(&NonServiceResourceKind::ProxmoxCluster);
         let ceph_cluster = infra_ids.get(&NonServiceResourceKind::CephCluster);
         let xcp_ng_pool = infra_ids.get(&NonServiceResourceKind::XcpNgPool);
+        let openstack_cloud = infra_ids.get(&NonServiceResourceKind::OpenStackCloud);
         let vsphere_object = infra_ids
             .get(&NonServiceResourceKind::VMwareVCenter)
             .and_then(|vcenter_id| Some((vcenter_id, vmware::resolve_identity(attributes)?)));
@@ -279,6 +291,7 @@ impl MetricInventoryBatch {
         if proxmox_cluster.is_none()
             && ceph_cluster.is_none()
             && xcp_ng_pool.is_none()
+            && openstack_cloud.is_none()
             && vsphere_object.is_none()
         {
             return;
@@ -304,6 +317,9 @@ impl MetricInventoryBatch {
                 if xcp_ng::is_snapshot_metric(reading.metric) {
                     slot(&mut self.xcp_ng.pools, pool_id).observe(reading);
                 }
+            }
+            if let Some(cloud_id) = openstack_cloud {
+                slot(&mut self.openstack.clouds, cloud_id).observe(reading);
             }
         });
     }
@@ -335,24 +351,28 @@ impl MetricInventoryBatch {
             && self.storage_arrays.is_empty()
             && self.xcp_ng.is_empty()
             && self.iot.is_empty()
+            && self.openstack.is_empty()
             && self.cloud_instances.is_empty()
     }
 
-    /// Writes what the batch holds, in Node's order. Never fails: each failure is
-    /// logged. The swap rates the vCenters' rows hold now, which are stored as metrics too.
-    pub async fn flush(self, pool: &PgPool, project_id: &str) -> Vec<vmware::SwapRate> {
+    /// Writes what the batch holds, in Node's order. Never fails: each failure is logged.
+    pub async fn flush(self, pool: &PgPool, project_id: &str) -> WorkedOutMetrics {
         self.docker.flush_readings(pool, project_id, DOCKER).await;
         self.podman.flush_readings(pool, project_id, PODMAN).await;
         self.swarm.flush_task_readings(pool, project_id).await;
         self.kubernetes.flush(pool, project_id).await;
         self.cloud_instances.flush(pool, project_id).await;
         self.proxmox.flush(pool, project_id).await;
+        let openstack_summaries = self.openstack.flush(pool, project_id).await;
         let swap_rates = self.vmware.flush(pool, project_id).await;
         self.ceph.flush(pool, project_id).await;
         self.storage_arrays.flush(pool, project_id).await;
         self.xcp_ng.flush(pool, project_id).await;
         self.iot.flush(pool, project_id).await;
-        swap_rates
+        WorkedOutMetrics {
+            swap_rates,
+            openstack_summaries,
+        }
     }
 }
 

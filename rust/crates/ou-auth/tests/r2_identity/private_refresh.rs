@@ -349,4 +349,82 @@ async fn private_sessions_are_refused_and_ended_as_nodes_are() -> TestResult {
     Ok(())
 }
 
-ou_auth::twin_tests!(private_sessions_are_refused_and_ended_as_nodes_are);
+/// Asks `kind`'s `PAGE` to sign the browser holding `cookies` out.
+async fn sign_out(
+    app: &App,
+    kind: PrivateResourceKind,
+    cookies: &str,
+) -> Result<(StatusCode, Vec<String>, Value), Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(route(kind, "logout", PAGE))
+        .header(header::COOKIE, cookies)
+        .body(Body::empty())?;
+    let (status, headers, bytes) = app.send(request).await?;
+    Ok((
+        status,
+        set_cookies(&headers),
+        serde_json::from_slice(&bytes)?,
+    ))
+}
+
+/// A visitor's sign-out ends the session its refresh token names, though the
+/// browser has no sign-out cookie any more, and takes a status page's master
+/// password away with the session. It says so only when it ended it, and
+/// never ends another page's.
+async fn a_visitors_sign_out_ends_their_session() -> TestResult {
+    let kinds = [
+        (PrivateResourceKind::StatusPage, PAGE_USER),
+        (PrivateResourceKind::Dashboard, OTHER_PAGE_USER),
+        (PrivateResourceKind::Form, DASHBOARD_USER),
+    ];
+    let app = app()?;
+    for (kind, user) in kinds {
+        seed(&app, kind, PAGE, user).await?;
+        let (token, _) = sign_in(&app, kind, PAGE).await?;
+        let is_live = || app.store.find_live_private_session(kind, &token);
+        let cookies = sent(kind, PAGE, &token);
+
+        app.store.simulate_session_revocation_outage(true);
+        let (status, removed, answer) = sign_out(&app, kind, &cookies).await?;
+        app.store.simulate_session_revocation_outage(false);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{kind:?} {answer}");
+        let refresh = format!("{}=;", refresh_cookie(kind, PAGE));
+        assert!(removed.iter().any(|c| c.starts_with(&refresh)), "{kind:?}");
+        assert!(is_live().await?.is_some(), "{kind:?}");
+
+        let (status, removed, answer) = sign_out(&app, kind, &cookies).await?;
+        assert_eq!(status, StatusCode::OK, "{kind:?} {answer}");
+        assert!(is_live().await?.is_none(), "{kind:?}");
+        let master = format!(
+            "{}=;",
+            cookie_names::status_page_master_password_cookie(PAGE)
+        );
+        let is_removed = removed.iter().any(|cookie| cookie.starts_with(&master));
+        assert_eq!(is_removed, kind == PrivateResourceKind::StatusPage);
+    }
+
+    // The refresh token of another page, in this page's cookie, ends nothing.
+    let kind = PrivateResourceKind::StatusPage;
+    seed(
+        &app,
+        kind,
+        OTHER_PAGE,
+        "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d31",
+    )
+    .await?;
+    let (token, _) = sign_in(&app, kind, OTHER_PAGE).await?;
+    let (status, _, answer) = sign_out(&app, kind, &sent(kind, PAGE, &token)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(app
+        .store
+        .find_live_private_session(kind, &token)
+        .await?
+        .is_some());
+    Ok(())
+}
+
+ou_auth::twin_tests!(
+    private_sessions_are_refused_and_ended_as_nodes_are,
+    a_visitors_sign_out_ends_their_session,
+);

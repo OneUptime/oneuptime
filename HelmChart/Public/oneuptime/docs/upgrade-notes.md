@@ -89,6 +89,23 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   sets a setting nothing reads. The settings reference lists each one
   ([settings OneUptime no longer reads](https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads)).
   Delete them from your values when you like.
+- **Unreleased (after 18.7.0)** — **The queue Valkey is gone.** OneUptime keeps
+  its job queues in PostgreSQL, so a scale profile from `medium` up and
+  `highAvailability` no longer run `<release>-valkey-queue`, and `valkey.queue`
+  and `externalValkey.queue` do nothing: the chart's notes name them while they
+  are set. `helm upgrade` removes its pod and leaves its volume,
+  `data-<release>-valkey-queue-0`, and its Secret, `<release>-valkey-queue`.
+  Drain BullMQ first, as the next note says, as the jobs waiting in it are not
+  read again, then delete both when you like. A new install on `medium`
+  requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
+  `petabyte` 2 CPUs and 32 GiB.
+- **Unreleased (after 18.7.0)** — **The `nodeMaxHeapMb` values are gone.**
+  OneUptime's services run no Node.js any more, so the chart sets
+  `NODE_MAX_HEAP_MB` on no pod, the 16 GiB pods of `petabyte` included, and
+  `app`, `worker`, `criticalWorker`, `telemetryWriter`, `ingest`, `home`,
+  `nginx`, each probe's and `globalRunner`'s `nodeMaxHeapMb` do nothing: the
+  chart's notes name one while it is set. A pod's memory limit
+  (`resources.limits.memory`) is what caps the memory it uses.
 - **Unreleased (after 18.7.0)** — **Cut the worker tier over from Node to Rust
   in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable
   jobs and queued background work in BullMQ (Valkey), while Rust workers

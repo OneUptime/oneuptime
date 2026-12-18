@@ -143,8 +143,8 @@ O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public
 
 Uma execução que terminou sem um desligamento limpo foi encerrada à força: na maioria das vezes por falta de memória, às vezes por uma verificação de integridade que falhou ou por um nó perdido. Quando ela usou por último 90% ou mais da memória, o OneUptime diz que ela provavelmente ficou sem memória. Para dar mais memória a um processo:
 
-- **Docker Compose:** aumente `APP_NODE_MAX_HEAP_MB` no `config.env` (`WORKER_NODE_MAX_HEAP_MB` ou `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` para esses contêineres) e depois execute `npm start`. Em um servidor pequeno, ative em vez disso o perfil de pouca RAM: defina `ONEUPTIME_COMPOSE_OVERLAY=low-ram` e `SERVER_PRODUCTS=monitoring-and-status-pages` no `config.env` e depois execute `npm start`. Leia o que um contêiner registrou antes de parar com `docker compose logs app`.
-- **Kubernetes:** aumente `app.nodeMaxHeapMb` e `app.resources.limits.memory` nos seus values (o mesmo em `worker`, `telemetryWriter` ou `ingest` para esses pods) e depois execute `helm upgrade`. Leia o que um pod registrou antes do último reinício com `kubectl logs --previous <pod>`.
+- **Docker Compose:** Os contêineres do OneUptime não têm limite de memória, então dê mais memória ao servidor. Em um servidor pequeno, ative em vez disso o perfil de pouca RAM: defina `ONEUPTIME_COMPOSE_OVERLAY=low-ram` e `SERVER_PRODUCTS=monitoring-and-status-pages` no `config.env` e depois execute `npm start`. Leia o que um contêiner registrou antes de parar com `docker compose logs app`.
+- **Kubernetes:** aumente `app.resources.limits.memory` nos seus values (o mesmo em `worker`, `telemetryWriter` ou `ingest` para esses pods) e depois execute `helm upgrade`. Leia o que um pod registrou antes do último reinício com `kubectl logs --previous <pod>`.
 
 Com o Valkey fora do ar, a página não consegue listar os processos, e a Integridade do OneUptime os lista entre as verificações que não pôde executar.
 

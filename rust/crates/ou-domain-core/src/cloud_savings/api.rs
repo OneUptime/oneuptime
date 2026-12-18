@@ -6,7 +6,7 @@
 //! POST /cloud-savings/action/:id/approve      an owner's approval
 //! POST /cloud-savings/action/:id/dismiss      a no, with a reason
 //! POST /cloud-savings/action/:id/undo         take it back
-//! POST /cloud-savings/fix-in-code             a pull request instead (refused: not ported)
+//! POST /cloud-savings/fix-in-code             a pull request instead, a task in Code
 //! POST /cloud-savings/summary                 saved this month, and what waits
 //! POST /cloud-savings/schedule/:id/preview    what a schedule picks now
 //! ```
@@ -17,6 +17,7 @@
 //! the server has Cloud switched off, and the pull request while Code is.
 
 use super::actions::{self, Ask};
+use super::code_fix;
 use super::owners::REQUEST_PERMISSIONS;
 use super::runner::Engine;
 use super::summary;
@@ -166,7 +167,7 @@ struct Entered {
 }
 
 impl Entered {
-    fn ask(&self, state: &CoreDomainState) -> Ask<'_> {
+    fn ask<'a>(&'a self, state: &'a CoreDomainState) -> Ask<'a> {
         Ask {
             pool: &self.pool,
             props: &self.props,
@@ -174,6 +175,7 @@ impl Entered {
             project_id: self.project_id,
             billing_enabled: state.config.billing_enabled,
             now: self.now,
+            code_tasks: state.cloud_savings_code_tasks.as_deref(),
         }
     }
 }
@@ -322,7 +324,12 @@ async fn fix_in_code(
     let entered = enter(&state, &headers, qp, &body, STARTS_CODE_WORK).await?;
     let saving = read_id(entered.body.get("cloudCostRecommendationId"), "saving")?;
     Ok(Json(
-        actions::fix_in_code(entered.ask(&state), saving).await?,
+        code_fix::fix_in_code(
+            entered.ask(&state),
+            saving,
+            entered.body.get("codeRepositoryId"),
+        )
+        .await?,
     ))
 }
 
