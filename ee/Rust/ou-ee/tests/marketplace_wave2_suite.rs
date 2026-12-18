@@ -2164,6 +2164,10 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
     Ok(())
 }
 
+/// A project of the claim test: its name, the marketplace that bills it, whether the reseller
+/// sold it, whether it is blocked, and the buyer's permissions there (`None`: no member).
+type ClaimProject<'a> = (&'a str, Option<&'a str>, bool, bool, Option<&'a [&'a str]>);
+
 /// A purchase is linked only to a project the buyer may move over, as Node's
 /// `MarketplacePurchaseClaim` decided: one of theirs, not blocked, not billed by a
 /// marketplace or a reseller already, and chosen by its owner or somebody who manages its
@@ -2188,8 +2192,7 @@ async fn a_purchase_is_linked_only_to_a_project_its_buyer_may_move_over() -> Tes
         .execute(&pool)
         .await?;
 
-    // (name, billed by a marketplace, sold by the reseller, blocked, buyer's permissions or no member)
-    let projects: [(&str, Option<&str>, bool, bool, Option<&[&str]>); 7] = [
+    let projects: [ClaimProject<'_>; 7] = [
         ("A Owned", None, false, false, Some(&["ProjectOwner"])),
         (
             "B Billing",
