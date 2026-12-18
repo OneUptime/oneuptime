@@ -1,6 +1,6 @@
-//! Production executors for schedule roster refresh, shift reminders, layer-change
-//! announcements and weekly on-call readiness digests (the notification-rule severity
-//! backfill is in `severity_rule_backfill`)
+//! Production executors for schedule roster refresh and layer-change announcements (the
+//! notification-rule severity backfill is in `severity_rule_backfill`, the weekly readiness
+//! digest in `crate::readiness::digest`)
 //! (`#14414` Finding 7, `#14417` Finding 1, `#14397` Finding 4).
 
 use crate::escalation::schedule_layer_inputs;
@@ -15,14 +15,10 @@ use crate::schedule_math::{
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::user_notifications::UserNotificationService;
-use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 /// Job name for refreshing on-call schedule rosters & handoffs.
@@ -34,8 +30,6 @@ pub const TELL_LAYER_CHANGES: &str = "OnCallDutySchedule:TellLayerChanges";
 /// Job name for giving responders their notification rules on newly created severities.
 pub const BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES: &str =
     "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities";
-/// Job name for sending project owners a weekly summary of unreachable responders.
-pub const WEEKLY_READINESS_DIGEST: &str = "OnCallDutyPolicy:WeeklyReadinessDigest";
 
 /// What one roster refresh did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +393,96 @@ impl ScheduleChangeTeller {
         };
         tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
     }
+
+    /// The policies' feeds and channels it tells.
+    pub fn channels(&self) -> &PolicyChannels {
+        &self.channels
+    }
+
+    /// Tells a write of user overrides once it is saved (Node's
+    /// `refreshRostersForOverrideUser` and `propagateShiftChangeForOverrides`): the roster of
+    /// every schedule somebody overridden is in is worked out again and its people told, then
+    /// those schedules' shift version moves on and the reminders look again at their people and
+    /// at everyone the overrides name. Never fails: what goes wrong is logged.
+    pub async fn tell_overrides(
+        &self,
+        oncall_store: &dyn OnCallStore,
+        public_base_url: &str,
+        project_id: Uuid,
+        people: &OverriddenPeople,
+        now: DateTime<Utc>,
+    ) {
+        let schedules: Vec<Uuid> = match sqlx::query_scalar(
+            r#"SELECT DISTINCT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleLayerUser"
+               WHERE "projectId" = $1 AND "userId" = ANY($2) AND "deletedAt" IS NULL
+                 AND "onCallDutyPolicyScheduleId" IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .bind(&people.overridden)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(schedules) => schedules,
+            Err(err) => {
+                tracing::error!(%project_id, error = %err, "Could not read the schedules a user override changes (best-effort)");
+                return;
+            }
+        };
+        let handoff = HandoffDeps {
+            pool: &self.pool,
+            oncall_store,
+            notifications: &self.notifications,
+            public_base_url,
+            locks: &self.locks,
+            channels: &self.channels,
+        };
+        for schedule_id in &schedules {
+            if let Err(err) = refresh_one_schedule_roster(&handoff, *schedule_id, now).await {
+                tracing::error!(%schedule_id, error = %err, "Error refreshing the roster of an on-call schedule after a user override change (best-effort)");
+            }
+        }
+        let reminders = ShiftReminderDeps {
+            pool: &self.pool,
+            oncall_store,
+            notifications: &self.notifications,
+            public_base_url,
+            cache: None,
+        };
+        let everyone: Vec<Uuid> = people
+            .overridden
+            .iter()
+            .chain(&people.covers)
+            .copied()
+            .collect();
+        propagate_shift_config_change(&reminders, &schedules, Some(project_id), &everyone, now)
+            .await;
+    }
+}
+
+/// The people a write of user overrides names, as they were before it and as they are after.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverriddenPeople {
+    /// Who is away.
+    pub overridden: Vec<Uuid>,
+    /// Who covers for them.
+    pub covers: Vec<Uuid>,
+}
+
+/// Where the app puts its [`ScheduleChangeTeller`] once it is built: the hooks that tell
+/// through it are registered before there is one.
+#[derive(Debug, Clone, Default)]
+pub struct ScheduleChangeTellerRelay(Arc<OnceLock<Arc<ScheduleChangeTeller>>>);
+
+impl ScheduleChangeTellerRelay {
+    /// Puts `teller` here; `false` when one was put here before, which stays.
+    pub fn fill(&self, teller: Arc<ScheduleChangeTeller>) -> bool {
+        self.0.set(teller).is_ok()
+    }
+
+    /// The teller, once there is one.
+    pub fn get(&self) -> Option<&ScheduleChangeTeller> {
+        self.0.get().map(Arc::as_ref)
+    }
 }
 
 /// One change of a schedule's layers, told: its roster worked out and its people told
@@ -483,229 +567,10 @@ pub async fn run_tell_layer_changes(
     Ok(told)
 }
 
-/// Runs `OnCallDutyPolicy:WeeklyReadinessDigest`: finds responders on active on-call policies
-/// who have zero verified contact methods and emails project owners a readiness summary
-/// (`#14414` Finding 7). Sends nothing for projects where every responder is reachable.
-pub async fn run_weekly_readiness_digest(
-    pool: &PgPool,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
-    has_passed: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<u64, DomainError> {
-    if has_passed() {
-        return Ok(0);
-    }
-    let Some(mail) = mail_service else {
-        return Ok(0);
-    };
-
-    let projects: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT DISTINCT p."_id", p."name"
-           FROM "Project" p
-           INNER JOIN "OnCallDutyPolicy" pol
-             ON pol."projectId" = p."_id"
-            AND pol."deletedAt" IS NULL
-            AND COALESCE(pol."isArchived", FALSE) = FALSE
-           WHERE p."deletedAt" IS NULL
-           ORDER BY p."_id" ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let mut emails_sent = 0u64;
-    for (project_id, project_name) in projects {
-        if has_passed() {
-            break;
-        }
-        // Gather distinct responders across direct escalation rule users, teams, and schedules.
-        let responder_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT uid FROM (
-                   SELECT u."userId" AS uid
-                   FROM "OnCallDutyPolicyEscalationRuleUser" u
-                   INNER JOIN "OnCallDutyPolicy" p ON p."_id" = u."onCallDutyPolicyId"
-                   WHERE u."projectId" = $1 AND u."deletedAt" IS NULL
-                     AND p."deletedAt" IS NULL AND COALESCE(p."isArchived", FALSE) = FALSE
-                   UNION
-                   SELECT tm."userId" AS uid
-                   FROM "OnCallDutyPolicyEscalationRuleTeam" rt
-                   INNER JOIN "OnCallDutyPolicy" p ON p."_id" = rt."onCallDutyPolicyId"
-                   INNER JOIN "TeamMember" tm ON tm."teamId" = rt."teamId"
-                   WHERE rt."projectId" = $1 AND rt."deletedAt" IS NULL
-                     AND p."deletedAt" IS NULL AND COALESCE(p."isArchived", FALSE) = FALSE
-                     AND tm."deletedAt" IS NULL AND tm."hasAcceptedInvitation" = TRUE
-                   UNION
-                   SELECT lu."userId" AS uid
-                   FROM "OnCallDutyPolicyEscalationRuleSchedule" rs
-                   INNER JOIN "OnCallDutyPolicy" p ON p."_id" = rs."onCallDutyPolicyId"
-                   INNER JOIN "OnCallDutyPolicyScheduleLayerUser" lu
-                     ON lu."onCallDutyPolicyScheduleId" = rs."onCallDutyPolicyScheduleId"
-                   WHERE rs."projectId" = $1 AND rs."deletedAt" IS NULL
-                     AND p."deletedAt" IS NULL AND COALESCE(p."isArchived", FALSE) = FALSE
-                     AND lu."deletedAt" IS NULL
-               ) sub"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db_err)?;
-
-        if responder_ids.is_empty() {
-            continue;
-        }
-
-        let mut unreachable_names: Vec<String> = Vec::new();
-        for uid in responder_ids {
-            let has_verified: bool = sqlx::query_scalar(
-                r#"SELECT
-                       EXISTS(SELECT 1 FROM "UserEmail" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserSMS" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserCall" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserWhatsApp" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserTelegram" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserSlack" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserMicrosoftTeams" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserMattermost" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserWebhook" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL)"#,
-            )
-            .bind(project_id)
-            .bind(uid)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(true);
-            if !has_verified {
-                let label: String = sqlx::query_scalar::<_, Option<String>>(
-                    r#"SELECT COALESCE(NULLIF(BTRIM("name"), ''), "email")
-                       FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(uid)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-                .unwrap_or_else(|| uid.to_string());
-                unreachable_names.push(label);
-            }
-        }
-
-        if unreachable_names.is_empty() {
-            continue;
-        }
-        unreachable_names.sort();
-
-        // Notify project owners (members of teams with ProjectOwner permission).
-        let owner_emails: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT DISTINCT u."_id", u."email"
-               FROM "TeamMember" tm
-               INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
-               INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-               WHERE tm."projectId" = $1
-                 AND tm."deletedAt" IS NULL
-                 AND tm."hasAcceptedInvitation" = TRUE
-                 AND tp."permission" = 'ProjectOwner'
-                 AND u."email" IS NOT NULL
-                 AND BTRIM(u."email") <> ''"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let readiness_url = format!(
-            "{}/dashboard/{}/on-call-duty/policies",
-            public_base_url.trim_end_matches('/'),
-            project_id
-        );
-        let list_html: String = unreachable_names
-            .iter()
-            .map(|n| format!("<li>{}</li>", escape_html(n)))
-            .collect();
-        let subject = format!(
-            "Weekly on-call readiness digest for {}: {} responder(s) unreachable",
-            project_name,
-            unreachable_names.len()
-        );
-        let body = format!(
-            "<p>The following on-call responder(s) in <strong>{}</strong> have no verified notification method configured and cannot be paged:</p><ul>{}</ul><p><a href=\"{}\">Review on-call policies</a></p>",
-            escape_html(&project_name),
-            list_html,
-            escape_html(&readiness_url),
-        );
-
-        for (owner_id, email) in owner_emails {
-            if send_simple_email(
-                mail,
-                &email,
-                &subject,
-                &body,
-                Some(&project_id.to_string()),
-                Some(&owner_id.to_string()),
-            )
-            .await
-            {
-                emails_sent = emails_sent.saturating_add(1);
-            }
-        }
-    }
-
-    Ok(emails_sent)
-}
-
-async fn send_simple_email(
-    mail: &Arc<MailService>,
-    to_email: &str,
-    subject: &str,
-    html_body: &str,
-    project_id: Option<&str>,
-    user_id: Option<&str>,
-) -> bool {
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subject));
-    vars.insert("message".to_string(), json!(html_body));
-    let email = OutgoingEmail {
-        to_email: to_email.to_string(),
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            ..EmailEnvelope::default()
-        },
-        ..OutgoingEmail::default()
-    };
-    let options = EmailSendOptions {
-        project_id: project_id.map(str::to_string),
-        about: EmailAbout {
-            user_id: user_id.map(str::to_string),
-            ..EmailAbout::default()
-        },
-        ..EmailSendOptions::default()
-    };
-    mail.send(&email, &options).await.is_ok()
-}
-
 fn db_err(err: sqlx::Error) -> DomainError {
     tracing::error!(error = %err, "schedule_roster job database error");
     DomainError::ServiceUnavailable(
         "Your request could not be completed right now. Please try again in a few minutes."
             .to_string(),
     )
-}
-
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
 }

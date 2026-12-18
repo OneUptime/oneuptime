@@ -1,0 +1,457 @@
+//! `OnCallDutyPolicy:WeeklyReadinessDigest` as the server runs it, over Node's tables: the
+//! owners of a project are emailed who is on call and cannot be paged as its policies assume,
+//! and why, in the words the Readiness page says it in; and nothing once nobody is.
+
+use async_trait::async_trait;
+use chrono::Utc;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
+use ou_domain_incidents::readiness::{of_member, summary, Status};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::not_ported::NOT_PORTED_JOBS;
+use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The emails the job sent, as the mail server would have received them.
+#[derive(Debug, Clone, Default)]
+struct Mailbox(Arc<Mutex<Vec<EmailMessage>>>);
+
+#[async_trait]
+impl MailTransport for Mailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Mailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(self.clone())
+    }
+}
+
+fn deps(pool: &PgPool, mailbox: &Mailbox) -> ExecutorDeps {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(mailbox.clone()),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://app.example.com/admin".to_owned(),
+    ));
+    ExecutorDeps::new(
+        pool.clone(),
+        service,
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(Arc::new(EnvSource::from_pairs([
+        ("HTTP_PROTOCOL", "https"),
+        ("HOST", "app.example.com"),
+    ])))
+    .with_mail_service(mail)
+}
+
+/// A project, with one severity and one policy of one level.
+struct Project {
+    pool: PgPool,
+    id: Uuid,
+    policy: Uuid,
+    rule: Uuid,
+    severity: Uuid,
+    team: Uuid,
+}
+
+impl Project {
+    /// A row of `table`, of the project.
+    async fn row(&self, table: &str, data: Value) -> TestResult<Uuid> {
+        let mut data = data;
+        data["projectId"] = json!(self.id);
+        written(&self.pool, table, data).await
+    }
+
+    /// A member, or somebody only invited.
+    async fn person(&self, name: &str, has_joined: bool) -> TestResult<Uuid> {
+        let user = self.account(name).await?;
+        let membership = json!({
+            "teamId": self.team, "userId": user, "hasAcceptedInvitation": has_joined,
+        });
+        self.row("TeamMember", membership).await?;
+        Ok(user)
+    }
+
+    async fn account(&self, name: &str) -> TestResult<Uuid> {
+        let email = format!("{}@acme.test", name.to_lowercase());
+        let user = json!({ "name": name, "email": email, "slug": name.to_lowercase() });
+        written(&self.pool, "User", user).await
+    }
+
+    /// Names `user` on the policy's level.
+    async fn on_call(&self, user: Uuid) -> TestResult {
+        let named = json!({
+            "onCallDutyPolicyId": self.policy,
+            "onCallDutyPolicyEscalationRuleId": self.rule,
+            "userId": user,
+        });
+        self.row("OnCallDutyPolicyEscalationRuleUser", named)
+            .await?;
+        Ok(())
+    }
+
+    /// Rules of `user` for every kind of page the severity brings.
+    async fn covered(&self, user: Uuid, email: Uuid) -> TestResult {
+        for rule_type in [
+            "When incident on-call policy is executed",
+            "When incident episode on-call policy is executed",
+        ] {
+            let rule = json!({
+                "userId": user, "ruleType": rule_type, "incidentSeverityId": self.severity,
+                "userEmailId": email, "notifyAfterMinutes": 0,
+            });
+            self.row("UserNotificationRule", rule).await?;
+        }
+        Ok(())
+    }
+
+    async fn email(&self, user: Uuid, address: &str) -> TestResult<Uuid> {
+        let method = json!({
+            "userId": user, "email": address, "isVerified": true, "verificationCode": "0",
+        });
+        self.row("UserEmail", method).await
+    }
+}
+
+/// A row of `table` written as it is, with the defaults of the columns it leaves out.
+async fn written(pool: &PgPool, table: &str, mut data: Value) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    data["_id"] = json!(id);
+    data["version"] = json!(1);
+    let columns: Vec<String> = data
+        .as_object()
+        .into_iter()
+        .flat_map(|row| row.keys())
+        .map(|column| format!("\"{column}\""))
+        .collect();
+    let columns = columns.join(", ");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ({columns})
+           SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+    )))
+    .bind(data)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn project(pool: &PgPool) -> TestResult<Project> {
+    let acme = json!({
+        "name": "Acme", "slug": "acme", "enableSmsNotifications": false,
+        "enableCallNotifications": true,
+    });
+    let id = written(pool, "Project", acme).await?;
+    let mut project = Project {
+        pool: pool.clone(),
+        id,
+        policy: Uuid::nil(),
+        rule: Uuid::nil(),
+        severity: Uuid::nil(),
+        team: Uuid::nil(),
+    };
+    project.team = project
+        .row(
+            "Team",
+            json!({ "name": "Responders", "slug": "responders" }),
+        )
+        .await?;
+    project.severity = project
+        .row(
+            "IncidentSeverity",
+            json!({ "name": "Critical", "slug": "critical", "color": "#ef4444", "order": 1 }),
+        )
+        .await?;
+    project.policy = project
+        .row(
+            "OnCallDutyPolicy",
+            json!({ "name": "Payments", "slug": "payments" }),
+        )
+        .await?;
+    project.rule = project
+        .row(
+            "OnCallDutyPolicyEscalationRule",
+            json!({ "onCallDutyPolicyId": project.policy, "name": "Level 1", "order": 1 }),
+        )
+        .await?;
+    Ok(project)
+}
+
+#[tokio::test]
+async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    let owners = project
+        .row("Team", json!({ "name": "Owners", "slug": "owners" }))
+        .await?;
+    project
+        .row(
+            "TeamPermission",
+            json!({ "teamId": owners, "permission": "ProjectOwner", "scope": "All" }),
+        )
+        .await?;
+    let olga = project.account("Olga").await?;
+    project
+        .row(
+            "TeamMember",
+            json!({ "teamId": owners, "userId": olga, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+
+    // Ada is paged as she asked to be. Bo has no rule, Cy's one method is on a channel the
+    // project has off, Di left, Ed has not joined, and Fi's address bounces though her phone
+    // is called.
+    let ada = project.person("Ada", true).await?;
+    project
+        .covered(ada, project.email(ada, "ada@pager.test").await?)
+        .await?;
+    let bo = project.person("Bo", true).await?;
+    project.email(bo, "bo@pager.test").await?;
+    let phone = |user: Uuid| {
+        json!({
+            "userId": user, "phone": "+14155554821", "isVerified": true, "verificationCode": "0",
+        })
+    };
+    let cy = project.person("Cy", true).await?;
+    project.row("UserSMS", phone(cy)).await?;
+    let di = project.account("Di").await?;
+    project.email(di, "di@pager.test").await?;
+    let ed = project.person("Ed", false).await?;
+    let fi = project.person("Fi", true).await?;
+    project.row("UserCall", phone(fi)).await?;
+    let address = project.email(fi, "fi@gone.test").await?;
+    project.covered(fi, address).await?;
+    for user in [ada, bo, cy, di, ed, fi] {
+        project.on_call(user).await?;
+    }
+    let run = project
+        .row(
+            "OnCallDutyPolicyExecutionLog",
+            json!({
+                "onCallDutyPolicyId": project.policy, "status": "Completed",
+                "statusMessage": "Done", "userNotificationEventType": "Incident Created",
+            }),
+        )
+        .await?;
+    // The step of the run that paged Fi, as the run writes one for each.
+    let step = project
+        .row(
+            "OnCallDutyPolicyExecutionLogTimeline",
+            json!({
+                "onCallDutyPolicyExecutionLogId": run, "status": "Executing",
+                "statusMessage": "Paging", "userNotificationEventType": "Incident Created",
+            }),
+        )
+        .await?;
+    let page = project
+        .row(
+            "UserOnCallLog",
+            json!({
+                "userId": fi, "onCallDutyPolicyExecutionLogId": run,
+                "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Completed",
+                "statusMessage": "Done", "userNotificationEventType": "Incident Created",
+            }),
+        )
+        .await?;
+    let mut bounced = Vec::new();
+    for _ in 0..3 {
+        let notification = json!({
+            "userId": fi, "userNotificationLogId": page, "userEmailId": address,
+            "onCallDutyPolicyExecutionLogId": run,
+            "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Error",
+            "statusMessage": "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550 5.1.1 No such user.",
+            "userNotificationEventType": "Incident Created",
+        });
+        bounced.push(project.row("UserOnCallLogTimeline", notification).await?);
+    }
+    // Somebody on no policy is nobody's business here, whatever they set up.
+    let gus = project.person("Gus", true).await?;
+
+    let store = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let project_id = project.id.to_string();
+    let policy = project.policy.to_string();
+    let now = Utc::now();
+    let readiness = summary(&store, &project_id, Some(&policy), now).await?;
+    let said: Vec<(&str, Status, Vec<&str>)> = readiness
+        .people
+        .iter()
+        .map(|person| {
+            let reasons = person.reasons.iter().map(String::as_str).collect();
+            (person.user_name.as_str(), person.status, reasons)
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "Cy",
+                Status::NotReachable,
+                vec![
+                    "No usable notification method - cannot be paged",
+                    "Every method they have verified is on SMS, and this project has that channel switched off - a Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels",
+                ],
+            ),
+            (
+                "Di",
+                Status::NotReachable,
+                vec![
+                    "No longer a member of this project - cannot be paged",
+                    "Remove them from this policy's escalation rules, schedules and overrides, or invite them back to the project",
+                ],
+            ),
+            (
+                "ed@acme.test",
+                Status::NotReachable,
+                vec![
+                    "Has not accepted the invitation to this project - cannot be paged",
+                    "Ask them to accept their invitation, or remove them from this policy's escalation rules, schedules and overrides",
+                ],
+            ),
+            (
+                "Bo",
+                Status::PartiallyReady,
+                vec![
+                    "No rules for Critical incidents - pages fall back to Email",
+                    "No rules for Critical incident episodes - pages fall back to Email",
+                ],
+            ),
+            (
+                "Fi",
+                Status::PartiallyReady,
+                vec!["The last 3 emails to f•••@gone.test were not delivered (SMTP error 550 5.1.1: The mailbox does not exist)"],
+            ),
+            ("Ada", Status::Ready, Vec::new()),
+        ]
+    );
+    let of = |user: Uuid| {
+        let user = user.to_string();
+        let (store, project_id) = (&store, &project_id);
+        async move { of_member(store, project_id, &user, now).await }
+    };
+    assert!(of(di).await?.is_none());
+    assert!(of(gus)
+        .await?
+        .is_some_and(|gus| gus.status == Status::NotReachable && gus.reached_via.is_empty()));
+
+    // The server's email server, which the digest goes out through.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let mailbox = Mailbox::default();
+    let deps = deps(&pool, &mailbox);
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_incidents::register_executors(&mut registry, &deps);
+    let spec = find_job_spec(WEEKLY_READINESS_DIGEST, false).ok_or("the job's spec")?;
+    assert!(registry.runs(spec));
+    assert!(NOT_PORTED_JOBS
+        .iter()
+        .all(|entry| entry.job != WEEKLY_READINESS_DIGEST));
+    let context = WorkerJobContext::new(
+        WEEKLY_READINESS_DIGEST,
+        spec.queue,
+        json!({}),
+        JobDeadline::none(),
+    );
+    registry.resolve(spec).execute(spec, &context).await?;
+    let sent = std::mem::take(&mut *mailbox.0.lock());
+    let sent: Vec<(&str, &str, &str)> = sent
+        .iter()
+        .map(|email| {
+            (
+                email.to.as_str(),
+                email.subject.as_str(),
+                email.html.as_str(),
+            )
+        })
+        .collect();
+    let [(to, subject, html)] = sent.as_slice() else {
+        return Err(format!("one email, to the owner: {sent:?}").into());
+    };
+    assert_eq!(*to, "olga@acme.test");
+    assert_eq!(
+        *subject,
+        "[Action Required] 3 on-call responders in Acme cannot be paged"
+    );
+    let link = format!("https://app.example.com/dashboard/{project_id}/on-call-duty/readiness");
+    for part in [
+        "<b>Cannot be paged at all (3)</b>",
+        "<b>Cy</b> (cy@acme.test) &mdash; No usable notification method - cannot be paged;",
+        "<b>Reachable, but with gaps (1)</b>",
+        "<b>Reachable, but their last pages were not delivered (1)</b>",
+        &link,
+    ] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+    assert!(!html.contains("Ada") && !html.contains("Gus"), "{html}");
+
+    // Everybody can be paged: no email.
+    sqlx::query(r#"DELETE FROM "OnCallDutyPolicyEscalationRuleUser" WHERE "userId" <> ALL($1)"#)
+        .bind([ada, fi])
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "UserOnCallLogTimeline" SET "status" = 'Sent' WHERE "_id" = $1"#)
+        .bind(bounced[2])
+        .execute(&pool)
+        .await?;
+    registry.resolve(spec).execute(spec, &context).await?;
+    assert!(mailbox.0.lock().is_empty());
+    Ok(())
+}
