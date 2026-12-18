@@ -336,7 +336,7 @@ Varje attribut har ett av ett fåtal värden, till exempel en kös namn eller en
 
 Ett mätvärde dyker upp när OneUptime registrerar det första gången: en sonds bara i sonderna, och ett jobbs när ett jobb körs.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-begäranden
 
@@ -571,6 +571,8 @@ De sidor som personer har öppna följer posterna de visar genom liveuppdatering
 | `oneuptime.realtime.before_write.decision.skipped.count` | Räknare | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Ändringar för vilka ingens läsbehörighet behövde kontrolleras |
 
 ### Arbetsflöden, runbooks, Runnern och AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
