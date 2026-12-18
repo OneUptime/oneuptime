@@ -830,10 +830,7 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
         }), &["steps"]),
         setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
         setup_tool(&crate::setup_actions::monitor::SetUpMonitor),
-        write_tool("set_up_service_monitor", "Create a recommended telemetry monitor for a discovered service.", true, true, json!({
-            "service": {"type": "string"},
-            "monitor": {"type": "string"}
-        }), &["service"]),
+        setup_tool(&crate::setup_actions::service_monitor::SetUpServiceMonitor),
         setup_tool(&crate::setup_actions::slo::SetUpSlo),
         setup_tool(&crate::setup_actions::status_page::PublishStatusPage),
         write_tool("add_monitors_to_status_page", "Attach monitors to an existing status page.", true, true, json!({
@@ -1931,7 +1928,13 @@ impl PgClickHouseToolExecutor {
                 self.run_setup_action(&crate::setup_actions::monitor::SetUpMonitor, args)
                     .await
             }
-            "set_up_service_monitor" => self.tool_create_monitor(args).await,
+            "set_up_service_monitor" => {
+                self.run_setup_action(
+                    &crate::setup_actions::service_monitor::SetUpServiceMonitor,
+                    args,
+                )
+                .await
+            }
             "publish_status_page" => {
                 self.run_setup_action(&crate::setup_actions::status_page::PublishStatusPage, args)
                     .await
@@ -3931,28 +3934,6 @@ impl PgClickHouseToolExecutor {
             .await?;
         Ok(json_outcome(
             json!({ "workflowId": record_id(&created), "isEnabled": false }),
-            1,
-        ))
-    }
-
-    async fn tool_create_monitor(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name")
-            .or_else(|| arg_str(args, "address"))
-            .or_else(|| arg_str(args, "service"))
-            .ok_or_else(|| "name or address is required.".to_string())?;
-        let monitor_type = arg_str(args, "kind").unwrap_or("Website");
-        let created = self
-            .create_record(
-                "Monitor",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("monitorType".to_string(), json!(monitor_type)),
-                ]),
-                "create_monitor",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "monitorId": record_id(&created), "name": name }),
             1,
         ))
     }

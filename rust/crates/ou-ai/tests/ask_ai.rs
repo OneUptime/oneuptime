@@ -2273,6 +2273,142 @@ async fn a_status_page_is_published_with_the_monitor_its_plan_sets_up() -> TestR
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_services_recommended_monitors_are_made_once_and_only_of_the_data_it_sends() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Calls(vec![
+                (
+                    "set_up_service_monitor",
+                    r#"{"service":"Checkout","monitor":"errors"}"#,
+                ),
+                (
+                    "set_up_service_monitor",
+                    r#"{"service":"checkout","monitor":"slow_requests"}"#,
+                ),
+            ]),
+            Reply::Answer("Checkout's failing requests are watched now [C1]."),
+            Reply::Call(
+                "set_up_service_monitor",
+                r#"{"service":"checkout","monitor":"errors"}"#,
+            ),
+            Reply::Answer("It is watched already."),
+        ]),
+        None,
+        true,
+    )
+    .await?;
+    let (operational, offline, _) = f.seed_monitor_statuses().await?;
+    let service: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" ("version", "projectId", "name", "slug", "lastSeenAt")
+           VALUES (1, $1, 'checkout', $2, now()) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(format!("checkout-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.pool)
+    .await?;
+    // Traces have arrived, metrics have not: no latency monitor, which would never fire.
+    sqlx::query(
+        r#"INSERT INTO "ProjectMilestone" ("version", "projectId", "milestone", "reachedAt")
+           VALUES (1, $1, 'first_traces_received', now())"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(
+        f.settled_as(asked.run, "WaitingForApproval").await?,
+        "WaitingForApproval"
+    );
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    let actions = actions.as_array().cloned().unwrap_or_default();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(
+        actions[0]["title"],
+        "Create monitor \"checkout - Error Burst\""
+    );
+    assert_eq!(
+        actions[0]["description"],
+        "It reads the data checkout sends and opens an alert for your team: alerts never appear on a status page."
+    );
+    assert_eq!(actions[0]["arguments"]["serviceId"], service.to_string());
+    let refused: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "resultSummary" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'ToolCallFailed'"#,
+    )
+    .bind(asked.run)
+    .fetch_optional(&f.pool)
+    .await?;
+    let refused = refused.unwrap_or(Value::Null);
+    assert!(
+        refused["errorMessage"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reads metrics, which this project has not sent yet"),
+        "{refused}"
+    );
+
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": asked.conversation.to_string(),
+                "assistantMessageId": asked.assistant_message.to_string(),
+                "approved": true,
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.settled_as(asked.run, "Completed").await?, "Completed");
+    let (name, monitor_type, steps): (String, String, Value) = sqlx::query_as(
+        r#"SELECT "name", "monitorType", "monitorSteps" FROM "Monitor"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(name, "checkout - Error Burst");
+    assert_eq!(monitor_type, "Traces");
+    let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+    assert_eq!(
+        step["traceMonitor"]["telemetryServiceIds"],
+        json!([{ "_type": "ObjectID", "value": service.to_string() }])
+    );
+    assert_eq!(step["traceMonitor"]["spanStatuses"], json!([2]));
+    let breached = &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    assert_eq!(breached["monitorStatusId"], offline.to_string());
+    assert_eq!(breached["createAlerts"], true);
+    assert_eq!(breached["createIncidents"], false);
+    assert_eq!(
+        breached["alerts"][0]["title"],
+        "[Service] Error Burst - checkout"
+    );
+    assert_eq!(
+        steps["value"]["defaultMonitorStatusId"],
+        operational.to_string()
+    );
+
+    // Made once: the monitor covers the recommendation now, and none is proposed again.
+    let asked = f.ask(monitor_it("AskForApproval")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let (_, actions, _) = f.answer_of(asked.assistant_message).await?;
+    assert_eq!(actions, json!([]));
+    let told = f
+        .llm
+        .calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .last()
+        .and_then(|call| call.messages.last())
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(
+        told.contains("Nothing proposed: the monitor \"checkout - Error Burst\" already watches \"checkout\" this way"),
+        "{told}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_monitor_that_cannot_be_set_up_is_said_before_any_card() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = fixture_with(
