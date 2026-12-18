@@ -38,6 +38,7 @@ ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security-connectors.workspace = true
 ou-telemetry.workspace = true

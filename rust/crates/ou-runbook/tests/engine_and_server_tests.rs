@@ -21,6 +21,9 @@ use ou_runbook::{
     WorkerStepExecutor as _, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS,
     MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
 };
+use ou_runtime::app_metrics::automation::{
+    RUNBOOK_EXECUTION_COUNT, RUNBOOK_EXECUTION_DURATION, RUNBOOK_STEP_COUNT, RUNBOOK_STEP_DURATION,
+};
 use ou_runtime::log_level::RaisedLogLevel;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -521,6 +524,28 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         exec.step_executions[1].status,
         RunbookStepExecutionStatus::WaitingForManualStep
     );
+    // Counted in OneUptime's own metrics, as Node's RunRunbook counted them: the pass by how
+    // the run stood when it ended, each step by its type and how it ended, timed while it ran.
+    // The counters are this process's, and nextest runs each test in a process of its own.
+    assert_eq!(
+        RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "waiting")]),
+        1.0
+    );
+    assert_eq!(
+        RUNBOOK_EXECUTION_DURATION.count_of(&[("outcome", "waiting")]),
+        1
+    );
+    let http_completed = [
+        ("runbook.step.type", "HttpRequest"),
+        ("outcome", "completed"),
+    ];
+    assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&http_completed), 1.0);
+    assert_eq!(RUNBOOK_STEP_DURATION.count_of(&http_completed), 1);
+    assert!(RUNBOOK_STEP_DURATION.sum_of(&http_completed) > 0.0);
+    assert_eq!(
+        RUNBOOK_STEP_COUNT.sum_of(&[("runbook.step.type", "Manual"), ("outcome", "waiting")]),
+        1.0
+    );
     let paused_version = exec.version;
 
     // Queue dispatch failure -> 503 AND rolls back execution status & version atomically!
@@ -566,6 +591,13 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         .runner_job_id
         .ok_or("job id")?;
     // Verify delayed check-back job was scheduled with 5s claim timeout!
+    // The step whose job went to its Runner waits for it, and so does the run.
+    let bash = |outcome: &'static str| [("runbook.step.type", "Bash"), ("outcome", outcome)];
+    assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&bash("waiting")), 1.0);
+    assert_eq!(
+        RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "waiting")]),
+        2.0
+    );
     let queued_after_park = queue.drain();
     assert_eq!(queued_after_park.len(), 1);
     assert_eq!(queued_after_park[0].delay, Duration::from_millis(5_000));
@@ -632,6 +664,12 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     assert!(!bash_out.contains("super-ephemeral-secret-999"));
     assert!(!bash_out.contains("runner-key-secret-value-12345"));
     assert_eq!(bash_out, "leaked [REDACTED] and [REDACTED]");
+    // The pass that took the Runner's result up completes the step and the run.
+    assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&bash("completed")), 1.0);
+    assert_eq!(
+        RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "completed")]),
+        1.0
+    );
 
     // Verify SSRF blocks private/metadata URL on default policy!
     let strict_worker = DefaultWorkerStepExecutor::default();
