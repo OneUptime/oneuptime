@@ -354,7 +354,7 @@ OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的�
 
 ### 背景工作與佇列
 
-OneUptime 在 PostgreSQL 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+OneUptime 在 PostgreSQL 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

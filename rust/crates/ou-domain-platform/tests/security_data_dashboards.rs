@@ -2750,8 +2750,8 @@ async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
         "Unsupported dashboard resource type: not_a_resource"
     );
 
-    // A list this server does not read through the widget's settings yet says so, and nothing
-    // of the project.
+    // A list the dashboard draws no widget for is not part of it, and says nothing of the
+    // project.
     for resource_type in ["monitor", "incident", "host"] {
         let answer = send(
             &router,
@@ -2765,7 +2765,7 @@ async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
         let answer = answer.json()?;
         assert_eq!(
             answer["message"],
-            "A list widget of a public dashboard is not served by this OneUptime server yet."
+            "This resource is not part of this dashboard."
         );
         assert!(answer.get("data").is_none() && answer.get("count").is_none());
     }

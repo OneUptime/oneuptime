@@ -104,8 +104,6 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             webhook_ip_per_minute: 50,
             webhook_runbook_per_minute: 4,
             webhook_max_active_runs: 2,
-            wrong_key_max_attempts: 3,
-            wrong_key_lockout_secs: 60,
             ..ServerSecurityConfig::default()
         },
     ));
@@ -873,15 +871,8 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         )
         .await?;
     let state = Arc::new(
-        RunbookServerState::with_security(
-            engine.clone(),
-            ServerSecurityConfig {
-                wrong_key_max_attempts: 2,
-                wrong_key_lockout_secs: 120,
-                ..ServerSecurityConfig::default()
-            },
-        )
-        .with_raised_log_levels(raised_log_levels),
+        RunbookServerState::with_security(engine.clone(), ServerSecurityConfig::default())
+            .with_raised_log_levels(raised_log_levels),
     );
     state.add_telemetry_ingest_key("ingest-key-valid-123", project_id);
 
@@ -945,8 +936,14 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
 
     let app = build_router(state.clone());
 
-    // WrongComponentKeyLimit lockout after 2 bad attempts -> 429 + Retry-After!
-    for attempt in 0..2 {
+    // WrongComponentKeyLimit: one wrong key sent again is one key, answered 400 every time;
+    // ten different wrong keys from one address are answered 400, the 11th 429 + Retry-After.
+    for attempt in 0..12 {
+        let key = if attempt < 2 {
+            "wrong-key".to_string()
+        } else {
+            format!("wrong-key-{attempt}")
+        };
         let (st, hdrs, _) = send_req(
             &app,
             Method::POST,
@@ -955,13 +952,13 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
                 ("content-type", "application/json"),
                 ("x-forwarded-for", "198.51.100.7"),
                 ("x-agent-id", &global_id.to_string()),
-                ("x-agent-key", "wrong-key"),
+                ("x-agent-key", &key),
             ],
             b"{}".to_vec(),
         )
         .await?;
-        if attempt == 0 {
-            assert_eq!(st, StatusCode::BAD_REQUEST);
+        if attempt < 11 {
+            assert_eq!(st, StatusCode::BAD_REQUEST, "attempt {attempt}");
         } else {
             assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
             assert!(hdrs.contains_key(header::RETRY_AFTER));

@@ -354,7 +354,7 @@ Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'
 
 ### Tâches en arrière-plan et files d'attente
 
-Les tâches que OneUptime met en file d'attente dans PostgreSQL et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+Les tâches que OneUptime met en file d'attente dans PostgreSQL et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

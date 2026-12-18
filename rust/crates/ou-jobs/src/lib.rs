@@ -11,6 +11,7 @@
 //! `ou_job_dead_letters` ([`PgJobQueue::latest_dead_letters`]).
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
@@ -502,9 +503,10 @@ impl PgJobQueue {
 
     /// Inserts a durable job and broadcasts `NOTIFY ou_jobs_available` for immediate wakeup.
     /// Returns `None` if an active job with the same `(queue, idempotency_key)` already exists.
+    /// Counted in `queue.enqueue.count` by how it went.
     pub async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobError> {
         let delay_secs = job.delay.as_secs_f64();
-        let row = sqlx::query(
+        let inserted = sqlx::query(
             r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
                VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))
                ON CONFLICT DO NOTHING
@@ -517,7 +519,14 @@ impl PgJobQueue {
         .bind(&job.idempotency_key)
         .bind(delay_secs)
         .fetch_optional(&self.pool)
-        .await?;
+        .await;
+        let outcome = match &inserted {
+            Ok(Some(_)) => Enqueued::Enqueued,
+            Ok(None) => Enqueued::Deduplicated,
+            Err(_) => Enqueued::Error,
+        };
+        count_enqueue(&job.queue, outcome);
+        let row = inserted?;
 
         let id = row.map(|r| r.get::<i64, _>("id"));
         if id.is_some() {
@@ -980,6 +989,44 @@ fn listener_pool(pool: &PgPool) -> PgPool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Each job added is counted in `queue.enqueue.count` by how it went, as Node's queue
+    /// counted it: added, or deduplicated when a job of its key is already waiting. The
+    /// counters are this process's, and nextest runs each test in a process of its own.
+    #[tokio::test]
+    async fn each_job_queued_is_counted_added_or_deduplicated(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use ou_runtime::app_metrics::worker::ENQUEUE_COUNT;
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let job = EnqueueJob {
+            idempotency_key: Some("count-me-once".to_string()),
+            ..EnqueueJob::new("Metrics:Queued", json!({ "jobName": "Count" }))
+        };
+        assert!(queue.enqueue(&job).await?.is_some());
+        assert!(queue.enqueue(&job).await?.is_none());
+        assert!(queue
+            .enqueue(&EnqueueJob::new("Metrics:Queued", json!({})))
+            .await?
+            .is_some());
+        let counted = |outcome: &str| {
+            ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", "Metrics:Queued"),
+                ("outcome", outcome),
+            ])
+        };
+        assert_eq!(counted("enqueued"), 2.0);
+        assert_eq!(counted("deduplicated"), 1.0);
+        // One that cannot be added is an error.
+        sqlx::query(r#"DROP TABLE "ou_jobs""#)
+            .execute(&queue.pool)
+            .await?;
+        assert!(queue.enqueue(&job).await.is_err());
+        assert_eq!(counted("error"), 1.0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_listener_is_not_ended_by_the_pools_idle_session_timeout(

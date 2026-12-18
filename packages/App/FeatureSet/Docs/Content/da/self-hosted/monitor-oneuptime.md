@@ -354,7 +354,7 @@ Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til 
 
 ### Baggrundsjob og køer
 
-De job, OneUptime sætter i kø i PostgreSQL og kører i baggrunden: telemetriindtagelse, notifikationer, vagttilkald, monitorers resultater og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobbet. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+De job, OneUptime sætter i kø i PostgreSQL og kører i baggrunden: telemetriindtagelse, notifikationer, vagttilkald, monitorers resultater og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobbet.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |

@@ -12,6 +12,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -45,6 +46,10 @@ async fn enqueue_named_one_off(
     .bind(idempotency_key)
     .execute(pool)
     .await;
+    count_enqueue(
+        queue,
+        Enqueued::of_insert(&res.as_ref().map(|done| done.rows_affected())),
+    );
     match res {
         Ok(r) => r.rows_affected() > 0,
         Err(err) => {
@@ -1337,8 +1342,7 @@ pub async fn run_security_blocklist_or_auto_response_job(
     }
 }
 
-/// `SecurityCases:{CloseSourceAlerts, FollowLinkedPullRequests, SendAiWeeklyDigest,
-/// SendNotification, WorkCasesWithAi}`.
+/// `SecurityCases:{CloseSourceAlerts, SendAiWeeklyDigest, SendNotification, WorkCasesWithAi}`.
 pub async fn run_security_cases_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -1420,27 +1424,6 @@ pub async fn run_security_cases_job(
                 .await;
             }
             Ok(u64::try_from(due.len()).unwrap_or(0))
-        }
-        "SecurityCases:FollowLinkedPullRequests" => {
-            let res = sqlx::query(
-                r#"UPDATE "SecurityCasePullRequest"
-                   SET "followedAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "SecurityCasePullRequest"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("pullRequestState", 'open') = 'open'
-                         AND ("followedAt" IS NULL OR "followedAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(15))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
         }
         "SecurityCases:SendAiWeeklyDigest" => {
             let iso = now.iso_week();

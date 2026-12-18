@@ -354,7 +354,7 @@ OneUptime のサーバーが応答するすべてのリクエストと、ほか�
 
 ### バックグラウンドジョブとキュー
 
-OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
