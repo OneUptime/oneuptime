@@ -6,9 +6,10 @@
 //! `OU_TEST_REQUIRE_SERVICES=1`).
 
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
-use ou_telemetry::discovery::DiscoveredResource;
+use ou_telemetry::discovery::{database_report, Batch, DiscoveredResource};
+use ou_telemetry::otlp_codec::{AnyValue, KeyValue};
 use ou_telemetry::service_resolution::{
-    NonServiceResourceKind, PgTelemetryServiceStore, TelemetryServiceStore,
+    NonServiceResourceKind, PgTelemetryServiceStore, TelemetryPillar, TelemetryServiceStore,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -63,16 +64,35 @@ async fn every_resource_telemetry_adds_takes_its_projects_rules() -> TestResult 
     let store = PgTelemetryServiceStore::new(pool.clone());
     for (kind, table) in KINDS {
         let rules = rules_for_every_new(&pool, PROJECT, table).await?;
-        let mut resource = DiscoveredResource::new(kind, format!("{table}-one"));
-        if kind == NonServiceResourceKind::DatabaseServer {
-            // What its attributes say of a database, which its row requires.
-            resource.facts.push(("dbSystem", "postgresql".to_string()));
-        }
-        let id = store
-            .find_or_create_resource(PROJECT, &resource)
-            .await?
-            .ok_or(format!("no {table} was made"))?
-            .service_id;
+        let id = if kind == NonServiceResourceKind::DatabaseServer {
+            // A database is made from what its own telemetry reports of it: its engine and the
+            // address its collector reads.
+            let attributes = [
+                ("db.system.name", "postgresql"),
+                ("server.address", "orders-db.example.com"),
+            ]
+            .map(|(key, value)| KeyValue {
+                key: key.to_string(),
+                value: AnyValue::String(value.to_string()),
+            });
+            let report = database_report(&attributes, Batch::of(TelemetryPillar::Metrics))
+                .ok_or("a collector's database")?;
+            store
+                .find_or_create_database(PROJECT, &report)
+                .await?
+                .ok_or(format!("no {table} was made"))?
+                .resolution
+                .service_id
+        } else {
+            store
+                .find_or_create_resource(
+                    PROJECT,
+                    &DiscoveredResource::new(kind, format!("{table}-one")),
+                )
+                .await?
+                .ok_or(format!("no {table} was made"))?
+                .service_id
+        };
         assert_eq!(ruled(&pool, table, &id).await?, took(&rules), "{table}");
     }
     let rules = rules_for_every_new(&pool, PROJECT, "Service").await?;
