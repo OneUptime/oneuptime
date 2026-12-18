@@ -5,9 +5,16 @@
 //! (`#[path]`), so not every file uses every helper.
 #![allow(dead_code)]
 
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use async_trait::async_trait;
+use axum::http::HeaderMap;
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan,
+    ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
+};
+use ou_db_pg::{DbError, UserGlobalAccessPermission, UserTenantAccessPermission};
 use ou_ee::EeAuth;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -35,6 +42,22 @@ impl Identities {
     /// What a router constructor takes to tell these callers apart.
     pub fn auth(&self) -> EeAuth {
         EeAuth::new(self.resolver.clone())
+    }
+
+    /// The same, but what a person holds in a project can be made unreadable, as it is while
+    /// the database it is read from does not answer: once the flag is set, every such read
+    /// fails with `words`.
+    pub fn auth_with_unreadable_permissions(
+        &self,
+        words: &'static str,
+    ) -> (EeAuth, Arc<AtomicBool>) {
+        let failing = Arc::new(AtomicBool::new(false));
+        let resolver = UnreadablePermissions {
+            inner: self.resolver.clone(),
+            failing: failing.clone(),
+            words,
+        };
+        (EeAuth::new(Arc::new(resolver)), failing)
     }
 
     pub fn resolver(&self) -> &InMemoryAuthResolver {
@@ -147,4 +170,86 @@ fn access(permissions: &[&str]) -> Value {
 /// The header naming the project a request is about (`ProjectMiddleware.getProjectId`).
 pub fn tenant(project: &'static str) -> Header {
     ("tenantid", project)
+}
+
+/// The test's resolver, answering everything as it does, except what a person holds in a
+/// project while `failing` is set ([`Identities::auth_with_unreadable_permissions`]).
+struct UnreadablePermissions {
+    inner: Arc<InMemoryAuthResolver>,
+    failing: Arc<AtomicBool>,
+    words: &'static str,
+}
+
+#[async_trait]
+impl AuthResolver for UnreadablePermissions {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        self.inner.is_mcp_oauth_enabled().await
+    }
+
+    async fn is_enterprise_edition(&self) -> bool {
+        self.inner.is_enterprise_edition().await
+    }
+
+    async fn verify_mcp_delegation(&self, raw_token: &str) -> Result<McpDelegationClaims, DbError> {
+        self.inner.verify_mcp_delegation(raw_token).await
+    }
+
+    async fn resolve_api_key(&self, key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+        self.inner.resolve_api_key(key_uuid).await
+    }
+
+    async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
+        self.inner.resolve_user_session(raw_token).await
+    }
+
+    async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError> {
+        self.inner.is_user_blocked(user_id).await
+    }
+
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        self.inner.get_project(project_id).await
+    }
+
+    async fn get_current_plan(&self, project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        self.inner.get_current_plan(project_id).await
+    }
+
+    async fn check_project_sso(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError> {
+        self.inner
+            .check_project_sso(user_id, project_id, headers)
+            .await
+    }
+
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        self.inner.get_user_global_permissions(user_id).await
+    }
+
+    async fn get_user_tenant_permissions(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(DbError::Database(self.words.to_string()));
+        }
+        self.inner
+            .get_user_tenant_permissions(user_id, project_id)
+            .await
+    }
+
+    async fn get_user_team_ids(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        self.inner.get_user_team_ids(user_id, project_id).await
+    }
 }

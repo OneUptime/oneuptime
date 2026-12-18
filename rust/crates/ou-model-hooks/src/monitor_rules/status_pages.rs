@@ -150,6 +150,11 @@ enum Part<'a> {
 }
 
 impl PageRules {
+    /// The rules' table.
+    pub fn table(&self) -> &'static str {
+        self.table
+    }
+
     /// Settles what the rule `rule_id` puts on its page, against every record of its project: a
     /// rule that is off puts nothing. The writes are made as `by` - OneUptime, or whoever runs
     /// the rule, as root.
