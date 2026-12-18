@@ -27,6 +27,7 @@ pub mod named_records;
 pub mod owned_scope;
 mod parent_write;
 pub mod permission_refresh;
+pub mod private_user_invitations;
 pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;

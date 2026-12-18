@@ -512,6 +512,60 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
             "noreply@oneuptime.test",
             vec!["tok-3", "Ops Form", "203.0.113.42"],
         ),
+        // A private user the team adds to a status page: the page's welcome, from its SMTP
+        // server, with its logo and the link that sets the first password.
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageInvitation,
+                to: "ana@example.com".to_string(),
+                subject: "You have been invited to Acme Status".to_string(),
+                link: Some("https://status.acme.test/reset-password/tok-invite-1".to_string()),
+                home_url: Some("https://status.acme.test".to_string()),
+                resource_name: Some("Acme Status".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: None,
+                status_page_delivery: Some(StatusPageEmailDelivery {
+                    status_page_id: "sp-1".to_string(),
+                    logo_url: Some(
+                        "https://status.acme.test/status-page-api/logo/sp-1".to_string(),
+                    ),
+                    smtp_config_id: Some("smtp-cfg-1".to_string()),
+                }),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "status@acme.test",
+            vec![
+                "https://status.acme.test/reset-password/tok-invite-1",
+                "You have been invited to status page - Acme Status",
+                "status-page-api/logo/sp-1",
+            ],
+        ),
+        // And to a dashboard or a form: the private user's invitation.
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::PrivateUserInvitation,
+                to: "ana@example.com".to_string(),
+                subject: "You have been invited to Ops Board".to_string(),
+                link: Some(
+                    "https://oneuptime.test/public-dashboard/d-1/reset-password/tok-invite-2"
+                        .to_string(),
+                ),
+                home_url: Some("https://oneuptime.test/public-dashboard/d-1".to_string()),
+                resource_name: Some("Ops Board".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: None,
+                status_page_delivery: None,
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "noreply@oneuptime.test",
+            vec![
+                "https://oneuptime.test/public-dashboard/d-1/reset-password/tok-invite-2",
+                "You have been invited to Ops Board",
+                "Choose a Password",
+            ],
+        ),
         (
             ExtendedAccountMail {
                 kind: ExtendedAccountMailKind::SsoSignInLinks,
