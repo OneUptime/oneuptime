@@ -220,6 +220,11 @@ fn str_has_enough_digits_or_special(text: &str, min_digits: usize) -> bool {
     false
 }
 
+/// Whether a text holds any of these ASCII bytes, each looked for in one fast pass.
+fn holds_any_byte(text: &str, bytes: &[u8]) -> bool {
+    bytes.iter().any(|byte| text.as_bytes().contains(byte))
+}
+
 /// The hinted set a type's detectors are handed: the type, when the field's name names it.
 fn hinted_set(data_type: &str, hinted: bool) -> HashSet<String> {
     if hinted {
@@ -382,32 +387,35 @@ fn str_may_hold_an_ip_address(text: &str) -> bool {
 }
 
 /// The runs of digits and dots of an ASCII text that may hold an IPv4 address - three dots and four
-/// digits at least - as byte ranges, left to right.
-fn ipv4_runs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+/// digits at least - as byte ranges, left to right: each found from a dot, which a text is searched
+/// for in one fast pass.
+fn ipv4_runs(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
-    let mut at = 0usize;
-    std::iter::from_fn(move || {
-        while at < bytes.len() {
-            let start = at;
-            let (mut dots, mut digits) = (0usize, 0usize);
-            while let Some(&byte) = bytes.get(at) {
-                match byte {
-                    b'.' => dots += 1,
-                    b'0'..=b'9' => digits += 1,
-                    _ => break,
-                }
-                at += 1;
-            }
-            if at == start {
-                at += 1;
-                continue;
-            }
-            if dots >= 3 && digits >= 4 {
-                return Some((start, at));
-            }
+    let is_of_a_run = |byte: &u8| *byte == b'.' || byte.is_ascii_digit();
+    let mut runs = Vec::new();
+    let mut from = 0usize;
+    while let Some(dot) = text.get(from..).and_then(|rest| rest.find('.')) {
+        let dot = from + dot;
+        let mut start = dot;
+        while start > from && bytes.get(start - 1).is_some_and(is_of_a_run) {
+            start -= 1;
         }
-        None
-    })
+        let mut end = dot;
+        while bytes.get(end).is_some_and(is_of_a_run) {
+            end += 1;
+        }
+        let dots = bytes
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .filter(|byte| **byte == b'.')
+            .count();
+        if dots >= 3 && end - start - dots >= 4 {
+            runs.push((start, end));
+        }
+        from = end;
+    }
+    runs
 }
 
 /// Where an IP Address rule's matches are (`ScrubIpAddress.findRanges`, #10393): exactly what
@@ -480,7 +488,7 @@ impl BuiltInFinder {
         match self {
             // An "@", an escape it may be written as, a "+" a URL writes a space as, or a
             // fullwidth "@".
-            Self::Email => text.contains(['@', '%', '+', '\u{ff20}']),
+            Self::Email => holds_any_byte(text, b"@%+") || text.contains('\u{ff20}'),
             Self::CreditCard => str_has_enough_digits_or_special(text, 12),
             Self::PhoneNumber => str_has_enough_digits_or_special(text, if hinted { 2 } else { 8 }),
             Self::Ssn => str_has_enough_digits_or_special(text, 9),
@@ -493,7 +501,24 @@ impl BuiltInFinder {
     /// Where the rule finds its matches in `text`, as byte ranges of it, left to right, none
     /// overlapping. `hinted`: whether the key holding the text names the rule's type.
     pub fn find(self, text: &str, hinted: bool) -> Vec<(usize, usize)> {
-        if text.is_empty() || !self.may_find_in(text, hinted) {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        // On ASCII with no colon, no "%" and no "+", the text has one reading and holds no IPv6
+        // address, and an IPv4 address lies within a run of digits and dots, which is all the
+        // IPv4 detector reads around one: read run by run, a 16 MiB log line among them.
+        if self == Self::IpAddress && text.is_ascii() && !holds_any_byte(text, b":%+") {
+            return ipv4_runs(text)
+                .into_iter()
+                .flat_map(|(start, end)| {
+                    let units = JsString::from(&text[start..end]);
+                    find_ip_address_ranges(units.as_js())
+                        .into_iter()
+                        .map(move |(from, to)| (start + from, start + to))
+                })
+                .collect();
+        }
+        if !self.may_find_in(text, hinted) {
             return Vec::new();
         }
         // On ASCII with no "%", no "+" and no "--", an address has one reading, as written, which
@@ -501,7 +526,7 @@ impl BuiltInFinder {
         // 16 MiB log line among them.
         if self == Self::Email
             && text.is_ascii()
-            && !text.contains(['%', '+'])
+            && !holds_any_byte(text, b"%+")
             && !text.contains("--")
         {
             return EMAIL_PATTERN
@@ -514,20 +539,6 @@ impl BuiltInFinder {
                         .collect()
                 })
                 .unwrap_or_default();
-        }
-        // On ASCII with no colon, no "%" and no "+", the text has one reading and holds no IPv6
-        // address, and an IPv4 address lies within a run of digits and dots, which is all the
-        // IPv4 detector reads around one: read run by run, a 16 MiB log line among them.
-        if self == Self::IpAddress && text.is_ascii() && !text.contains([':', '%', '+']) {
-            return ipv4_runs(text)
-                .flat_map(|(start, end)| {
-                    let run = &text[start..end];
-                    let units = JsString::from(run);
-                    find_ip_address_ranges(units.as_js())
-                        .into_iter()
-                        .map(move |(from, to)| (start + from, start + to))
-                })
-                .collect();
         }
         let units = JsString::from(text);
         utf16_ranges_to_bytes(text, &self.find_in_units(units.as_js(), hinted))
@@ -783,7 +794,7 @@ mod tests {
     #[test]
     fn an_ascii_texts_ipv4_addresses_are_found_run_by_run() {
         assert_eq!(
-            ipv4_runs("a 1.2.3.4 b 10.0.0.1. c 1.2.3 d 198.51.100.42").collect::<Vec<_>>(),
+            ipv4_runs("a 1.2.3.4 b 10.0.0.1. c 1.2.3 d 198.51.100.42"),
             [(2, 9), (12, 21), (32, 45)]
         );
         for text in [
