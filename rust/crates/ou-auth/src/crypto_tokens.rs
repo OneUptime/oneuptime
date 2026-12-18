@@ -1302,28 +1302,6 @@ pub fn build_user_session_cookies(input: &UserSessionCookieInput<'_>) -> Vec<Bui
 /// thirty days (`CookieUtil.setUserCookie`).
 pub const USER_DETAIL_COOKIE_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 
-/// Builds removal cookies for signing a user out completely.
-pub fn build_user_logout_cookies(protocol: HttpProtocol) -> Vec<BuiltCookie> {
-    vec![
-        BuiltCookie::removal(cookie_names::USER_TOKEN, "/", protocol, true),
-        BuiltCookie::removal(cookie_names::USER_REFRESH_TOKEN, "/", protocol, true),
-        BuiltCookie::removal(
-            cookie_names::USER_SIGN_OUT,
-            cookie_names::SESSION_SIGN_OUT_PATH,
-            protocol,
-            true,
-        )
-        .same_site(SameSite::Strict),
-        BuiltCookie::removal(cookie_names::USER_ID, "/", protocol, false),
-        BuiltCookie::removal(cookie_names::USER_EMAIL, "/", protocol, false),
-        BuiltCookie::removal(cookie_names::USER_NAME, "/", protocol, false),
-        BuiltCookie::removal(cookie_names::USER_TIMEZONE, "/", protocol, false),
-        BuiltCookie::removal(cookie_names::USER_IS_MASTER_ADMIN, "/", protocol, false),
-        BuiltCookie::removal(cookie_names::USER_PROFILE_PIC_ID, "/", protocol, false),
-        BuiltCookie::removal(cookie_names::GLOBAL_SSO_TOKEN, "/", protocol, true),
-    ]
-}
-
 /// Builds a per-project SSO cookie (`sso-<projectId>`).
 pub fn build_project_sso_cookie(
     project_id: &str,
@@ -1564,6 +1542,22 @@ pub fn build_status_page_session_removal(
     ];
     let removal = |name| BuiltCookie::removal(name, "/", protocol, false);
     names.into_iter().map(removal).collect()
+}
+
+/// What else a status page's sign-out takes away
+/// (`removeStatusPageSessionCookies`): its sign-out cookie at its own path,
+/// and the master password the browser was let in with.
+pub fn build_status_page_sign_out_removal(
+    status_page_id: &str,
+    protocol: HttpProtocol,
+) -> [BuiltCookie; 2] {
+    let sign_out = cookie_names::status_page_sign_out_cookie(status_page_id);
+    let sign_out_path = cookie_names::status_page_sign_out_path(status_page_id);
+    let master_password = cookie_names::status_page_master_password_cookie(status_page_id);
+    [
+        BuiltCookie::removal(sign_out, &sign_out_path, protocol, true).same_site(SameSite::Strict),
+        BuiltCookie::removal(master_password, "/", protocol, true),
+    ]
 }
 
 /// What `CookieUtil.removeDashboardPrivateUserCookies` sets: a dashboard's
@@ -2500,10 +2494,18 @@ mod tests {
             .to_header_value();
         assert!(name_hdr.contains("Alice%20Smith"));
 
-        let logout_cookies = build_user_logout_cookies(HttpProtocol::Http);
-        assert!(logout_cookies
-            .iter()
-            .all(|c| !c.to_header_value().contains("Secure")));
+        let removed = build_status_page_sign_out_removal("sp1", HttpProtocol::Http);
+        let removed = removed.map(|c| (c.name.clone(), c.path.clone(), c.to_header_value()));
+        for ((name, path, header), expected) in removed.iter().zip([
+            ("user-sign-out-sp1", "/status-page-identity-api/logout/sp1"),
+            ("status-page-master-password-sp1", "/"),
+        ]) {
+            assert_eq!((name.as_str(), path.as_str()), expected);
+            assert!(
+                header.contains("1970") && !header.contains("Secure"),
+                "{header}"
+            );
+        }
 
         let sso = build_project_sso_cookie("p1", "jwt", 3600, HttpProtocol::Https);
         assert!(sso.to_header_value().starts_with("sso-p1=jwt;"));
