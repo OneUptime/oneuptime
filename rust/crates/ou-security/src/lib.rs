@@ -5,6 +5,7 @@ pub mod auth_middleware;
 pub mod client_ip;
 pub mod connector_normalizers;
 pub mod disposable_email;
+pub mod edge_action;
 pub mod entity_risk;
 pub mod event_normalizer;
 pub mod http_guards;
@@ -16,7 +17,9 @@ mod node_text;
 pub mod normalized_event;
 pub mod rate_limit;
 pub mod record_reading;
+pub mod siem_events;
 pub mod sigma;
+pub mod telemetry_signals;
 mod valkey_counters;
 pub mod watchlist;
 

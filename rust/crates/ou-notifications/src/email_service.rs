@@ -35,6 +35,7 @@ use tokio::sync::Semaphore;
 
 use crate::aws_sts::AwsStsClient;
 use crate::blocked_projects::{refusal, BlockedProjectCache};
+use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
     EmailError, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport, SmtpAuth,
     SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode,
@@ -87,6 +88,10 @@ pub struct PooledSmtpTransport {
 impl MailTransport for PooledSmtpTransport {
     fn provider_name(&self) -> &'static str {
         self.inner.provider_name()
+    }
+
+    async fn check_credentials(&self) -> Option<CredentialsCheckOutcome> {
+        self.inner.check_credentials().await
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
@@ -820,6 +825,42 @@ impl MailService {
                 .clone()
                 .or(support_email),
             ..self.render_settings.clone()
+        }
+    }
+
+    /// The server's own email settings, read as a send reads them: the `GLOBAL_EMAIL_`
+    /// variables once `GLOBAL_EMAIL_SERVER_TYPE` is set, else the saved ones.
+    pub async fn read_server_email_settings(
+        &self,
+    ) -> Result<ServerEmailSettingsRead, EmailSendError> {
+        let saved = if self.environment.is_set {
+            None
+        } else {
+            self.store.saved_server_email_settings().await?
+        };
+        Ok(ServerEmailSettingsRead::new(&self.environment, saved))
+    }
+
+    /// The server's email, checked through what it is sent with (`checkEmail`): the Email
+    /// Server Type picked - SendGrid, Amazon SES, Mailgun, Postmark or Resend - and Custom
+    /// SMTP when none is, over SMTP or through Microsoft Graph. Nothing is sent. `None` when
+    /// there is nothing to ask; settings a send would refuse could not be checked, and say
+    /// why, as the send would.
+    pub async fn check_server_credentials(
+        &self,
+        read: &ServerEmailSettingsRead,
+    ) -> Option<CredentialsCheckOutcome> {
+        let options = EmailSendOptions {
+            timeout: Some(SERVER_CREDENTIALS_CHECK_TIMEOUT),
+            ..EmailSendOptions::default()
+        };
+        match self.sender(read, email_server_type(read), &options).await {
+            Ok(sender) => sender.transport.check_credentials().await,
+            Err(EmailSendError::BadData(words)) => Some(CredentialsCheckOutcome::unchecked(words)),
+            Err(err) => {
+                tracing::warn!("Could not check the credentials of this server's email: {err}");
+                None
+            }
         }
     }
 

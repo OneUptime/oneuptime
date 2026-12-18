@@ -2616,6 +2616,7 @@ async fn probe_syslog(
                     let parsed = ParsedSyslogMessage {
                         raw: msg_text.to_string(),
                         message: msg_text.to_string(),
+                        content: None,
                         priority: obj
                             .get("priority")
                             .and_then(Value::as_u64)

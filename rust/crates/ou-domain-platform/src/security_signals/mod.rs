@@ -7,7 +7,6 @@
 pub mod entities;
 pub mod imported_alerts;
 pub mod matched_events;
-pub mod mitre;
 
 use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
