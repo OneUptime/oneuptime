@@ -2365,7 +2365,7 @@ fn assign_filter(target: &mut Map<String, Value>, key: &str, value: Value) {
 
 /// The attribute filters of a log search (`queryStringToFilter(...).attributes`): every `@k:v`,
 /// and every `k:v` whose key names no column. `Null` when it filters none.
-fn log_query_attributes(query: &str) -> Value {
+pub(crate) fn log_query_attributes(query: &str) -> Value {
     let known: Vec<&str> = LOG_FIELD_ALIASES.iter().map(|(name, _)| *name).collect();
     let mut attributes = Map::new();
     for token in parse_search_query(query, &known) {
