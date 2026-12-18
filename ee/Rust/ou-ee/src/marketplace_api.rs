@@ -732,6 +732,25 @@ impl GoogleCloudMarketplaceApi {
             .map(|_| ())
     }
 
+    /// Approves the plan change an entitlement waits on, to `pending_plan_name`
+    /// (`approvePlanChange`).
+    pub async fn approve_plan_change(
+        &self,
+        entitlement_id: &str,
+        pending_plan_name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), MarketplaceApiError> {
+        let url = format!(
+            "{}/{}:approvePlanChange",
+            self.endpoints.procurement_base_url,
+            self.entitlement_name(entitlement_id)?
+        );
+        let body = json!({ "pendingPlanName": pending_plan_name });
+        self.call(Method::POST, &url, Some(&body), now)
+            .await
+            .map(|_| ())
+    }
+
     /// `providers/<provider>/accounts/<account>`, each ID checked (`getAccountName`).
     fn account_name(&self, account_id: &str) -> Result<String, MarketplaceApiError> {
         Ok(format!(

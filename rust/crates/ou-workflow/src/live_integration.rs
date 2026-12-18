@@ -15,6 +15,7 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
+use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch};
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{
@@ -30,8 +31,8 @@ use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
 use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
-    GatewayPayloadInput, TwilioClient, TwimlStep,
+    build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
@@ -659,9 +660,18 @@ impl LiveIntegrationBackend {
     ) -> Result<Value, WorkflowError> {
         let to = required_str(args, &["to", "toNumber"])?;
         let message = required_str(args, &["message", "body", "text"])?;
+        // Counted for OneUptime Health > Delivery as every SMS the server sends, on its own
+        // account, for the workflow's project.
+        let mut delivery =
+            DeliveryDispatch::start(DeliveryChannel::Sms).for_project(Some(project_id));
 
         if let Some(twilio) = &self.twilio_client {
-            let sid = twilio.send_sms(&to, &message, None).await.map_err(|e| {
+            let sent = twilio.send_sms(&to, &message, None).await;
+            if let Err(e) = &sent {
+                delivery.set_failure_reason(telephony_failure_reason(e));
+            }
+            delivery.end_as_sent(sent.is_ok());
+            let sid = sent.map_err(|e| {
                 WorkflowError::ServiceUnavailable(format!("Twilio SMS failed: {e}"))
             })?;
             return Ok(json!({ "delivered": true, "provider": "twilio", "sid": sid }));
@@ -681,6 +691,10 @@ impl LiveIntegrationBackend {
                 status_callback_url: None,
             });
             let outcome = gateway.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+            if !outcome.delivered {
+                delivery.set_failure_reason(outcome.status_code.and_then(reason::of_http_status));
+            }
+            delivery.end_as_sent(outcome.delivered);
             if outcome.delivered {
                 return Ok(json!({ "delivered": true, "provider": "gateway" }));
             }
@@ -690,6 +704,8 @@ impl LiveIntegrationBackend {
             )));
         }
 
+        // Nothing to send it with: failed.
+        delivery.end_as_sent(false);
         Err(WorkflowError::ServiceUnavailable(
             "SMS transport is not configured".to_owned(),
         ))
@@ -702,15 +718,22 @@ impl LiveIntegrationBackend {
     ) -> Result<Value, WorkflowError> {
         let to = required_str(args, &["to", "toNumber"])?;
         let message = required_str(args, &["message", "say", "text"])?;
+        // Counted as every call the server places, on its own account, for the project.
+        let mut delivery =
+            DeliveryDispatch::start(DeliveryChannel::Call).for_project(Some(project_id));
 
         if let Some(twilio) = &self.twilio_client {
             let steps = [TwimlStep::Say { message }];
-            let sid = twilio
+            let placed = twilio
                 .make_call(&to, &steps, "en-US", None, None, None)
-                .await
-                .map_err(|e| {
-                    WorkflowError::ServiceUnavailable(format!("Twilio call failed: {e}"))
-                })?;
+                .await;
+            if let Err(e) = &placed {
+                delivery.set_failure_reason(telephony_failure_reason(e));
+            }
+            delivery.end_as_sent(placed.is_ok());
+            let sid = placed.map_err(|e| {
+                WorkflowError::ServiceUnavailable(format!("Twilio call failed: {e}"))
+            })?;
             return Ok(json!({ "delivered": true, "provider": "twilio", "sid": sid }));
         }
 
@@ -728,6 +751,10 @@ impl LiveIntegrationBackend {
                 status_callback_url: None,
             });
             let outcome = gateway.send(CallAndSmsGatewayEvent::Call, &payload).await;
+            if !outcome.delivered {
+                delivery.set_failure_reason(outcome.status_code.and_then(reason::of_http_status));
+            }
+            delivery.end_as_sent(outcome.delivered);
             if outcome.delivered {
                 return Ok(json!({ "delivered": true, "provider": "gateway" }));
             }
@@ -737,6 +764,8 @@ impl LiveIntegrationBackend {
             )));
         }
 
+        // Nothing to call with: failed.
+        delivery.end_as_sent(false);
         Err(WorkflowError::ServiceUnavailable(
             "Voice call transport is not configured".to_owned(),
         ))

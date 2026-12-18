@@ -384,9 +384,40 @@ async fn an_ai_agent_with_no_work_is_answered_no_job() -> TestResult {
     assert_eq!(
         (status, body),
         (
-            StatusCode::BAD_REQUEST,
-            json!({ "message": "resourceType is required." })
+            StatusCode::FORBIDDEN,
+            json!({
+                "message": "The agent did not say which kind of resource it serves. Set ONEUPTIME_AI_AGENT_RESOURCE_TYPE on the agent to one of: docker, podman, docker-swarm, proxmox, vmware, ceph, database, host, aws, azure, gcp, openstack, xcp-ng.",
+                "reason": "resource_type_invalid",
+            })
         )
+    );
+    // A kind OneUptime does not know is refused, and one it knows is kept as its own name.
+    let (status, _, body) = ingress
+        .post(
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": "mainframe", "resourceIdentifier": "web-01" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["reason"], json!("resource_type_invalid"));
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("(\"mainframe\" is not one OneUptime knows)")),
+        "{body}"
+    );
+    let (id, _) = ingress
+        .register(
+            "/resource-ai-agent-ingest",
+            json!({ "resourceType": " vMware ", "resourceIdentifier": "vcenter-01" }),
+        )
+        .await?;
+    assert_eq!(
+        ingress
+            .state
+            .get_resource_ai_agent(id)
+            .map(|agent| agent.resource_type),
+        Some("VMwareVCenter".to_string())
     );
     Ok(())
 }
@@ -433,7 +464,8 @@ async fn host_route_ouca_keys_uuid_ids_silent_takeover_long_poll_and_succeeded_s
         .state
         .add_cloud_ai_agent_key(&ouca_key, ingress.project_id, cloud_account_id);
 
-    // 1. All 3 registration routes accept `ouca_` CloudAccount keys and return UUID clusterId/resourceId.
+    // 1. A Cloud AI agent's own key registers its account's Cloud AI agent, with the account as its
+    // resource, and nothing else; the project's ingestion key registers the others.
     let post_with_token = |uri: &str, token: &str, body: Value| {
         let app = ingress.app.clone();
         let uri = uri.to_string();
@@ -459,16 +491,34 @@ async fn host_route_ouca_keys_uuid_ids_silent_takeover_long_poll_and_succeeded_s
         json!({ "clusterName": "eks-ouca" }),
     )
     .await?;
-    assert_eq!(st_k8s, StatusCode::OK, "{k8s_ans}");
-    assert!(
-        Uuid::parse_str(k8s_ans["clusterId"].as_str().ok_or("no clusterId")?).is_ok(),
-        "clusterId must be a UUID: {k8s_ans}"
-    );
+    assert_eq!(st_k8s, StatusCode::UNAUTHORIZED, "{k8s_ans}");
+    for (uri, body) in [
+        (
+            "/host-ai-agent-ingest/register",
+            json!({ "hostName": "app-node-01" }),
+        ),
+        (
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": "Host", "resourceIdentifier": "app-node-01" }),
+        ),
+        (
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceIdentifier": "aws-123456789012" }),
+        ),
+    ] {
+        let (status, refused) = post_with_token(uri, &ouca_key, body).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {refused}");
+        assert_eq!(
+            refused["reason"],
+            json!("resource_type_invalid"),
+            "{uri}: {refused}"
+        );
+    }
 
     let (st_res, res_ans) = post_with_token(
         "/resource-ai-agent-ingest/register",
         &ouca_key,
-        json!({ "resourceType": "CloudAccount", "resourceIdentifier": "aws-123456789012" }),
+        json!({ "resourceType": "AwsAccount", "resourceIdentifier": "aws-123456789012" }),
     )
     .await?;
     assert_eq!(st_res, StatusCode::OK, "{res_ans}");
@@ -476,7 +526,7 @@ async fn host_route_ouca_keys_uuid_ids_silent_takeover_long_poll_and_succeeded_s
 
     let (st_host, host_ans) = post_with_token(
         "/host-ai-agent-ingest/register",
-        &ouca_key,
+        KEY,
         json!({ "hostName": "app-node-01" }),
     )
     .await?;
@@ -501,7 +551,7 @@ async fn host_route_ouca_keys_uuid_ids_silent_takeover_long_poll_and_succeeded_s
 
     let (st_takeover, takeover_ans) = post_with_token(
         "/host-ai-agent-ingest/register",
-        &ouca_key,
+        KEY,
         json!({ "hostName": "app-node-01" }),
     )
     .await?;
